@@ -59,7 +59,7 @@ test('auth cache coalesces reads, retries errors, and bounds retained entries', 
   assert.equal(cache.entries.has('a'), false);
 });
 
-test('warm local room reads use two database calls and persistently revoke on database writes', async t => {
+test('warm local room reads use three database calls including the external revision check', async t => {
   let now = 1_800_000_000_000;
   const DB = createWorkerDatabase({ dbPath: ':memory:' });
   await DB.ready;
@@ -82,7 +82,7 @@ test('warm local room reads use two database calls and persistently revoke on da
   const call = DB.call.bind(DB);
   DB.call = (...args) => { calls++; return call(...args); };
   assert.equal((await request('/api/room', login.cookie)).status, 200);
-  assert.equal(calls, 2);
+  assert.equal(calls, 3);
   assert.equal((await request('/api/logout', login.cookie, {})).status, 200);
   assert.equal((await request('/api/room', login.cookie)).status, 401);
 

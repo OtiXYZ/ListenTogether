@@ -116,13 +116,17 @@ export class WorkerDatabase {
     });
     this.worker.on('error', error => this.fail(error));
     this.worker.on('message', message => {
-      if (message.ready) { this.resolveReady(); return; }
+      if (message.ready) { this.externalVersion = message.dataVersion; this.resolveReady(); return; }
       const request = this.pending.get(message.id);
       if (!request) return;
       this.pending.delete(message.id);
       if (message.error) request.reject(Object.assign(new Error(message.error.message), { name: message.error.name, code: message.error.code }));
       else {
         if (request.write) this.authRevision++;
+        if (request.operation === 'auth-revision' && this.externalVersion !== message.result) {
+          this.externalVersion = message.result;
+          this.authRevision++;
+        }
         request.resolve(message.result);
       }
     });
@@ -142,13 +146,14 @@ export class WorkerDatabase {
     if (write) this.authRevision++;
     const id = ++this.sequence;
     return new Promise((resolveRequest, rejectRequest) => {
-      this.pending.set(id, { resolve: resolveRequest, reject: rejectRequest, write });
+      this.pending.set(id, { resolve: resolveRequest, reject: rejectRequest, write, operation });
       try { this.worker.postMessage({ id, operation, ...data }); }
       catch (error) { this.pending.delete(id); rejectRequest(error); }
     });
   }
 
   prepare(sql) { return new WorkerStatement(this, sql); }
+  refreshAuthRevision() { return this.call('auth-revision'); }
   batch(statements) {
     if (statements.some(statement => statement.database !== this)) return Promise.reject(new Error('Statements must belong to this database'));
     return this.call('batch', { statements: statements.map(({ sql, parameters }) => ({ sql, parameters })) });
@@ -167,12 +172,13 @@ export const createWorkerDatabase = options => new WorkerDatabase(options);
 
 if (!isMainThread && workerData?.kind === 'tongpin-sqlite') {
   const database = new LocalDatabase(workerData.options);
-  parentPort.postMessage({ ready: true });
+  parentPort.postMessage({ ready: true, dataVersion: database.database.prepare('PRAGMA data_version').get().data_version });
   parentPort.on('message', async ({ id, operation, sql, parameters = [], column, statements }) => {
     try {
       let result;
       if (operation === 'batch') result = await database.batch(statements.map(item => database.prepare(item.sql).bind(...item.parameters)));
       else if (operation === 'exec') result = await database.exec(sql);
+      else if (operation === 'auth-revision') result = database.database.prepare('PRAGMA data_version').get().data_version;
       else if (operation === 'close') database.close();
       else if (['run', 'first', 'all'].includes(operation)) result = await database.prepare(sql).bind(...parameters)[operation](column);
       else throw new Error('Unknown database operation');

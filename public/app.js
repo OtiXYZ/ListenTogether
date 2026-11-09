@@ -310,6 +310,8 @@ function renderShell(){
           <button type="button" data-action="edit-avatar">${icon('user')}设置头像</button>
           <button type="button" data-action="rename">${icon('edit')}修改名字</button>
           <button type="button" data-action="music-accounts">${icon('music')}音乐账号</button>
+          <button type="button" data-action="usage">${icon('info')}用户协议与数据说明</button>
+          <button type="button" class="usage-revoke-button" data-action="revoke-usage">取消同意用户协议</button>
           <button type="button" data-action="logout">${icon('logout')}退出登录</button>
         </div>
       </details>
@@ -780,6 +782,8 @@ document.addEventListener('click',async event=>{
     account.open=false;
     account.querySelector('summary').focus({preventScroll:true});
   }
+  if(action==='usage'){closeDialogs();await showUsageConsent({review:true});return;}
+  if(action==='revoke-usage'){await revokeUsageConsent({beforeExit:stopForUsageExit});return;}
   if(action==='open-player'){openPlayer({ fromMini: Boolean(button.closest('.desktop-now-playing')) });return;}
   if(action==='edit-avatar'){openAvatarEditor();return;}
   if(action==='save-avatar'){const dialog=button.closest('dialog');const image=$('#avatar-preview')?.dataset.image;const text=[...($('#avatar-text')?.value||'').trim()].slice(0,2).join('');const selected=dialog.querySelector('[data-avatar-color][aria-pressed="true"]')?.dataset.avatarColor||'#d17952';if(!image&&!text){$('#avatar-error').textContent='请输入一到两个字。';return;}button.disabled=true;store.setAvatar(image?{image}:{text,color:selected}).then(()=>{dialog.close();notify('头像已同步到房间。');}).catch(error=>{$('#avatar-error').textContent=error.message;}).finally(()=>{button.disabled=false;});return;}
@@ -884,6 +888,8 @@ document.addEventListener('keydown',event=>{if(event.code==='Space'&&!event.repe
 setInterval(()=>store?.tick(),500);
 window.addEventListener('tongpin:session-expired', () => { if (store) void returnToLogin(); });
 watchUsageConsent({beforeExit:stopForUsageExit});
+// Existing APK readiness scripts recognize this local screen before consent is resolved.
+if (androidShell) renderAndroidConnection();
 if (await ensureUsageConsent({beforeExit:stopForUsageExit})) {
   if (androidShell) await openAndroidRoom();
   else await openBrowserRoom();

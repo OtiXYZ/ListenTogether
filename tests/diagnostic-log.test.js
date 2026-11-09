@@ -29,6 +29,19 @@ test('diagnostic log serializes concurrent JSONL writes with private permissions
   await assert.rejects(sink.write({ id: 21 }), error => error.code === 'DIAGNOSTICS_CLOSED');
 });
 
+test('startup removes abandoned compaction files while preserving unrelated temporary files', async t => {
+  const directory = await temporary(t);
+  const abandoned = `${filename('2026-11-06')}.00000000-0000-4000-8000-000000000001.tmp`;
+  const recent = `${filename(date)}.00000000-0000-4000-8000-000000000002.tmp`;
+  const contents = JSON.stringify({ receivedAt: now() - 73 * 60 * 60 * 1000, user: 'old' });
+  await writeFile(join(directory, abandoned), contents);
+  await writeFile(join(directory, recent), contents);
+  await writeFile(join(directory, 'other.tmp'), 'keep');
+  const sink = createDiagnosticLog({ directory, now });
+  await sink.close();
+  assert.deepEqual(await readdir(directory), ['other.tmp']);
+});
+
 test('diagnostic log enforces exact byte capacity and bounded pending writes', async t => {
   const directory = await temporary(t);
   const entry = { value: '中文' };

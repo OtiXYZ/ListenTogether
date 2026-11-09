@@ -188,6 +188,30 @@ test('pause, large drift after buffering or visibility changes, and reconnection
   } finally { player.destroy(); }
 });
 
+test('periodic sync recovers ready media after a missing canplay event', async () => {
+  const client = new Client();
+  const audio = new Audio();
+  const player = new AudioPlayer(client, { audio, syncInterval: 0 });
+  try {
+    await flush();
+    audio.readyState = 2;
+    audio.dispatchEvent(new Event('waiting'));
+    audio.pause();
+    const plays = audio.plays;
+    player._sync(client.getState());
+    assert.equal(audio.plays, plays, 'an actual buffer shortage keeps waiting');
+    audio.readyState = 4;
+    audio.seeking = true;
+    player._sync(client.getState());
+    assert.equal(audio.plays, plays, 'an in-progress seek still owns recovery');
+    audio.seeking = false;
+    player._sync(client.getState());
+    await flush();
+    assert.equal(audio.paused, false);
+    assert.equal(audio.plays, plays + 1);
+  } finally { player.destroy(); }
+});
+
 test('buffer recovery does not hard seek small drift and the newest room seek survives an in-progress seek', async () => {
   const client = new Client();
   const audio = new Audio();

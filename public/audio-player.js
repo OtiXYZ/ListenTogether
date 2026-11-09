@@ -548,7 +548,9 @@ export class AudioPlayer {
       if (this._url && !['error', 'blocked'].includes(this._status.state)) this._setStatus('paused');
       this._correctDrift(true);
     } else if (!['blocked', 'error'].includes(this._status.state)) {
-      if (this._buffering) return;
+      if (this._buffering && (this.audio.readyState < 3 || this.audio.seeking)) return;
+      // A background WebView may recover media readiness without delivering canplay.
+      this._buffering = false;
       this._correctDrift();
       this._tryPlay();
       this._preloadNext(state);

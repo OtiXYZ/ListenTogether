@@ -189,6 +189,19 @@ test('web and Android reporters upload through the real diagnostics API at their
   assert.ok(records.every(record => record.events.some(event => event.type === 'media-waiting')));
 });
 
+test('a hot auth cache observes revocations committed by another SQLite connection', async t => {
+  const f = await fixture(t);
+  const cookie = await f.login('柠檬');
+  await f.request('/api/bootstrap', { cookie });
+  await f.request('/api/room', { cookie });
+  const maintenance = new DatabaseSync(f.app.db.path);
+  try { maintenance.prepare('DELETE FROM sessions WHERE username = ?').run('柠檬'); }
+  finally { maintenance.close(); }
+  for (const path of ['/api/playlists', '/api/bootstrap', '/api/room']) {
+    assert.equal((await f.request(path, { cookie })).status, 401, path);
+  }
+});
+
 test('a mounted HTTPS proxy preserves CSRF, Secure scoped cookies, the main UI and authenticated SSE', async t => {
   const origin = 'https://listen.example';
   const headers = { Origin: origin };

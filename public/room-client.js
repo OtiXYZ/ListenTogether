@@ -265,8 +265,10 @@ export class RoomClient {
     return !(room.revision === this._room.revision && Number.isFinite(serverTime) && serverTime < this._roomServerTime);
   }
 
-  _applyRoom(room, serverTime) {
+  _applyRoom(room, serverTime, { libraryChanged = false } = {}) {
     if (!this._canApplyRoom(room, serverTime)) return false;
+    const previousCatalog = JSON.stringify([this._room.current || null, this._room.queue || [], this._room.members || []]);
+    const nextCatalog = JSON.stringify([room.current || null, room.queue || [], room.members || []]);
     const trackChanged = room.current?.id !== this._room.current?.id || room.playbackVersion !== this._room.playbackVersion;
     if (room.revision !== this._room.revision || trackChanged || room.playing !== this._room.playing) this.reportDiagnostic('room-state', { trackId: room.current?.id, playing: Boolean(room.playing), revision: room.revision, playbackVersion: room.playbackVersion, startAt: room.startAt, expectedPosition: room.position });
     this._room = clone({ ...room, queue: room.queue || [], members: room.members || [], votes: room.votes || [] });
@@ -274,7 +276,7 @@ export class RoomClient {
     if (ownMember) { this._avatar = ownMember.avatar || null; if (this._user) this._user.avatar = this._avatar; }
     if (Number.isFinite(serverTime)) this._roomServerTime = serverTime;
     if (trackChanged) this._audioPosition = null;
-    this._rebuildCatalog();
+    if (libraryChanged || previousCatalog !== nextCatalog) this._rebuildCatalog();
     return true;
   }
 
@@ -362,7 +364,7 @@ export class RoomClient {
     this._user = data.user;
     this._avatar = data.user.avatar || null;
     this._library = { playlists: data.playlists || [], favorites: data.favorites || [], history: data.history || [] };
-    this._applyRoom(data.room, data.serverTime);
+    this._applyRoom(data.room, data.serverTime, { libraryChanged: true });
     this._connected = true;
     this._lastPollError = '';
     this._lastPollAt = this._monotonicClock();
