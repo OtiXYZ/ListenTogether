@@ -273,7 +273,7 @@ export class MobileShell {
     const updateOption = this.callbacks.onCheckUpdate
       ? `<button data-ms-action="check-update"><span class="ms-option-icon">${icon('info')}</span><span>检查更新</span>${icon('arrow')}</button>`
       : '';
-    return `${this.header('我的', { importButton: true })}<main class="ms-main ms-profile-page"><section class="ms-profile-intro">${this.avatar(me, 'ms-profile-avatar')}<div><h2>${escape(state.user.username)}</h2><p>音乐漫游，总有同频的人。</p><button class="ms-profile-edit" data-ms-action="edit-avatar">设置头像</button></div></section><div class="ms-profile-counts"><button data-ms-action="library-tab"><strong>${state.playlists.length}</strong><span>我的歌单</span></button><button data-ms-action="collection" data-ms-view="favorites"><strong>${state.liked.length}</strong><span>喜欢的音乐</span></button><button data-ms-action="collection" data-ms-view="history"><strong>${state.history.length}</strong><span>最近播放</span></button></div><div class="ms-profile-options"><button data-ms-action="quality"><span class="ms-option-icon">${icon('music')}</span><span>本机播放音质</span>${icon('arrow')}</button><button data-ms-action="rename"><span class="ms-option-icon">${icon('user')}</span><span>修改名字</span>${icon('arrow')}</button><button data-ms-action="accounts"><span class="ms-option-icon">${icon('user')}</span><span>音乐账号</span>${icon('arrow')}</button><button data-ms-action="settings"><span class="ms-option-icon">${icon('settings')}</span><span>房间设置</span>${icon('arrow')}</button><button data-ms-action="info"><span class="ms-option-icon">${icon('info')}</span><span>播放与音源说明</span>${icon('arrow')}</button>${updateOption}<button data-ms-action="logout"><span class="ms-option-icon">${icon('logout')}</span><span>退出登录</span>${icon('arrow')}</button></div><div class="ms-profile-note"><span>✳</span><p>因为音乐，所以靠近。</p><small>同频 · 和喜欢的人一起听</small></div></main>`;
+    return `${this.header('我的', { importButton: true })}<main class="ms-main ms-profile-page"><section class="ms-profile-intro">${this.avatar(me, 'ms-profile-avatar')}<div><h2>${escape(state.user.username)}</h2><p>音乐漫游，总有同频的人。</p><button class="ms-profile-edit" data-ms-action="edit-avatar">设置头像</button></div></section><div class="ms-profile-counts"><button data-ms-action="library-tab"><strong>${state.playlists.length}</strong><span>我的歌单</span></button><button data-ms-action="collection" data-ms-view="favorites"><strong>${state.liked.length}</strong><span>喜欢的音乐</span></button><button data-ms-action="collection" data-ms-view="history"><strong>${state.history.length}</strong><span>最近播放</span></button></div><div class="ms-profile-options"><button data-ms-action="quality"><span class="ms-option-icon">${icon('music')}</span><span>本机播放音质</span>${icon('arrow')}</button><button data-ms-action="rename"><span class="ms-option-icon">${icon('user')}</span><span>修改名字</span>${icon('arrow')}</button><button data-ms-action="accounts"><span class="ms-option-icon">${icon('user')}</span><span>音乐账号</span>${icon('arrow')}</button><button data-ms-action="settings"><span class="ms-option-icon">${icon('settings')}</span><span>房间设置</span>${icon('arrow')}</button><button data-ms-action="info"><span class="ms-option-icon">${icon('info')}</span><span>播放与音源说明</span>${icon('arrow')}</button><button data-ms-action="usage"><span class="ms-option-icon">${icon('info')}</span><span>用户协议与数据说明</span>${icon('arrow')}</button>${updateOption}<button data-ms-action="logout"><span class="ms-option-icon">${icon('logout')}</span><span>退出登录</span>${icon('arrow')}</button></div><div class="ms-profile-note"><span>✳</span><p>因为音乐，所以靠近。</p><small>同频 · 和喜欢的人一起听</small></div><button type="button" class="usage-revoke-button" data-ms-action="revoke-usage">取消同意用户协议</button></main>`;
   }
 
   updateMini() {
@@ -371,13 +371,13 @@ export class MobileShell {
       else this.callbacks.onImport?.();
       return;
     }
-    if (['search', 'import', 'settings', 'info', 'accounts', 'quality', 'rename'].includes(action)) {
+    if (['search', 'import', 'settings', 'info', 'accounts', 'quality', 'rename', 'usage'].includes(action)) {
       this.closeQueue();
       if (action === 'search') this.callbacks.onSearch?.({ scope: button.dataset.msSearchScope || 'global', playlistId: button.dataset.msPlaylistId || null });
-      else this.callbacks[{ import: 'onImport', settings: 'onSettings', info: 'onInfo', accounts: 'onAccounts', quality: 'onQuality', rename: 'onRename' }[action]]?.();
+      else this.callbacks[{ import: 'onImport', settings: 'onSettings', info: 'onInfo', accounts: 'onAccounts', quality: 'onQuality', rename: 'onRename', usage: 'onUsage' }[action]]?.();
       return;
     }
-    const callback = { play: 'onPlay', vote: 'onVote', add: 'onAdd', remove: 'onRemove', like: 'onLike', 'delete-playlist': 'onDeletePlaylist', logout: 'onLogout' }[action];
+    const callback = { play: 'onPlay', vote: 'onVote', add: 'onAdd', remove: 'onRemove', like: 'onLike', 'delete-playlist': 'onDeletePlaylist', logout: 'onLogout', 'revoke-usage': 'onRevokeUsage' }[action];
     if (!callback) return;
     this.pending.add(key);
     button.setAttribute('aria-busy', 'true');

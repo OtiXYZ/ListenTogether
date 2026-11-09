@@ -443,6 +443,10 @@ public final class MainActivity extends Activity {
                 return;
             }
             if (data.length() > 640) return;
+            if ("TONGPIN_EXIT".equals(json.opt("type"))) {
+                if (json.length() == 2 && Integer.valueOf(1).equals(json.opt("version"))) finish();
+                return;
+            }
             if ("TONGPIN_APP_UPDATE_CHECK".equals(json.opt("type"))) {
                 if (json.length() == 2 && Integer.valueOf(1).equals(json.opt("version"))) startupUpdates.check(true);
                 return;

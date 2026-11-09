@@ -8,6 +8,7 @@ import { roomPreparationLabel, toggleRoomPlayback } from './playback-actions.js'
 import { WebMediaSession } from './media-session.js';
 import { neteaseArtworkPath } from './track-artwork.js';
 import { memberVipBadges, renderTrackVip, trackVipBadge } from './vip-badges.js';
+import { ensureUsageConsent, hasAcceptedUsage, showUsageConsent, revokeUsageConsent, watchUsageConsent } from './usage-consent.js';
 
 const androidShell = document.documentElement.hasAttribute('data-tongpin-android');
 
@@ -44,6 +45,7 @@ const busy=new Set();
 const sourceSharingPlatforms = [['netease', '网易云'], ['qq', 'QQ 音乐']];
 let mobileShell=null,platformAuth=null;
 let returningToLogin=false;
+let usageExiting=false, connectingClient=null;
 let searchSession=null;
 let androidMediaState=null;
 let androidMediaCommandPending=false;
@@ -126,7 +128,7 @@ function renderLogin({ roomAccessRequired = false } = {}){
       <input class="text-input" id="room-access-code" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="128" aria-describedby="room-access-error" required autofocus>
       <p class="form-error" id="room-access-error" role="alert"></p>
       <button type="submit" class="button primary wide">继续 ${icon('arrow')}</button>
-    </form>` : `<form id="login-form" class="login-form"><span class="room-eyebrow">WELCOME TO OUR LITTLE ROOM</span><h2>好久不见，来听歌吧。</h2><p>输入你的名字，就能回到房间。</p><label class="form-label" for="username">你的名字</label><input class="text-input" id="username" name="username" autocomplete="username" maxlength="24" placeholder="例如：柠七" required autofocus/><p class="form-error" id="login-error" role="alert"></p><button type="submit" class="button primary wide">进入房间 ${icon('arrow')}</button><p class="login-note">歌单和收藏跟着你的名字保存。</p></form><div class="login-divider"><span>第一次来？</span></div><form id="register-form" class="register-form"><label class="form-label" for="register-name">注册一个新名字</label><div class="register-row"><input class="text-input" id="register-name" maxlength="16" autocomplete="off" placeholder="想让大家怎么称呼你" required/><button type="submit" class="button outline">注册</button></div><p class="form-error" id="register-error" role="alert"></p><p class="login-note" id="register-note">每台设备每 24 小时可以注册一个名字。</p></form>`;
+    </form>` : `<form id="login-form" class="login-form"><span class="room-eyebrow">WELCOME TO OUR LITTLE ROOM</span><h2>好久不见，来听歌吧。</h2><p>输入你的名字，就能回到房间。</p><label class="form-label" for="username">你的名字</label><input class="text-input" id="username" name="username" autocomplete="username" maxlength="24" placeholder="例如：听众" required autofocus/><p class="form-error" id="login-error" role="alert"></p><button type="submit" class="button primary wide">进入房间 ${icon('arrow')}</button><p class="login-note">歌单和收藏跟着你的名字保存。</p></form><div class="login-divider"><span>第一次来？</span></div><form id="register-form" class="register-form"><label class="form-label" for="register-name">注册一个新名字</label><div class="register-row"><input class="text-input" id="register-name" maxlength="16" autocomplete="off" placeholder="想让大家怎么称呼你" required/><button type="submit" class="button outline">注册</button></div><p class="form-error" id="register-error" role="alert"></p><p class="login-note" id="register-note">每台设备每 24 小时可以注册一个名字。</p></form>`;
   $('#app').innerHTML=`<main class="login-layout"><section class="login-art"><a class="brand" href="${homePath}">${brand}<div><div class="brand-name">同频</div><p class="brand-sub">TOGETHER IN TUNE</p></div></a><div class="login-art-copy"><span class="label">GOOD MUSIC, GOOD COMPANY.</span><h1>把耳机里的世界，<br>分你一半。</h1><p>一个房间，几位朋友。<br>让喜欢的歌，陪我们待一会儿。</p><div class="login-platforms">${badge('netease')}${badge('qq')}</div></div><div class="login-record" aria-hidden="true"><span>同频<br><small>SIDE A · TOGETHER</small></span></div><span class="login-art-footer">A LITTLE MUSIC, A LITTLE CLOSER.</span></section><section class="login-panel">${panel}<span class="login-footer">同频 · 因为音乐，所以靠近。</span></section></main>`;
 }
 
@@ -261,15 +263,20 @@ async function returnToLogin() {
   }
 }
 async function startSession(){
+  if (usageExiting || !hasAcceptedUsage()) return;
   if (androidShell) renderAndroidConnection();
   else $('#app').innerHTML='<div class="boot-screen">同频 · 正在连接房间…</div>';
   const client = new RoomClient({ onError: error => { if (store === client) report(error); } });
+  connectingClient=client;
   try {
     await client.connect({ retry: androidShell });
   } catch (error) {
     client.disconnect();
+    if(connectingClient===client)connectingClient=null;
     throw error;
   }
+  if(connectingClient===client)connectingClient=null;
+  if(usageExiting||!hasAcceptedUsage()){client.disconnect();return;}
   store=client;state=store.getState();audioStatus={state:'idle',kind:null};lastTrack=undefined;lastListKey='';lastNavKey='';lastMembersKey='';lastActivitiesKey='';
   renderShell();
   platformAuth=new PlatformAuth({onConnected:platform=>musicAccountChanged(platform,true),onDisconnected:platform=>musicAccountChanged(platform,false),onError:report});
@@ -486,6 +493,8 @@ function mountMobileShell() {
       ? () => window.TongpinNative?.postMessage(JSON.stringify({ type: 'TONGPIN_APP_UPDATE_CHECK', version: 1 }))
       : undefined,
     onInfo:openInfo,
+    onUsage:()=>showUsageConsent({review:true}),
+    onRevokeUsage:()=>revokeUsageConsent({beforeExit:stopForUsageExit}),
     onAccounts:openMusicAccounts,
     onRename:openRenameDialog,
     sourceSharingPanel: () => sourceSharingPanel('mobile'),
@@ -701,6 +710,29 @@ async function musicAccountChanged(platform, connected) {
 }
 async function logoutSession(){const oldPlatformAuth=platformAuth;platformAuth=null;await oldPlatformAuth?.destroy();await apiRequest('/api/logout',{method:'POST',body:{}});await returnToLogin();}
 function closeDialogs(){cancelSearch();document.querySelectorAll('dialog[open]').forEach(d=>d.close());}
+function stopForUsageExit(){
+  usageExiting = true;
+  cancelSearch();
+  unsubscribe?.();
+  unsubscribe = null;
+  audio?.destroy();
+  audio = null;
+  store?.disconnect();
+  store = null;
+  connectingClient?.disconnect();
+  connectingClient = null;
+  state = null;
+  clearAndroidMediaState();
+  clearWebMediaState();
+  mobileShell?.destroy();
+  mobileShell = null;
+  lyricsPage.close();
+  const oldPlatformAuth = platformAuth;
+  platformAuth = null;
+  document.body.classList.remove('session-active', 'is-playing');
+  // Local teardown runs immediately. A remote QR cancellation must not delay exit.
+  void oldPlatformAuth?.destroy().catch(() => {});
+}
 
 if (androidShell) {
   window.TongpinMediaCommand=async (action, positionMs)=>{
@@ -851,5 +883,8 @@ document.addEventListener('error', event => {
 document.addEventListener('keydown',event=>{if(event.code==='Space'&&!event.repeat&&store&&!document.querySelector('dialog[open]')&&!event.target.closest('input,textarea,button,a,[contenteditable]')){event.preventDefault();$('#play-toggle').click();}});
 setInterval(()=>store?.tick(),500);
 window.addEventListener('tongpin:session-expired', () => { if (store) void returnToLogin(); });
-if (androidShell) await openAndroidRoom();
-else await openBrowserRoom();
+watchUsageConsent({beforeExit:stopForUsageExit});
+if (await ensureUsageConsent({beforeExit:stopForUsageExit})) {
+  if (androidShell) await openAndroidRoom();
+  else await openBrowserRoom();
+}

@@ -103,6 +103,7 @@ export class WorkerDatabase {
     this.path = options.dbPath === ':memory:' ? ':memory:' : resolve(options.dbPath || DEFAULT_DATABASE_PATH);
     this.pending = new Map();
     this.sequence = 0;
+    this.authRevision = 0;
     this.worker = new Worker(new URL(import.meta.url), { workerData: { kind: 'tongpin-sqlite', options: { ...options, dbPath: this.path } } });
     this.ready = new Promise((resolveReady, rejectReady) => { this.resolveReady = resolveReady; this.rejectReady = rejectReady; });
     // A caller can close a failed startup without an unhandled ready rejection.
@@ -120,7 +121,10 @@ export class WorkerDatabase {
       if (!request) return;
       this.pending.delete(message.id);
       if (message.error) request.reject(Object.assign(new Error(message.error.message), { name: message.error.name, code: message.error.code }));
-      else request.resolve(message.result);
+      else {
+        if (request.write) this.authRevision++;
+        request.resolve(message.result);
+      }
     });
   }
 
@@ -134,9 +138,11 @@ export class WorkerDatabase {
   call(operation, data = {}) {
     if (this.failure || this.closing) return Promise.reject(this.failure || new Error('Database is closing'));
     if (this.pending.size >= 512 && operation !== 'close') return Promise.reject(Object.assign(new Error('Database queue is full'), { code: 'DATABASE_QUEUE_FULL' }));
+    const write = ['run', 'batch', 'exec'].includes(operation);
+    if (write) this.authRevision++;
     const id = ++this.sequence;
     return new Promise((resolveRequest, rejectRequest) => {
-      this.pending.set(id, { resolve: resolveRequest, reject: rejectRequest });
+      this.pending.set(id, { resolve: resolveRequest, reject: rejectRequest, write });
       try { this.worker.postMessage({ id, operation, ...data }); }
       catch (error) { this.pending.delete(id); rejectRequest(error); }
     });
