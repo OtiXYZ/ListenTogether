@@ -60,7 +60,7 @@ function fixture(environment = {}, handlerOptions = {}, requestOrigin = 'https:/
       method,
       headers: { ...(method !== 'GET' ? { 'content-type': 'application/json', origin } : {}), ...(cookie ? { cookie } : {}), ...headers },
       ...(method !== 'GET' ? { body: JSON.stringify(data || {}) } : {}),
-    }), { ...environment, DB });
+    }), { ALLOWED_USERNAMES: '柠七,叶舟,丰年听雨,奶冻', ...environment, DB });
     return { response, status: response.status, data: await response.json() };
   };
   const login = async username => {
@@ -189,6 +189,18 @@ test('music login forwards only bounded browser proofs and the actual request us
   assert.equal(calls[2].secureCaptcha, 'human-verification-proof');
   assert.doesNotMatch(JSON.stringify(submitted.data), /human-verification-proof|device-proof|provider-private-key|must-not-forward/);
   assert.equal((await f.request(endpoint + 'poll', { method: 'POST', cookie, data: { flowId: created.data.flowId, ydDeviceToken: 'new-device-proof', secureCaptcha: 'a'.repeat(2049) } })).status, 400);
+});
+
+test('an unconfigured installation offers a neutral default identity and honors an explicit whitelist', async () => {
+  const defaults = fixture({ ALLOWED_USERNAMES: '' });
+  assert.deepEqual((await defaults.request('/api/session')).data.whitelist, ['听众']);
+  const cookie = await defaults.login('听众');
+  assert.equal((await defaults.request('/api/bootstrap', { cookie })).data.user.username, '听众');
+  assert.equal((await defaults.request('/api/login', { method: 'POST', data: { username: '柠七' } })).status, 403);
+
+  const configured = fixture({ ALLOWED_USERNAMES: '甲,乙' });
+  assert.deepEqual((await configured.request('/api/session')).data.whitelist, ['甲', '乙']);
+  assert.equal((await configured.request('/api/login', { method: 'POST', data: { username: '听众' } })).status, 403);
 });
 
 test('username whitelist, secure opaque sessions, and server-side authorization', async () => {
