@@ -16,7 +16,7 @@ async function fixture(t) {
   t.after(async () => { await DB.close(); await rm(directory, { recursive: true, force: true }); });
   await DB.ready;
   let now = 1_800_000_000_000;
-  const env = { DB, PRESENCE: new MemoryPresence() };
+  const env = { DB, ALLOWED_USERNAMES: identities.join(','), PRESENCE: new MemoryPresence() };
   const handle = createHandler({ now: () => now, importPlaylist: async () => ({ platform: 'netease', id: '1', title: 'test', tracks: [1, 2].map(id => ({ platform: 'netease', sourceId: String(id), title: `test ${id}`, duration: 180 })) }) });
   const request = async (path, cookie, data) => {
     const response = await handle(new Request(`http://room.test${path}`, {
@@ -45,6 +45,33 @@ test('four listeners can read and heartbeat for two simulated minutes without wr
   }
   assert.equal(await f.changes(), before, 'online presence and room reads have no durable row changes');
   assert.deepEqual((await f.DB.prepare('SELECT last_seen FROM sessions ORDER BY sid_hash').all()).results, persistedPresence);
+});
+
+test('room snapshots load live sessions and avatars together with four database calls', async t => {
+  const f = await fixture(t);
+  const alice = await f.login(identities[0]);
+  await f.login(identities[0]);
+  await f.login(identities[1]);
+  const avatar = { text: 'A', color: '#123456' };
+  await f.DB.prepare('INSERT INTO user_profiles (username, avatar_json, updated_at) VALUES (?, ?, ?)')
+    .bind(identities[0], JSON.stringify(avatar), 1_800_000_000_000).run();
+  await f.request('/api/bootstrap', alice);
+  let calls = 0;
+  let avatarCopies = 0;
+  const call = f.DB.call.bind(f.DB);
+  f.DB.call = async (...args) => {
+    calls++;
+    const result = await call(...args);
+    avatarCopies += (result?.results || []).filter(row => row.avatar_json === JSON.stringify(avatar)).length;
+    return result;
+  };
+  const result = await f.request('/api/room', alice);
+  assert.equal(result.status, 200);
+  assert.equal(calls, 4);
+  assert.equal(avatarCopies, 1, 'multiple devices transfer their shared avatar only once');
+  assert.equal(result.room.members.length, 2);
+  assert.deepEqual(result.room.members.find(member => member.id === identities[0]).avatar, avatar);
+  assert.equal(result.room.members.find(member => member.id === identities[1]).avatar, null);
 });
 
 test('memory presence expires, deduplicates devices, and forgets only the logged-out session', async t => {

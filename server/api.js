@@ -7,7 +7,7 @@ import { ResolverCache } from './resolver-cache.js';
 import { MAX_IMPORT_TRACKS, MAX_QQ_IMPORT_TRACKS, normalizePlaylistImportInput, parseRequestedQuality, validateAudioUrl } from './music-providers.js';
 import { MAX_SAVED_PLAYLISTS, createPlaylistImportJobs } from './playlist-import-jobs.js';
 
-const DEFAULT_WHITELIST = ['柠檬', '叶原', '丰川祥子', '奶龙'];
+const DEFAULT_WHITELIST = ['听众'];
 const COOKIE = 'tongpin_sid';
 const SESSION_AGE = 30 * 24 * 60 * 60 * 1000;
 const ROOM_ACCESS_COOKIE = 'tongpin_room_access';
@@ -263,20 +263,22 @@ function validAvatar(value) {
 }
 
 async function members(env, names, now) {
-  let rows;
-  if (env.PRESENCE) {
-    // Persisted revocation/expiry stays authoritative, even when an earlier
-    // authentication finishes after a concurrent logout. This is read-only.
-    const valid = await env.DB.prepare('SELECT sid_hash, username FROM sessions WHERE expires_at > ?').bind(now).all();
-    rows = (valid.results || []).filter(row => env.PRESENCE.isOnline(row.sid_hash, now));
-  } else {
-    const valid = await env.DB.prepare('SELECT sid_hash, username FROM sessions WHERE last_seen >= ? AND expires_at > ?').bind(now - PRESENCE_AGE, now).all();
-    rows = valid.results || [];
-  }
-  const onlineRows = rows.filter(row => names.includes(row.username));
+  // Recheck persisted sessions on every snapshot and return each avatar once per identity.
+  const query = `SELECT live.username, live.sid_hashes, user_profiles.avatar_json
+    FROM (
+      SELECT username, json_group_array(sid_hash) AS sid_hashes FROM sessions
+      WHERE expires_at > ?${env.PRESENCE ? '' : ' AND last_seen >= ?'}
+        AND username IN (${names.map(() => '?').join(',') || 'NULL'})
+      GROUP BY username
+    ) AS live LEFT JOIN user_profiles ON user_profiles.username = live.username`;
+  const parameters = env.PRESENCE ? [now, ...names] : [now, now - PRESENCE_AGE, ...names];
+  const valid = await env.DB.prepare(query).bind(...parameters).all();
+  const rows = valid.results || [];
+  const onlineRows = rows.flatMap(row => JSON.parse(row.sid_hashes)
+    .filter(sidHash => !env.PRESENCE || env.PRESENCE.isOnline(sidHash, now))
+    .map(sidHash => ({ sid_hash: sidHash, username: row.username })));
   const usernames = [...new Set(onlineRows.map(row => row.username))].sort();
-  const profiles = usernames.length ? await env.DB.prepare(`SELECT username, avatar_json FROM user_profiles WHERE username IN (${usernames.map(() => '?').join(',')})`).bind(...usernames).all() : { results: [] };
-  const avatars = new Map((profiles.results || []).map(row => [row.username, parseJSON(row.avatar_json, null)]));
+  const avatars = new Map(rows.map(row => [row.username, parseJSON(row.avatar_json, null)]));
   // Use the full account roster so a listener arriving or leaving never reassigns colors.
   const colors = new Map(names.map((name, index) => [name, DEFAULT_AVATAR_COLORS[index] || `#${index.toString(16).padStart(6, '0')}`]));
   return {
