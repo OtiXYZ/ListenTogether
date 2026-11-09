@@ -82,7 +82,7 @@ function fixture(t, lyricImpl = async () => ({ lrc: '[00:01.00]原创测试', tr
       method: data ? 'POST' : 'GET',
       headers: { ...(cookie ? { cookie } : {}), ...(data ? { 'content-type': 'application/json', origin: 'http://listen.test' } : {}) },
       ...(data ? { body: JSON.stringify(data) } : {}),
-    }), { DB });
+    }), { DB, ALLOWED_USERNAMES: '柠七,叶舟' });
     return { response, data: response.headers.get('content-type')?.includes('application/json') ? await response.json() : new Uint8Array(await response.arrayBuffer()) };
   };
   const login = async username => (await request('/api/login', { data: { username } })).response.headers.get('set-cookie').split(';')[0];

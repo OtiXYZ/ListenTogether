@@ -86,7 +86,7 @@ async function fixture(t, { resolveDonor, checkMembership = async (platform, coo
       throw new ProviderError('AUDIO_UNAVAILABLE', '模拟平台没有为本机提供完整音源。');
     },
   });
-  const env = { ...(accountsEnabled ? { MUSIC_ACCOUNTS: musicAccounts } : {}), ...(roomProtected ? { ROOM_ENTRY_CODE: ENTRY_CODE } : {}) };
+  const env = { ALLOWED_USERNAMES: '柠七,叶舟,丰年听雨,奶冻', ...(accountsEnabled ? { MUSIC_ACCOUNTS: musicAccounts } : {}), ...(roomProtected ? { ROOM_ENTRY_CODE: ENTRY_CODE } : {}) };
   const app = createLocalServer({ database, handler, env, eventInterval: 35 });
   t.after(async () => { await app.close(); database.close(); });
   const { port } = await app.listen(0, '127.0.0.1');

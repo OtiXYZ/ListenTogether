@@ -6,7 +6,7 @@ import { MemoryPresence } from '../server/memory-presence.js';
 
 function setup(t, { memoryPresence = false } = {}) {
   const DB = new LocalD1({ dbPath: ':memory:' });
-  const env = { DB, ...(memoryPresence ? { PRESENCE: new MemoryPresence() } : {}) };
+  const env = { DB, ALLOWED_USERNAMES: '柠七,叶舟,丰年听雨,奶冻', ...(memoryPresence ? { PRESENCE: new MemoryPresence() } : {}) };
   t.after(() => DB.close());
   let time = 1_800_000_000_000;
   let providerDelay = 0;

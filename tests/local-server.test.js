@@ -29,7 +29,7 @@ async function fixture(t, options = {}) {
   let app;
   let origin;
   async function start() {
-    app = createLocalServer({ dbPath, publicRoot, handler: testHandler(), eventInterval: 40, keepaliveInterval: 60, ...options });
+    app = createLocalServer({ dbPath, publicRoot, handler: testHandler(), eventInterval: 40, keepaliveInterval: 60, ...options, env: { ALLOWED_USERNAMES: '柠七,叶舟,丰年听雨,奶冻', ...options.env } });
     const address = await app.listen(0, '127.0.0.1');
     origin = `http://127.0.0.1:${address.port}`;
   }
