@@ -1,0 +1,13 @@
+:root { color-scheme: light; font: 15px/1.65 system-ui, sans-serif; color: #283628; background: #f7f7f0; }
+body { margin: 0; }
+main { padding: 24px; max-width: 480px; margin: auto; }
+.brand { color: #627653; margin: 0; }
+h1 { font-size: 24px; line-height: 1.3; margin: 14px 0 20px; }
+strong { overflow-wrap: anywhere; }
+aside { font-size: 13px; padding: 14px; background: #eaf0e2; border-radius: 12px; }
+#status { min-height: 48px; font-size: 13px; }
+.actions { display: grid; gap: 10px; }
+button { min-height: 46px; padding: 10px 14px; font: inherit; border: 0; border-radius: 10px; color: white; background: #526844; cursor: pointer; }
+button.secondary { background: #e5e9de; color: #283628; }
+button:disabled { opacity: .5; cursor: default; }
+button:focus-visible { outline: 3px solid #cd8059; outline-offset: 3px; }

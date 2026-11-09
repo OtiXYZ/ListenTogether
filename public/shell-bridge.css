@@ -1,0 +1,82 @@
+/* The phone and desktop surfaces share one room client and one audio element. */
+.desktop-hero-actions { display: flex; align-items: center; gap: 12px; }
+.desktop-player-open { min-height: 32px; font-size: 10px; }
+.desktop-footer-like.liked { color: #d27858; }
+.desktop-footer-like.liked .icon { fill: currentColor; }
+body.session-active.compact-music-ui .sidebar,
+body.session-active.compact-music-ui .workspace,
+body.session-active.compact-music-ui .mobile-nav { display: none !important; }
+body.session-active.compact-music-ui { background: #f8f9f5; }
+html:has(body.session-active.compact-music-ui) { overflow: hidden; overscroll-behavior: none; }
+.lyrics-page { z-index: 90; }
+body.session-active:not(.compact-music-ui) .mobile-shell { display: none !important; }
+body.session-active.compact-music-ui #toast {
+  left: 50%;
+  bottom: calc(158px + env(safe-area-inset-bottom, 0px));
+  max-width: calc(100vw - 32px);
+  width: max-content;
+  font-size: 12px;
+  line-height: 1.7;
+  z-index: 120;
+}
+body.session-active.compact-music-ui dialog:not(.lyrics-page):not(.ms-sheet) {
+  width: 100%;
+  max-width: 600px;
+  max-height: calc(100dvh - 24px);
+  margin: auto auto 0;
+  border: 0;
+  border-radius: 24px 24px 0 0;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  background: #fcfcf8;
+  overscroll-behavior: contain;
+}
+body.session-active.compact-music-ui dialog:not(.lyrics-page):not(.ms-sheet) .dialog-header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: 24px 22px 18px;
+  background: #fcfcf8;
+}
+body.session-active.compact-music-ui .dialog-header .icon-button { width: 44px; height: 44px; }
+body.session-active.compact-music-ui .dialog-header h2 { font-size: 20px; }
+body.session-active.compact-music-ui .dialog-body { padding: 0 24px 28px; }
+body.session-active.compact-music-ui .dialog-body .text-input,
+body.session-active.compact-music-ui .dialog-body input[type="search"] { font-size: 16px; min-height: 48px; }
+body.session-active.compact-music-ui .dialog-body .button { min-height: 44px; font-size: 13px; }
+body.session-active.compact-music-ui .dialog-body .search-results { max-height: 48dvh; }
+body.session-active.compact-music-ui .dialog-body .search-result { padding: 13px 0; }
+body.session-active.compact-music-ui .dialog-body .queue-track-info strong { font-size: 13px; }
+body.session-active.compact-music-ui .dialog-body .queue-track-info small { font-size: 11px; }
+body.session-active.compact-music-ui .dialog-body .queue-cover { width: 46px; height: 46px; }
+@media (max-width: 720px) {
+  .desktop-now-playing, .desktop-player-open { display: none; }
+}
+
+.lyrics-page .lp-track { position: relative; }
+.lyrics-page .lp-title { max-width: calc(100% - 48px); }
+.lyrics-page .lp-like-current { position: absolute; right: 0; top: 50%; transform: translateY(-50%); width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; border-radius: 50%; color: #fffcf0; }
+.lyrics-page .lp-like-current .icon { width: 23px; height: 23px; }
+.lyrics-page .lp-like-current:hover { background: #fff8e915; }
+.lyrics-page .lp-like-current.liked .icon { fill: #f2bd9e; stroke: #f2bd9e; }
+.lyrics-page .lp-like-current:focus-visible { outline: 2px solid #fff7df; outline-offset: 2px; }
+
+.lyrics-page .lp-artist { max-width: calc(100% - 48px); }
+
+/* Keep the remaining vote action aligned after removing its decorative caption. */
+body.session-active .player-card .vote-bar { justify-content: flex-end; }
+
+/* Source quality comes only from the resolved platform response. */
+.audio-quality-badge { display: inline-flex; align-items: center; flex-shrink: 0; max-width: 115px; padding: 1px 4px; border: 1px solid #9ba98d66; border-radius: 3px; color: #87957c; font-size: 8px; font-weight: 550; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
+.audio-quality-badge[hidden] { display: none !important; }
+.audio-quality-badge[data-lossless="true"] { color: #71885d; border-color: #8caa7066; background: #8caa7009; }
+.audio-quality-badge[data-limited="true"] { color: #9b8468; border-color: #b19b7f66; }
+.desktop-track-subline, .mobile-shell .ms-mini-subline { display: flex; align-items: center; min-width: 0; gap: 6px; margin-top: 4px; }
+.session-active .desktop-track-subline .desktop-track-artist { flex: 1; min-width: 0; margin-top: 0; }
+.mobile-shell .ms-mini-subline { margin-top: 5px; gap: 5px; }
+.mobile-shell .ms-mini-subline small { flex: 1; min-width: 0; margin-top: 0; }
+.mobile-shell .ms-mini-quality { max-width: 100px; font-size: 7px; }
+.audio-quality-select { max-width: 100%; min-height: 40px; padding: 8px 30px 8px 11px; border: 1px solid #dce1d3; border-radius: 7px; background: #fffef8; color: #526746; font: inherit; font-size: 12px; cursor: pointer; }
+.audio-quality-select:focus-visible { outline: 2px solid #8b9e76; outline-offset: 3px; }
+.audio-quality-trigger { max-width: 100px; min-height: 36px; padding: 5px 8px; border: 1px solid #dce1d3; border-radius: 5px; color: #87957c; font-size: 9px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.audio-quality-trigger:hover { background: #eef1e8; }
+.device-quality-detail { min-height: 36px; line-height: 1.8; overflow-wrap: anywhere; }

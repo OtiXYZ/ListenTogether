@@ -1,0 +1,746 @@
+import { appPath } from './app-path.js';
+import { ServerClock } from './playback-sync.js';
+import { resolveQQPublicSource } from './qq-public-source.js';
+
+/** Browser state adapter. Music metadata is fetched here; audio bytes never are. */
+export const CATALOG = [];
+export const MEMBERS = [];
+
+export const voteThreshold = (count = MEMBERS.length) => Math.floor(Math.max(1, Number(count) || 1) / 2) + 1;
+export function formatTime(seconds) {
+  const value = Number.isFinite(Number(seconds)) ? Math.max(0, Math.floor(Number(seconds))) : 0;
+  return `${Math.floor(value / 60)}:${String(value % 60).padStart(2, '0')}`;
+}
+
+const activityClock = new Intl.DateTimeFormat('zh-CN', {
+  month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Shanghai',
+});
+
+export function formatRoomActivity(entry) {
+  const date = new Date(entry?.time);
+  if (!Number.isFinite(date.getTime())) return null;
+  const memberId = entry.type === 'skip' ? null : entry.memberId;
+  let description;
+  if (entry.type === 'request') description = `点了《${entry.trackTitle || '歌曲'}》`;
+  else if (entry.type === 'join') description = '加入了房间';
+  else if (entry.type === 'skip') description = '发起了切歌投票';
+  else return null;
+  return { memberId, actor: memberId || '有人', description, time: activityClock.format(date), dateTime: date.toISOString() };
+}
+
+const clone = value => JSON.parse(JSON.stringify(value));
+const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+const PREF_KEY = 'tongpin-player-preferences-v1';
+const browserStorage = () => { try { return globalThis.localStorage ?? null; } catch { return null; } };
+const pendingPlaylistImport = job => job.status === 'queued' || job.status === 'running';
+
+export function playlistImportSummary(jobs = []) {
+  const pending = jobs.filter(pendingPlaylistImport);
+  const latest = jobs.find(job => job.status === 'succeeded' || job.status === 'failed');
+  const lines = pending.slice(0, 3).map(job => {
+    const name = job.name ? `《${job.name}》` : '歌单';
+    if (job.status === 'queued') return `${name}等待导入`;
+    const progress = job.total > 0 ? ` · ${job.imported || 0} / ${job.total} 首` : '';
+    return `正在导入${name}${progress}`;
+  });
+  if (pending.length > 3) lines.push(`另有 ${pending.length - 3} 个导入任务`);
+  if (latest) {
+    const name = latest.name ? `《${latest.name}》` : '歌单';
+    if (latest.status === 'succeeded') {
+      const count = latest.partial && latest.total > latest.imported ? `${latest.imported} / ${latest.total}` : latest.imported;
+      lines.push(`已导入${name} · ${count} 首${latest.partial ? '，部分曲目未能读取' : ''}`);
+    } else {
+      const reason = typeof latest.error === 'string' ? latest.error : latest.error?.message;
+      lines.push(`${name}导入失败 · ${reason || '请确认分享链接仍可打开后重试。'}`);
+    }
+  }
+  return lines.join('\n');
+}
+
+export class ApiError extends Error {
+  constructor(message, { code = 'REQUEST_FAILED', status = 0, cause } = {}) {
+    super(message, { cause });
+    this.name = 'ApiError';
+    this.code = code;
+    this.status = status;
+  }
+}
+
+/** Same-origin JSON only. A resolve response contains a CDN URL, never audio. */
+export async function apiRequest(path, { method = 'GET', body, signal, fetchImpl = globalThis.fetch } = {}) {
+  if (!path.startsWith('/api/')) throw new ApiError('无效的请求地址。', { code: 'INVALID_PATH' });
+  // The API requires JSON even for body-less mutations such as logout/DELETE.
+  if (!['GET', 'HEAD'].includes(method.toUpperCase()) && body === undefined) body = {};
+  let response;
+  try {
+    response = await fetchImpl(appPath(path), {
+      method,
+      credentials: 'same-origin',
+      headers: body === undefined ? { Accept: 'application/json' } : { Accept: 'application/json', 'Content-Type': 'application/json' },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      cache: 'no-store',
+      signal,
+    });
+  } catch (cause) {
+    if (cause?.name === 'AbortError') throw cause;
+    throw new ApiError('连接暂时中断，请稍后重试。', { code: 'NETWORK_ERROR', cause });
+  }
+  let data;
+  try { data = await response.json(); }
+  catch {
+    throw new ApiError(response.status === 401 ? '登录已过期，请重新登录。' : '服务器暂时没有返回可用数据。', {
+      code: response.status === 401 ? 'UNAUTHORIZED' : 'INVALID_RESPONSE', status: response.status,
+    });
+  }
+  if (!response.ok) {
+    const nested = data?.error && typeof data.error === 'object' ? data.error : {};
+    throw new ApiError(nested.message || data?.message || (typeof data?.error === 'string' ? data.error : '操作没有完成，请稍后重试。'), {
+      code: nested.code || data?.code || (response.status === 401 ? 'UNAUTHORIZED' : 'REQUEST_FAILED'), status: response.status,
+    });
+  }
+  return data;
+}
+
+export class RoomClient {
+  constructor({
+    onError, fetchImpl = globalThis.fetch, storage = browserStorage(), clock = Date.now,
+    monotonicClock, pollInterval = 2000, heartbeatInterval = 15_000, requestTimeout = 10_000,
+    eventSourceFactory = typeof globalThis.EventSource === 'function' ? url => new EventSource(url) : null,
+    eventTarget = typeof window !== 'undefined' ? window : null,
+    visibilityTarget = typeof document !== 'undefined' ? document : null,
+    resolvePublicQQ = resolveQQPublicSource,
+  } = {}) {
+    this._fetch = fetchImpl;
+    this._storage = storage;
+    this._clock = clock;
+    this._monotonicClock = monotonicClock || (clock === Date.now && globalThis.performance ? () => performance.now() : clock);
+    this._serverClock = new ServerClock({ wallNow: clock, monotonicNow: this._monotonicClock });
+    this._onError = onError;
+    this._pollInterval = pollInterval;
+    this._heartbeatInterval = heartbeatInterval;
+    this._requestTimeout = requestTimeout;
+    this._eventSourceFactory = eventSourceFactory;
+    this._eventTarget = eventTarget;
+    this._visibilityTarget = visibilityTarget;
+    this._resolvePublicQQ = resolvePublicQQ;
+    this._listeners = new Set();
+    this._room = { revision: -1, roomName: '把日子慢慢听', current: null, queue: [], playing: false, position: 0, updatedAt: this._clock(), votes: [], members: [], threshold: 1 };
+    this._library = { playlists: [], favorites: [], history: [] };
+    this._user = null;
+    this._view = 'queue';
+    this._avatar = null;
+    this._roomServerTime = -Infinity;
+    this._requestSequence = 0;
+    this._audioPosition = null;
+    this._connected = false;
+    this._lastPollError = '';
+    this._timer = null;
+    this._polling = null;
+    this._generation = 0;
+    this._active = false;
+    this._requests = new Set();
+    this._searchTracks = new Map();
+    this._searchController = null;
+    this._searchSequence = 0;
+    this._playlistImportWatch = null;
+    this._stream = null;
+    this._streamOpen = false;
+    this._nextStreamAttemptAt = 0;
+    this._streamFailures = 0;
+    this._lastPollAt = -Infinity;
+    this._resume = () => {
+      if (!this._active || this._visibilityTarget?.hidden) return;
+      this.refresh();
+      void this._pollPlaylistImports();
+    };
+    this._offline = () => {
+      if (!this._active) return;
+      this._closeStream();
+      this._connected = false;
+      this._emit();
+    };
+    this._volume = .65;
+    this._muted = false;
+    try {
+      const preferences = JSON.parse(storage?.getItem(PREF_KEY) || 'null');
+      if (Number.isFinite(preferences?.volume)) this._volume = clamp(preferences.volume, 0, 1);
+      if (typeof preferences?.muted === 'boolean') this._muted = preferences.muted;
+    } catch { /* A denied/full browser store must not prevent listening. */ }
+    this._lastAudibleVolume = this._volume > 0 ? this._volume : .65;
+  }
+
+  subscribe(listener) {
+    if (typeof listener !== 'function') throw new TypeError('A listener function is required.');
+    this._listeners.add(listener);
+    return () => this._listeners.delete(listener);
+  }
+
+  _emit() { for (const listener of this._listeners) listener(this.getState()); }
+  _persistPreferences() { try { this._storage?.setItem(PREF_KEY, JSON.stringify({ volume: this._volume, muted: this._muted })); } catch { /* Optional device-local preferences. */ } }
+
+  getExpectedPosition() {
+    const room = this._room;
+    if (!room.current) return 0;
+    const advance = room.playing ? Math.max(0, (this._serverClock.now() - room.updatedAt) / 1000) : 0;
+    return clamp(Number(room.position || 0) + advance, 0, Number(room.current.duration) || Infinity);
+  }
+
+  getState() {
+    const room = this._room;
+    const startAt = Number.isFinite(room.startAt) ? room.startAt : null;
+    const startInMs = startAt === null ? 0 : Math.max(0, startAt - this._serverClock.now());
+    const expectedPosition = this.getExpectedPosition();
+    const sample = this._audioPosition;
+    const elapsed = !room.transition && !startInMs && sample && room.current?.id && sample.trackId === room.current.id && sample.active
+      ? sample.seconds : expectedPosition;
+    return clone({
+      currentId: room.current?.id ?? null,
+      current: room.current,
+      queue: room.queue.map(track => track.id),
+      queueVip: room.queue.filter(track => track.vip === true).map(track => track.id),
+      playing: Boolean(room.playing),
+      transition: room.transition || null,
+      startAt,
+      startInMs,
+      elapsed,
+      expectedPosition,
+      volume: this._volume,
+      muted: this._muted,
+      votes: room.votes || [],
+      liked: this._library.favorites.map(track => track.id),
+      history: this._library.history.map(track => track.id),
+      requestedBy: Object.fromEntries([room.current, ...room.queue].filter(Boolean).map(track => [track.id, track.requestedBy])),
+      view: this._view,
+      roomName: room.roomName || '把日子慢慢听',
+      roomDescription: '把喜欢的歌，放给同频的人听。',
+      user: this._user ? { ...this._user, avatar: this._avatar } : null,
+      playlists: this._library.playlists,
+      playlistImports: this._playlistImportWatch?.jobs || [],
+      revision: room.revision,
+      playbackVersion: Number.isFinite(room.playbackVersion) ? room.playbackVersion : null,
+      threshold: room.threshold || voteThreshold(room.members?.length),
+      members: room.members || [],
+      activities: Array.isArray(room.activities) ? room.activities : [],
+      sourceSharing: room.sourceSharing || null,
+      connected: this._connected,
+    });
+  }
+
+  /** The controller supplies observed media time; this never advances the room. */
+  setAudioPosition(seconds, { trackId, active = true } = {}) {
+    if (trackId !== this._room.current?.id || !Number.isFinite(seconds)) return;
+    this._audioPosition = { trackId, seconds: Math.max(0, seconds), active };
+  }
+
+  _rebuildCatalog() {
+    // Imported/favorite copies can be older than the room's current requester metadata.
+    const tracks = [...this._searchTracks.values(), ...this._library.favorites, ...this._library.history,
+      ...this._library.playlists.flatMap(playlist => playlist.tracks || []),
+      this._room.current, ...this._room.queue].filter(Boolean);
+    const unique = new Map();
+    for (const track of tracks) {
+      if (typeof track.id !== 'string') continue;
+      const vip = track.vip ?? unique.get(track.id)?.vip;
+      unique.set(track.id, clone(typeof vip === 'boolean' ? { ...track, vip } : track));
+    }
+    CATALOG.splice(0, CATALOG.length, ...unique.values());
+    MEMBERS.splice(0, MEMBERS.length, ...(this._room.members || []).map(member => ({
+      ...member,
+      id: member.id || member.username || member.name,
+      name: member.name || member.username || member.id,
+      initials: member.initials || String(member.name || member.id || '').slice(0, 1),
+      color: member.color || '#94a99c',
+    })));
+  }
+
+  _canApplyRoom(room, serverTime) {
+    if (!room || !Number.isFinite(room.revision) || room.revision < this._room.revision) return false;
+    if (Number.isFinite(room.playbackVersion) && Number.isFinite(this._room.playbackVersion) && room.playbackVersion < this._room.playbackVersion) return false;
+    return !(room.revision === this._room.revision && Number.isFinite(serverTime) && serverTime < this._roomServerTime);
+  }
+
+  _applyRoom(room, serverTime) {
+    if (!this._canApplyRoom(room, serverTime)) return false;
+    const trackChanged = room.current?.id !== this._room.current?.id || room.playbackVersion !== this._room.playbackVersion;
+    this._room = clone({ ...room, queue: room.queue || [], members: room.members || [], votes: room.votes || [] });
+    const ownMember = this._room.members.find(member => member.id === this._user?.username);
+    if (ownMember) { this._avatar = ownMember.avatar || null; if (this._user) this._user.avatar = this._avatar; }
+    if (Number.isFinite(serverTime)) this._roomServerTime = serverTime;
+    if (trackChanged) this._audioPosition = null;
+    this._rebuildCatalog();
+    return true;
+  }
+
+  async _request(path, options) {
+    const generation = this._generation;
+    const sequence = ++this._requestSequence;
+    const sent = this._serverClock.begin();
+    const controller = new AbortController();
+    const callerSignal = options?.signal;
+    const abort = () => controller.abort();
+    if (callerSignal?.aborted) abort();
+    callerSignal?.addEventListener('abort', abort, { once: true });
+    this._requests.add(controller);
+    let timedOut = false;
+    const timer = this._requestTimeout > 0 ? setTimeout(() => { timedOut = true; controller.abort(); }, this._requestTimeout) : null;
+    timer?.unref?.();
+    try {
+      const data = await apiRequest(path, { ...options, signal: controller.signal, fetchImpl: this._fetch });
+      if (generation !== this._generation) throw new ApiError('登录状态已更新，请重试。', { code: 'SESSION_CHANGED' });
+      if (controller.signal.aborted) throw new DOMException('请求已取消。', 'AbortError');
+      // A late snapshot cannot adjust either the room or the time base of a newer snapshot.
+      if (!data?.room || this._canApplyRoom(data.room, data.serverTime)) this._serverClock.observe(sent, data, sequence);
+      return data;
+    } catch (cause) {
+      if (generation !== this._generation) throw new ApiError('登录状态已更新，请重试。', { code: 'SESSION_CHANGED', cause });
+      if (timedOut) throw new ApiError('连接超时，正在尝试重新连接。', { code: 'NETWORK_ERROR', cause });
+      throw cause;
+    } finally {
+      clearTimeout(timer);
+      callerSignal?.removeEventListener('abort', abort);
+      this._requests.delete(controller);
+    }
+  }
+
+  async connect({ retry = false } = {}) {
+    this.disconnect();
+    this._active = true;
+    this._serverClock.reset();
+    this._roomServerTime = -Infinity;
+    this._room = { revision: -1, current: null, queue: [], votes: [], members: [], playing: false, position: 0, updatedAt: this._serverClock.now() };
+    this._user = null;
+    this._avatar = null;
+    this._library = { playlists: [], favorites: [], history: [] };
+    this._audioPosition = null;
+    this._view = 'queue';
+    this._rebuildCatalog();
+    this._nextStreamAttemptAt = 0;
+    this._streamFailures = 0;
+    const generation = this._generation;
+    try {
+      let data;
+      try {
+        data = await this._request('/api/bootstrap');
+      } catch (error) {
+        if (!retry || generation !== this._generation || (error.code !== 'NETWORK_ERROR' && !(error.status >= 500))) throw error;
+        data = await this._request('/api/bootstrap');
+      }
+      if (generation !== this._generation) return this.getState();
+      this._applyBootstrap(data);
+      this._openStream();
+      this._emit();
+      return this.getState();
+    } catch (error) {
+      if (generation === this._generation) this._handleFailure(error);
+      throw error;
+    } finally {
+      if (generation === this._generation && this._active) {
+        this._eventTarget?.addEventListener('online', this._resume);
+        this._eventTarget?.addEventListener('pageshow', this._resume);
+        this._eventTarget?.addEventListener('offline', this._offline);
+        this._visibilityTarget?.addEventListener('visibilitychange', this._resume);
+        if (this._pollInterval > 0) {
+          this._timer = setInterval(() => this._poll(), this._pollInterval);
+          this._timer?.unref?.();
+        }
+      }
+    }
+  }
+
+  _applyBootstrap(data) {
+    if (!data?.user?.username || !Number.isFinite(data?.room?.revision)) throw new ApiError('服务器没有返回可用的房间状态。', { code: 'INVALID_RESPONSE' });
+    this._user = data.user;
+    this._avatar = data.user.avatar || null;
+    this._library = { playlists: data.playlists || [], favorites: data.favorites || [], history: data.history || [] };
+    this._applyRoom(data.room, data.serverTime);
+    this._connected = true;
+    this._lastPollError = '';
+    this._lastPollAt = this._monotonicClock();
+  }
+
+  disconnect() {
+    ++this._generation;
+    this._active = false;
+    if (this._timer) clearInterval(this._timer);
+    this._timer = null;
+    this._closeStream();
+    for (const controller of this._requests) controller.abort();
+    this._requests.clear();
+    ++this._searchSequence;
+    this._searchController?.abort();
+    this._searchController = null;
+    this._searchTracks.clear();
+    clearTimeout(this._playlistImportWatch?.timer);
+    this._playlistImportWatch = null;
+    this._rebuildCatalog();
+    this._polling = null;
+    this._connected = false;
+    this._eventTarget?.removeEventListener('online', this._resume);
+    this._eventTarget?.removeEventListener('pageshow', this._resume);
+    this._eventTarget?.removeEventListener('offline', this._offline);
+    this._visibilityTarget?.removeEventListener('visibilitychange', this._resume);
+  }
+
+  _closeStream() {
+    const source = this._stream;
+    this._stream = null;
+    this._streamOpen = false;
+    source?.close();
+  }
+
+  _openStream() {
+    if (!this._active || !this._user || !this._eventSourceFactory || this._stream || this._monotonicClock() < this._nextStreamAttemptAt) return;
+    const generation = this._generation;
+    let source;
+    try {
+      source = this._eventSourceFactory(appPath('/api/room/events'));
+      if (!source) return;
+      this._stream = source;
+    } catch { this._nextStreamAttemptAt = this._monotonicClock() + 10_000; return; }
+    const current = () => this._active && generation === this._generation && this._stream === source;
+    const listen = (event, handler) => {
+      if (typeof source.addEventListener === 'function') source.addEventListener(event, handler);
+      else source[`on${event}`] = handler;
+    };
+    listen('open', () => { if (current()) this._streamOpen = true; });
+    const receive = event => {
+      if (!current()) return;
+      let data;
+      try { data = JSON.parse(event.data); } catch { return; }
+      if (data.user?.username && this._user && data.user.username !== this._user.username) this._user = { ...this._user, username: data.user.username };
+      // SSE has no client-send timestamp: only HTTP responses calibrate the clock.
+      if (!this._applyRoom(data.room || data, data.serverTime)) return;
+      this._streamOpen = true;
+      this._streamFailures = 0;
+      this._connected = true;
+      this._lastPollError = '';
+      this._emit();
+    };
+    listen('room', receive);
+    listen('message', receive);
+    listen('session-expired', () => { if (current()) this._expireSession(); });
+    listen('session-error', event => {
+      if (!current()) return;
+      let error;
+      try { error = JSON.parse(event.data)?.error; } catch { /* HTTP refresh confirms unreadable stream failures. */ }
+      if (String(error?.code || '').toLowerCase() === 'unauthorized') {
+        this._handleFailure(new ApiError(error.message || '登录已过期，请重新登录。', { code: 'UNAUTHORIZED', status: 401 }));
+      } else {
+        this._closeStream();
+        this._connected = false;
+        this._emit();
+        this.refresh();
+      }
+    });
+    listen('error', () => {
+      if (!current()) return;
+      this._closeStream();
+      this._connected = false;
+      this._nextStreamAttemptAt = this._monotonicClock() + Math.min(30_000, 1000 * 2 ** Math.min(5, this._streamFailures++));
+      this._emit();
+      this._poll(true);
+    });
+  }
+
+  _expireSession() {
+    this.disconnect();
+    this._user = null;
+    // The auth event/error handler owns teardown; do not broadcast a half-cleared authenticated view.
+    if (typeof globalThis.dispatchEvent === 'function' && typeof CustomEvent === 'function') globalThis.dispatchEvent(new CustomEvent('tongpin:session-expired'));
+  }
+
+  _handleFailure(error) {
+    if (error?.name === 'AbortError' || error?.code === 'SESSION_CHANGED') return;
+    if (error.status === 401) this._expireSession();
+    else if (!error.status || error.status >= 500 || error.code === 'INVALID_RESPONSE') {
+      this._connected = false;
+      this._emit();
+    }
+    const key = `${error.code}:${error.message}`;
+    if (key !== this._lastPollError) { this._lastPollError = key; this._onError?.(error); }
+  }
+
+  /** A read-only refresh is safe to repeat; mutations are never retried automatically. */
+  refresh() { return this._poll(true); }
+
+  _poll(force = false) {
+    if (!this._active) return Promise.resolve(this.getState());
+    if (this._polling) return this._polling;
+    if (!force && this._streamOpen && this._connected && this._monotonicClock() - this._lastPollAt < this._heartbeatInterval) return Promise.resolve(this.getState());
+    const generation = this._generation;
+    const operation = (async () => {
+      try {
+        const bootstrap = !this._user;
+        const data = await this._request(bootstrap ? '/api/bootstrap' : '/api/room');
+        if (generation !== this._generation) return this.getState();
+        if (!Number.isFinite(data?.room?.revision)) throw new ApiError('服务器没有返回可用的房间状态。', { code: 'INVALID_RESPONSE' });
+        if (bootstrap) this._applyBootstrap(data);
+        else {
+          if (data.user?.username && this._user && data.user.username !== this._user.username) this._user = { ...this._user, username: data.user.username };
+          this._applyRoom(data.room, data.serverTime);
+          this._connected = true;
+          this._lastPollError = '';
+          this._lastPollAt = this._monotonicClock();
+        }
+        this._openStream();
+        this._emit();
+      } catch (error) {
+        if (generation === this._generation) this._handleFailure(error);
+      }
+      return this.getState();
+    })();
+    this._polling = operation;
+    operation.finally(() => { if (this._polling === operation) this._polling = null; });
+    return operation;
+  }
+
+  tick() { this._emit(); }
+
+  async setAvatar(avatar) {
+    if (!this._active || !this._user) throw new ApiError('请先登录。', { code: 'UNAUTHORIZED', status: 401 });
+    const data = await this._request('/api/profile/avatar', { method: 'PUT', body: { avatar } });
+    this._avatar = data.avatar || null;
+    this._room.members = (this._room.members || []).map(member => member.id === this._user.username ? { ...member, avatar: this._avatar } : member);
+    this._rebuildCatalog();
+    this._emit();
+    return this._avatar;
+  }
+
+  async renameUser(username) {
+    if (!this._active || !this._user) throw new ApiError('请先登录。', { code: 'UNAUTHORIZED', status: 401 });
+    const previous = this._user.username;
+    const data = await this._request('/api/profile/name', { method: 'POST', body: { username } });
+    const next = typeof data?.user?.username === 'string' ? data.user.username : '';
+    if (!next) throw new ApiError('服务器没有返回新名字，请重试。', { code: 'INVALID_RESPONSE' });
+    this._user = { ...this._user, username: next };
+    this._room.members = (this._room.members || []).map(member => member.id === previous
+      ? { ...member, id: next, name: next, initials: [...next][0] } : member);
+    this._rebuildCatalog();
+    this._emit();
+    return next;
+  }
+
+  async _roomAction(action) {
+    if (!this._active || !this._connected || !this._user) throw new ApiError('房间连接已中断，重新连接后再操作。', { code: 'ROOM_OFFLINE' });
+    if (['play', 'seek'].includes(action.action) && (this._room.transition || this._room.startAt > this._serverClock.now())) {
+      throw new ApiError('下一首正在准备，请稍候。', { code: 'ROOM_PREPARING' });
+    }
+    if (['play', 'pause', 'seek', 'ended'].includes(action.action)) action = {
+      currentId: this._room.current?.id ?? null,
+      ...(Number.isFinite(this._room.playbackVersion) ? { playbackVersion: this._room.playbackVersion } : {}),
+      ...action,
+    };
+    try {
+      const data = await this._request('/api/room', { method: 'POST', body: action });
+      this._applyRoom(data.room, data.serverTime);
+      this._emit();
+      return { ok: true, ...data };
+    } catch (error) {
+      // Finishing a buffer load can race with a vote or the shared start.
+      if (action.action !== 'ready' || error.status !== 409) this._handleFailure(error);
+      if (error.status === 409) this.refresh();
+      throw error;
+    }
+  }
+  reportReady(currentId, playbackVersion) { return this._roomAction({ action: 'ready', currentId, playbackVersion }); }
+  togglePlay() { return this._roomAction({ action: this._room.playing ? 'pause' : 'play' }); }
+  seek(position) {
+    if (!Number.isFinite(position)) return Promise.reject(new ApiError('无效的播放进度。', { code: 'INVALID_POSITION' }));
+    return this._roomAction({ action: 'seek', position: Math.max(0, position) });
+  }
+  addTrack(trackId) { return this._roomAction({ action: 'enqueue', trackId }); }
+  /** Full-platform song search; local playlist filtering stays entirely in the UI. */
+  async searchTracks(query, { platform = 'all', signal } = {}) {
+    if (!this._active || !this._user) throw new ApiError('请先进入房间再搜索歌曲。', { code: 'ROOM_OFFLINE' });
+    if (typeof query !== 'string' || !query.trim() || [...query.trim()].length > 80 || /[\u0000-\u001f\u007f-\u009f]/u.test(query)) throw new ApiError('请输入1到80个字的歌名、歌手或专辑。', { code: 'INVALID_SEARCH_QUERY' });
+    if (!['all', 'netease', 'qq'].includes(platform)) throw new ApiError('请选择有效的音乐平台。', { code: 'INVALID_SEARCH_PLATFORM' });
+    this._searchController?.abort();
+    const controller = new AbortController();
+    const sequence = ++this._searchSequence;
+    const abort = () => controller.abort();
+    if (signal?.aborted) abort(); else signal?.addEventListener('abort', abort, { once: true });
+    this._searchController = controller;
+    try {
+      const data = await this._request(`/api/search?q=${encodeURIComponent(query.trim())}&platform=${encodeURIComponent(platform)}`, { signal: controller.signal });
+      if (controller.signal.aborted || sequence !== this._searchSequence) throw new DOMException('搜索已取消。', 'AbortError');
+      if (!data || !Array.isArray(data.tracks) || !Array.isArray(data.platforms)) throw new ApiError('平台暂时没有返回有效搜索结果。', { code: 'INVALID_RESPONSE' });
+      const tracks = data.tracks.filter(track => track && ['netease', 'qq'].includes(track.platform) && (track.platform === 'netease' ? /^\d{1,24}$/ : /^[a-zA-Z0-9]{1,40}$/).test(String(track.sourceId || '')) && typeof track.id === 'string' && track.id === `${track.platform}:${track.sourceId}` && (platform === 'all' || track.platform === platform)).slice(0, 60);
+      for (const track of tracks) { this._searchTracks.delete(track.id); this._searchTracks.set(track.id, clone(track)); }
+      while (this._searchTracks.size > 160) this._searchTracks.delete(this._searchTracks.keys().next().value);
+      this._rebuildCatalog();
+      return clone({ ...data, tracks });
+    } catch (error) {
+      if (error.status === 401) this._handleFailure(error);
+      throw error;
+    } finally {
+      signal?.removeEventListener('abort', abort);
+      if (this._searchController === controller) this._searchController = null;
+    }
+  }
+  removeTrack(trackId) { return this._roomAction({ action: 'remove', trackId }); }
+  voteSkip() { return this._roomAction({ action: 'vote', currentId: this._room.current?.id ?? null }); }
+  setRoomName(name) { return this._roomAction({ action: 'rename', name }); }
+  onEnded(currentId, revision, playbackVersion) { return this._roomAction({ action: 'ended', currentId, revision, ...(Number.isFinite(playbackVersion) ? { playbackVersion } : {}) }); }
+
+  async toggleLike(trackId = this._room.current?.id) {
+    const data = await this._request('/api/favorites', { method: 'POST', body: { trackId } });
+    this._library.favorites = data.favorites || [];
+    this._rebuildCatalog();
+    this._emit();
+    return { ok: true, ...data };
+  }
+  async recordHistory(trackId) {
+    const data = await this._request('/api/history', { method: 'POST', body: { trackId } });
+    this._library.history = data.history || [];
+    this._rebuildCatalog();
+    this._emit();
+    return { ok: true, ...data };
+  }
+  async refreshLibrary() {
+    const data = await this._request('/api/playlists');
+    this._library.playlists = data.playlists || [];
+    if (this._view.startsWith('playlist:') && !this._library.playlists.some(playlist => `playlist:${playlist.id}` === this._view)) this._view = 'queue';
+    this._rebuildCatalog();
+    this._emit();
+    return { ok: true, ...data };
+  }
+  async importPlaylist(url) {
+    const data = await this._request('/api/playlists/import', { method: 'POST', body: { url } });
+    await this.refreshLibrary();
+    return { ok: true, ...data };
+  }
+  async submitPlaylistImport(url) {
+    const data = await this._request('/api/playlists/import', { method: 'POST', body: { url, background: true } });
+    if (data?.playlist) {
+      await this.refreshLibrary();
+    } else if (data?.job?.id) {
+      const watch = this._playlistImportWatch;
+      if (watch) {
+        watch.available = true;
+        watch.version++;
+        // A completed job still needs a library refresh before it is marked seen.
+        if (data.job.status !== 'succeeded') {
+          watch.jobs = [data.job, ...watch.jobs.filter(job => job.id !== data.job.id)];
+          this._emit();
+        }
+        void this._pollPlaylistImports();
+      }
+    } else {
+      throw new ApiError('服务器没有返回导入结果，请重试。', { code: 'INVALID_RESPONSE' });
+    }
+    return data;
+  }
+  listPlaylistImports() { return this._request('/api/playlists/import'); }
+  watchPlaylistImports() {
+    if (!this._active || !this._user) return;
+    this._playlistImportWatch ??= { jobs: [], available: true, version: 0, timer: null, pending: false };
+    return this._pollPlaylistImports();
+  }
+  async _pollPlaylistImports() {
+    const watch = this._playlistImportWatch;
+    if (!watch?.available || watch.pending || this._visibilityTarget?.hidden) return;
+    clearTimeout(watch.timer);
+    watch.pending = true;
+    const version = watch.version;
+    const current = () => this._playlistImportWatch === watch && watch.version === version;
+    let retry = false;
+    try {
+      const { jobs } = await this.listPlaylistImports();
+      if (!current()) return;
+      if (!Array.isArray(jobs)) throw new ApiError('服务器没有返回导入进度。', { code: 'INVALID_RESPONSE' });
+      if (jobs.some(job => job.status === 'succeeded' && !watch.jobs.some(previous => previous.id === job.id && previous.status === 'succeeded'))) {
+        await this.refreshLibrary();
+        if (!current()) return;
+      }
+      if (JSON.stringify(watch.jobs) !== JSON.stringify(jobs)) {
+        watch.jobs = jobs;
+        this._emit();
+      }
+    } catch (error) {
+      if (!current()) return;
+      if (error.status === 401) this._handleFailure(error);
+      else if (error.status === 404 || error.status === 405) watch.available = false;
+      else retry = true;
+    } finally {
+      watch.pending = false;
+      if (this._playlistImportWatch === watch && watch.available && !this._visibilityTarget?.hidden) {
+        const delay = watch.version !== version ? 0 : retry ? 10_000 : watch.jobs.some(pendingPlaylistImport) ? 2_500 : null;
+        if (delay !== null) {
+          watch.timer = setTimeout(() => { void this._pollPlaylistImports(); }, delay);
+          watch.timer?.unref?.();
+        }
+      }
+    }
+  }
+  async deletePlaylist(id) {
+    const data = await this._request(`/api/playlists/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    await this.refreshLibrary();
+    return { ok: true, ...data };
+  }
+  async resolveTrack(trackId, { signal, quality = 'auto' } = {}) {
+    const generation = this._generation;
+    const username = this._user?.username;
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    let unsubscribe;
+    if (signal?.aborted) abort(); else signal?.addEventListener('abort', abort, { once: true });
+    // Keep the whole operation cancellable after the server request has ended.
+    this._requests.add(controller);
+    const valid = () => !controller.signal.aborted && generation === this._generation
+      && this._active && this._connected && username && this._user?.username === username
+      && this._room.current?.id === trackId;
+    try {
+      try {
+        return await this._request(`/api/resolve?trackId=${encodeURIComponent(trackId)}&quality=${encodeURIComponent(quality)}`, { signal: controller.signal });
+      } catch (error) {
+        const track = this._room.current;
+        if (error.code !== 'AUDIO_UNAVAILABLE' || error.status !== 422 || !valid() || track?.platform !== 'qq'
+          || track.id !== `qq:${track.sourceId}` || typeof this._resolvePublicQQ !== 'function') throw error;
+        unsubscribe = this.subscribe(() => { if (!valid()) controller.abort(); });
+        // The device asks QQ's official public endpoint for this same song.
+        // Platform grants stay on the server; no guessed or substituted audio.
+        try {
+          const playback = await this._resolvePublicQQ(clone(track), { signal: controller.signal, quality });
+          if (!valid()) throw new DOMException('音源请求已取消。', 'AbortError');
+          const actual = playback.quality || {};
+          const rank = actual.lossless === true ? (actual.level === 'hires' ? 4 : 3)
+            : actual.bitrate >= 256000 ? 2 : actual.bitrate >= 128000 ? 1 : 0;
+          const limited = playback.qualityLimited === true || rank < ({ standard: 1, high: 2, auto: 3, lossless: 3, hires: 4 }[quality] ?? Infinity);
+          return { ...playback, requestedQuality: quality, qualityLimited: limited,
+            fallbackReason: playback.fallbackReason || (limited ? '平台未提供所选音质，已使用可播放的完整音源。' : null) };
+        } catch (fallbackError) {
+          if (!valid() || fallbackError?.name === 'AbortError') throw new DOMException('音源请求已取消。', 'AbortError');
+          throw error;
+        }
+      }
+    } finally {
+      unsubscribe?.();
+      signal?.removeEventListener('abort', abort);
+      this._requests.delete(controller);
+    }
+  }
+
+  setVolume(volume) {
+    if (!Number.isFinite(volume)) return { ok: false, reason: 'invalid-volume' };
+    this._volume = clamp(volume, 0, 1);
+    if (this._volume > 0) { this._lastAudibleVolume = this._volume; this._muted = false; }
+    this._persistPreferences();
+    this._emit();
+    return { ok: true };
+  }
+  toggleMute() {
+    if (this._muted || this._volume === 0) {
+      this._muted = false;
+      if (this._volume === 0) this._volume = this._lastAudibleVolume || .65;
+    } else this._muted = true;
+    this._persistPreferences();
+    this._emit();
+    return { ok: true };
+  }
+  setView(view) {
+    if (!['queue', 'favorites', 'history'].includes(view) && !this._library.playlists.some(playlist => `playlist:${playlist.id}` === view)) return { ok: false, reason: 'unknown-view' };
+    this._view = view;
+    this._emit();
+    return { ok: true };
+  }
+}

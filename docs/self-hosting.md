@@ -1,0 +1,188 @@
+# 部署到 otisuki.xyz/music
+
+入口是 `https://otisuki.xyz/music/`。Node 仅监听 `127.0.0.1:4188`；现有 Nginx TLS 站点转发 `/music/`，移除此前缀后交给 Node。其他站点路由与证书保持现有配置。
+
+2026-11-05 已实际部署，当前版本为 `listentogether-20261106-quality-r014`（2026-11-06升级，R013保留回滚），`listentogether.service` 已启用开机启动并以独立用户运行。首次发布记录见项目 `output/selfhost/installed.json`、`verified.json`；后续升级回执位于服务器对应的 `/root/listentogether-deploy/<stage>/upgraded.json`；下文保留后续维护步骤。运行时需要 Node >=22.13.0（含 `node:sqlite`），服务器已实测 `/usr/local/bin/node` v24.18.0；无需 `npm install`、Vinext、Wrangler 或构建框架依赖。
+
+首次上线验收：159 项测试、24 项公网只读检查通过；HTTPS 登录、迁移歌单、两身份投票与 SSE 更新、QQ 浏览器直连实际播放通过。原首页、Xeno 认证入口和序列工作台保持原有响应。迁移了 3 份个人歌单、4 份音乐库及共享房间，没有迁移本机会话或平台凭据；验证后恢复原曲和暂停 40.434 秒的进度，临时歌单/测试会话已清理。
+
+网易云当前《Calc.》在服务器出口返回不可播放权限，同期本机可播；与出口或地区差异一致，不以第三方解析替代。两个平台的线上二维码均已取得并进入 waiting，真人扫码后的会员 FLAC/Hi-Res 尚未验收。物理设备声学同步、后台与锁屏播放仍需另行验收。
+
+R008 登录诊断修复：178 项测试通过。网易云真实确认后返回 `8821`，仍未取得授权；其风险跳转不是已核验可完成的验证码入口，不能承诺打开即登录。UI 明确平台限制，无合法入口时不显示“已完成验证”按钮。已修复 parent-domain Cookie 接收、终态与临时错误区分；静态文件 no-store，浏览器主 UI 打成单个带内容 hash 的 ESM 文件，避免 CDN/浏览器残留旧模块。升级保留线上数据库与账号目录，只重启 listentogether 服务。
+
+R009：197 项测试与语法检查通过。补齐真实浏览器设备 SDK → 官方设备 Cookie → 同会话扫码链路，以及真人官方验证码后继续原 QR 的候选流程。生产 NetEase 缺真实设备上下文时不回退旧流程；QQ 保持原接口。本机隔离 4191 已实际完成 SDK/官方设备会话/新版二维码/等待状态，测试码已取消；公网已部署并保留用户数据，真人授权与无损仍按实际结果验收。
+
+R010：R009 取码后真人 iPhone 授权页出现“操作失败”，不是已完成验证。恢复此前能确认的官方 `/login?codekey&chainId` 兼容入口，移除 scanlogin 页专属参数；保留设备会话、真实令牌、原链和授权条件。197 项测试/语法检查通过，仍需真人确认最终结果。
+
+## 离线打包
+
+在 `web/` 运行：
+
+```sh
+node scripts/package-selfhost.mjs
+```
+
+默认写入 `output/selfhost/`。可用 `--out /absolute/directory --name listentogether-20261105-001` 指定输出。生成 tar.gz、SHA-256 校验文件和文件清单；清单记录浏览器 bundle 的内容 hash，打包后的 music.html 引用该文件。相同版本名不覆盖已有产物。
+
+包内包含 `public/`、从 `server/local-server.js` 追踪的服务端模块、`drizzle/*.sql` 和生成的最小 `type: module` package.json。网易云 Enhanced 的扫码、账号查询和歌曲地址模块在构建时打入服务端适配器，并附带许可证及其读取的数据文件。运行时仍无需安装 npm 包。包内没有 `.local/`、原数据库、环境配置、Cookie、账号密钥、`node_modules/`、`.git/` 或框架依赖。打包遇到符号链接、其他外部 npm 服务端依赖或未知静态资源类型会停止。
+
+数据库迁移文件随代码打包；现有房间和个人歌单数据的迁移另行处理。不要把开发机的完整 `.local/` 复制为线上初始化步骤。
+
+## 服务器布局
+
+| 路径 | 用途 |
+| --- | --- |
+| `/opt/listentogether/releases/<release>/` | root 管理的只读代码版本 |
+| `/opt/listentogether/current` | 指向当前代码版本的符号链接 |
+| `/etc/listentogether/listentogether.env` | root 管理、权限 600 的环境配置 |
+| `/var/lib/listentogether/tongpin.sqlite` | 持久化房间、个人歌单、会话 |
+| `/var/lib/listentogether/music-accounts/` | 已连接平台账号的加密文件与本机密钥 |
+
+服务使用独立系统用户和组 `listentogether`，数据目录归该用户所有、权限 700；代码归 root 所有，服务用户只读。按现场系统创建用户和目录，模板不自动改动服务器。
+
+上传产物后先在对应目录校验，再解压到 `releases/`：
+
+```sh
+sha256sum -c listentogether-20261105-001.tar.gz.sha256
+sudo tar -xzf listentogether-20261105-001.tar.gz -C /opt/listentogether/releases
+```
+
+参考 `deploy/listentogether.env.example` 创建私有环境文件；设置实际白名单。`TONGPIN_DB_PATH` 必须指向版本目录之外。账号文件自动放在数据库相邻的 `music-accounts/` 中，不需要用户复制平台 Cookie。
+
+`PUBLIC_ORIGIN=https://otisuki.xyz` 固定外部 HTTPS 来源；`COOKIE_PATH=/music/` 与独立 `SESSION_COOKIE_NAME=tongpin_music_sid` 限定 Cookie 发送路径并避免同名冲突，`HOMEPAGE=music.html` 将内部 `/` 入口指向主 UI。Cookie Path 不构成同域应用之间的安全隔离。内部仍使用根路由，不设置 BASE_PATH；外部前缀由页面相对路径和 Nginx 去前缀处理。
+
+### 私有房间会员音源共享
+
+为朋友房间设置 `ROOM_ENTRY_CODE`，例如用 `openssl rand -hex 16` 生成独立口令，仅发给受邀成员。主域名和直连域名共用同一份服务器配置。两处都先校验房间口令，浏览器各自记住 30 天，随后沿用原来的昵称登录和平台授权。公开静态资源和 APK 下载可直接打开。未配置口令的环境不发放共享音源。
+
+房间口令支持 11–128 位字母、数字、下划线或连字符。使用少于 24 位的口令时，须另配通过 `openssl rand -hex 32` 生成的 `ROOM_ACCESS_SIGNING_KEY`，仅保存在服务器私有环境中。更换口令后，设备需要重新解锁房间。
+
+房间受口令保护后，在线且已核实会员的会话自动为对应平台开启增益。听众优先用自己的完整音源，本机无法取得完整版本时，服务器会从在线会员中随机选择并验证同一首当前歌曲。平台登录凭据只在服务器端使用，房间状态不包含音源地址，音频由客户端直连平台。退出、解绑或会员复查不通过会停止新的共享发放。已签发地址的有效期由音乐平台控制。
+
+将 `deploy/listentogether.service` 安装到 `/etc/systemd/system/`。`StateDirectory` 配合独立用户创建数据目录；应用只可写 `/var/lib/listentogether`。以后若 Node 路径变化，应同时更新 `ExecStart` 并重新核验版本。
+
+```sh
+sudo ln -s /opt/listentogether/releases/listentogether-20261105-001 /opt/listentogether/current
+sudo systemctl daemon-reload
+sudo systemctl enable --now listentogether
+sudo systemctl status listentogether --no-pager
+```
+
+首次部署使用上述 `ln -s`；已有 `current` 时按下方升级流程切换。不要覆盖既有链接或数据目录。
+
+## 现有 Nginx 站点
+
+只将 `deploy/nginx-music.conf` 的 location 片段加入 **现有 otisuki.xyz 的 TLS server 块**，或在该块内 include。不要拿片段替换整个站点文件。检查已有 `/music` location 冲突，保留其他应用、证书与默认路由。
+
+`proxy_pass` 末尾 `/` 用于去除 `/music/`；页面资源与 API 必须使用 `/music/` 外部前缀。模板禁用代理缓存、缓冲和上游压缩，保证 SSE 流式响应，并转发原始 Host 与 HTTPS 协议。Node 的可信反代设置必须与这个监听地址配套；只有 Nginx 应能访问该 loopback 端口。
+
+```sh
+sudo /www/server/nginx/sbin/nginx -t
+sudo /www/server/nginx/sbin/nginx -s reload
+```
+
+当前服务器由宝塔路径下的 Nginx 进程承载站点；`nginx.service` 在部署前已显示 failed，不能据此重启整台站点服务。本次仅向现有 master 发 reload。实际站点文件是 `/www/server/panel/vhost/nginx/html_154.64.252.95.conf`，新增一条 include 指向 `/etc/listentogether/nginx-music.conf`；部署前备份在 `/root/listentogether-deploy/20261105-music-r003/vhost-before.conf`。
+
+### 可选的直连 HTTPS 入口
+
+`https://music-direct.otisuki.xyz/music/` 使用独立 Nginx 站点和现有 Node 服务。它复用 `/etc/listentogether/nginx-music.conf`，使用同一个房间和音乐库。浏览器 Cookie 仍按主机隔离，首次从另一个域名进入需要登录，音乐平台授权也按同频会话隔离。主域名继续使用 `PUBLIC_ORIGIN=https://otisuki.xyz`。
+
+1. 在 `http` 上下文加入 [直连站点模板](../deploy/nginx-music-direct.conf.example)，用现有 TLS 站点的 `ssl_certificate` 和 `ssl_certificate_key` 路径替换占位值。确认公开证书覆盖 `music-direct.otisuki.xyz`，并继续沿用该证书的续签与 Nginx reload 流程。使用新版 [共用路由](../deploy/nginx-music.conf) 并执行上面的 Nginx 配置检查及 reload。
+2. 确认 Nginx 已编译 `--with-http_realip_module`。直连站点只信任 Unix socket，公网 TCP 连接使用实际对端 IP。若主站配置了 `CF-Connecting-IP`，其 `set_real_ip_from` 只应包含信任的 Cloudflare 代理地址。共用路由覆盖传给 Node 的转发地址并移除原始来源头。
+3. 在私有环境文件加 `PUBLIC_DIRECT_ORIGIN=https://music-direct.otisuki.xyz`，重启 `listentogether`，保留现有数据库和账号目录。先用 `curl --resolve` 验证源站，再为 `music-direct.otisuki.xyz` 添加指向源站的 DNS-only A 记录。配置 AAAA 时需同时启用并验证对应的 IPv6 监听。
+
+```sh
+curl --resolve "music-direct.otisuki.xyz:443:${origin_ip}" https://music-direct.otisuki.xyz/music/api/session
+node deploy/verify-selfhost.mjs https://music-direct.otisuki.xyz/music/
+```
+
+`origin_ip` 是管理员设置的源站 IPv4 地址。检查两个 HTTPS 入口、直连 `/music` 跳转仍留在直连域名，以及直连域名根路径与其他应用路径返回 404。需要撤销直连时，移除新 DNS 记录和独立站点，清除 `PUBLIC_DIRECT_ORIGIN` 后按原流程 reload Nginx、重启同频。
+
+没有可复用的公开证书时，可以先启用模板的 HTTP 块与 DNS-only A 记录。创建 `/var/lib/letsencrypt/.well-known/acme-challenge` 并保持公网 TCP 80 可达，用 `certbot certonly --webroot -w /var/lib/letsencrypt -d music-direct.otisuki.xyz` 签发。将 TLS 块改为使用 `/etc/letsencrypt/live/music-direct.otisuki.xyz/fullchain.pem` 和同目录 `privkey.pem`，再启用 TLS。续期成功后 reload Nginx。
+
+## 服务器 APK 更新
+
+主站与直连站通过 `/music/downloads/android-update.json` 提供直连发行包的版本清单。清单引用按版本码与文件摘要命名的 APK。`/music/downloads/Tongpin-Android-latest.apk` 始终指向当前 APK。Nginx 从 `/opt/listentogether/android-updates/current` 提供这些公开资源，APK 发布独立于网页和房间服务。
+
+第一次配置时，将 `deploy/nginx-android-updates.conf` 安装到 `/etc/listentogether/nginx-android-updates.d/downloads.conf`。共用的 `nginx-music.conf` 包含该目录的配置。先激活一版更新，再运行 `nginx -t` 检查并平滑 reload。两站均应能访问清单和安装包，房间的准入校验继续由原 API 执行。
+
+每次发布先提高 `versionCode`，用已有签名构建直连 APK。在 `web` 目录准备更新资产。
+
+```sh
+node scripts/prepare-android-update.mjs NEW.apk PUBLISHED.apk output/mobile/update-next '本次更新说明'
+```
+
+`PUBLISHED.apk` 是目前线上分发的安装包。准备脚本读取 APK 中的版本与最低 Android 要求，核验两包的签名及新包的直连渠道。将输出目录中的清单、APK 和 `deploy/publish-android-update.py` 上传到服务器的私有发布目录，再使用准备回执中的 `manifestSha256` 和 `previousSha256` 执行发布。
+
+```sh
+python3 /root/listentogether-deploy/android-update-next/publish-android-update.py \
+  --stage /root/listentogether-deploy/android-update-next \
+  --manifest-sha256 MANIFEST_SHA256 \
+  --previous-sha256 PREVIOUS_APK_SHA256
+```
+
+发布脚本复核 APK 字节与现网基线后，原子切换清单和下载入口。已分发的版本化路径继续可下载，收到旧提示的设备仍可完成下载。同一版本的重复发布可重试，修复版使用更高版本码。发布后用两个公网域名分别检查清单及 APK 摘要。
+
+## Android 网页资源更新
+
+Android 1.2.0 起可独立发布整套网页资源。发布包从 Gradle 同步后的 `tongpin-web` 目录生成，带 Android 页面标记和安全区样式。网页修订号独立于 APK 版本码。兼容范围由资源清单指定，新 APK 可通过 `-PtongpinWebBaselineRevision` 内置同一修订号。
+
+```sh
+(cd mobile/android && ./gradlew :app:syncDebugLocalWebAssets)
+node scripts/prepare-android-web-update.mjs \
+  mobile/android/app/build/generated/assets/syncDebugLocalWebAssets/tongpin-web \
+  output/mobile/web-update-3 3 1.2.1 41 41 '网页更新说明'
+```
+
+签名私钥默认从本机 `.local/android-web-update-signing.pem` 读取，也可用 `TONGPIN_WEB_UPDATE_SIGNING_KEY` 指定。APK 固定对应公钥。将脚本生成的两个域名清单、ZIP、公钥和 `deploy/publish-android-web-update.py` 上传到服务器私有发布目录，然后运行发布脚本并传入 `--stage`。脚本验签、核对 ZIP 并原子切换 `/opt/listentogether/android-web-updates/current`，保留上一次分发的 ZIP。
+
+首次部署把 `deploy/nginx-android-web-updates.conf` 安装到 `/etc/listentogether/nginx-android-updates.d/web-updates.conf`。通过 `nginx -t` 后平滑 reload，核对两个域名的 `/music/android-web-updates/manifest.json` 和清单对应的 ZIP。
+
+## 独立数据备份与升级
+
+代码包不备份用户数据。升级前记录 `readlink /opt/listentogether/current`，停止服务后单独备份整个数据目录与环境配置，再启动服务或切换版本。短暂停服可让 SQLite 主文件、WAL 与加密账号文件保持一致；不要只在运行中复制主 `.sqlite` 文件。
+
+```sh
+sudo systemctl stop listentogether
+sudo tar -czf /var/backups/listentogether-before-upgrade.tar.gz -C / var/lib/listentogether etc/listentogether/listentogether.env
+sudo chmod 600 /var/backups/listentogether-before-upgrade.tar.gz
+sudo systemctl start listentogether
+```
+
+备份名应为每次升级的唯一名称。若备份失败，应先恢复原服务并处理错误。备份包含账号加密密钥及平台会话，按私有数据保管；`accounts.enc` 与 `accounts.key` 应成对备份和恢复。
+
+上传并校验新代码后，用新链接原子替换 `current`：
+
+```sh
+sudo ln -s /opt/listentogether/releases/listentogether-20261105-002 /opt/listentogether/current.next
+sudo mv -Tf /opt/listentogether/current.next /opt/listentogether/current
+sudo systemctl restart listentogether
+```
+
+验证失败时同样将 `current` 切回上一版本并重启。先确认旧代码兼容现有数据库迁移；需要回滚数据时停服恢复升级前的数据与密钥，并恢复正确属主、权限。恢复旧数据会撤销备份之后的变化。每次升级保留上一代码目录及相应数据备份，验收后再清理。
+
+本次首次上线前发现并修复了 macOS tar 的 AppleDouble 附加文件，以及符号链接启动时入口识别的问题。R001/R002 是未公开的准备快照，不是可用回滚版本；以后从 R003 或更新版本开始保留已验收版本。`install-selfhost.py` / `promote-selfhost.py` 是本次定向操作回执对应的脚本，不应作为通用脚本盲目重放。
+
+## 验证范围
+
+### 多人低 I/O 后端 R024（2026-11-07）
+
+R024 使用进程内在线状态和现有 SSE 推送。持续播放靠服务端时间锚点与浏览器时钟推进；在线心跳、SSE 周期读取不再更新 SQLite 的 `sessions.last_seen`。该列在本运行时只保留登录时刻，不能用来查询实时在线状态。每次鉴权仍查询持久会话；成员列表另用只读查询过滤已撤销和到期会话。重启后在线状态由连接和心跳重新建立，登录、歌单、收藏及房间仍从原数据库恢复。独立的通用 D1 环境未提供 `PRESENCE` 时保留原有数据库在线机制。
+
+SQLite 在一个独立 Worker 中运行，保留 WAL 和 `synchronous=FULL`；点歌、投票、播放/暂停、跳转、歌单和收藏仍在提交完成后才确认成功。已有房间和音乐库先读取，缺少时才初始化；重复的同一历史记录不再更新。房间操作在进程内排队，跨写入者仍由 revision CAS 保护；SSE 刷新合并排队，数据库请求最多积压512项，避免慢盘时无限积压。慢盘仍可能拖延依赖数据库的接口；独立线程主要避免同步 SQLite 卡住整个 HTTP 事件循环。[SQLite WAL 说明](https://sqlite.org/wal.html)、[Node Worker 说明](https://nodejs.org/docs/latest-v24.x/api/worker_threads.html)。
+
+验证包含12个隔离身份：多数阈值7，7个并发投票恰好切歌一次；所有会话收到一致房间状态。服务器实际 Node v24.18.0、独立 `listentogether` 用户、内存测试库下，12个 HTTP/SSE 会话也通过同样验证，未连接或更改生产房间。正式白名单仍由既有配置决定，测试身份不写入生产配置。
+
+本机预热后对照：12个独立 SSE 页面、1秒服务端周期、15秒客户端心跳，各测20秒。旧版252次数据库行更新、WAL增长2,076,512字节；R024两者均为0。两者均为 WAL/FULL。结果只代表无点歌操作的在线场景，不能外推为业务操作不写盘或整台服务器压力清零；单次CPU/RSS样本不作为稳态优化结论。完整435项测试通过，另有写锁阻塞时静态页面仍可响应、持久化/重启、撤销授权和多人投票检查。
+
+可复测命令：`node scripts/benchmark-local-io.mjs --clients 12 --seconds 20 --out output/local-io-benchmark.json`。加 `--baseline /absolute/path/to/old-runtime` 可按顺序比较两版。脚本仅使用临时数据库、模拟身份和本机 HTTP，不读取生产数据或调用音源。原始报告 `output/low-io-r024-benchmark.json`，测试日志 `output/low-io-r024-tests.log`；正式发布结果以 `output/selfhost/low-io-r024-*.json` 回执为准。
+
+从可访问网站的电脑运行：
+
+```sh
+node deploy/verify-selfhost.mjs https://otisuki.xyz/music/
+```
+
+脚本只做 GET：入口、CSS、JS 及模块导入、匿名 session、受鉴权保护的 API/SSE 入口、私有文件路径不可访问。它不登录、不创建扫码流程、不改房间或歌单。对本机临时服务可传 `--allow-http`。
+
+随后在手机与电脑实际检查登录、两人同房间、SSE 重连、歌单导入、播放与投票；扫码后的真实会员音源和设备出声同步需分别验收。匿名 GET 检查不能证明这些行为。房间身份仍是白名单用户名选择，平台会员登录是独立扫码会话；重启会取消尚未完成的二维码流程，已授权会话由独立数据目录保存。

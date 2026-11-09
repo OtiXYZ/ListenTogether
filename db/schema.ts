@@ -1,0 +1,75 @@
+import { sql } from "drizzle-orm";
+import { check, sqliteTable, text, integer, uniqueIndex, index } from "drizzle-orm/sqlite-core";
+
+export const sessions = sqliteTable("sessions", {
+  sidHash: text("sid_hash").primaryKey(),
+  username: text("username").notNull(),
+  expiresAt: integer("expires_at").notNull(),
+  lastSeen: integer("last_seen").notNull(),
+}, (table) => [index("sessions_presence_idx").on(table.lastSeen), index("sessions_expiry_idx").on(table.expiresAt)]);
+
+export const userPlaylists = sqliteTable("user_playlists", {
+  id: text("id").primaryKey(),
+  username: text("username").notNull(),
+  platform: text("platform").notNull(),
+  sourceId: text("source_id").notNull(),
+  name: text("name").notNull(),
+  dataJson: text("data_json").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+}, (table) => [uniqueIndex("user_playlists_owner_source_idx").on(table.username, table.platform, table.sourceId)]);
+
+export const playlistImportJobs = sqliteTable("playlist_import_jobs", {
+  id: text("id").primaryKey(),
+  username: text("username").notNull(),
+  input: text("input").notNull(),
+  status: text("status", { enum: ["queued", "running", "succeeded", "failed"] }).notNull(),
+  leaseToken: text("lease_token"),
+  leaseUntil: integer("lease_until"),
+  createdAt: integer("created_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+  playlistId: text("playlist_id"),
+  playlistName: text("playlist_name"),
+  importedCount: integer("imported_count"),
+  total: integer("total"),
+  partial: integer("partial"),
+  error: text("error"),
+}, (table) => [
+  check("playlist_import_jobs_status_check", sql`${table.status} IN ('queued', 'running', 'succeeded', 'failed')`),
+  index("playlist_import_jobs_owner_idx").on(table.username, table.createdAt),
+  index("playlist_import_jobs_lease_idx").on(table.status, table.leaseUntil, table.createdAt),
+  uniqueIndex("playlist_import_jobs_pending_source_idx").on(table.username, table.input).where(sql`${table.status} IN ('queued', 'running')`),
+]);
+
+export const userAccounts = sqliteTable("user_accounts", {
+  username: text("username").primaryKey(),
+  createdAt: integer("created_at").notNull(),
+  lastRenamedAt: integer("last_renamed_at").notNull().default(0),
+});
+
+export const retiredNames = sqliteTable("retired_names", {
+  username: text("username").primaryKey(),
+  retiredAt: integer("retired_at").notNull(),
+});
+
+export const registrationThrottle = sqliteTable("registration_throttle", {
+  clientHash: text("client_hash").primaryKey(),
+  lastRegisteredAt: integer("last_registered_at").notNull(),
+});
+
+export const userProfiles = sqliteTable("user_profiles", {
+  username: text("username").primaryKey(),
+  avatarJson: text("avatar_json").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+});
+
+export const userLibrary = sqliteTable("user_library", {
+  username: text("username").primaryKey(),
+  favoritesJson: text("favorites_json").notNull().default("[]"),
+  historyJson: text("history_json").notNull().default("[]"),
+});
+
+export const room = sqliteTable("room", {
+  id: text("id").primaryKey(),
+  revision: integer("revision").notNull(),
+  stateJson: text("state_json").notNull(),
+});

@@ -1,0 +1,519 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { mkdtemp, mkdir, writeFile, rm, symlink } from 'node:fs/promises';
+import { request as httpRequest, createServer } from 'node:http';
+import { DatabaseSync } from 'node:sqlite';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { createHandler } from '../server/api.js';
+import { createLocalServer } from '../server/local-server.js';
+
+const track = sourceId => ({ id: `netease:${sourceId}`, platform: 'netease', sourceId: String(sourceId), title: `测试歌曲 ${sourceId}`, artist: '测试歌手', album: '测试专辑', duration: 180, cover: '' });
+const testHandler = now => createHandler({
+  now,
+  importPlaylist: async () => ({ platform: 'netease', id: '123', title: '本地测试歌单', tracks: [track(1), track(2)], total: 2, partial: false }),
+  resolveTrack: async song => ({ url: `https://m10.music.126.net/local-test/${song.sourceId}.mp3`, kind: 'full', expiresAt: Date.now() + 60_000 }),
+});
+
+async function fixture(t, options = {}) {
+  const directory = await mkdtemp(join(tmpdir(), 'tongpin-local-'));
+  const publicRoot = join(directory, 'public');
+  await mkdir(publicRoot);
+  await writeFile(join(publicRoot, 'index.html'), '<!doctype html><title>fallback</title>');
+  await writeFile(join(publicRoot, 'local.html'), '<!doctype html><title>local listening</title>');
+  await writeFile(join(publicRoot, 'sample.wav'), Buffer.from('RIFF-local-range-fixture'));
+  await writeFile(join(directory, 'private.txt'), 'private server data');
+  await symlink(join(directory, 'private.txt'), join(publicRoot, 'outside.txt'));
+  const dbPath = join(directory, 'state', 'room.sqlite');
+  let app;
+  let origin;
+  async function start() {
+    app = createLocalServer({ dbPath, publicRoot, handler: testHandler(), eventInterval: 40, keepaliveInterval: 60, ...options });
+    const address = await app.listen(0, '127.0.0.1');
+    origin = `http://127.0.0.1:${address.port}`;
+  }
+  await start();
+  t.after(async () => { await app.close(); await rm(directory, { recursive: true, force: true }); });
+  const request = async (path, { method = 'GET', cookie, data, headers = {} } = {}) => {
+    const response = await fetch(`${origin}${path}`, {
+      method,
+      headers: { ...(cookie ? { Cookie: cookie } : {}), ...(data === undefined ? {} : { 'Content-Type': 'application/json', Origin: origin }), ...headers },
+      ...(data === undefined ? {} : { body: JSON.stringify(data) }),
+    });
+    return { response, status: response.status, data: await response.json() };
+  };
+  const login = async username => {
+    const result = await request('/api/login', { method: 'POST', data: { username } });
+    assert.equal(result.status, 200, JSON.stringify(result.data));
+    return result.response.headers.get('set-cookie').split(';')[0];
+  };
+  const action = (cookie, data) => request('/api/room', { method: 'POST', cookie, data });
+  return {
+    request, login, action, publicRoot,
+    get origin() { return origin; },
+    get app() { return app; },
+    async restart() { await app.close(); await start(); },
+  };
+}
+
+async function events(t, url, cookie, headers = {}) {
+  const controller = new AbortController();
+  const response = await fetch(url, { headers: { Cookie: cookie, Accept: 'text/event-stream', ...headers }, signal: controller.signal });
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-type'), /^text\/event-stream/);
+  assert.equal(response.headers.get('access-control-allow-origin'), null);
+  const reader = response.body.getReader();
+  const received = [];
+  const pending = new Set();
+  let ended = false;
+  const pump = (async () => {
+    const decoder = new TextDecoder();
+    let buffer = '';
+    try {
+      while (true) {
+        const result = await reader.read();
+        if (result.done) break;
+        buffer += decoder.decode(result.value, { stream: true });
+        let boundary;
+        while ((boundary = buffer.indexOf('\n\n')) >= 0) {
+          const frame = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          const type = /^event: (.+)$/m.exec(frame)?.[1];
+          const data = /^data: (.+)$/m.exec(frame)?.[1];
+          if (!type || !data) continue;
+          const event = { type, data: JSON.parse(data) };
+          received.push(event);
+          for (const waiter of pending) {
+            if (waiter.predicate(event)) { pending.delete(waiter); clearTimeout(waiter.timer); waiter.resolve(event); }
+          }
+        }
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) throw error;
+    } finally { ended = true; }
+  })();
+  const close = async () => {
+    controller.abort();
+    await reader.cancel().catch(() => {});
+    await pump;
+    for (const waiter of pending) { clearTimeout(waiter.timer); waiter.reject(new Error('Event stream closed')); }
+    pending.clear();
+  };
+  t.after(close);
+  return {
+    received, close, finished: pump,
+    get ended() { return ended; },
+    next(predicate, timeout = 3000) {
+      const existing = received.find(predicate);
+      if (existing) return Promise.resolve(existing);
+      return new Promise((resolve, reject) => {
+        const waiter = { predicate, resolve, reject };
+        waiter.timer = setTimeout(() => { pending.delete(waiter); reject(new Error('Timed out waiting for room event')); }, timeout);
+        pending.add(waiter);
+      });
+    },
+  };
+}
+
+test('a mounted HTTPS proxy preserves CSRF, Secure scoped cookies, the main UI and authenticated SSE', async t => {
+  const origin = 'https://listen.example';
+  const headers = { Origin: origin };
+  const f = await fixture(t, { env: { PUBLIC_ORIGIN: origin, COOKIE_PATH: '/music/', SESSION_COOKIE_NAME: 'tongpin_music_sid', HOMEPAGE: 'music.html' } });
+  // Exercise a real HTTP reverse proxy: browser fetch cannot set the Host header.
+  const proxy = createServer((incoming, outgoing) => {
+    const upstream = httpRequest(`${f.origin}${incoming.url}`, { method: incoming.method, headers: { ...incoming.headers, host: 'listen.example' } }, response => {
+      outgoing.writeHead(response.statusCode, response.headers); response.pipe(outgoing);
+    });
+    upstream.on('error', () => outgoing.destroy());
+    outgoing.on('close', () => upstream.destroy());
+    incoming.pipe(upstream);
+  });
+  await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => { proxy.closeAllConnections(); proxy.close(resolve); }));
+  const proxyOrigin = `http://127.0.0.1:${proxy.address().port}`;
+  const send = async (path, { method = 'GET', cookie, data, headers: extraHeaders = {} } = {}) => {
+    const response = await fetch(`${proxyOrigin}${path}`, { method, headers: { ...headers, ...(cookie ? { Cookie: cookie } : {}), ...(data === undefined ? {} : { 'Content-Type': 'application/json' }), ...extraHeaders }, ...(data === undefined ? {} : { body: JSON.stringify(data) }) });
+    return { status: response.status, response, data: await response.json() };
+  };
+  await writeFile(join(f.publicRoot, 'music.html'), '<!doctype html><title>main music UI</title>');
+  assert.match(await (await fetch(proxyOrigin, { headers })).text(), /main music UI/);
+  const login = await send('/api/login', { method: 'POST', data: { username: '柠檬' }, headers: { 'X-Forwarded-Proto': 'http' } });
+  assert.equal(login.status, 200, 'fixed public origin, not a forwarded header, defines HTTPS');
+  const setCookie = login.response.headers.get('set-cookie');
+  assert.match(setCookie, /^tongpin_music_sid=[a-f0-9]{64}; Path=\/music\/; HttpOnly; SameSite=Lax; Max-Age=\d+; Secure$/);
+  const cookie = setCookie.split(';')[0];
+  assert.equal((await send('/api/bootstrap', { cookie })).status, 200);
+  assert.equal((await send('/api/bootstrap', { cookie: cookie.replace('tongpin_music_sid=', 'tongpin_sid=') })).status, 401);
+  const stream = await events(t, `${proxyOrigin}/api/room/events`, cookie, headers);
+  assert.equal((await stream.next(event => event.data?.room)).data.room.playing, false);
+  const foreign = await send('/api/login', { method: 'POST', data: { username: '柠檬' }, headers: { Origin: 'http://listen.example', 'X-Forwarded-Proto': 'https' } });
+  assert.equal(foreign.status, 403);
+  assert.equal((await fetch(f.origin)).status, 400);
+  await stream.close();
+  const logout = await send('/api/logout', { method: 'POST', cookie, data: {} });
+  assert.match(logout.response.headers.get('set-cookie'), /^tongpin_music_sid=; Path=\/music\/; HttpOnly; SameSite=Lax; Max-Age=0; Secure$/);
+});
+
+test('canonical and direct hosts use one room with separate login cookies and exact origins', async t => {
+  const canonicalOrigin = 'https://otisuki.xyz';
+  const directOrigin = 'https://music-direct.otisuki.xyz';
+  const f = await fixture(t, { env: { PUBLIC_ORIGIN: canonicalOrigin, PUBLIC_DIRECT_ORIGIN: directOrigin, COOKIE_PATH: '/music/', SESSION_COOKIE_NAME: 'tongpin_music_sid' } });
+  const proxy = createServer((incoming, outgoing) => {
+    const { 'x-test-host': host, ...headers } = incoming.headers;
+    const upstream = httpRequest(`${f.origin}${incoming.url}`, { method: incoming.method, headers: { ...headers, host } }, response => {
+      outgoing.writeHead(response.statusCode, response.headers);
+      response.pipe(outgoing);
+    });
+    upstream.on('error', () => outgoing.destroy());
+    outgoing.on('close', () => upstream.destroy());
+    incoming.pipe(upstream);
+  });
+  await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => { proxy.closeAllConnections(); proxy.close(resolve); }));
+  const proxyOrigin = `http://127.0.0.1:${proxy.address().port}`;
+  const headersFor = origin => ({ 'X-Test-Host': new URL(origin).host, Origin: origin });
+  const send = (origin, path, { data, cookie, headers = {} } = {}) => fetch(`${proxyOrigin}${path}`, {
+    method: data === undefined ? 'GET' : 'POST',
+    headers: { ...headersFor(origin), ...(cookie ? { Cookie: cookie } : {}), ...(data === undefined ? {} : { 'Content-Type': 'application/json' }), ...headers },
+    ...(data === undefined ? {} : { body: JSON.stringify(data) }),
+  });
+  const login = async origin => {
+    const response = await send(origin, '/api/login', { data: { username: '柠檬' } });
+    assert.equal(response.status, 200);
+    const cookie = response.headers.get('set-cookie');
+    assert.match(cookie, /^tongpin_music_sid=[a-f0-9]{64}; Path=\/music\/; HttpOnly; SameSite=Lax; Max-Age=\d+; Secure$/);
+    return cookie.split(';')[0];
+  };
+  const canonicalCookie = await login(canonicalOrigin);
+  assert.equal((await (await send(directOrigin, '/api/session')).json()).user, null);
+  const directCookie = await login(directOrigin);
+  assert.notEqual(canonicalCookie, directCookie);
+  const stream = await events(t, `${proxyOrigin}/api/room/events`, directCookie, headersFor(directOrigin));
+  const name = '两个入口的同一个房间';
+  const update = await send(canonicalOrigin, '/api/room', { cookie: canonicalCookie, data: { action: 'rename', name } });
+  assert.equal(update.status, 200);
+  const updatedRoom = (await update.json()).room;
+  assert.equal((await stream.next(event => event.data.room?.roomName === name)).data.room.revision, updatedRoom.revision);
+  assert.equal((await (await send(directOrigin, '/api/bootstrap', { cookie: directCookie })).json()).room.revision, updatedRoom.revision);
+
+  const crossOrigin = { Origin: canonicalOrigin, 'X-Forwarded-Host': new URL(canonicalOrigin).host };
+  const rejectedMutation = await send(directOrigin, '/api/room', { cookie: directCookie, data: { action: 'rename', name: '拒绝' }, headers: crossOrigin });
+  assert.equal(rejectedMutation.status, 403);
+  assert.equal((await send(directOrigin, '/api/room/events', { cookie: directCookie, headers: crossOrigin })).status, 403);
+  const spoofedHost = await send(directOrigin, '/api/session', { headers: { 'X-Test-Host': 'unconfigured.example', 'X-Forwarded-Host': new URL(directOrigin).host } });
+  assert.equal(spoofedHost.status, 400);
+  await stream.close();
+});
+
+test('direct host configuration requires a canonical host and an exact, distinct HTTPS origin', () => {
+  assert.throws(() => createLocalServer({ env: { PUBLIC_DIRECT_ORIGIN: 'https://music-direct.otisuki.xyz' } }), /Invalid PUBLIC_DIRECT_ORIGIN/);
+  for (const directOrigin of ['http://music-direct.otisuki.xyz', 'https://otisuki.xyz', 'https://music-direct.otisuki.xyz/music/', 'https://music-direct.otisuki.xyz?', 'https://user@music-direct.otisuki.xyz']) {
+    assert.throws(() => createLocalServer({ env: { PUBLIC_ORIGIN: 'https://otisuki.xyz', PUBLIC_DIRECT_ORIGIN: directOrigin } }), /Invalid PUBLIC_DIRECT_ORIGIN/);
+  }
+});
+
+test('link-only QQ import survives a restart and keeps all tracks under the renamed owner', { timeout: 8000 }, async t => {
+  const started = Promise.withResolvers();
+  const resumed = Promise.withResolvers();
+  const tracks = Array.from({ length: 856 }, (_, index) => ({ ...track(index + 1), platform: 'qq', sourceId: `0000000000${index + 1}` }));
+  let attempts = 0;
+  let truncated = false;
+  const handler = createHandler({ importPlaylist: async (input, { signal }) => {
+    assert.equal(input, 'qq:9803720491');
+    if (++attempts === 1) {
+      const stopped = new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+      started.resolve();
+      return stopped;
+    }
+    resumed.resolve();
+    return { platform: 'qq', id: '9803720491', title: '长歌单', tracks: truncated ? tracks.slice(0, 500) : tracks, total: tracks.length };
+  } });
+  const f = await fixture(t, { handler });
+  const alice = await f.login('柠檬');
+  const bob = await f.login('叶原');
+  const path = '/api/playlists/import';
+  const submit = url => f.request(path, { method: 'POST', cookie: alice, data: { url, background: true } });
+  const accepted = await submit('https://y.qq.com/n/ryqq_v2/playlist/9803720491?ADTAG=h5_share_playlist');
+  assert.equal(accepted.status, 202);
+  const id = accepted.data.job.id;
+  await started.promise;
+  assert.equal((await submit('qq:9803720491')).data.job.id, id);
+  assert.deepEqual((await f.request(path, { cookie: bob })).data.jobs, []);
+  assert.equal((await f.request('/api/profile/name', { method: 'POST', cookie: alice, data: { username: '大歌单测试' } })).status, 200);
+
+  await f.restart();
+  await resumed.promise;
+  let job;
+  for (let i = 0; i < 50; i++) {
+    [job] = (await f.request(path, { cookie: alice })).data.jobs;
+    if (job?.status === 'succeeded' || job?.status === 'failed') break;
+    await delay(20);
+  }
+  assert.equal(job?.status, 'succeeded', JSON.stringify(job));
+  assert.equal(job.id, id);
+  assert.equal(job.imported, 856);
+  assert.equal(job.partial, false);
+  const { playlists } = (await f.request('/api/playlists', { cookie: alice })).data;
+  assert.equal(playlists.length, 1);
+  assert.equal(playlists[0].id, job.playlistId);
+  assert.deepEqual(playlists[0].tracks.map(song => song.sourceId), tracks.map(song => song.sourceId));
+  assert.equal((await f.request('/api/playlists', { cookie: bob })).data.playlists.length, 0);
+  assert.equal(attempts, 2);
+
+  truncated = true;
+  const retry = await f.request(path, { method: 'POST', cookie: alice, data: { url: 'qq:9803720491' } });
+  assert.equal(retry.data.error.code, 'playlist-partial-reimport');
+  assert.equal((await f.request('/api/playlists', { cookie: alice })).data.playlists[0].tracks.length, 856);
+});
+
+test('two accounts share one authoritative room over HTTP and survive a server restart', async t => {
+  const f = await fixture(t);
+  const alice = await f.login('柠檬');
+  const bob = await f.login('叶原');
+  const imported = await f.request('/api/playlists/import', { method: 'POST', cookie: alice, data: { url: 'https://music.163.com/playlist?id=123' } });
+  assert.equal(imported.status, 200);
+  assert.equal((await f.request('/api/playlists', { cookie: bob })).data.playlists.length, 0);
+  assert.equal((await f.action(alice, { action: 'enqueue', trackId: 'netease:1' })).status, 200);
+  assert.equal((await f.action(bob, { action: 'play' })).status, 200);
+  const seek = await f.action(alice, { action: 'seek', position: 42 });
+  assert.equal(seek.status, 200);
+  assert.equal((await f.action(bob, { action: 'pause' })).status, 200);
+  const before = (await f.request('/api/room', { cookie: bob })).data.room;
+  assert.equal(before.current.id, 'netease:1');
+  assert.ok(before.position >= 42 && before.position < 44);
+  assert.equal(before.playing, false);
+  assert.equal(before.members.length, 2);
+  await f.restart();
+  const restored = await f.request('/api/bootstrap', { cookie: alice });
+  assert.equal(restored.status, 200, 'persistent sessions remain valid after restart');
+  assert.equal(restored.data.room.current.id, before.current.id);
+  assert.equal(restored.data.room.position, before.position);
+  assert.equal(restored.data.room.playing, false);
+  assert.equal(restored.data.playlists.length, 1);
+  assert.equal((await f.request('/api/playlists', { cookie: bob })).data.playlists.length, 0);
+});
+
+test('authenticated SSE receives full snapshots and broadcasts seek and pause across accounts', async t => {
+  // A long tick interval makes this prove mutations broadcast immediately, without waiting for polling.
+  const f = await fixture(t, { eventInterval: 10_000 });
+  const alice = await f.login('柠檬');
+  const bob = await f.login('叶原');
+  await f.request('/api/playlists/import', { method: 'POST', cookie: alice, data: { url: 'netease:123' } });
+  await f.action(alice, { action: 'enqueue', trackId: 'netease:1' });
+  const stream = await events(t, `${f.origin}/api/room/events`, bob);
+  const initial = await stream.next(event => event.type === 'room');
+  assert.equal(initial.data.room.current.id, 'netease:1');
+  assert.equal(typeof initial.data.serverTime, 'number');
+  assert.ok(Array.isArray(initial.data.room.queue));
+  assert.equal(JSON.stringify(initial.data).includes(bob.split('=')[1]), false, 'snapshots never expose bearer credentials');
+  const played = await f.action(alice, { action: 'play' });
+  assert.equal(played.status, 200);
+  await stream.next(event => event.type === 'room' && event.data.room.revision >= played.data.room.revision && event.data.room.playing);
+  const sought = await f.action(alice, { action: 'seek', position: 67 });
+  assert.equal(sought.status, 200);
+  await stream.next(event => event.type === 'room' && event.data.room.revision >= sought.data.room.revision && event.data.room.position >= 67);
+  const paused = await f.action(alice, { action: 'pause' });
+  await stream.next(event => event.type === 'room' && event.data.room.revision >= paused.data.room.revision && !event.data.room.playing);
+  await f.request('/api/logout', { method: 'POST', cookie: bob, data: {} });
+  const expired = await stream.next(event => event.type === 'session-error');
+  assert.equal(expired.data.error.code, 'unauthorized');
+});
+
+test('recent room activities agree across accounts, replace cleanly on reconnect, and preserve requests and skips on restart', async t => {
+  let now = 1_800_000_000_000;
+  const f = await fixture(t, { handler: testHandler(() => now), eventInterval: 10_000 });
+  const eventURL = `${f.origin}/api/room/events`;
+  assert.equal((await f.request('/api/room')).status, 401);
+  const alice = await f.login('柠檬');
+  const streamA = await events(t, eventURL, alice);
+  const getRoom = async cookie => (await f.request('/api/room', { cookie })).data.room;
+  const initial = (await streamA.next(event => event.type === 'room')).data.room;
+  assert.deepEqual(initial.activities, [{ type: 'join', memberId: '柠檬', time: now }]);
+
+  // Old production rooms did not have an activity array in their saved state.
+  const row = await f.app.db.prepare('SELECT state_json FROM room WHERE id = ?').bind('shared').first();
+  const legacyRoom = JSON.parse(row.state_json);
+  delete legacyRoom.activities;
+  await f.app.db.prepare('UPDATE room SET state_json = ? WHERE id = ?').bind(JSON.stringify(legacyRoom), 'shared').run();
+
+  now += 1;
+  const bob = await f.login('叶原');
+  const joined = (await streamA.next(event => event.data.room?.activities[0]?.memberId === '叶原')).data.room;
+  assert.deepEqual(joined.activities[0], { type: 'join', memberId: '叶原', time: now });
+  assert.equal(joined.revision, initial.revision);
+  const anotherBob = await f.login('叶原');
+  const streamB = await events(t, eventURL, anotherBob);
+  assert.deepEqual((await streamB.next(event => event.type === 'room')).data.room.activities, joined.activities);
+  await streamB.close();
+  const reconnect = await events(t, eventURL, anotherBob);
+  assert.deepEqual((await reconnect.next(event => event.type === 'room')).data.room.activities, joined.activities);
+
+  for (const cookie of [alice, bob]) {
+    assert.equal((await f.request('/api/playlists/import', { method: 'POST', cookie, data: { url: 'netease:123' } })).status, 200);
+  }
+  now += 1;
+  assert.equal((await f.action(bob, { action: 'enqueue', trackId: 'netease:1', memberId: '伪造', time: 0 })).status, 200);
+  const requested = (await streamA.next(event => event.data.room?.activities[0]?.type === 'request')).data.room;
+  assert.deepEqual(requested.activities[0], { type: 'request', memberId: '叶原', trackTitle: '测试歌曲 1', time: now });
+  assert.equal((await f.action(bob, { action: 'enqueue', trackId: 'netease:1' })).status, 409);
+
+  now += 1;
+  assert.equal((await f.action(alice, { action: 'enqueue', trackId: 'netease:2' })).status, 200);
+  now += 1;
+  const firstVote = (await f.action(alice, { action: 'vote', currentId: 'netease:1' })).data;
+  assert.deepEqual(firstVote.room.activities[0], { type: 'skip', time: now });
+  assert.equal(firstVote.skipped, false);
+  assert.equal((await f.action(alice, { action: 'vote', currentId: 'netease:1' })).status, 409);
+  const nextTrack = (await f.action(bob, { action: 'vote', currentId: 'netease:1' })).data;
+  assert.equal(nextTrack.skipped, true);
+  assert.equal(nextTrack.room.current.id, 'netease:2');
+  const feeds = await Promise.all([streamA, reconnect].map(stream => stream.next(event => event.data.room?.current?.id === 'netease:2')));
+  assert.ok(feeds.every(event => event.data.room.activities.length === 5));
+  assert.deepEqual(feeds[0].data.room.activities, feeds[1].data.room.activities);
+  assert.deepEqual((await getRoom(bob)).activities, feeds[0].data.room.activities);
+
+  now += 1;
+  await f.restart();
+  assert.deepEqual((await getRoom(alice)).activities, [
+    { type: 'join', memberId: '柠檬', time: now },
+    ...nextTrack.room.activities.filter(entry => entry.type !== 'join'),
+  ]);
+});
+
+test('SSE broadcasts readiness and one scheduled start time to both listeners', async t => {
+  let now = 1_800_000_000_000;
+  const f = await fixture(t, { handler: testHandler(() => now), eventInterval: 10_000 });
+  const alice = await f.login('柠檬');
+  const bob = await f.login('叶原');
+  await f.request('/api/playlists/import', { method: 'POST', cookie: alice, data: { url: 'netease:123' } });
+  await f.action(alice, { action: 'enqueue', trackId: 'netease:1' });
+  await f.action(alice, { action: 'enqueue', trackId: 'netease:2' });
+  await f.action(alice, { action: 'play' });
+  const streams = await Promise.all([alice, bob].map(cookie => events(t, `${f.origin}/api/room/events`, cookie)));
+  now += 179_000;
+  // Both remain online at the boundary, even though this fixture jumps time.
+  await Promise.all([alice, bob].map(cookie => f.request('/api/session', { cookie })));
+  now += 1000;
+  const preparing = (await f.request('/api/room', { cookie: alice })).data.room;
+  assert.equal(preparing.transition.total, 2);
+
+  const report = { action: 'ready', currentId: preparing.current.id, playbackVersion: preparing.playbackVersion };
+  await f.action(alice, report);
+  await Promise.all(streams.map(stream => stream.next(event => event.data.room?.transition?.ready === 1)));
+  const scheduled = (await f.action(bob, report)).data.room;
+  const observed = await Promise.all(streams.map(stream => stream.next(event => event.data.room?.startAt === scheduled.startAt)));
+  assert.equal(scheduled.startAt, now + 750);
+  assert.ok(observed.every(event => event.data.room.updatedAt === scheduled.startAt && event.data.room.transition === null));
+});
+
+test('SSE detects persisted changes and revoked sessions on its tick, and reconnects with a full snapshot', async t => {
+  const f = await fixture(t);
+  const cookie = await f.login('柠檬');
+  const first = await events(t, `${f.origin}/api/room/events`, cookie);
+  const initial = await first.next(event => event.type === 'room');
+  await first.close();
+  assert.equal((await f.action(cookie, { action: 'rename', name: '重连后的房间' })).status, 200);
+  const reconnect = await events(t, `${f.origin}/api/room/events`, cookie);
+  const current = await reconnect.next(event => event.type === 'room');
+  assert.equal(current.data.room.roomName, '重连后的房间');
+  assert.ok(current.data.room.revision > initial.data.room.revision);
+  const row = await f.app.db.prepare('SELECT state_json FROM room WHERE id = ?').bind('shared').first();
+  const room = JSON.parse(row.state_json);
+  room.roomName = '由周期读取发现';
+  await f.app.db.prepare('UPDATE room SET state_json = ?, revision = revision + 1 WHERE id = ?').bind(JSON.stringify(room), 'shared').run();
+  await reconnect.next(event => event.type === 'room' && event.data.room.roomName === '由周期读取发现');
+  await f.app.db.prepare('UPDATE sessions SET expires_at = ?').bind(Date.now() - 1).run();
+  await reconnect.next(event => event.type === 'session-error' && event.data.error.code === 'unauthorized');
+  await reconnect.finished;
+  assert.equal(reconnect.ended, true);
+});
+
+test('SSE rejects unsigned and cross-origin clients before opening a stream', async t => {
+  const f = await fixture(t);
+  const unsigned = await fetch(`${f.origin}/api/room/events`);
+  assert.equal(unsigned.status, 401);
+  assert.match(unsigned.headers.get('content-type'), /^application\/json/);
+  const cookie = await f.login('柠檬');
+  const foreign = await fetch(`${f.origin}/api/room/events`, { headers: { Cookie: cookie, Origin: 'https://foreign.test' } });
+  assert.equal(foreign.status, 403);
+  assert.equal(foreign.headers.get('access-control-allow-origin'), null);
+});
+
+test('serves only public assets, uses local homepage, supports HEAD/ranges, and bounds JSON requests', async t => {
+  const f = await fixture(t);
+  const home = await fetch(f.origin);
+  assert.equal(home.headers.get('cache-control'), 'no-store', 'a newly deployed HTML entry must not pin an old module graph');
+  assert.match(await home.text(), /local listening/);
+  await rm(join(f.publicRoot, 'local.html'));
+  assert.match(await (await fetch(f.origin)).text(), /fallback/);
+  for (const path of ['/server/api.js', '/db/schema.ts', '/package.json', '/.local/room.sqlite', '/.git/config', '/outside.txt']) {
+    assert.equal((await fetch(`${f.origin}${path}`)).status, 404, path);
+  }
+  const rawTraversal = await new Promise((resolveRequest, reject) => {
+    const request = httpRequest(`${f.origin}/`, { path: '/%2e%2e/private.txt' }, response => {
+      response.resume(); response.on('end', () => resolveRequest(response.statusCode));
+    });
+    request.on('error', reject); request.end();
+  });
+  assert.equal(rawTraversal, 404);
+  const head = await fetch(`${f.origin}/sample.wav`, { method: 'HEAD' });
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get('content-type'), 'audio/wav');
+  assert.equal((await head.arrayBuffer()).byteLength, 0);
+  const range = await fetch(`${f.origin}/sample.wav`, { headers: { Range: 'bytes=0-3' } });
+  assert.equal(range.status, 206);
+  assert.equal(await range.text(), 'RIFF');
+  assert.match(range.headers.get('content-range'), /^bytes 0-3\//);
+  assert.equal((await fetch(`${f.origin}/sample.wav`, { headers: { Range: 'bytes=1000-' } })).status, 416);
+  const foreign = await f.request('/api/login', { method: 'POST', data: { username: '柠檬' }, headers: { Origin: 'https://foreign.test' } });
+  assert.equal(foreign.status, 403);
+  const tooLarge = await f.request('/api/login', { method: 'POST', data: { username: 'x'.repeat(13_000) } });
+  assert.equal(tooLarge.status, 413);
+});
+
+test('disconnecting an HTTP search request aborts the upstream handler signal', { timeout: 2500 }, async t => {
+  let entered;
+  let observed;
+  const started = new Promise(resolve => { entered = resolve; });
+  const aborted = new Promise(resolve => { observed = resolve; });
+  const f = await fixture(t, { handler: async request => {
+    assert.equal(request.signal.aborted, false);
+    entered();
+    await new Promise(resolve => request.signal.addEventListener('abort', resolve, { once: true }));
+    observed();
+    return Response.json({ cancelled: true });
+  } });
+  const controller = new AbortController();
+  const pending = fetch(`${f.origin}/api/search?q=test`, { signal: controller.signal });
+  await started;
+  controller.abort();
+  await assert.rejects(pending, error => error.name === 'AbortError');
+  await aborted;
+});
+
+test('reading a complete JSON request does not cancel a connected API handler', async t => {
+  const f = await fixture(t, { handler: async request => {
+    const value = await request.json();
+    return Response.json({ value, aborted: request.signal.aborted });
+  } });
+  const result = await f.request('/api/search-check', { method: 'POST', data: { query: '歌曲' } });
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.data, { value: { query: '歌曲' }, aborted: false });
+});
+
+test('static pages remain responsive while a durable SQLite write is blocked', async t => {
+  const f = await fixture(t);
+  const cookie = await f.login('柠檬');
+  await f.request('/api/bootstrap', { cookie });
+  const locker = new DatabaseSync(f.app.db.path);
+  locker.exec('BEGIN IMMEDIATE');
+  let settled = false;
+  const pending = f.app.db.prepare('UPDATE room SET revision = revision + 1').run().then(() => { settled = true; });
+  try {
+    const response = await fetch(f.origin, { signal: AbortSignal.timeout(1000) });
+    assert.match(await response.text(), /local listening/);
+    assert.equal(settled, false, 'serving a page does not wait for the database commit');
+  } finally { locker.exec('ROLLBACK'); locker.close(); }
+  await pending;
+});

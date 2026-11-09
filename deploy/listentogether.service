@@ -1,0 +1,32 @@
+# Template: server operator verified /usr/local/bin/node v24.18.0.
+[Unit]
+Description=ListenTogether shared listening room
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=listentogether
+Group=listentogether
+WorkingDirectory=/opt/listentogether/current
+Environment=NODE_ENV=production
+EnvironmentFile=/etc/listentogether/listentogether.env
+ExecStart=/usr/local/bin/node /opt/listentogether/current/server/local-server.js
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=25
+StateDirectory=listentogether
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/var/lib/listentogether
+
+[Install]
+WantedBy=multi-user.target

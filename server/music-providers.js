@@ -1,0 +1,850 @@
+/**
+ * Public metadata and URL adapters for the platforms' own web endpoints.
+ * These undocumented endpoints may change or limit anonymous access. We never
+ * invent a playable CDN URL or relay audio bytes. A public outer route is only
+ * a client-check candidate, never server-confirmed complete audio. An explicitly configured account
+ * cookie is sent only to that platform's HTTPS metadata endpoints.
+ * A returned URL is loaded directly by the user's HTMLAudioElement.
+ */
+export const MAX_IMPORT_TRACKS = 500;
+export const MAX_QQ_IMPORT_TRACKS = 2000;
+const QQ_IMPORT_PAGE_SIZE = 100;
+const QQ_IMPORT_PAGE_LIMIT = Math.ceil(MAX_QQ_IMPORT_TRACKS / (QQ_IMPORT_PAGE_SIZE - 1));
+const QQ_IMPORT_PAGING_TIMEOUT_MS = 20000;
+const MAX_BODY_BYTES = 8 * 1024 * 1024;
+const MAX_REDIRECTS = 4;
+const REQUEST_TIMEOUT_MS = 14000;
+const MEMBERSHIP_TIMEOUT_MS = 5000;
+const MEMBERSHIP_BODY_LIMIT = 64 * 1024;
+const LINK_HOSTS = new Set([
+  'music.163.com', 'y.music.163.com', 'm.music.163.com', '163cn.tv', 'www.163cn.tv',
+  'y.qq.com', 'i.y.qq.com', 'i2.y.qq.com', 'c.y.qq.com', 'c6.y.qq.com', 'c7.y.qq.com', 'c8.y.qq.com',
+]);
+const SHORT_HOSTS = new Set(['163cn.tv', 'www.163cn.tv', 'c.y.qq.com', 'c6.y.qq.com', 'c7.y.qq.com', 'c8.y.qq.com']);
+const numericId = value => typeof value === 'string' && /^[1-9]\d{0,19}$/.test(value);
+const qqSongId = value => typeof value === 'string' && /^[A-Za-z0-9]{10,24}$/.test(value);
+const safeText = (value, max = 250) => typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, max).trim() : '';
+const number = (value, fallback = 0) => Number.isFinite(Number(value)) ? Number(value) : fallback;
+
+export class ProviderError extends Error {
+  constructor(code, message, status = 422) {
+    super(message);
+    this.name = 'ProviderError';
+    this.code = code;
+    this.status = status;
+    this.publicMessage = message;
+  }
+}
+
+const QUALITY_CHOICES = new Set(['auto', 'standard', 'high', 'lossless', 'hires']);
+export function parseRequestedQuality(value = 'auto') {
+  if (!QUALITY_CHOICES.has(value)) throw new ProviderError('INVALID_AUDIO_QUALITY', '请选择有效的音质。', 400);
+  return value;
+}
+const audioRank = quality => quality.lossless
+  ? quality.level === 'jymaster' ? 5 : quality.level === 'hires' ? 4 : 3
+  : quality.level === 'low' ? 0 : quality.bitrate >= 256_000 ? 2 : quality.bitrate > 0 ? 1 : 0;
+const targetRank = quality => ({ auto: 3, standard: 1, high: 2, lossless: 3, hires: 4 })[quality];
+function requestedPlayback(playback, requestedQuality, desiredRank = targetRank(requestedQuality)) {
+  const limited = audioRank(playback.quality) < desiredRank;
+  return {
+    ...playback, requestedQuality, qualityLimited: limited,
+    fallbackReason: playback.kind !== 'full' ? '平台暂未提供这首歌的完整播放权限。'
+      : limited ? '平台未提供所选音质的完整音源，已使用可用的完整音源。' : null,
+  };
+}
+const sourceExpiry = value => {
+  // An absent lifetime is unknown, not permission to invent a cache deadline.
+  if (!['number', 'string'].includes(typeof value) || (typeof value === 'string' && !value.trim())) return null;
+  const seconds = Number(value);
+  return Number.isFinite(seconds) && seconds > 0 ? Date.now() + Math.min(3600, seconds) * 1000 : null;
+};
+
+function linkUrl(input) {
+  if (typeof input !== 'string' || input.length > 4096) throw new ProviderError('INVALID_PLAYLIST_LINK', '请粘贴网易云或 QQ 音乐的歌单链接。', 400);
+  const raw = input.trim();
+  const match = raw.match(/https?:\/\/[^\s<>"'，。]+/i);
+  let url;
+  try { url = new URL(match?.[0] ?? raw); }
+  catch { throw new ProviderError('INVALID_PLAYLIST_LINK', '无法识别链接，请复制完整的歌单分享链接。', 400); }
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || (url.port && url.port !== '443' && url.port !== '80') || !LINK_HOSTS.has(url.hostname)) {
+    throw new ProviderError('UNSUPPORTED_PLAYLIST_HOST', '仅支持网易云音乐和 QQ 音乐官方歌单链接。', 400);
+  }
+  // Official historic links may be HTTP. Every request leaving this adapter is HTTPS.
+  url.protocol = 'https:';
+  url.port = '';
+  return url;
+}
+
+/** Parse canonical links synchronously; short links are handled by resolvePlaylistInput. */
+export function parsePlaylistLink(input) {
+  const tagged = typeof input === 'string' ? input.trim().match(/^(netease|qq):([1-9]\d{0,19})$/) : null;
+  if (tagged) return { platform: tagged[1], id: tagged[2] };
+  const url = linkUrl(input);
+  if (url.hostname.endsWith('music.163.com')) {
+    const hashRoute = url.hash.replace(/^#/, '');
+    const route = hashRoute.startsWith('/') ? new URL(hashRoute, url.origin) : url;
+    const id = route.searchParams.get('id');
+    if (/\/(?:m\/)?playlist(?:\/|$)/i.test(route.pathname) && numericId(id)) return { platform: 'netease', id };
+  } else if (['y.qq.com', 'i.y.qq.com', 'i2.y.qq.com'].includes(url.hostname)) {
+    const routeId = url.pathname.match(/\/playlist\/(\d+)(?:\.html)?(?:\/|$)/i)?.[1];
+    const queryId = url.searchParams.get('id') || url.searchParams.get('disstid');
+    const id = routeId || (/taoge|playlist/i.test(url.pathname) ? queryId : null);
+    if (numericId(id)) return { platform: 'qq', id };
+  }
+  if (SHORT_HOSTS.has(url.hostname)) throw new ProviderError('SHORT_PLAYLIST_LINK', '需要展开歌单分享短链接。', 400);
+  throw new ProviderError('INVALID_PLAYLIST_LINK', '这是音乐平台链接，但不是可识别的歌单链接。', 400);
+}
+
+export function normalizePlaylistImportInput(input) {
+  try {
+    const { platform, id } = parsePlaylistLink(input);
+    return `${platform}:${id}`;
+  } catch (error) {
+    if (error.code !== 'SHORT_PLAYLIST_LINK') throw error;
+    return linkUrl(input).href;
+  }
+}
+
+async function timedFetch(url, { fetchImpl = fetch, signal, method = 'GET', headers = {}, body } = {}) {
+  const controller = new AbortController();
+  const aborted = () => controller.abort(signal?.reason);
+  if (signal?.aborted) aborted(); else signal?.addEventListener('abort', aborted, { once: true });
+  const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    return await fetchImpl(url, {
+      method, redirect: 'manual', signal: controller.signal, ...(body === undefined ? {} : { body }),
+      headers: { 'Accept': 'application/json, text/plain, */*', 'User-Agent': 'Mozilla/5.0', ...headers },
+    });
+  } catch (error) {
+    if (signal?.aborted) throw new ProviderError('REQUEST_ABORTED', '请求已取消。', 499);
+    throw new ProviderError('PROVIDER_UNREACHABLE', '音乐平台暂时无法连接，请稍后再试。', 502);
+  } finally {
+    clearTimeout(timeout);
+    signal?.removeEventListener('abort', aborted);
+  }
+}
+
+async function responseText(response, { signal, maxBytes = MAX_BODY_BYTES } = {}) {
+  if (Number(response.headers.get('content-length')) > maxBytes) {
+    void response.body?.cancel().catch(() => {});
+    throw new ProviderError('PROVIDER_RESPONSE_TOO_LARGE', '歌单响应过大，请换一个较小的歌单。', 502);
+  }
+  if (!response.body?.getReader) {
+    const text = await response.text();
+    if (text.length > maxBytes) throw new ProviderError('PROVIDER_RESPONSE_TOO_LARGE', '歌单响应过大。', 502);
+    return text;
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let expired = false;
+  const timeout = setTimeout(() => {
+    expired = true;
+    reader.cancel().catch(() => {});
+  }, REQUEST_TIMEOUT_MS);
+  const abort = () => { reader.cancel().catch(() => {}); };
+  if (signal?.aborted) abort(); else signal?.addEventListener('abort', abort, { once: true });
+  let bytes = 0;
+  let text = '';
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (signal?.aborted) throw new ProviderError('REQUEST_ABORTED', '请求已取消。', 499);
+      if (expired) throw new ProviderError('PROVIDER_UNREACHABLE', '音乐平台响应超时，请稍后再试。', 502);
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > maxBytes) {
+        await reader.cancel();
+        throw new ProviderError('PROVIDER_RESPONSE_TOO_LARGE', '歌单响应过大。', 502);
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+    return text + decoder.decode();
+  } finally {
+    clearTimeout(timeout);
+    signal?.removeEventListener('abort', abort);
+  }
+}
+
+async function jsonRequest(url, options) {
+  const response = await timedFetch(url, options);
+  if (!response.ok) {
+    response.body?.cancel?.().catch(() => {});
+    throw new ProviderError('PROVIDER_HTTP_ERROR', '音乐平台拒绝了这次请求，请稍后再试。', 502);
+  }
+  try { return JSON.parse(await responseText(response, options)); }
+  catch (error) {
+    if (error instanceof ProviderError) throw error;
+    throw new ProviderError('PROVIDER_INVALID_RESPONSE', '音乐平台返回了无法识别的数据。', 502);
+  }
+}
+
+/** Only official, bounded redirect chains; never follows arbitrary destinations. */
+export async function resolvePlaylistInput(input, options = {}) {
+  try { return parsePlaylistLink(input); }
+  catch (error) { if (error.code !== 'SHORT_PLAYLIST_LINK') throw error; }
+  let current = linkUrl(input);
+  for (let hop = 0; hop < MAX_REDIRECTS; hop++) {
+    const response = await timedFetch(current.href, { ...options, headers: { Referer: current.hostname.includes('163') ? 'https://music.163.com/' : 'https://y.qq.com/' } });
+    const location = response.headers.get('location');
+    if (response.status >= 300 && response.status < 400 && location) {
+      response.body?.cancel?.().catch(() => {});
+      current = linkUrl(new URL(location, current).href);
+      try { return parsePlaylistLink(current.href); }
+      catch (error) { if (error.code !== 'SHORT_PLAYLIST_LINK') throw error; }
+      continue;
+    }
+    // Some official share links return a small page containing their canonical URL.
+    if (response.ok) {
+      const html = await responseText(response, options);
+      const matches = html.match(/https?:\/\/[^\s<>"']+(?:playlist|taoge)[^\s<>"']*/gi) || [];
+      for (const match of matches.slice(0, 8)) {
+        try { return parsePlaylistLink(match.replace(/&amp;/g, '&')); } catch { /* Ignore unrelated URLs. */ }
+      }
+    }
+    throw new ProviderError('SHORT_LINK_UNRESOLVED', '平台短链接无法展开，请在浏览器打开后复制完整歌单地址。', 422);
+  }
+  throw new ProviderError('TOO_MANY_REDIRECTS', '歌单短链接跳转过多，请复制完整歌单地址。', 422);
+}
+
+function imageUrl(value, platform) {
+  if (typeof value !== 'string' || value.length > 2048) return '';
+  try {
+    const url = new URL(value);
+    const allowed = platform === 'netease' ? url.hostname.endsWith('.music.126.net') : ['y.gtimg.cn', 'y.qq.com', 'qpic.y.qq.com'].includes(url.hostname);
+    if (!allowed || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.port) return '';
+    url.protocol = 'https:';
+    return url.href;
+  } catch { return ''; }
+}
+
+export function normalizeNetEaseTrack(raw) {
+  if (!numericId(String(raw?.id ?? ''))) return null;
+  const sourceId = String(raw.id);
+  const album = raw.al || raw.album || {};
+  const singers = Array.isArray(raw.ar) ? raw.ar : Array.isArray(raw.artists) ? raw.artists : [];
+  const vip = neteaseTrackVip(raw.fee ?? raw.privilege?.fee);
+  return {
+    id: `netease:${sourceId}`, platform: 'netease', sourceId,
+    title: safeText(raw.name) || '未命名歌曲',
+    artist: singers.map(singer => safeText(singer?.name)).filter(Boolean).join(' / ') || '未知艺术家',
+    album: safeText(album.name), duration: Math.max(0, Math.round(number(raw.dt ?? raw.duration) / 1000)),
+    cover: imageUrl(album.picUrl, 'netease') || imageUrl(raw.picUrl, 'netease'),
+    sourceUrl: `https://music.163.com/#/song?id=${sourceId}`,
+    ...(vip === undefined ? {} : { vip }),
+  };
+}
+
+export function neteaseSongDetailsURL(ids) {
+  const query = new URLSearchParams({ c: JSON.stringify(ids.map(id => ({ id }))) });
+  return `https://music.163.com/api/v3/song/detail?${query}`;
+}
+
+function neteaseTrackVip(fee) {
+  // Fee 4 is a separate album purchase and fee 8 allows free standard playback.
+  return [0, 1, 4, 8].includes(fee) ? fee === 1 : undefined;
+}
+
+function qqTrackVip(pay) {
+  const playback = pay?.pay_play ?? pay?.payplay;
+  const subscription = pay?.pay_month ?? pay?.paytrackmouth;
+  if (playback === 0 || subscription === 0) return false;
+  if (playback === 1 && subscription === 1) return true;
+}
+
+export function normalizeQQTrack(raw) {
+  const song = raw?.songInfo || raw;
+  const sourceId = song?.songmid || song?.mid;
+  if (!qqSongId(sourceId)) return null;
+  const album = song.album || {};
+  const vip = qqTrackVip(song.pay);
+  const albumMid = song.albummid || album.mid;
+  const cover = typeof albumMid === 'string' && /^[A-Za-z0-9]{10,24}$/.test(albumMid)
+    ? `https://y.gtimg.cn/music/photo_new/T002R300x300M000${albumMid}.jpg` : '';
+  return {
+    id: `qq:${sourceId}`, platform: 'qq', sourceId,
+    title: safeText(song.songname || song.title || song.name) || '未命名歌曲',
+    artist: (Array.isArray(song.singer) ? song.singer : []).map(singer => safeText(singer?.name)).filter(Boolean).join(' / ') || '未知艺术家',
+    album: safeText(song.albumname || album.name), duration: Math.max(0, Math.round(number(song.interval))),
+    cover, sourceUrl: `https://y.qq.com/n/ryqq/songDetail/${sourceId}`,
+    ...(vip === undefined ? {} : { vip }),
+  };
+}
+
+function uniqueTracks(tracks) {
+  const seen = new Set();
+  return tracks.filter(track => track && !seen.has(track.id) && seen.add(track.id));
+}
+
+async function importNetEase(id, options) {
+  const headers = { Referer: 'https://music.163.com/' };
+  const data = await jsonRequest(`https://music.163.com/api/v6/playlist/detail?id=${id}&n=${MAX_IMPORT_TRACKS}&s=0`, { ...options, headers });
+  const playlist = data.playlist || data.result;
+  if (data.code !== 200 || !playlist) throw new ProviderError('PLAYLIST_UNAVAILABLE', '网易云歌单不存在、未公开或暂时无法访问。');
+  const rawTracks = Array.isArray(playlist.tracks) ? playlist.tracks : [];
+  const rawTrackIds = Array.isArray(playlist.trackIds) ? playlist.trackIds : [];
+  const desired = (rawTrackIds.length ? rawTrackIds : rawTracks).map(track => String(track?.id ?? '')).filter(numericId).slice(0, MAX_IMPORT_TRACKS);
+  const byId = new Map(rawTracks.filter(Boolean).map(track => [String(track.id), track]));
+  const missing = desired.filter(trackId => !byId.has(trackId));
+  let detailLimited = false;
+  for (let offset = 0; offset < missing.length; offset += 100) {
+    const ids = missing.slice(offset, offset + 100);
+    try {
+      const query = encodeURIComponent(JSON.stringify(ids.map(songId => ({ id: songId }))));
+      const detail = await jsonRequest(`https://music.163.com/api/v3/song/detail?c=${query}`, { ...options, headers });
+      for (const track of detail.songs || []) byId.set(String(track.id), track);
+    } catch (error) {
+      if (error.code === 'REQUEST_ABORTED') throw error;
+      detailLimited = true;
+      break;
+    }
+  }
+  const ordered = desired.length ? desired.map(trackId => byId.get(trackId)).filter(Boolean) : rawTracks.slice(0, MAX_IMPORT_TRACKS);
+  const tracks = uniqueTracks(ordered.map(normalizeNetEaseTrack));
+  const total = Math.max(number(playlist.trackCount), rawTrackIds.length, tracks.length);
+  const partial = detailLimited || tracks.length < total;
+  if (!tracks.length && total > 0) throw new ProviderError('PLAYLIST_TRACKS_UNAVAILABLE', '网易云未返回可导入的歌曲，歌单可能需要平台登录。');
+  return {
+    platform: 'netease', id, title: safeText(playlist.name) || '网易云歌单',
+    cover: imageUrl(playlist.coverImgUrl, 'netease'), tracks, total, partial,
+    notes: partial ? [`已导入平台可公开读取的 ${tracks.length} / ${total} 首歌曲；单次最多 ${MAX_IMPORT_TRACKS} 首。`] : [],
+  };
+}
+
+async function readQQPlaylistPages(id, prefix, total, options) {
+  const tracks = [...prefix];
+  const disstid = Number(id);
+  if (!Number.isSafeInteger(disstid)) return { tracks, total };
+  const seen = new Set(tracks.map(track => track.id));
+  // Overlap each page by one track to detect a changed playlist or ignored offset.
+  let anchor = tracks.at(-1);
+  let offset = Math.max(0, tracks.length - 1);
+  let detail;
+  const deadline = AbortSignal.timeout(QQ_IMPORT_PAGING_TIMEOUT_MS);
+  const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
+  for (let page = 0; page < QQ_IMPORT_PAGE_LIMIT && offset < MAX_QQ_IMPORT_TRACKS - 1; page++) {
+    const length = Math.min(QQ_IMPORT_PAGE_SIZE, MAX_QQ_IMPORT_TRACKS - offset);
+    const body = JSON.stringify({
+      comm: { ct: 24, cv: 4747474, platform: 'yqq.json', uin: '0', g_tk: 5381, format: 'json' },
+      req_0: {
+        module: 'music.srfDissInfo.DissInfo', method: 'CgiGetDiss',
+        param: { disstid, song_begin: offset, song_num: length, tag: true, userinfo: true, orderlist: true },
+      },
+    });
+    let result;
+    try {
+      result = await jsonRequest('https://u.y.qq.com/cgi-bin/musicu.fcg', {
+        ...options, signal, method: 'POST', body, headers: { Referer: 'https://y.qq.com/', 'Content-Type': 'application/json' },
+      });
+    } catch (error) {
+      if (options.signal?.aborted) throw error;
+      break;
+    }
+    const data = result?.req_0?.data;
+    if (result?.code !== 0 || result.req_0?.code !== 0 || data?.code !== 0 || !Array.isArray(data.songlist)) break;
+    if (data.dirinfo?.id !== undefined && String(data.dirinfo.id) !== id) break;
+    detail ??= data.dirinfo;
+    const songs = data.songlist.slice(0, length).map(normalizeQQTrack);
+    if (anchor && songs[0]?.id !== anchor.id) break;
+    const hasMore = data.hasmore === 1 || data.hasmore === true;
+    const end = offset + songs.length;
+    total = Math.max(total, number(data.total_song_num ?? data.dirinfo?.songnum), end + Number(hasMore));
+    const additions = songs.filter(track => track && !seen.has(track.id) && seen.add(track.id));
+    tracks.push(...additions);
+    anchor = songs.at(-1);
+    if (!additions.length || !anchor || data.hasmore === 0 || data.hasmore === false || (!hasMore && end >= total)) break;
+    offset = end - 1;
+  }
+  return { detail, tracks, total };
+}
+
+async function importQQ(id, options) {
+  const query = new URLSearchParams({ type: '1', json: '1', utf8: '1', onlysong: '0', disstid: id, format: 'json', g_tk: '5381', loginUin: '0', hostUin: '0', inCharset: 'utf8', outCharset: 'utf-8', notice: '0', platform: 'yqq.json', needNewCode: '0' });
+  let playlist, legacyError;
+  try {
+    const data = await jsonRequest(`https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg?${query}`, { ...options, headers: { Referer: 'https://y.qq.com/' } });
+    if (data?.code !== 0 || !data.cdlist?.[0]) throw new ProviderError('PLAYLIST_UNAVAILABLE', 'QQ 音乐歌单不存在、未公开或暂时无法访问。');
+    playlist = data.cdlist[0];
+  } catch (error) {
+    if (options.signal?.aborted || error.code === 'REQUEST_ABORTED') throw error;
+    legacyError = error;
+  }
+  const rawTracks = Array.isArray(playlist?.songlist) ? playlist.songlist : [];
+  let tracks = uniqueTracks(rawTracks.slice(0, MAX_QQ_IMPORT_TRACKS).map(normalizeQQTrack));
+  let total = Math.max(number(playlist?.total_song_num ?? playlist?.songnum), rawTracks.length);
+  let detail;
+  if (!playlist || tracks.length < Math.min(total, MAX_QQ_IMPORT_TRACKS)) {
+    const prefix = tracks.length === rawTracks.length ? tracks : [];
+    const paged = await readQQPlaylistPages(id, prefix, total, options);
+    if (!playlist && !paged.detail && !paged.tracks.length) throw legacyError;
+    detail = paged.detail;
+    total = paged.total;
+    if (paged.tracks.length > tracks.length) tracks = paged.tracks;
+  }
+  const partial = tracks.length < total;
+  if (!tracks.length && total > 0) throw new ProviderError('PLAYLIST_TRACKS_UNAVAILABLE', 'QQ 音乐未返回可导入的歌曲，歌单可能需要平台登录。');
+  const notes = [];
+  if (partial) notes.push(`已导入 QQ 音乐的 ${tracks.length} / ${total} 首歌曲。${total > MAX_QQ_IMPORT_TRACKS ? `单次最多 ${MAX_QQ_IMPORT_TRACKS} 首。` : '可稍后重新导入未读取的歌曲。'}`);
+  return {
+    platform: 'qq', id, title: safeText(playlist?.dissname || detail?.title) || 'QQ 音乐歌单',
+    cover: imageUrl(playlist?.logo || detail?.picurl, 'qq'), tracks, total, partial, notes,
+  };
+}
+
+export async function importPlaylist(input, options = {}) {
+  const { platform, id } = await resolvePlaylistInput(input, options);
+  return platform === 'netease' ? importNetEase(id, options) : importQQ(id, options);
+}
+
+/** Public line-timed lyrics; no platform credentials or third-party proxy. */
+export async function fetchLyrics(track, options = {}) {
+  if (!track || !['netease', 'qq'].includes(track.platform)) throw new ProviderError('INVALID_TRACK', '不支持的音乐平台。', 400);
+  const sourceId = String(track.sourceId ?? '');
+  let rawLrc, rawTranslation, noLyric;
+  if (track.platform === 'netease') {
+    if (!numericId(sourceId)) throw new ProviderError('INVALID_TRACK', '网易云歌曲标识无效。', 400);
+    const query = new URLSearchParams({ id: sourceId, lv: '-1', kv: '-1', tv: '-1' });
+    const data = await jsonRequest(`https://music.163.com/api/song/lyric?${query}`, { ...options, headers: { Referer: 'https://music.163.com/' } });
+    if (data.code !== 200) throw new ProviderError('LYRICS_UNAVAILABLE', '平台暂时未能提供这首歌的歌词，请稍后重试。');
+    rawLrc = data.lrc?.lyric;
+    rawTranslation = data.tlyric?.lyric;
+    noLyric = data.nolyric === true;
+  } else {
+    if (!qqSongId(sourceId)) throw new ProviderError('INVALID_TRACK', 'QQ 音乐歌曲标识无效。', 400);
+    const query = new URLSearchParams({ songmid: sourceId, format: 'json', nobase64: '1' });
+    const data = await jsonRequest(`https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?${query}`, { ...options, headers: { Referer: 'https://y.qq.com/' } });
+    if (data.code !== 0) throw new ProviderError('LYRICS_UNAVAILABLE', '平台暂时未能提供这首歌的歌词，请稍后重试。');
+    // QQ's plain-text response can still contain XML numeric/name entities.
+    const entities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+    const decode = value => typeof value === 'string' ? value.slice(0, 256_000).replace(/&#(?:x([a-f\d]+)|(\d+));|&(amp|lt|gt|quot|apos);/gi, (match, hex, decimal, name) => {
+      if (name) return entities[name.toLowerCase()];
+      const point = parseInt(hex || decimal, hex ? 16 : 10);
+      return point <= 0x10ffff && !(point >= 0xd800 && point <= 0xdfff) ? String.fromCodePoint(point) : '\ufffd';
+    }) : '';
+    rawLrc = decode(data.lyric);
+    rawTranslation = decode(data.trans);
+  }
+  // Preserve line breaks and timing tags; bound individual lyric fields as well as the HTTP response.
+  const lyricText = value => typeof value === 'string' ? value.slice(0, 256_000).replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '') : '';
+  const lrc = lyricText(rawLrc);
+  const instrumental = noLyric || /^\s*(?:\[[^\]\n]+\]\s*)*(?:纯音乐|此歌曲为没有填词的纯音乐)[，,]?\s*请(?:您)?欣赏\s*$/.test(lrc);
+  return { lrc: instrumental ? '' : lrc, translation: instrumental ? '' : lyricText(rawTranslation), instrumental: Boolean(instrumental) };
+}
+
+/** Small official-cover proxy for track displays and canvas sampling; never accepts a caller URL. */
+export async function fetchArtwork(track, { fetchImpl = fetch, signal } = {}) {
+  const limit = 2 * 1024 * 1024;
+  const types = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/avif', 'image/gif']);
+  const validURL = value => {
+    let url;
+    try { url = new URL(value); } catch { throw new ProviderError('INVALID_ARTWORK_URL', '这首歌暂时没有可用的封面。'); }
+    const host = url.hostname;
+    if (url.protocol !== 'https:' || url.username || url.password || url.port || !(host === 'music.126.net' || host.endsWith('.music.126.net') || host === 'y.gtimg.cn')) {
+      throw new ProviderError('INVALID_ARTWORK_URL', '这首歌暂时没有可用的封面。');
+    }
+    return url;
+  };
+  let cover = track?.cover;
+  const sourceId = track?.sourceId;
+  if (!cover && track?.platform === 'netease' && numericId(sourceId) && track.id === `netease:${sourceId}`) {
+    // Older search results may be stored without a cover. Recover from official
+    // song metadata without changing their saved track or asking for audio.
+    const deadline = AbortSignal.timeout(1500);
+    const detail = await jsonRequest(neteaseSongDetailsURL([sourceId]), {
+      fetchImpl, signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+      maxBytes: 64 * 1024, headers: { Referer: 'https://music.163.com/' },
+    }).catch(error => { if (signal?.aborted) throw error; return null; });
+    const song = detail?.code === 200 && Array.isArray(detail.songs) ? detail.songs.find(item => String(item?.id) === sourceId) : null;
+    cover = normalizeNetEaseTrack(song)?.cover;
+  }
+  let url = validURL(cover);
+  const controller = new AbortController();
+  let reader, timedOut = false;
+  const stop = () => { controller.abort(); reader?.cancel().catch(() => {}); };
+  if (signal?.aborted) stop(); else signal?.addEventListener('abort', stop, { once: true });
+  const timer = setTimeout(() => { timedOut = true; stop(); }, REQUEST_TIMEOUT_MS);
+  try {
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+      if (signal?.aborted) throw new ProviderError('REQUEST_ABORTED', '请求已取消。', 499);
+      const response = await fetchImpl(url.href, {
+        method: 'GET', redirect: 'manual', signal: controller.signal,
+        headers: { Accept: [...types].join(', '), 'User-Agent': 'Mozilla/5.0', Referer: url.hostname === 'y.gtimg.cn' ? 'https://y.qq.com/' : 'https://music.163.com/' },
+      });
+      if (response.status >= 300 && response.status < 400 && response.headers.get('location')) {
+        response.body?.cancel?.().catch(() => {});
+        if (hop === MAX_REDIRECTS) throw new ProviderError('ARTWORK_REDIRECT_LIMIT', '平台封面地址暂时不可用。', 502);
+        url = validURL(new URL(response.headers.get('location'), url).href);
+        continue;
+      }
+      const upstreamType = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+      // NetEase also serves JPEGs under this nonstandard type.
+      const contentType = upstreamType === 'image/jpg' ? 'image/jpeg' : upstreamType;
+      if (!response.ok || !types.has(contentType) || Number(response.headers.get('content-length')) > limit) {
+        response.body?.cancel?.().catch(() => {});
+        throw new ProviderError('ARTWORK_UNAVAILABLE', '平台暂时未能提供可用的封面。', 502);
+      }
+      reader = response.body?.getReader();
+      let bytes;
+      if (!reader) bytes = new Uint8Array(await response.arrayBuffer());
+      else {
+        const chunks = [];
+        let size = 0;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          size += value.byteLength;
+          if (size > limit) { await reader.cancel(); throw new ProviderError('ARTWORK_TOO_LARGE', '这张封面过大，暂时无法提取颜色。', 502); }
+          chunks.push(value);
+        }
+        bytes = new Uint8Array(size);
+        let offset = 0;
+        for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+      }
+      if (signal?.aborted) throw new ProviderError('REQUEST_ABORTED', '请求已取消。', 499);
+      if (timedOut) throw new ProviderError('PROVIDER_UNREACHABLE', '平台封面响应超时。', 502);
+      if (!bytes.byteLength || bytes.byteLength > limit) throw new ProviderError('ARTWORK_TOO_LARGE', '平台封面大小无效。', 502);
+      return { bytes, contentType };
+    }
+  } catch (error) {
+    if (signal?.aborted) throw new ProviderError('REQUEST_ABORTED', '请求已取消。', 499);
+    if (error instanceof ProviderError) throw error;
+    throw new ProviderError('PROVIDER_UNREACHABLE', '平台封面暂时无法连接，请稍后再试。', 502);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', stop);
+    reader?.releaseLock();
+  }
+}
+
+/** Validate a platform-issued CDN URL. Never accepts arbitrary media/proxy hosts. */
+export function validateAudioUrl(value, platform) {
+  if (typeof value !== 'string' || value.length > 8192) throw new ProviderError('INVALID_AUDIO_URL', '平台没有返回有效的播放地址。', 502);
+  let url;
+  try { url = new URL(value); }
+  catch { throw new ProviderError('INVALID_AUDIO_URL', '平台没有返回有效的播放地址。', 502); }
+  const host = url.hostname;
+  const allowed = platform === 'netease'
+    ? host.endsWith('.music.126.net')
+    : host === 'aqqmusic.tc.qq.com' || host === 'stream.qqmusic.qq.com' || host.endsWith('.stream.qqmusic.qq.com');
+  if (!allowed || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.port) throw new ProviderError('INVALID_AUDIO_URL', '平台返回了无法使用的播放地址。', 502);
+  url.protocol = 'https:';
+  // SPlayer's Web compatibility mapping (SongManager.ts, commit
+  // 40d9ec606cc1e323c964ffea7bf0ab02f137e93b). These two platform-issued
+  // legacy hosts reject browser playback; keep the signed path/query intact.
+  if (platform === 'netease') {
+    const webHosts = { 'm704.music.126.net': 'm701.music.126.net', 'm804.music.126.net': 'm801.music.126.net' };
+    url.hostname = webHosts[host] || host;
+  }
+  return url.href;
+}
+
+function neteaseQuality(song) {
+  // `type` describes the issued file. Real authorized FLAC responses can
+  // retain encodeType='mp3'; that field must not override the actual type.
+  const rawFormat = song.type || song.encodeType;
+  const format = typeof rawFormat === 'string' && /^[A-Za-z0-9]{1,16}$/.test(rawFormat) ? rawFormat.toLowerCase() : '';
+  // A requested level or a high bitrate cannot turn MP3/AAC into lossless audio.
+  const lossless = ['flac', 'alac', 'wav', 'aiff'].includes(format);
+  const bitDepth = number(song.bitDepth) > 0 ? number(song.bitDepth) : null;
+  const sampleRate = number(song.sr ?? song.sampleRate) > 0 ? number(song.sr ?? song.sampleRate) : null;
+  const confirmedHiRes = bitDepth && sampleRate && (bitDepth > 16 || sampleRate > 48000);
+  const names = { jymaster: '超清母带', hires: confirmedHiRes ? 'Hi-Res 无损' : '无损', lossless: '无损' };
+  return {
+    level: lossless ? safeText(song.level, 40) || 'lossless' : number(song.br) >= 256000 ? 'exhigh' : number(song.br) > 0 ? 'standard' : 'unknown',
+    label: lossless ? names[song.level] || `${format.toUpperCase()} 无损` : format.toUpperCase() || '音质未知',
+    format: format || 'unknown', lossless,
+    bitrate: number(song.br) > 0 ? number(song.br) : null,
+    bitDepth, sampleRate,
+  };
+}
+
+async function requestNetEaseSong(sourceId, level, { neteaseSongUrl, cookie, fetchImpl, signal }) {
+  const path = '/api/song/enhance/player/url/v1';
+  const headers = { Referer: 'https://music.163.com/', ...(cookie ? { Cookie: cookie } : {}) };
+  const request = (requestedLevel, encodeType) => {
+    const query = new URLSearchParams({
+      ids: JSON.stringify([sourceId]), level: requestedLevel,
+      encodeType: ['exhigh', 'standard'].includes(requestedLevel) ? 'mp3' : encodeType,
+    });
+    return jsonRequest(`https://music.163.com${path}?${query}`, { fetchImpl, signal, headers });
+  };
+  if (!neteaseSongUrl) return request(level, 'flac');
+
+  // Use the upstream protocol handler with our fixed transport and per-session
+  // authorization. An adapter-generated response is never a playback source.
+  const invalidRequest = () => new ProviderError('PROVIDER_INVALID_RESPONSE', '网易云播放接口返回了无法识别的数据。', 502);
+  let platformRequest;
+  await neteaseSongUrl({ id: sourceId, level, cookie: {}, unblock: 'false', randomCNIP: false }, async (uri, data) => {
+    if (platformRequest || uri !== path || data?.ids !== `[${sourceId}]` || data.level !== level || data.encodeType !== 'flac') {
+      throw invalidRequest();
+    }
+    platformRequest = request(data.level, data.encodeType);
+    return { status: 200, body: await platformRequest, cookie: [] };
+  });
+  if (!platformRequest) throw invalidRequest();
+  return platformRequest;
+}
+
+/** Confirm the public/free recording separately from a failed player's defaults. */
+async function neteasePublicCandidate(track, sourceId, requestedQuality, options) {
+  if (options.allowClientFallback === false || options.allowLossyFallback === false || requestedQuality === 'standard'
+    || (track.id !== undefined && track.id !== `netease:${sourceId}`)
+    || typeof track.duration !== 'number' || !Number.isFinite(track.duration) || track.duration <= 0 || track.duration > 86_400) return null;
+  try {
+    const query = new URLSearchParams({ c: JSON.stringify([{ id: sourceId, v: 0 }]) });
+    // Public details use no music-account Cookie, even when the failed player
+    // requests used one. Neither client-supplied fee nor player 404 is proof.
+    const detail = await jsonRequest(`https://music.163.com/api/v3/song/detail?${query}`, {
+      fetchImpl: options.fetchImpl, signal: options.signal, headers: { Referer: 'https://music.163.com/' },
+    });
+    const song = Array.isArray(detail.songs) && detail.songs.length === 1 ? detail.songs[0] : null;
+    if (detail.code === 200 && String(song?.id) === sourceId) options.onTrackVip?.(neteaseTrackVip(song.fee));
+    // fee8 permits free low-quality playback; it is not proof of VIP audio.
+    if (detail.code !== 200 || String(song?.id) !== sourceId || ![0, 8].includes(song?.fee)
+      || typeof song.dt !== 'number' || !Number.isFinite(song.dt) || song.dt <= 0 || song.dt > 86_400_000
+      || Math.abs(song.dt / 1000 - track.duration) > 3) return null;
+    // This is a fixed official public route, not a guessed CDN file. The
+    // browser must still reject an error/preview or a mismatched timeline.
+    const url = new URL('https://music.163.com/song/media/outer/url');
+    url.searchParams.set('id', `${sourceId}.mp3`);
+    return {
+      kind: 'client-check', source: 'netease-public-outer', url: url.href,
+      quality: null, requestedQuality, qualityLimited: true, expiresAt: null,
+      fallbackReason: '改由本机验证网易云公开外链；平台未提供可选音质和参数。',
+    };
+  } catch {
+    if (options.signal?.aborted) throw new ProviderError('REQUEST_ABORTED', '请求已取消。', 499);
+    // Missing/denied public metadata cannot turn an unavailable source into a
+    // playable one, and does not replace the original source refusal.
+    return null;
+  }
+}
+
+/** Request the highest source; report the actual platform-issued format. */
+export async function resolveTrack(track, options = {}) {
+  const requestedQuality = parseRequestedQuality(options.quality);
+  if (!track || !['netease', 'qq'].includes(track.platform)) throw new ProviderError('INVALID_TRACK', '不支持的音乐平台。', 400);
+  const sourceId = String(track.sourceId ?? '');
+  if (track.platform === 'netease') {
+    if (!numericId(sourceId)) throw new ProviderError('INVALID_TRACK', '网易云歌曲标识无效。', 400);
+    if (options.cookie && (typeof options.cookie !== 'string' || options.cookie.length > 16384 || /[\r\n\0]/.test(options.cookie))) throw new ProviderError('INVALID_PLATFORM_AUTH', '网易云授权配置无效，请重新配置。', 500);
+    const ranks = { jymaster: 3, hires: 2, lossless: 1 };
+    let best, bestScore = -Infinity;
+    let publicCheckPossible = false, sawTrial = false;
+    // Some accounts are entitled to SQ but not master/Hi-Res. A denied higher
+    // request must not hide a lower lossless tier that the platform does permit.
+    const choices = { auto: ['jymaster', 'hires', 'lossless', 'exhigh', 'standard'], hires: ['hires', 'lossless', 'exhigh', 'standard'], lossless: ['lossless', 'exhigh', 'standard'], high: ['exhigh', 'standard'], standard: ['standard'] };
+    const levels = choices[requestedQuality].filter(level => options.allowLossyFallback !== false || !['exhigh', 'standard'].includes(level));
+    for (const level of levels) {
+      const data = await requestNetEaseSong(sourceId, level, options);
+      const song = data.data?.find(row => String(row.id) === sourceId);
+      if (song) {
+        // The player may report default fee 0 for unavailable recordings.
+        if (data.code === 200 && song.fee === 1) options.onTrackVip?.(true);
+        if (song.freeTrialInfo) sawTrial = true;
+        if (song.code === 404 && song.fee === 0 && !song.freeTrialInfo
+          && typeof song.payed === 'number' && Number.isFinite(song.payed) && song.payed >= 0) publicCheckPossible = true;
+      }
+      if (!song?.url || song.code !== 200) continue;
+      const kind = song.freeTrialInfo ? 'preview' : [0, 8].includes(Number(song.fee)) || number(song.payed) > 0 ? 'full' : 'unknown';
+      const quality = neteaseQuality(song);
+      const candidate = {
+        url: validateAudioUrl(song.url, 'netease'), kind,
+        quality,
+        expiresAt: sourceExpiry(song.expi),
+        ...(song.freeTrialInfo ? { preview: { start: number(song.freeTrialInfo.start), end: number(song.freeTrialInfo.end) } } : {}),
+      };
+      const score = (kind === 'full' ? 100 : kind === 'unknown' ? 0 : -100) + (quality.lossless ? 10 + (ranks[quality.level] || 0) : Math.min(1, (quality.bitrate || 0) / 1000000));
+      if (score > bestScore) { best = candidate; bestScore = score; }
+      if (kind === 'full' && ((quality.lossless && (ranks[quality.level] || 0) >= (ranks[level] || 1)) || (level === 'exhigh' && quality.bitrate >= 256000) || level === 'standard')) break;
+    }
+    if (!best) {
+      if (publicCheckPossible && !sawTrial) {
+        const candidate = await neteasePublicCandidate(track, sourceId, requestedQuality, options);
+        if (candidate) return candidate;
+      }
+      throw new ProviderError('AUDIO_UNAVAILABLE', '网易云暂未提供这首歌的可用音源，可能需要会员、平台登录或受地区限制。');
+    }
+    if (!best.quality.lossless && options.allowLossyFallback === false) throw new ProviderError('LOSSLESS_UNAVAILABLE', '网易云未提供这首歌的无损音源，请检查会员账号授权或选择允许播放有损音源。');
+    return requestedPlayback(best, requestedQuality);
+  }
+  return resolveQQTrack(sourceId, options);
+}
+
+function qqAuthorization(cookie) {
+  if (cookie !== undefined && (typeof cookie !== 'string' || cookie.length > 16384 || /[\r\n\u0000]/.test(cookie))) {
+    throw new ProviderError('INVALID_PLATFORM_COOKIE', 'QQ 音乐账号配置无效，请检查服务器端 Cookie。', 500);
+  }
+  const cookies = Object.fromEntries((cookie || '').split(';').flatMap(part => {
+    const at = part.indexOf('=');
+    if (at < 1) return [];
+    const rawValue = part.slice(at + 1).trim();
+    let value;
+    try { value = decodeURIComponent(rawValue); } catch { value = rawValue; }
+    return [[part.slice(0, at).trim(), value]];
+  }));
+  // Match the official web SDK's identity and CSRF derivation. Credentials are
+  // sent only as a header to musicu.fcg and never returned to the browser.
+  const rawUin = (cookies.wxopenid ? cookies.wxuin : cookies.uin) || cookies.p_uin || '';
+  const strippedUin = rawUin.replace(/^o/, '');
+  const uin = /^\d{1,13}$/.test(strippedUin) ? String(Number(strippedUin)) : '0';
+  const token = key => {
+    let hash = 5381;
+    for (const character of key || '') hash = (hash + (hash << 5) + character.charCodeAt(0)) | 0;
+    return hash & 0x7fffffff;
+  };
+  return {
+    uin,
+    hasMusicLogin: uin !== '0' && Boolean(cookies.qqmusic_key || cookies.qm_keyst),
+    guid: /^\d{1,20}$/.test(cookies.qqmusic_guid || '') ? cookies.qqmusic_guid : '1000000000',
+    comm: {
+      uin: Number(uin), format: 'json', ct: 24, cv: 0,
+      g_tk: token(cookies.skey || cookies.qqmusic_key),
+      g_tk_new_20200303: token(cookies.qqmusic_key || cookies.p_skey || cookies.skey || cookies.p_lskey || cookies.lskey),
+    },
+    headers: { Referer: 'https://y.qq.com/', ...(cookie ? { Cookie: cookie } : {}) },
+  };
+}
+
+function requestQQ(auth, module, method, param, options) {
+  const payload = { comm: auth.comm, req_0: { module, method, param } };
+  return jsonRequest(`https://u.y.qq.com/cgi-bin/musicu.fcg?data=${encodeURIComponent(JSON.stringify(payload))}`, { ...options, headers: auth.headers });
+}
+
+async function requestNetEaseMembership(cookie, options) {
+  if (!/(?:^|;\s*)MUSIC_U=[^;\s]+(?:;|$)/.test(cookie)) return null;
+  const csrfToken = /(?:^|;\s*)__csrf=([^;\s]*)/.exec(cookie)?.[1] ?? '';
+  const { vipInfo, neteaseWeapi } = await import('./netease-enhanced-protocol.js');
+  const expected = '/api/music-vip-membership/front/vip/info';
+  return vipInfo({ cookie: {}, randomCNIP: false }, (path, payload) => {
+    if (options.signal.aborted || path !== expected || payload?.userId !== '') return null;
+    return jsonRequest(`https://music.163.com/weapi/${expected.slice(5)}`, {
+      ...options, method: 'POST', body: new URLSearchParams(neteaseWeapi({ userId: '', csrf_token: csrfToken })),
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Referer: 'https://music.163.com/', Cookie: cookie },
+    });
+  });
+}
+
+/** Check music membership on the supplied account. An unknown result stays null. */
+export async function checkMusicMembership(platform, cookie, { signal, fetchImpl } = {}) {
+  if (!['qq', 'netease'].includes(platform) || typeof cookie !== 'string' || !/^[\x20-\x7e]{1,16384}$/.test(cookie) || signal?.aborted) return null;
+  const timeout = AbortSignal.timeout(MEMBERSHIP_TIMEOUT_MS);
+  const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  const options = { signal: requestSignal, fetchImpl, maxBytes: MEMBERSHIP_BODY_LIMIT };
+  try {
+    if (platform === 'netease') {
+      const result = await requestNetEaseMembership(cookie, options);
+      if (requestSignal.aborted || result?.code !== 200) return null;
+      const now = Date.now();
+      const entitlements = [[result.data?.associator, 100], [result.data?.redplus, 300]];
+      const states = entitlements.map(([entry, code]) => {
+        const expiry = entry?.expireTime;
+        // Only the observed music membership products and millisecond dates
+        // establish eligibility. A missing or conflicting entry stays unknown.
+        if (entry?.vipCode !== code || entry.rights === false || !Number.isSafeInteger(expiry) || expiry < 1e12 || expiry >= 1e13) return null;
+        return expiry > now;
+      });
+      if (states.includes(true)) return true;
+      return states.every(state => state === false) ? false : null;
+    }
+    const auth = qqAuthorization(cookie);
+    if (!auth.hasMusicLogin) return null;
+    const result = await requestQQ(auth, 'VipLogin.VipLoginInter', 'vip_login_base', {}, options);
+    if (requestSignal.aborted || result?.code !== 0 || result.req_0?.code !== 0) return null;
+    const data = result.req_0.data;
+    const flags = [data?.identity?.vip, data?.identity?.HugeVip, data?.svip];
+    if (flags.some(flag => flag === 1)) return true;
+    return flags.every(flag => flag === 0) ? false : null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveQQTrack(sourceId, options) {
+  if (!qqSongId(sourceId)) throw new ProviderError('INVALID_TRACK', 'QQ 音乐歌曲标识无效。', 400);
+  const auth = qqAuthorization(options.cookie);
+  const allowLossyFallback = options.allowLossyFallback !== false;
+  const requestedQuality = parseRequestedQuality(options.quality);
+  const request = (module, method, param) => requestQQ(auth, module, method, param, options);
+  const unavailable = () => new ProviderError(
+    allowLossyFallback ? 'AUDIO_UNAVAILABLE' : 'LOSSLESS_UNAVAILABLE',
+    allowLossyFallback
+      ? 'QQ 音乐未提供这首歌的可用音源，可能需要对应账号权限或受地区限制。'
+      : 'QQ 音乐未提供这首歌的无损音源，需要对应账号权限，或平台暂不支持此曲目的无损播放。',
+    422,
+  );
+  const metadata = await request('music.pf_song_detail_svr', 'get_song_detail_yqq', { song_mid: sourceId, song_type: 0 });
+  const song = metadata.req_0?.data?.track_info;
+  if (metadata.code !== 0 || metadata.req_0?.code !== 0 || song?.mid !== sourceId) throw unavailable();
+  options.onTrackVip?.(qqTrackVip(song.pay));
+  if (!qqSongId(song.file?.media_mid)) throw unavailable();
+  const file = song.file;
+  const membershipTrack = auth.hasMusicLogin && song.pay?.pay_play === 1 && song.pay?.pay_month === 1;
+  const quality = (level, label, format, lossless, bitrate = null, bitDepth = null, sampleRate = null) => ({ level, label, format, lossless, bitrate, bitDepth, sampleRate });
+  const candidates = [];
+  const advertisedHiRes = number(file.size_hires) > 0;
+  const hasHiRes = advertisedHiRes && [16, 24, 32].includes(number(file.hires_bitdepth)) && number(file.hires_sample) >= 32000 && number(file.hires_sample) <= 768000 && (number(file.hires_bitdepth) > 16 || number(file.hires_sample) > 48000);
+  // RS01 is accepted only when this track advertises Hi-Res and the official
+  // vkey response confirms that exact file. No private mflac/mgg decoder or
+  // speculative CDN path is used with HTMLAudioElement.
+  if (hasHiRes && ['auto', 'hires'].includes(requestedQuality)) candidates.push({ prefix: 'RS01', ext: 'flac', quality: quality('hires', 'Hi-Res 无损', 'flac', true, null, number(file.hires_bitdepth), number(file.hires_sample)) });
+  if (number(file.size_flac) > 0 && ['auto', 'hires', 'lossless'].includes(requestedQuality)) candidates.push({ prefix: 'F000', ext: 'flac', quality: quality('lossless', '无损 FLAC', 'flac', true) });
+  if (allowLossyFallback) {
+    if (requestedQuality !== 'standard' && number(file.size_320mp3) > 0) candidates.push({ prefix: 'M800', ext: 'mp3', quality: quality('exhigh', 'MP3 320 kbps', 'mp3', false, 320000) });
+    if (number(file.size_128mp3) > 0) candidates.push({ prefix: 'M500', ext: 'mp3', quality: quality('standard', 'MP3 128 kbps', 'mp3', false, 128000) });
+    if (number(file.size_96aac) > 0) candidates.push({ prefix: 'C400', ext: 'm4a', quality: quality('low', 'AAC 96 kbps', 'm4a', false, 96000) });
+  }
+  let limitedPlayback;
+  for (const candidate of candidates) {
+    const filename = `${candidate.prefix}${file.media_mid}.${candidate.ext}`;
+    const data = await request('vkey.GetVkeyServer', 'CgiGetVkey', {
+      guid: auth.guid, songmid: [sourceId], songtype: [0], uin: auth.uin,
+      loginflag: 1, platform: '20', filename: [filename],
+    });
+    const detail = data.req_0?.data;
+    // A successful API code is insufficient: empty purl is a common permission
+    // refusal. testfile/preview may be a different song and are never fallbacks.
+    // songmid is the explicit song identity; QQ may return a different mid
+    // alongside it. Use mid only when songmid was not provided.
+    const info = Array.isArray(detail?.midurlinfo) && detail.midurlinfo.find(row =>
+      (row.songmid === undefined ? row.mid : row.songmid) === sourceId
+      && row.filename === filename && typeof row.purl === 'string' && row.purl,
+    );
+    if (data.code !== 0 || data.req_0?.code !== 0 || !info || (info.result !== undefined && Number(info.result) !== 0)) continue;
+    let direct;
+    for (const sip of Array.isArray(detail.sip) ? detail.sip : []) {
+      try {
+        const proposed = new URL(info.purl, sip);
+        if (proposed.pathname.split('/').pop() !== filename) continue;
+        direct = validateAudioUrl(proposed.href, 'qq');
+        break;
+      } catch { /* Try only the next official CDN returned for this file. */ }
+    }
+    if (!direct) continue;
+    const preview = info.freeTrialInfo || info.preview;
+    const trial = Boolean(preview || number(info.is_preview) || number(info.isPreview) || number(info.try_play));
+    const permissionUnclear = number(info.pneedbuy) > 0 || number(info.pneed) > 0;
+    // Subscribers may have no purchase flags. Require the official signer to
+    // issue a key for this exact file and explicitly clear both payment flags.
+    const membershipPlayback = membershipTrack && candidate.prefix === 'F000'
+      && info.result === 0 && info.pneed === 0 && info.pneedbuy === 0
+      && [info.is_preview, info.isPreview, info.try_play].every(flag => [undefined, null, false, 0, '0'].includes(flag))
+      && Boolean(new URL(direct).searchParams.get('vkey'));
+    const fullAllowed = membershipPlayback || song.pay?.pay_play === 0 || number(song.pay?.pay_status) > 0
+      || number(info.isbuy) > 0 || number(info.hisbuy) > 0;
+    const kind = trial ? 'preview' : !permissionUnclear && fullAllowed ? 'full' : 'unknown';
+    const playback = {
+      url: direct, kind,
+      expiresAt: sourceExpiry(detail.expiration),
+      quality: candidate.quality,
+      ...(preview ? { preview: { start: number(preview.start), end: number(preview.end) } } : {}),
+    };
+    const described = requestedPlayback(playback, requestedQuality, requestedQuality === 'auto' && advertisedHiRes ? 4 : targetRank(requestedQuality));
+    if (kind === 'full') return described;
+    // A higher-quality trial must not hide an authorized full lower-quality
+    // stream. Keep the best honest refusal when no full resource is issued.
+    limitedPlayback ||= described;
+  }
+  if (limitedPlayback) return limitedPlayback;
+  throw unavailable();
+}
