@@ -435,9 +435,9 @@ export class RoomClient {
     listen('error', () => {
       if (!current()) return;
       this._closeStream();
-      this._connected = false;
       this._nextStreamAttemptAt = this._monotonicClock() + Math.min(30_000, 1000 * 2 ** Math.min(5, this._streamFailures++));
-      this._emit();
+      // A failed event stream alone does not invalidate the last usable room snapshot.
+      // The HTTP fallback confirms connectivity and handles failures through _handleFailure.
       this._poll(true);
     });
   }
