@@ -1,0 +1,41 @@
+# Standalone vhost for the DNS-only direct entry. Install in nginx's http context.
+server {
+    listen 80;
+    server_name music-direct.otisuki.xyz;
+    set_real_ip_from unix:;
+
+    if ($host != music-direct.otisuki.xyz) { return 404; }
+
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/lib/letsencrypt;
+        default_type text/plain;
+        try_files $uri =404;
+    }
+
+    location = /music {
+        return 308 https://music-direct.otisuki.xyz/music/;
+    }
+
+    location ^~ /music/ {
+        return 308 https://music-direct.otisuki.xyz$request_uri;
+    }
+
+    location / { return 404; }
+}
+
+server {
+    listen 443 ssl;
+    server_name music-direct.otisuki.xyz;
+
+    # Reuse the public wildcard full chain and key from the canonical vhost.
+    ssl_certificate /replace/with/existing/fullchain.pem;
+    ssl_certificate_key /replace/with/existing/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    # Replace any inherited Cloudflare real-IP trust. This vhost uses TCP only.
+    set_real_ip_from unix:;
+    if ($host != music-direct.otisuki.xyz) { return 404; }
+
+    include /etc/listentogether/nginx-music.conf;
+    location / { return 404; }
+}

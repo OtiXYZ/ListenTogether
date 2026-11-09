@@ -1,0 +1,18 @@
+.vip-badge {
+  display: inline-block;
+  flex: 0 0 auto;
+  vertical-align: middle;
+  padding: 2px 5px;
+  border-radius: 4px;
+  font-size: 9px;
+  font-weight: 650;
+  line-height: 1.2;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+.vip-badge-qq { color: #17643d; background: #dff2e5; }
+.vip-badge-netease { color: #a22f35; background: #fae4e4; }
+.member-vip-badges { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.track-vip-title { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.track-vip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.current-track-vip { flex: 0 0 auto; }

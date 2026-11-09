@@ -1,0 +1,76 @@
+plugins {
+    id 'com.android.application' version '9.1.1'
+}
+
+abstract class SyncLocalWebAssets extends Sync {
+    @OutputDirectory abstract DirectoryProperty getAssetsDirectory()
+}
+
+def siteHost = providers.gradleProperty('tongpinDirect').getOrElse('false') == 'true' ?
+    'music-direct.otisuki.xyz' : 'otisuki.xyz'
+def webUpdateKey = rootProject.file('web-update-public-key.txt')
+if (!webUpdateKey.isFile()) throw new GradleException('Missing web update public key')
+def webBaseline = providers.gradleProperty('tongpinWebBaselineRevision').getOrElse('1')
+if (!(webBaseline ==~ /[1-9][0-9]{0,8}/)) throw new GradleException('Invalid bundled web revision')
+
+android {
+    namespace 'xyz.otisuki.tongpin'
+    compileSdk 36
+    buildToolsVersion '36.0.0'
+
+    defaultConfig {
+        applicationId 'xyz.otisuki.tongpin'
+        minSdk 28
+        targetSdk 36
+        versionCode 41
+        versionName '1.2.0'
+        manifestPlaceholders.tongpinSiteHost = siteHost
+        buildConfigField 'String', 'SITE_HOST', "\"${siteHost}\""
+        buildConfigField 'String', 'SITE_ORIGIN', "\"https://${siteHost}\""
+        buildConfigField 'int', 'WEB_BASELINE_REVISION', webBaseline
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    sourceSets {
+        main.assets.srcDir rootProject.file('../shared')
+    }
+}
+
+androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+    def localWebAssets = tasks.register("sync${variant.name.capitalize()}LocalWebAssets", SyncLocalWebAssets) {
+        into assetsDirectory
+        from(webUpdateKey)
+        from(rootProject.file('../../public')) {
+            into 'tongpin-web'
+            include 'music.html', '*.js', '*.css', 'assets/*.svg', 'vendor/qrcode.js', 'vendor/qrcode.LICENSE.txt'
+            exclude 'local-app.js', 'local.css'
+            filteringCharset = 'UTF-8'
+            filesMatching('music.html') {
+                filter { line ->
+                    line.replace('<html lang="zh-CN">', '<html lang="zh-CN" data-tongpin-android>')
+                        .replace('</head>', '  <link rel="stylesheet" href="./android-safe-area.css">\n</head>')
+                }
+            }
+            filesMatching('styles.css') {
+                // Keep the bundled UI usable before the network is available.
+                filter { line -> line.startsWith("@import url('https://fonts.googleapis.com/") ? null : line }
+            }
+        }
+        from(layout.projectDirectory.file('src/main/web/android-safe-area.css')) {
+            into 'tongpin-web'
+        }
+    }
+    variant.sources.assets.addGeneratedSourceDirectory(localWebAssets) { it.assetsDirectory }
+}
+
+dependencies {
+    implementation 'androidx.webkit:webkit:1.14.0'
+}

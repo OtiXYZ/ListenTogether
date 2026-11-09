@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>同频 · 连接网易云</title>
+  <link rel="stylesheet" href="confirm.css">
+  <script type="module" src="confirm.js"></script>
+</head>
+<body>
+  <main>
+    <p class="brand">同频 · 网易云账号连接</p>
+    <h1>连接你的网易云账号</h1>
+    <p>只读取 <strong>MUSIC_U</strong>，密文经当前同频网页交给 <strong>https://otisuki.xyz/music/</strong>，由该服务保存。</p>
+    <p>网页不会收到明文凭据。本扩展不读取密码，不修改网易云 Cookie，也不将凭据写入扩展存储或日志。</p>
+    <aside>浏览器授权的粒度是整个网易云站点的 Cookie，并非物理限制为单个 Cookie。本扩展代码只读取 MUSIC_U；本次操作结束会移除临时可选权限。</aside>
+    <p>如果尚未在网易云官网正常登录，请先完成官方登录，再回同频重新发起。</p>
+    <p id="status" role="status" aria-live="polite">正在检查本次连接…</p>
+    <div class="actions">
+      <button id="confirm" disabled>确认读取并加密连接</button>
+      <button id="cancel" class="secondary">取消</button>
+    </div>
+  </main>
+</body>
+</html>

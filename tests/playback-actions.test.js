@@ -1,0 +1,134 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { roomPreparationLabel, toggleRoomPlayback } from '../public/playback-actions.js';
+
+const deferred = () => {
+  let resolve;
+  let reject;
+  const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+};
+
+function fixture(changes = {}, status = {}) {
+  const state = { user: { username: '验收甲' }, currentId: 'netease:1', playbackVersion: 4, revision: 10, playing: false, connected: true, ...changes };
+  const calls = [];
+  let unlock = () => true;
+  const client = {
+    getState: () => structuredClone(state),
+    togglePlay: async () => { calls.push(state.playing ? 'pause' : 'play'); return { ok: true }; },
+  };
+  const player = {
+    getStatus: () => ({ state: 'paused', currentId: state.currentId, ...status }),
+    unlock: () => { calls.push('unlock'); return unlock(); },
+  };
+  return { state, calls, client, player, setUnlock: operation => { unlock = operation; } };
+}
+
+test('a failed native start leaves the shared room paused', async () => {
+  const f = fixture();
+  f.setUnlock(() => false);
+  const result = await toggleRoomPlayback(f.client, f.player);
+  assert.equal(result.ready, false);
+  assert.equal(result.reason, 'source-not-ready');
+  assert.deepEqual(f.calls, ['unlock']);
+  assert.equal(f.state.playing, false);
+});
+
+test('a rejected native start does not send a room action', async () => {
+  const f = fixture();
+  f.setUnlock(() => Promise.reject(new Error('decoder failed')));
+  await assert.rejects(toggleRoomPlayback(f.client, f.player), /decoder failed/);
+  assert.deepEqual(f.calls, ['unlock']);
+});
+
+test('gesture starts audio immediately but the shared clock waits for successful playback', async () => {
+  const f = fixture();
+  const start = deferred();
+  f.setUnlock(() => start.promise);
+  const pending = toggleRoomPlayback(f.client, f.player);
+  assert.deepEqual(f.calls, ['unlock'], 'unlock is called during the original gesture');
+  start.resolve(true);
+  const result = await pending;
+  assert.equal(result.action, 'play');
+  assert.deepEqual(f.calls, ['unlock', 'play']);
+});
+
+test('a healthy playing room can still be paused without another audio start', async () => {
+  const f = fixture({ playing: true }, { state: 'playing' });
+  const result = await toggleRoomPlayback(f.client, f.player);
+  assert.equal(result.action, 'pause');
+  assert.deepEqual(f.calls, ['pause']);
+});
+
+test('playback controls leave preparation and scheduled start on the shared timeline', async () => {
+  for (const [changes, label] of [
+    [{ transition: { ready: 2, total: 3 } }, '正在准备下一首 · 已就绪 2/3'],
+    [{ playing: true, startInMs: 400 }, '即将同步播放'],
+  ]) {
+    const f = fixture(changes);
+    assert.equal(roomPreparationLabel(f.state), label);
+    assert.equal((await toggleRoomPlayback(f.client, f.player)).reason, 'room-preparing');
+    assert.deepEqual(f.calls, []);
+  }
+  assert.equal(roomPreparationLabel({ connected: false, startInMs: 400 }), '');
+  assert.equal(roomPreparationLabel({ connected: true, startInMs: 0 }), '');
+});
+
+test('a failed or browser-blocked device retries locally without pausing other listeners', async () => {
+  for (const state of ['error', 'blocked']) {
+    const f = fixture({ playing: true }, { state });
+    f.setUnlock(() => false);
+    const result = await toggleRoomPlayback(f.client, f.player);
+    assert.equal(result.action, 'local-retry');
+    assert.equal(result.ready, false);
+    assert.deepEqual(f.calls, ['unlock']);
+    assert.equal(f.state.playing, true);
+  }
+});
+
+test('a delayed successful unlock cannot restart a changed track, seek, session or disconnected room', async () => {
+  for (const change of [
+    state => { state.currentId = 'qq:2'; },
+    state => { state.playbackVersion++; },
+    state => { state.user = { username: '验收乙' }; },
+    state => { state.connected = false; },
+    state => { state.playing = true; },
+  ]) {
+    const f = fixture();
+    const start = deferred();
+    f.setUnlock(() => start.promise);
+    const pending = toggleRoomPlayback(f.client, f.player);
+    change(f.state);
+    start.resolve(true);
+    const result = await pending;
+    assert.equal(result.reason, 'stale');
+    assert.deepEqual(f.calls, ['unlock']);
+  }
+});
+
+test('new playback intent supersedes an older pending unlock and sends only one shared action', async () => {
+  const f = fixture();
+  const first = deferred();
+  const second = deferred();
+  const pendingStarts = [first, second];
+  f.setUnlock(() => pendingStarts.shift().promise);
+  const old = toggleRoomPlayback(f.client, f.player);
+  const latest = toggleRoomPlayback(f.client, f.player);
+  first.resolve(true);
+  assert.equal((await old).reason, 'superseded');
+  assert.deepEqual(f.calls, ['unlock', 'unlock']);
+  second.resolve(true);
+  assert.equal((await latest).action, 'play');
+  assert.deepEqual(f.calls, ['unlock', 'unlock', 'play']);
+});
+
+test('queue-only updates do not discard a valid native start', async () => {
+  const f = fixture();
+  const start = deferred();
+  f.setUnlock(() => start.promise);
+  const pending = toggleRoomPlayback(f.client, f.player);
+  f.state.revision++;
+  start.resolve(true);
+  assert.equal((await pending).action, 'play');
+  assert.deepEqual(f.calls, ['unlock', 'play']);
+});

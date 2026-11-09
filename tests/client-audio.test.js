@@ -1,0 +1,767 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { RoomClient, CATALOG, MEMBERS, ApiError, apiRequest } from '../public/room-client.js';
+import { AudioPlayer, formatAudioQuality, audioQualityExplanation, updateAudioQualitySelect, AUDIO_QUALITY_STORAGE_KEY } from '../public/audio-player.js';
+
+const track = { id: 'netease:1', platform: 'netease', sourceId: '1', title: 'Test', artist: 'Artist', duration: 100 };
+const track2 = { ...track, id: 'qq:second', platform: 'qq', sourceId: 'second', title: 'Second' };
+const room = (changes = {}) => ({ revision: 1, roomName: 'A room', current: track, queue: [track2], playing: false, position: 10, updatedAt: 100_000, votes: [], members: [{ id: '叶舟', name: '叶舟' }], threshold: 1, ...changes });
+const bootstrap = (changes = {}) => ({ user: { username: '叶舟' }, room: room(), playlists: [{ id: 'pl1', tracks: [track, track2] }], favorites: [], history: [], serverTime: 100_000, ...changes });
+const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
+const flush = async () => { await new Promise(resolve => setImmediate(resolve)); };
+
+test('an empty room is readable before connect and after an empty bootstrap', async () => {
+  const client = new RoomClient({
+    fetchImpl: async () => json(bootstrap({ room: room({ current: null, queue: [], position: 0 }), playlists: [] })),
+    clock: () => 100_000, storage: null, pollInterval: 0,
+  });
+  assert.equal(client.getState().currentId, null);
+  assert.equal(client.getState().elapsed, 0);
+  assert.deepEqual(client.getState().queue, []);
+  await client.connect();
+  assert.equal(client.getState().currentId, null);
+  assert.equal(client.getState().elapsed, 0);
+  assert.deepEqual(CATALOG, []);
+  client.tick();
+  assert.equal(client.getExpectedPosition(), 0);
+  client.disconnect();
+});
+
+test('client keeps server state separate from device preferences and observed media time', async () => {
+  let now = 100_000;
+  const saved = new Map();
+  const storage = { getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value) };
+  const client = new RoomClient({ fetchImpl: async () => json(bootstrap({ room: room({ playing: true }) })), clock: () => now, storage, pollInterval: 0 });
+  await client.connect();
+  assert.equal(CATALOG.length, 2);
+  assert.equal(MEMBERS[0].id, '叶舟');
+  assert.equal(client.getState().elapsed, 10);
+  now += 3000;
+  client.tick();
+  assert.equal(client.getExpectedPosition(), 13);
+  client.setAudioPosition(11.3, { trackId: track.id });
+  assert.equal(client.getState().elapsed, 11.3);
+  assert.equal(client.getState().expectedPosition, 13);
+  client.setVolume(0);
+  client.toggleMute();
+  assert.equal(client.getState().volume, .65);
+  assert.equal(client.getState().muted, false);
+  const preferences = JSON.parse([...saved.values()][0]);
+  assert.deepEqual(Object.keys(preferences).sort(), ['muted', 'volume']);
+  client.disconnect();
+});
+
+test('stale room responses cannot undo a newer revision and mutation errors do not change state', async () => {
+  let response = bootstrap();
+  const client = new RoomClient({ fetchImpl: async () => json(response), clock: () => 100_000, storage: null, pollInterval: 0 });
+  await client.connect();
+  response = { room: room({ revision: 4, queue: [] }), serverTime: 100_000 };
+  await client.removeTrack(track2.id);
+  response = { room: room({ revision: 2 }), serverTime: 100_000 };
+  await client.voteSkip();
+  assert.equal(client.getState().revision, 4);
+  assert.deepEqual(client.getState().queue, []);
+  client._fetch = async () => json({ error: { code: 'ALREADY_VOTED', message: '已经投过票' } }, 409);
+  await assert.rejects(client.voteSkip(), error => error.code === 'ALREADY_VOTED' && error.status === 409);
+  assert.equal(client.getState().revision, 4);
+  client.disconnect();
+});
+
+test('room metadata overrides imported copies and unauthorized polling hands auth teardown to the app', async () => {
+  const states = [];
+  const errors = [];
+  const client = new RoomClient({
+    fetchImpl: async () => json(bootstrap({ room: room({ current: { ...track, requestedBy: '柠七' } }) })),
+    clock: () => 100_000, storage: null, pollInterval: 0, onError: error => errors.push(error),
+  });
+  client.subscribe(state => states.push(state));
+  await client.connect();
+  assert.equal(CATALOG.find(item => item.id === track.id).requestedBy, '柠七');
+  states.length = 0;
+  client._fetch = async () => json({ error: { code: 'unauthorized', message: '请重新登录' } }, 401);
+  await client._poll();
+  assert.equal(states.length, 0);
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].status, 401);
+  assert.equal(client.getState().user, null);
+  assert.equal(client.getState().connected, false);
+});
+
+test('all body-less mutations send JSON and resolve API requests only JSON URL metadata', async () => {
+  let observed;
+  await apiRequest('/api/logout', { method: 'POST', fetchImpl: async (path, init) => { observed = { path, ...init }; return json({ ok: true }); } });
+  assert.equal(observed.headers['Content-Type'], 'application/json');
+  assert.equal(observed.body, '{}');
+  assert.equal(observed.credentials, 'same-origin');
+  await assert.rejects(apiRequest('https://somewhere.example/audio.mp3'), ApiError);
+});
+
+class FakeAudio extends EventTarget {
+  constructor() { super(); this.preload = ''; this.readyState = 1; this.currentTime = 0; this.duration = 100; this.paused = true; this.ended = false; this.volume = 1; this.muted = false; this.src = ''; this.error = null; this.plays = 0; this.rejectPlay = null; }
+  play() { ++this.plays; if (this.rejectPlay) return Promise.reject(this.rejectPlay); this.paused = false; return Promise.resolve(); }
+  pause() { this.paused = true; }
+  load() {}
+  removeAttribute(name) { if (name === 'src') this.src = ''; }
+}
+class FakeClient {
+  constructor(changes = {}) { this.state = { ...room(), currentId: track.id, elapsed: 10, expectedPosition: 10, volume: .4, muted: false, ...changes }; this.listeners = new Set(); this.calls = []; this.resolve = async () => ({ url: 'https://m10.music.126.net/song.mp3', kind: 'full' }); }
+  getState() { return { ...this.state }; }
+  subscribe(listener) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
+  emit(changes) { this.state = { ...this.state, ...changes }; for (const listener of this.listeners) listener(this.getState()); }
+  getExpectedPosition() { return this.state.expectedPosition; }
+  setAudioPosition(seconds, options) { this.sample = { seconds, ...options }; }
+  resolveTrack(id, options = {}) { this.calls.push(['resolve', id, options.quality]); return this.resolve(id, options); }
+  async recordHistory(id) { this.calls.push(['history', id]); }
+  async onEnded(id, revision) { this.calls.push(['ended', id, revision]); }
+}
+
+test('audio uses a direct CDN src, observed media time and drift correction', async () => {
+  const client = new FakeClient();
+  const audio = new FakeAudio();
+  const player = new AudioPlayer(client, { audio });
+  await flush();
+  assert.equal(audio.src, 'https://m10.music.126.net/song.mp3');
+  assert.equal(audio.crossOrigin, undefined);
+  assert.equal(audio.currentTime, 10);
+  assert.equal(player.getStatus().state, 'paused');
+  client.emit({ playing: true });
+  await flush();
+  assert.equal(player.getStatus().state, 'playing');
+  audio.currentTime = 12.4;
+  audio.dispatchEvent(new Event('timeupdate'));
+  assert.equal(client.sample.seconds, 12.4);
+  client.emit({ playing: false, expectedPosition: 15 });
+  assert.equal(audio.currentTime, 15);
+  assert.equal(audio.paused, true);
+  player.destroy();
+});
+
+test('autoplay rejection is blocked, never playing, until an explicit unlock succeeds', async () => {
+  const client = new FakeClient({ playing: true });
+  const audio = new FakeAudio();
+  audio.rejectPlay = Object.assign(new Error('gesture needed'), { name: 'NotAllowedError' });
+  let blocked = 0;
+  const player = new AudioPlayer(client, { audio, onBlocked: () => ++blocked });
+  await flush();
+  assert.equal(player.getStatus().state, 'blocked');
+  assert.equal(blocked, 1);
+  client.emit({ volume: .7 });
+  assert.equal(audio.plays, 1);
+  audio.rejectPlay = null;
+  await player.unlock();
+  assert.equal(player.getStatus().state, 'playing');
+  player.destroy();
+});
+
+test('a slower old resolve cannot replace the current song', async () => {
+  const client = new FakeClient();
+  let resolveFirst;
+  client.resolve = id => id === track.id ? new Promise(resolve => { resolveFirst = resolve; }) : Promise.resolve({ url: 'https://aqqmusic.tc.qq.com/second.m4a', kind: 'full' });
+  const audio = new FakeAudio();
+  const player = new AudioPlayer(client, { audio });
+  client.emit({ currentId: track2.id, current: track2 });
+  await flush();
+  resolveFirst({ url: 'https://m10.music.126.net/old.mp3', kind: 'full' });
+  await flush();
+  assert.equal(audio.src, 'https://aqqmusic.tc.qq.com/second.m4a');
+  assert.equal(player.getStatus().currentId, track2.id);
+  player.destroy();
+});
+
+test('previews are refused without changing the room; a full end notifies the room', async () => {
+  const previewClient = new FakeClient({ playing: true });
+  previewClient.resolve = async () => ({ url: 'https://m10.music.126.net/preview.mp3', kind: 'preview' });
+  const previewAudio = new FakeAudio();
+  previewAudio.duration = 30;
+  const preview = new AudioPlayer(previewClient, { audio: previewAudio });
+  await flush();
+  previewAudio.currentTime = 30;
+  previewAudio.dispatchEvent(new Event('ended'));
+  await flush();
+  assert.equal(preview.getStatus().previewEnded, true);
+  assert.equal(preview.getStatus().code, 'FULL_AUDIO_REQUIRED');
+  assert.equal(previewAudio.src, '');
+  assert.equal(previewAudio.plays, 0);
+  assert.equal(previewClient.calls.some(([action]) => action === 'ended'), false);
+  previewClient.emit({ expectedPosition: 2, playing: false });
+  assert.equal(previewAudio.currentTime, 30, 'a room seek must not turn a refused trial into full-song playback');
+  assert.equal(preview.getStatus().state, 'error');
+  preview.destroy();
+
+  const fullClient = new FakeClient({ playing: true, expectedPosition: 100 });
+  const fullAudio = new FakeAudio();
+  const full = new AudioPlayer(fullClient, { audio: fullAudio });
+  await flush();
+  fullAudio.currentTime = 100;
+  fullAudio.dispatchEvent(new Event('ended'));
+  await flush();
+  assert.ok(fullClient.calls.some(([action]) => action === 'history'));
+  assert.ok(fullClient.calls.some(([action]) => action === 'ended'));
+  full.destroy();
+});
+
+test('unavailable media refreshes metadata once and never advances the queue', async () => {
+  const client = new FakeClient({ playing: true });
+  const audio = new FakeAudio();
+  const errors = [];
+  const player = new AudioPlayer(client, { audio, onError: error => errors.push(error) });
+  await flush();
+  audio.error = { code: 2 };
+  audio.dispatchEvent(new Event('error'));
+  await flush();
+  audio.dispatchEvent(new Event('error'));
+  await flush();
+  assert.equal(client.calls.filter(([action]) => action === 'resolve').length, 2);
+  assert.equal(client.calls.some(([action]) => action === 'ended'), false);
+  assert.equal(player.getStatus().state, 'error');
+  assert.equal(errors.length, 1);
+  player.destroy();
+});
+
+test('expected concurrent playback-end conflicts do not surface as media errors', async () => {
+  for (const code of ['stale-playback', 'not-ended', 'room-busy']) {
+    const client = new FakeClient({ playing: true, expectedPosition: 100 });
+    client.onEnded = async () => { throw new ApiError('A newer room operation won', { code, status: 409 }); };
+    const audio = new FakeAudio();
+    const errors = [];
+    const player = new AudioPlayer(client, { audio, onError: error => errors.push(error) });
+    await flush();
+    audio.currentTime = 100;
+    audio.dispatchEvent(new Event('ended'));
+    await flush();
+    assert.equal(errors.length, 0, code);
+    player.destroy();
+  }
+});
+
+const losslessQuality = { level: 'lossless', label: '无损', format: 'flac', lossless: true, bitrate: 892000, bitDepth: 16, sampleRate: 44100 };
+const lossyQuality = { level: 'exhigh', label: '极高', format: 'mp3', lossless: false, bitrate: 320000, bitDepth: null, sampleRate: 44100 };
+
+test('account changes reload only the device source and preserve shared song, progress and playback intent', async () => {
+  const client = new FakeClient();
+  const audio = new FakeAudio();
+  const player = new AudioPlayer(client, { audio, syncInterval: 0 });
+  await flush();
+  const before = JSON.stringify(client.state);
+  client.resolve = async () => ({ url: 'https://m10.music.126.net/member.flac', kind: 'full', quality: losslessQuality });
+  await player.reloadSource();
+  assert.equal(audio.src, 'https://m10.music.126.net/member.flac');
+  assert.equal(player.getStatus().quality.lossless, true);
+  assert.equal(JSON.stringify(client.state), before);
+  assert.equal(client.calls.filter(([action]) => action === 'resolve').length, 2);
+  assert.equal(client.calls.filter(([action]) => action !== 'resolve').length, 0);
+  client.resolve = async () => ({ url: 'https://m10.music.126.net/anonymous.mp3', kind: 'full', quality: lossyQuality });
+  await player.reloadSource();
+  assert.equal(audio.src, 'https://m10.music.126.net/anonymous.mp3');
+  assert.equal(player.getStatus().quality.lossless, false);
+  assert.equal(JSON.stringify(client.state), before);
+  player.destroy();
+});
+
+test('master and Hi-Res labels remain distinct without inventing bit depth or sample rate', () => {
+  const status = { state: 'paused', quality: { ...losslessQuality, level: 'jymaster', label: '超清母带', bitDepth: null, sampleRate: null } };
+  assert.equal(formatAudioQuality(status, { compact: true }), 'FLAC 母带');
+  assert.doesNotMatch(formatAudioQuality(status), /Hi-Res|bit|kHz/);
+  status.quality.level = 'hires';
+  assert.equal(formatAudioQuality(status, { compact: true }), 'FLAC 无损');
+  assert.doesNotMatch(formatAudioQuality(status), /bit|kHz/);
+  assert.match(audioQualityExplanation(status), /位深或采样率尚未确认/);
+  status.quality.bitDepth = 24;
+  status.quality.sampleRate = 96000;
+  assert.equal(formatAudioQuality(status, { compact: true }), 'FLAC Hi-Res');
+  status.quality.level = 'lossless';
+  assert.equal(formatAudioQuality(status, { compact: true }), 'FLAC 无损');
+});
+
+test('Hi-Res labels follow confirmed depth or sample-rate elevation within supported metadata bounds', () => {
+  const status = (bitDepth, sampleRate) => ({ state: 'paused', quality: { ...losslessQuality, level: 'hires', bitDepth, sampleRate } });
+  for (const [bitDepth, sampleRate] of [[24, 44100], [24, 48000], [16, 96000], [24, 96000]]) {
+    assert.equal(formatAudioQuality(status(bitDepth, sampleRate), { compact: true }), 'FLAC Hi-Res');
+  }
+  for (const [bitDepth, sampleRate] of [[16, 44100], [16, 48000], [null, 96000], [24, null], [64, 96000], [24, 96], [24, 800000]]) {
+    assert.equal(formatAudioQuality(status(bitDepth, sampleRate), { compact: true }), 'FLAC 无损');
+  }
+  for (const [bitDepth, sampleRate] of [[null, 96000], [24, null], [64, 96000], [24, 96], [24, 800000]]) {
+    assert.match(audioQualityExplanation(status(bitDepth, sampleRate)), /位深或采样率尚未确认/);
+  }
+});
+
+test('a limited lossless source describes unavailable higher tiers without denying its actual lossless quality', () => {
+  const status = { state: 'paused', quality: losslessQuality, requestedQuality: 'highest-lossless', qualityLimited: true };
+  assert.equal(formatAudioQuality(status, { compact: true }), 'FLAC 无损');
+  assert.match(formatAudioQuality(status), /更高档位未获平台提供/);
+  assert.doesNotMatch(formatAudioQuality(status), /无损不可用/);
+});
+
+test('actual resolved quality is retained as an isolated snapshot and cleared on source failure', async () => {
+  const client = new FakeClient();
+  const resolved = { url: 'https://m10.music.126.net/song.flac', kind: 'full', quality: { ...losslessQuality }, requestedQuality: 'highest-lossless', qualityLimited: false };
+  client.resolve = async () => resolved;
+  const audio = new FakeAudio();
+  const emitted = [];
+  const player = new AudioPlayer(client, { audio, syncInterval: 0, onStatus: status => emitted.push(status) });
+  await flush();
+  assert.deepEqual(player.getStatus().quality, losslessQuality);
+  assert.equal(player.getStatus().requestedQuality, 'highest-lossless');
+  assert.equal(player.getStatus().qualityLimited, false);
+  assert.equal(formatAudioQuality(player.getStatus(), { compact: true }), 'FLAC 无损');
+  assert.match(formatAudioQuality(player.getStatus()), /16 bit.*44\.1 kHz/);
+  const snapshot = player.getStatus();
+  snapshot.quality.lossless = false;
+  emitted.at(-1).quality.label = 'Changed';
+  resolved.quality.bitrate = 1;
+  assert.deepEqual(player.getStatus().quality, losslessQuality, 'UI and resolver objects cannot mutate the retained quality');
+  audio.error = { code: 1 };
+  audio.dispatchEvent(new Event('error'));
+  assert.equal(player.getStatus().quality, null);
+  assert.equal(player.getStatus().requestedQuality, null);
+  assert.equal(player.getStatus().qualityLimited, false);
+  assert.equal(formatAudioQuality(player.getStatus()), '');
+  player.destroy();
+});
+
+test('requesting highest lossless cannot fabricate a lossless badge and fallback is labeled from actual audio', async () => {
+  assert.equal(formatAudioQuality({ state: 'loading', requestedQuality: 'highest-lossless' }), '');
+  const client = new FakeClient();
+  client.resolve = async () => ({ url: 'https://m10.music.126.net/fallback.mp3', kind: 'full', quality: lossyQuality, requestedQuality: 'highest-lossless', qualityLimited: true });
+  const audio = new FakeAudio();
+  const player = new AudioPlayer(client, { audio, syncInterval: 0 });
+  await flush();
+  assert.equal(player.getStatus().quality.lossless, false);
+  assert.equal(formatAudioQuality(player.getStatus(), { compact: true }), 'MP3 320k');
+  assert.match(formatAudioQuality(player.getStatus()), /^MP3 320kbps/);
+  assert.match(formatAudioQuality(player.getStatus()), /当前授权可用音质，无损不可用/);
+  assert.doesNotMatch(formatAudioQuality(player.getStatus(), { compact: true }), /无损|Hi-Res/);
+  player.destroy();
+});
+
+test('switching tracks clears the prior quality until the new source resolves', async () => {
+  const client = new FakeClient();
+  let finishSecond;
+  client.resolve = id => id === track.id
+    ? Promise.resolve({ url: 'https://m10.music.126.net/song.flac', kind: 'full', quality: losslessQuality, requestedQuality: 'highest-lossless' })
+    : new Promise(resolve => { finishSecond = resolve; });
+  const audio = new FakeAudio();
+  const player = new AudioPlayer(client, { audio, syncInterval: 0 });
+  await flush();
+  assert.equal(player.getStatus().quality.lossless, true);
+  client.emit({ currentId: track2.id, current: track2 });
+  assert.equal(player.getStatus().state, 'loading');
+  assert.equal(player.getStatus().quality, null);
+  assert.equal(formatAudioQuality(player.getStatus(), { compact: true }), '');
+  finishSecond({ url: 'https://aqqmusic.tc.qq.com/song.m4a', kind: 'full', requestedQuality: 'highest-lossless' });
+  await flush();
+  assert.equal(player.getStatus().quality, null);
+  assert.equal(player.getStatus().requestedQuality, 'highest-lossless');
+  assert.equal(formatAudioQuality(player.getStatus()), '');
+  player.destroy();
+});
+
+test('resolve forwards device quality as URL metadata without changing the shared room', async () => {
+  const paths = [];
+  const client = new RoomClient({
+    fetchImpl: async path => { paths.push(path); return json(String(path).includes('/api/resolve?') ? { url: 'https://aqqmusic.tc.qq.com/song.flac', kind: 'full' } : bootstrap()); },
+    clock: () => 100_000, storage: null, pollInterval: 0,
+  });
+  await client.connect();
+  const before = client.getState();
+  await client.resolveTrack('qq:a+b', { quality: 'hires' });
+  const query = new URL(paths.at(-1), 'http://localhost').searchParams;
+  assert.equal(query.get('trackId'), 'qq:a+b');
+  assert.equal(query.get('quality'), 'hires');
+  assert.equal(client.getState().revision, before.revision);
+  assert.equal(client.getState().currentId, before.currentId);
+  client.disconnect();
+});
+
+test('device quality persists and reuses the same audio at the latest shared position and playback intent', async () => {
+  for (const playing of [false, true]) {
+    const saved = new Map([[AUDIO_QUALITY_STORAGE_KEY, 'standard']]);
+    const storage = { getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value) };
+    const client = new FakeClient({ playing, expectedPosition: 42.25 });
+    client.resolve = async (_id, { quality }) => ({ url: `https://aqqmusic.tc.qq.com/${quality}.mp3`, kind: 'full', quality: lossyQuality, requestedQuality: quality });
+    const audio = new FakeAudio();
+    const player = new AudioPlayer(client, { audio, storage, syncInterval: 0 });
+    await flush();
+    assert.equal(client.calls[0][2], 'standard');
+    const roomBefore = JSON.stringify(client.state);
+    await player.setQualityPreference('high');
+    await flush();
+    assert.equal(player.audio, audio);
+    assert.equal(audio.currentTime, 42.25);
+    assert.equal(audio.paused, !playing);
+    assert.equal(JSON.stringify(client.state), roomBefore);
+    assert.equal(client.calls.filter(([action]) => action !== 'resolve').length, 0);
+    assert.equal(saved.get(AUDIO_QUALITY_STORAGE_KEY), 'high');
+    const resolves = client.calls.length;
+    assert.equal(await player.setQualityPreference('high'), false);
+    assert.equal(client.calls.length, resolves);
+    player.destroy();
+  }
+});
+
+test('empty rooms and unavailable device storage still allow a valid local preference', async () => {
+  const client = new FakeClient({ currentId: null, current: null });
+  const storage = { getItem() { throw new Error('blocked'); }, setItem() { throw new Error('blocked'); } };
+  const player = new AudioPlayer(client, { audio: new FakeAudio(), storage, syncInterval: 0 });
+  assert.equal(player.getStatus().qualityPreference, 'auto');
+  await player.setQualityPreference('lossless');
+  assert.equal(player.getStatus().qualityPreference, 'lossless');
+  assert.equal(player.getStatus().quality, null);
+  assert.equal(client.calls.length, 0);
+  await assert.rejects(player.setQualityPreference('invented'), /无效/);
+  player.destroy();
+  const invalid = new AudioPlayer(client, { audio: new FakeAudio(), storage: { getItem: () => 'invented' }, syncInterval: 0 });
+  assert.equal(invalid.getStatus().qualityPreference, 'auto');
+  invalid.destroy();
+});
+
+test('a pending quality source cannot publish media zero as the shared timeline before metadata', async () => {
+  const client = new FakeClient({ expectedPosition: 42.25 });
+  const audio = new FakeAudio();
+  audio.readyState = 0;
+  const player = new AudioPlayer(client, { audio, storage: null, syncInterval: 0 });
+  await flush();
+  client.emit({ volume: .5 });
+  assert.equal(client.sample.active, false);
+  assert.equal(client.state.expectedPosition, 42.25);
+  audio.readyState = 1;
+  audio.dispatchEvent(new Event('loadedmetadata'));
+  assert.equal(audio.currentTime, 42.25);
+  assert.equal(client.sample.active, true);
+  player.destroy();
+});
+
+test('a browser with no FLAC decoder disables lossless options and combines real fallback reasons', async () => {
+  const client = new FakeClient();
+  client.resolve = async (_id, { quality }) => ({ url: 'https://aqqmusic.tc.qq.com/song.mp3', kind: 'full', quality: lossyQuality, requestedQuality: quality, fallbackReason: '此曲目仅提供 320 kbps 完整音源。', qualityLimited: true });
+  const audio = new FakeAudio();
+  audio.canPlayType = () => '';
+  const player = new AudioPlayer(client, { audio, storage: { getItem: () => 'hires' }, syncInterval: 0 });
+  await flush();
+  assert.equal(player.getStatus().qualityPreference, 'hires');
+  assert.equal(client.calls[0][2], 'high');
+  assert.equal(player.getQualityOptions().find(option => option.value === 'lossless').disabled, true);
+  assert.equal(player.getQualityOptions().find(option => option.value === 'hires').disabled, true);
+  assert.match(player.getStatus().fallbackReason, /浏览器不支持 FLAC/);
+  assert.match(player.getStatus().fallbackReason, /此曲目仅提供/);
+  assert.match(audioQualityExplanation(player.getStatus()), /MP3 320kbps/);
+  assert.doesNotMatch(formatAudioQuality(player.getStatus(), { compact: true }), /Hi-Res|无损/);
+  await assert.rejects(player.setQualityPreference('lossless'), /浏览器不支持/);
+  assert.equal(client.calls.length, 1);
+  player.destroy();
+
+  const maybeAudio = new FakeAudio();
+  maybeAudio.canPlayType = () => 'maybe';
+  const maybe = new AudioPlayer(new FakeClient(), { audio: maybeAudio, storage: null, syncInterval: 0 });
+  assert.equal(maybe.getQualityOptions().some(option => option.disabled), false);
+  maybe.destroy();
+});
+
+test('an older quality request cannot overwrite a later source, preference or fallback reason', async () => {
+  const client = new FakeClient();
+  let finishLossless;
+  client.resolve = async (_id, { quality }) => quality === 'lossless'
+    ? new Promise(resolve => { finishLossless = resolve; })
+    : { url: 'https://aqqmusic.tc.qq.com/high.mp3', kind: 'full', quality: lossyQuality, requestedQuality: quality, fallbackReason: quality === 'high' ? '高品质完整音源。' : null };
+  const audio = new FakeAudio();
+  const player = new AudioPlayer(client, { audio, storage: null, syncInterval: 0 });
+  await flush();
+  const pending = player.setQualityPreference('lossless');
+  await player.setQualityPreference('high');
+  finishLossless({ url: 'https://aqqmusic.tc.qq.com/old.flac', kind: 'full', quality: losslessQuality, fallbackReason: '旧请求。' });
+  await pending;
+  assert.equal(audio.src, 'https://aqqmusic.tc.qq.com/high.mp3');
+  assert.equal(player.getStatus().qualityPreference, 'high');
+  assert.equal(player.getStatus().quality.lossless, false);
+  assert.equal(player.getStatus().fallbackReason, '高品质完整音源。');
+  player.destroy();
+});
+
+test('a real lossless decoding failure tries high once without advancing or mutating the room', async () => {
+  const client = new FakeClient({ playing: true });
+  client.resolve = async (_id, { quality }) => ({ url: `https://aqqmusic.tc.qq.com/song.${quality === 'high' ? 'mp3' : 'flac'}`, kind: 'full', quality: quality === 'high' ? lossyQuality : losslessQuality, requestedQuality: quality });
+  const audio = new FakeAudio();
+  const player = new AudioPlayer(client, { audio, storage: null, syncInterval: 0 });
+  await flush();
+  const roomBefore = JSON.stringify(client.state);
+  audio.error = { code: 3 };
+  audio.dispatchEvent(new Event('error'));
+  await flush();
+  assert.deepEqual(client.calls.map(call => call[2]), ['auto', 'high']);
+  assert.match(player.getStatus().fallbackReason, /未能解码/);
+  assert.equal(player.getStatus().quality.lossless, false);
+  assert.equal(audio.currentTime, client.getExpectedPosition());
+  assert.equal(JSON.stringify(client.state), roomBefore);
+  audio.dispatchEvent(new Event('error'));
+  await flush();
+  assert.equal(client.calls.length, 2);
+  assert.equal(player.getStatus().state, 'error');
+  assert.equal(player.getStatus().quality, null);
+  player.destroy();
+});
+
+const publicCandidate = (changes = {}) => ({
+  kind: 'client-check', source: 'netease-public-outer',
+  url: 'https://music.163.com/song/media/outer/url?id=1.mp3',
+  quality: null, requestedQuality: 'auto', qualityLimited: true,
+  fallbackReason: '改由本机验证网易云公开外链；平台未提供可选音质和参数。', ...changes,
+});
+
+test('a public candidate stays paused and inactive until a fresh complete metadata event', async () => {
+  const client = new FakeClient({ playing: true });
+  // A bogus quality claim in a candidate must never become an actual badge.
+  client.resolve = async () => publicCandidate({ quality: losslessQuality });
+  const audio = new FakeAudio();
+  let loads = 0;
+  audio.load = () => { ++loads; };
+  const player = new AudioPlayer(client, { audio, storage: null, syncInterval: 0 });
+  await flush();
+  assert.equal(player.getStatus().kind, 'client-check');
+  assert.equal(player.getStatus().state, 'loading');
+  assert.equal(audio.plays, 0, 'a cached readyState cannot stand in for the new resource metadata');
+  assert.equal(audio.paused, true);
+  assert.equal(client.sample.active, false);
+  assert.equal(player.getStatus().quality, null);
+  assert.equal(formatAudioQuality(player.getStatus()), '');
+  client.emit({ expectedPosition: 42.25, volume: .6 });
+  audio.dispatchEvent(new Event('canplay'));
+  audio.dispatchEvent(new Event('playing'));
+  const loadsBeforeGesture = loads;
+  assert.equal(await player.unlock(), false);
+  assert.equal(loads, loadsBeforeGesture + 1, 'a user gesture can request metadata without attempting playback');
+  assert.equal(audio.plays, 0);
+  assert.equal(audio.paused, true);
+  assert.equal(client.sample.active, false);
+  const roomBefore = JSON.stringify(client.state);
+  audio.duration = 100.05;
+  audio.currentSrc = audio.src;
+  audio.dispatchEvent(new Event('loadedmetadata'));
+  await flush();
+  assert.equal(player.getStatus().kind, 'full');
+  assert.equal(player.getStatus().source, 'netease-public-outer');
+  assert.equal(player.getStatus().state, 'playing');
+  assert.equal(player.audio, audio);
+  assert.equal(audio.plays, 1);
+  assert.equal(audio.currentTime, 42.25);
+  assert.equal(client.sample.active, true);
+  assert.equal(JSON.stringify(client.state), roomBefore);
+  assert.deepEqual(client.calls.map(call => call[0]), ['resolve']);
+  assert.equal(player.getStatus().quality, null);
+  assert.equal(formatAudioQuality(player.getStatus(), { compact: true }), '音质未确认');
+  assert.doesNotMatch(formatAudioQuality(player.getStatus()), /FLAC|无损|Hi-Res|128|320/);
+  assert.match(audioQualityExplanation(player.getStatus()), /公开外链.*音质参数未提供/);
+  player.destroy();
+});
+
+test('short, longer, empty and unbounded public media never become full or retry themselves', async () => {
+  for (const duration of [30, 96.9, 103.1, 0, NaN, Infinity]) {
+    const client = new FakeClient({ playing: true });
+    client.resolve = async () => publicCandidate();
+    const audio = new FakeAudio();
+    const player = new AudioPlayer(client, { audio, storage: null, syncInterval: 0 });
+    await flush();
+    audio.duration = duration;
+    audio.currentSrc = audio.src;
+    audio.dispatchEvent(new Event('loadedmetadata'));
+    await flush();
+    assert.equal(player.getStatus().state, 'error', String(duration));
+    assert.equal(player.getStatus().code, 'AUDIO_TIMELINE_MISMATCH');
+    assert.equal(audio.plays, 0);
+    assert.equal(client.sample.active, false);
+    audio.duration = 100;
+    audio.dispatchEvent(new Event('loadedmetadata'));
+    audio.dispatchEvent(new Event('canplay'));
+    audio.dispatchEvent(new Event('playing'));
+    client.emit({ expectedPosition: 20 });
+    assert.equal(player.getStatus().state, 'error', 'a late successful event cannot resurrect a rejected candidate');
+    assert.equal(client.calls.length, 1);
+    assert.equal(audio.plays, 0);
+    player.destroy();
+  }
+});
+
+test('public validation requires the same known track and a strictly fixed HTTPS route', async () => {
+  const invalid = [
+    { source: 'another-source' },
+    { url: 'https://music.163.com/song/media/outer/url?id=2.mp3' },
+    { url: 'http://music.163.com/song/media/outer/url?id=1.mp3' },
+    { url: 'https://music.163.com:443/song/media/outer/url?id=1.mp3' },
+    { url: 'https://music.163.com:8443/song/media/outer/url?id=1.mp3' },
+    { url: 'https://user:private@music.163.com/song/media/outer/url?id=1.mp3' },
+    { url: 'https://music.163.com/song/media/outer/url?id=1.mp3#fragment' },
+    { url: 'https://music.163.com/song/media/outer/url?id=1.mp3&extra=1' },
+    { url: 'https://music.163.com/song/media/outer/url?id=1.mp3&id=1.mp3' },
+    { url: 'https://music.163.com/song/media/outer/url?id=%31.mp3' },
+    { url: 'https://other.example/song/media/outer/url?id=1.mp3' },
+    { kind: 'full' },
+  ];
+  for (const change of invalid) {
+    const client = new FakeClient({ playing: true });
+    client.resolve = async () => publicCandidate(change);
+    const audio = new FakeAudio();
+    const player = new AudioPlayer(client, { audio, storage: null, syncInterval: 0 });
+    await flush();
+    assert.equal(player.getStatus().state, 'error', JSON.stringify(change));
+    assert.equal(player.getStatus().code, 'PUBLIC_AUDIO_CANDIDATE_INVALID');
+    assert.equal(audio.src, '');
+    assert.equal(audio.plays, 0);
+    player.destroy();
+  }
+  for (const changedTrack of [{ ...track, platform: 'qq' }, { ...track, id: 'netease:2' }, { ...track, sourceId: '2' }, ...[0, NaN, Infinity, undefined, '100'].map(duration => ({ ...track, duration }))]) {
+    const client = new FakeClient({ playing: true, current: changedTrack });
+    client.resolve = async () => publicCandidate();
+    const audio = new FakeAudio();
+    const player = new AudioPlayer(client, { audio, storage: null, syncInterval: 0 });
+    await flush();
+    assert.equal(player.getStatus().code, 'PUBLIC_AUDIO_CANDIDATE_INVALID');
+    assert.equal(audio.src, '');
+    assert.equal(audio.plays, 0);
+    player.destroy();
+  }
+});
+
+test('public metadata cannot validate from an old source or before metadata is actually ready', async () => {
+  const client = new FakeClient({ playing: true });
+  client.resolve = async () => publicCandidate();
+  const audio = new FakeAudio();
+  audio.readyState = 0;
+  const player = new AudioPlayer(client, { audio, storage: null, syncInterval: 0 });
+  await flush();
+  audio.dispatchEvent(new Event('loadedmetadata'));
+  assert.equal(player.getStatus().kind, 'client-check');
+  audio.readyState = 1;
+  audio.currentSrc = '';
+  audio.dispatchEvent(new Event('loadedmetadata'));
+  assert.equal(player.getStatus().kind, 'client-check', 'empty currentSrc cannot confirm which resource supplied old metadata');
+  assert.equal(client.sample.active, false);
+  assert.equal(audio.plays, 0);
+  audio.currentSrc = 'https://m10.music.126.net/an-old-track.mp3';
+  audio.dispatchEvent(new Event('loadedmetadata'));
+  assert.equal(player.getStatus().kind, 'client-check');
+  assert.equal(audio.plays, 0);
+  audio.currentSrc = audio.src;
+  audio.dispatchEvent(new Event('loadedmetadata'));
+  await flush();
+  assert.equal(player.getStatus().kind, 'full');
+  assert.equal(audio.plays, 1);
+  player.destroy();
+});
+
+test('a public media error is terminal both before and after validation', async () => {
+  for (const validated of [false, true]) {
+    const client = new FakeClient({ playing: true });
+    client.resolve = async () => publicCandidate();
+    const audio = new FakeAudio(), errors = [];
+    const player = new AudioPlayer(client, { audio, storage: null, syncInterval: 0, onError: error => errors.push(error) });
+    await flush();
+    if (validated) { audio.currentSrc = audio.src; audio.dispatchEvent(new Event('loadedmetadata')); await flush(); }
+    audio.error = { code: 4 };
+    audio.dispatchEvent(new Event('error'));
+    audio.dispatchEvent(new Event('error'));
+    await flush();
+    assert.equal(player.getStatus().code, 'PUBLIC_AUDIO_UNAVAILABLE');
+    assert.equal(player.getStatus().state, 'error');
+    assert.equal(client.calls.length, 1);
+    assert.equal(errors.length, 1);
+    assert.equal(audio.paused, true);
+    assert.equal(client.sample.active, false);
+    assert.equal(formatAudioQuality(player.getStatus()), '');
+    player.destroy();
+  }
+});
+
+test('a newly available room member replaces an unverified or failed public NetEase link', async () => {
+  for (const stage of ['waiting', 'error', 'complete']) {
+    const client = new FakeClient({ playing: true, sourceSharing: { netease: { active: false } } });
+    const audio = new FakeAudio();
+    client.resolve = async () => publicCandidate();
+    const player = new AudioPlayer(client, { audio, storage: null, syncInterval: 0 });
+    try {
+      await flush();
+      if (stage === 'error') {
+        audio.error = { code: 4 };
+        audio.dispatchEvent(new Event('error'));
+        assert.equal(player.getStatus().code, 'PUBLIC_AUDIO_UNAVAILABLE');
+        audio.error = null;
+      } else if (stage === 'complete') {
+        audio.currentSrc = audio.src;
+        audio.dispatchEvent(new Event('loadedmetadata'));
+        await flush();
+        assert.equal(player.getStatus().state, 'playing');
+      }
+      const sharedUrl = 'https://m10.music.126.net/shared-fixture.mp3';
+      client.resolve = async () => ({ url: sharedUrl, kind: 'full', shared: true });
+      client.emit({ sourceSharing: { netease: { active: true } } });
+      await flush();
+      if (stage === 'complete') {
+        assert.equal(client.calls.length, 1);
+        assert.equal(audio.src, publicCandidate().url);
+      } else {
+        assert.equal(client.calls.length, 2);
+        assert.equal(audio.src, sharedUrl);
+        assert.equal(player.getStatus().shared, true);
+      }
+    } finally { player.destroy(); }
+  }
+});
+
+test('public sources preserve saved preference and describe unavailable source controls accurately', async () => {
+  const saved = new Map([[AUDIO_QUALITY_STORAGE_KEY, 'hires']]);
+  const storage = { getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value) };
+  const client = new FakeClient(); client.resolve = async () => publicCandidate();
+  const audio = new FakeAudio();
+  const player = new AudioPlayer(client, { audio, storage, syncInterval: 0 });
+  await flush();
+  assert.equal(player.getQualityPreference(), 'hires');
+  assert.equal(saved.get(AUDIO_QUALITY_STORAGE_KEY), 'hires');
+  assert.equal(player.getQualityOptions().find(option => option.value === 'auto').disabled, false);
+  assert.ok(player.getQualityOptions().filter(option => option.value !== 'auto').every(option => option.disabled && option.disabledReason === 'public-source'));
+  const select = { dataset: {}, innerHTML: '', value: '', title: '' };
+  updateAudioQualitySelect(select, player.getStatus());
+  assert.equal(select.value, 'hires');
+  assert.match(select.innerHTML, /当前音源不可指定/);
+  assert.doesNotMatch(select.innerHTML, /浏览器不支持/);
+  await assert.rejects(player.setQualityPreference('lossless'), /公开外链不支持指定音质/);
+  assert.equal(client.calls.length, 1);
+  client.resolve = async () => ({ kind: 'full', url: 'https://m10.music.126.net/member.flac', quality: losslessQuality });
+  await player.reloadSource();
+  assert.equal(player.getStatus().source, null);
+  assert.equal(player.getQualityOptions().some(option => option.disabled), false);
+  assert.equal(player.getQualityPreference(), 'hires');
+  assert.equal(saved.get(AUDIO_QUALITY_STORAGE_KEY), 'hires');
+  assert.equal(player.getStatus().quality.lossless, true);
+  player.destroy();
+});
+
+test('a public candidate cannot silently override the standard preference bandwidth limit', async () => {
+  const client = new FakeClient(); client.resolve = async () => publicCandidate();
+  const audio = new FakeAudio();
+  const player = new AudioPlayer(client, { audio, storage: { getItem: () => 'standard' }, syncInterval: 0 });
+  await flush();
+  assert.equal(player.getStatus().code, 'PUBLIC_AUDIO_CANDIDATE_INVALID');
+  assert.equal(audio.src, '');
+  assert.equal(audio.plays, 0);
+  player.destroy();
+});
+
+test('public metadata can validate offline without playing and reconnect uses the latest room intent', async () => {
+  const client = new FakeClient({ playing: true }); client.resolve = async () => publicCandidate();
+  const audio = new FakeAudio();
+  const player = new AudioPlayer(client, { audio, storage: null, syncInterval: 0 });
+  await flush();
+  client.emit({ connected: false, expectedPosition: 22 });
+  audio.currentSrc = audio.src;
+  audio.dispatchEvent(new Event('loadedmetadata'));
+  await flush();
+  assert.equal(player.getStatus().kind, 'full');
+  assert.equal(player.getStatus().state, 'disconnected');
+  assert.equal(audio.plays, 0);
+  assert.equal(client.sample.active, false);
+  client.emit({ connected: true, expectedPosition: 31.75 });
+  await flush();
+  assert.equal(audio.plays, 1);
+  assert.equal(audio.currentTime, 31.75);
+  assert.equal(player.getStatus().state, 'playing');
+  player.destroy();
+});

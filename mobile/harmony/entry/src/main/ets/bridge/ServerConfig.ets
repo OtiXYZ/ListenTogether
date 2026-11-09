@@ -1,0 +1,3 @@
+// Public encryption key from the deployed R030 connector.
+export const SERVER_PUBLIC_KEY_SPKI: string = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAlBcBnwgdZzJMR+cazoNtZ5n1ovO2ILkLfnVV5emIZVOzVjzNBJ5FR7YyVJP++2IeAmY9K95ncdRH3OWxwhQb/D00DyeMRF4kSMOXeqp/vySZ+0pQK/CXA7mE79EAuUDkEMqzfP3Kq0pjmKBAOCRK6n3gelSOTcCin0N3z7+VeZNXbFD6GiwI0caceI5ITtvAzZIsnFK24pXtyBjae9f1p48PvF6NVVZjDm0wVfoCyhjScA1vlyenPanEy8JeZ6UD9VDMn861LDSS9v1I4WsKeah2JaOGsJh4HsQF/mi1szS8dOF/eciGfrrF1uEhJeK9gfP9P7qwRSIYqDuAQu33bwIDAQAB";
+export const KEY_ID: string = '579d5e134f0352aa';

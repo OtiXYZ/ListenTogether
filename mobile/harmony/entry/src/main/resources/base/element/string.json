@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "同频共听"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "同频共听"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "同频"
+    }
+  ]
+}

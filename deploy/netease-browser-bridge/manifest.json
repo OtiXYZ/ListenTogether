@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "同频 · 网易云账号连接",
+  "version": "1.0.0",
+  "description": "经逐次确认，仅将网易云 MUSIC_U 加密交给当前同频网页；不向网页提供明文凭据。",
+  "minimum_chrome_version": "116",
+  "optional_permissions": ["cookies"],
+  "optional_host_permissions": ["https://music.163.com/*"],
+  "externally_connectable": {
+    "matches": ["https://otisuki.xyz/music/*"]
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "同频网易云连接",
+    "default_popup": "confirm.html"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; base-uri 'none'"
+  }
+}

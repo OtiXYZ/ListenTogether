@@ -1,0 +1,283 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { RoomClient } from '../public/room-client.js';
+
+const flush = () => new Promise(resolve => setImmediate(resolve));
+const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
+const track = { id: 'netease:1', platform: 'netease', sourceId: '1', duration: 200 };
+const room = (changes = {}) => ({ revision: 1, playbackVersion: 1, current: track, queue: [], playing: true,
+  position: 10, updatedAt: 100_000, members: [{ id: '叶舟', name: '叶舟' }], votes: [], ...changes });
+const envelope = (changes = {}) => ({ user: { username: '叶舟' }, room: room(), playlists: [], favorites: [], history: [], serverTime: 100_000, serverReceivedAt: 100_000, ...changes });
+const clientOptions = { storage: null, clock: () => 100_000, pollInterval: 0, eventSourceFactory: null };
+
+class Source extends EventTarget {
+  constructor() { super(); this.closed = false; }
+  close() { this.closed = true; }
+  send(type, data) { this.dispatchEvent(new MessageEvent(type, { data: JSON.stringify(data) })); }
+}
+
+test('background playlist import keeps its receipt through an older poll and refreshes the library without switching views', async () => {
+  const playlist = { id: 'test-playlist', platform: 'qq', name: '导入测试', tracks: [track] };
+  const queued = { id: 'test-job', status: 'queued' };
+  const completed = { ...queued, status: 'succeeded', playlistId: playlist.id, name: playlist.name, imported: 1, total: 1 };
+  let finishOldPoll;
+  let libraryReads = 0;
+  const client = new RoomClient({ ...clientOptions, fetchImpl: async (path, options) => {
+    if (path === '/api/bootstrap') return json(envelope());
+    if (path === '/api/playlists') { libraryReads++; return json({ playlists: [playlist] }); }
+    assert.equal(path, '/api/playlists/import');
+    if (options.method === 'POST') {
+      assert.deepEqual(JSON.parse(options.body), { url: 'qq:123', background: true });
+      return json({ job: queued }, 202);
+    }
+    if (!finishOldPoll) return new Promise(resolve => { finishOldPoll = resolve; });
+    return json({ jobs: [completed] });
+  } });
+  try {
+    await client.connect();
+    client.setView('favorites');
+    const oldPoll = client.watchPlaylistImports();
+    assert.deepEqual(await client.submitPlaylistImport('qq:123'), { job: queued });
+    finishOldPoll(json({ jobs: [] }));
+    await oldPoll;
+    assert.deepEqual(client.getState().playlistImports, [queued]);
+    assert.equal(libraryReads, 0);
+    await client.watchPlaylistImports();
+    assert.equal(libraryReads, 1);
+    assert.deepEqual(client.getState().playlistImports, [completed]);
+    assert.deepEqual(client.getState().playlists, [playlist]);
+    assert.equal(client.getState().view, 'favorites');
+  } finally { client.disconnect(); }
+});
+
+test('initial room connection retries a network error without a competing bootstrap', async () => {
+  const eventTarget = new EventTarget();
+  const calls = [];
+  let failFirst;
+  const client = new RoomClient({ ...clientOptions, eventTarget, pollInterval: 5, fetchImpl: async (path, options) => {
+    calls.push({ path, method: options.method });
+    if (calls.length === 1) return new Promise((_, reject) => { failFirst = reject; });
+    return json(envelope());
+  } });
+  try {
+    const connecting = client.connect({ retry: true });
+    eventTarget.dispatchEvent(new Event('online'));
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(calls.length, 1);
+    failFirst(new TypeError('connection interrupted'));
+    await connecting;
+    assert.deepEqual(calls, [{ path: '/api/bootstrap', method: 'GET' }, { path: '/api/bootstrap', method: 'GET' }]);
+    assert.equal(client.getState().connected, true);
+  } finally { client.disconnect(); }
+});
+
+test('an explicit expired session is never retried during room startup', async () => {
+  let calls = 0;
+  const client = new RoomClient({ ...clientOptions, fetchImpl: async () => { calls++; return json({}, 401); } });
+  try {
+    await assert.rejects(client.connect({ retry: true }), error => error.status === 401);
+    assert.equal(calls, 1);
+  } finally { client.disconnect(); }
+});
+
+test('SSE updates the authoritative room immediately but never adjusts the clock from a one-way timestamp', async () => {
+  const source = new Source();
+  const client = new RoomClient({ ...clientOptions, fetchImpl: async () => json(envelope()), eventSourceFactory: () => source });
+  try {
+    await client.connect();
+    source.send('room', envelope({ room: room({ revision: 4, playbackVersion: 3, position: 40 }), serverTime: 300_000 }));
+    assert.equal(client.getState().revision, 4);
+    assert.equal(client.getState().playbackVersion, 3);
+    assert.equal(client.getExpectedPosition(), 40);
+    source.send('room', envelope({ room: room({ revision: 3, position: 5 }), serverTime: 310_000 }));
+    assert.equal(client.getState().revision, 4);
+    source.send('room', envelope({ room: room({ revision: 4, playbackVersion: 3, position: 6 }), serverTime: 299_000 }));
+    assert.equal(client.getExpectedPosition(), 40);
+  } finally { client.disconnect(); }
+});
+
+test('a slow older HTTP snapshot cannot undo an SSE update or adjust its clock', async () => {
+  const source = new Source();
+  let finish;
+  let requests = 0;
+  const client = new RoomClient({ ...clientOptions, eventSourceFactory: () => source,
+    fetchImpl: async () => ++requests === 1 ? json(envelope()) : new Promise(resolve => { finish = resolve; }) });
+  try {
+    await client.connect();
+    const pending = client.refresh();
+    source.send('room', envelope({ room: room({ revision: 5, playbackVersion: 4, position: 60 }) }));
+    finish(json(envelope({ room: room({ revision: 2, playbackVersion: 2, position: 0 }), serverTime: 900_000, serverReceivedAt: 900_000 })));
+    await pending;
+    assert.equal(client.getState().revision, 5);
+    assert.equal(client.getExpectedPosition(), 60);
+  } finally { client.disconnect(); }
+});
+
+test('playback controls bind to current context while readiness preserves its captured track and version', async () => {
+  const bodies = [];
+  const client = new RoomClient({ ...clientOptions, fetchImpl: async (path, options) => {
+    if (options.method === 'POST') bodies.push(JSON.parse(options.body));
+    return json(envelope());
+  } });
+  try {
+    await client.connect();
+    await client.seek(30);
+    await client.togglePlay();
+    await client.voteSkip();
+    await client.reportReady('qq:older', 0);
+    assert.deepEqual(bodies[0], { currentId: track.id, playbackVersion: 1, action: 'seek', position: 30 });
+    assert.deepEqual(bodies[1], { currentId: track.id, playbackVersion: 1, action: 'pause' });
+    assert.deepEqual(bodies[2], { currentId: track.id, action: 'vote' });
+    assert.deepEqual(bodies[3], { action: 'ready', currentId: 'qq:older', playbackVersion: 0 });
+  } finally { client.disconnect(); }
+});
+
+test('room preparation and scheduled start retain a zero timeline until the estimated server deadline', async () => {
+  const source = new Source();
+  let wallTime = 80_000;
+  let monotonicTime = 500;
+  const transition = { deadlineAt: 104_000, ready: 1, total: 3, quorum: 2 };
+  const initial = room({ playing: false, position: 0, transition });
+  let posts = 0;
+  const client = new RoomClient({ ...clientOptions, clock: () => wallTime, monotonicClock: () => monotonicTime,
+    eventSourceFactory: () => source, fetchImpl: async (_path, options) => {
+      if (options.method === 'POST') posts++;
+      return json(envelope({ room: initial }));
+    } });
+  try {
+    await client.connect();
+    assert.deepEqual(client.getState().transition, transition);
+    assert.equal(client.getState().startAt, null);
+    client.setAudioPosition(13, { trackId: track.id });
+    assert.equal(client.getState().elapsed, 0);
+    await assert.rejects(client.togglePlay(), error => error.code === 'ROOM_PREPARING');
+    await assert.rejects(client.seek(12), error => error.code === 'ROOM_PREPARING');
+
+    source.send('room', envelope({ room: room({ revision: 2, playbackVersion: 2, transition: null,
+      position: 0, startAt: 101_200, updatedAt: 101_200 }) }));
+    assert.equal(client.getState().transition, null);
+    assert.equal(client.getState().startAt, 101_200);
+    assert.equal(client.getState().startInMs, 1200);
+    assert.equal(client.getExpectedPosition(), 0);
+    await assert.rejects(client.seek(12), error => error.code === 'ROOM_PREPARING');
+    assert.equal(posts, 0);
+    wallTime += 1_000_000;
+    monotonicTime += 1199;
+    assert.equal(client.getState().startInMs, 1);
+    assert.equal(client.getExpectedPosition(), 0);
+    monotonicTime += 251;
+    assert.equal(client.getState().startInMs, 0);
+    assert.equal(client.getExpectedPosition(), .25);
+  } finally { client.disconnect(); }
+});
+
+test('a network failure disables controls and polling reconnects automatically without replaying a mutation', async () => {
+  let offline = false;
+  let posts = 0;
+  const client = new RoomClient({ ...clientOptions, pollInterval: 10, fetchImpl: async (path, options) => {
+    if (options.method === 'POST') posts++;
+    if (offline) throw new TypeError('network is down');
+    return json(envelope());
+  } });
+  try {
+    await client.connect();
+    offline = true;
+    await client.refresh();
+    assert.equal(client.getState().connected, false);
+    await assert.rejects(client.seek(20), error => error.code === 'ROOM_OFFLINE');
+    assert.equal(posts, 0);
+    offline = false;
+    await new Promise(resolve => setTimeout(resolve, 35));
+    assert.equal(client.getState().connected, true);
+    assert.equal(posts, 0);
+  } finally { client.disconnect(); }
+});
+
+test('stream failure falls back to HTTP and reconnects; messages from a closed stream are ignored', async () => {
+  let now = 100_000;
+  let offline = false;
+  const sources = [];
+  const client = new RoomClient({ ...clientOptions, clock: () => now,
+    eventSourceFactory: () => { const source = new Source(); sources.push(source); return source; },
+    fetchImpl: async () => { if (offline) throw new TypeError('down'); return json(envelope({ serverTime: now, serverReceivedAt: now })); } });
+  try {
+    await client.connect();
+    offline = true;
+    sources[0].dispatchEvent(new Event('error'));
+    await flush();
+    assert.equal(sources[0].closed, true);
+    assert.equal(client.getState().connected, false);
+    offline = false;
+    now += 2000;
+    await client.refresh();
+    assert.equal(client.getState().connected, true);
+    assert.equal(sources.length, 2);
+    sources[0].send('room', envelope({ room: room({ revision: 99, position: 99 }) }));
+    assert.equal(client.getState().revision, 1);
+    sources[1].send('room', envelope({ room: room({ revision: 2, playbackVersion: 2, position: 15, updatedAt: now }), serverTime: now }));
+    assert.equal(client.getExpectedPosition(), 15);
+  } finally { client.disconnect(); }
+});
+
+test('visibility restoration, online and pageshow immediately fetch the latest room', async () => {
+  let calls = 0;
+  const target = new EventTarget();
+  const visibility = new EventTarget();
+  visibility.hidden = false;
+  const client = new RoomClient({ ...clientOptions, eventTarget: target, visibilityTarget: visibility,
+    fetchImpl: async () => { calls++; return json(envelope()); } });
+  try {
+    await client.connect();
+    visibility.dispatchEvent(new Event('visibilitychange'));
+    await flush();
+    target.dispatchEvent(new Event('online'));
+    await flush();
+    target.dispatchEvent(new Event('pageshow'));
+    await flush();
+    assert.equal(calls, 4);
+    visibility.hidden = true;
+    visibility.dispatchEvent(new Event('visibilitychange'));
+    await flush();
+    assert.equal(calls, 4);
+  } finally { client.disconnect(); }
+  target.dispatchEvent(new Event('online'));
+  await flush();
+  assert.equal(calls, 4);
+});
+
+test('a previous session response cannot replace a new user, library, or clock', async () => {
+  let finishOld;
+  let calls = 0;
+  const client = new RoomClient({ ...clientOptions, fetchImpl: async () => {
+    if (++calls === 1) return new Promise(resolve => { finishOld = resolve; });
+    return json(envelope({ user: { username: '柠七' }, favorites: [track] }));
+  } });
+  try {
+    const first = client.connect();
+    const rejected = assert.rejects(first, error => error.code === 'SESSION_CHANGED');
+    await client.connect();
+    finishOld(json(envelope({ room: room({ revision: 99, position: 99 }), serverTime: 900_000 })));
+    await rejected;
+    assert.equal(client.getState().user.username, '柠七');
+    assert.deepEqual(client.getState().liked, [track.id]);
+    assert.equal(client.getState().revision, 1);
+    assert.equal(client.getExpectedPosition(), 10);
+  } finally { client.disconnect(); }
+});
+
+test('SSE session errors tear down the session and cannot be revived by late messages', async () => {
+  const source = new Source();
+  const errors = [];
+  const client = new RoomClient({ ...clientOptions, eventSourceFactory: () => source,
+    onError: error => errors.push(error), fetchImpl: async () => json(envelope()) });
+  await client.connect();
+  source.send('session-error', { error: { code: 'unauthorized', message: 'expired' } });
+  assert.equal(client.getState().user, null);
+  assert.equal(client.getState().connected, false);
+  assert.equal(source.closed, true);
+  assert.equal(errors[0].status, 401);
+  source.send('room', envelope({ room: room({ revision: 99 }) }));
+  assert.equal(client.getState().revision, 1);
+  await assert.rejects(client.togglePlay(), error => error.code === 'ROOM_OFFLINE');
+  client.disconnect();
+});

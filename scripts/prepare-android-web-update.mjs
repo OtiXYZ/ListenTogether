@@ -1,0 +1,102 @@
+#!/usr/bin/env node
+import { createHash, createPrivateKey, createPublicKey, sign } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { lstat, mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const hosts = ['otisuki.xyz', 'music-direct.otisuki.xyz'];
+const maxArchive = 16 * 1024 * 1024;
+const maxFiles = 256;
+const maxFile = 8 * 1024 * 1024;
+const maxTotal = 32 * 1024 * 1024;
+const filename = '[A-Za-z0-9][A-Za-z0-9._-]{0,90}';
+const permitted = new RegExp(`^(?:music\\.html|${filename}\\.(?:js|css)|assets/${filename}\\.svg|vendor/qrcode\\.(?:js|LICENSE\\.txt))$`);
+const required = ['music.html', 'app.js', 'styles.css', 'android-safe-area.css', 'vendor/qrcode.js'];
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+
+const [sourceArg, outputArg, revisionArg, versionName, minArg, maxArg, notes = ''] = process.argv.slice(2);
+const positiveCode = value => /^[1-9]\d{0,9}$/.test(value ?? '') && Number(value) <= 2_147_483_647;
+if (!sourceArg || !outputArg || ![revisionArg, minArg, maxArg].every(positiveCode) || Number(minArg) > Number(maxArg)
+    || !/^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(versionName ?? '') || notes.length > 600 || process.argv.length > 9) {
+  throw new Error('Usage: node scripts/prepare-android-web-update.mjs <tongpin-web assets dir> <output dir> <web revision> <version name> <min APK code> <max APK code> [notes]');
+}
+const source = resolve(sourceArg);
+const output = resolve(outputArg);
+const keyPath = resolve(process.env.TONGPIN_WEB_UPDATE_SIGNING_KEY || join(root, '.local/android-web-update-signing.pem'));
+const keyInfo = await lstat(keyPath);
+if (!keyInfo.isFile() || (keyInfo.mode & 0o077) !== 0) throw new Error('Signing key must be a private regular file');
+const key = createPrivateKey(await readFile(keyPath));
+const publicKey = createPublicKey(key).export({ type: 'spki', format: 'der' }).toString('base64');
+const pinned = (await readFile(join(root, 'mobile/android/web-update-public-key.txt'), 'utf8')).trim();
+if (key.asymmetricKeyType !== 'rsa' || publicKey !== pinned) throw new Error('Signing key differs from the Android pin');
+
+async function inventory() {
+  const entries = [];
+  for (const item of await readdir(source, { withFileTypes: true })) {
+    if (item.isDirectory() && ['assets', 'vendor'].includes(item.name)) {
+      for (const file of await readdir(join(source, item.name), { withFileTypes: true })) {
+        if (!file.isFile()) throw new Error(`Unexpected web asset ${item.name}/${file.name}`);
+        entries.push(`${item.name}/${file.name}`);
+      }
+    } else if (item.isFile()) entries.push(item.name);
+    else throw new Error(`Unexpected web asset ${item.name}`);
+  }
+  if (entries.length > maxFiles || entries.some(path => !permitted.test(path)) || required.some(path => !entries.includes(path))) {
+    throw new Error('Unexpected or missing Android web assets');
+  }
+  return entries.sort();
+}
+
+const stage = await mkdtemp(join(tmpdir(), 'tongpin-web-update-'));
+let createdOutput = false;
+try {
+  const entries = await inventory();
+  const stagedAssets = join(stage, 'web');
+  let total = 0;
+  for (const path of entries) {
+    const input = join(source, path);
+    const stat = await lstat(input);
+    if (!stat.isFile() || stat.size > maxFile || total + stat.size > maxTotal) throw new Error(`Invalid web asset size ${path}`);
+    const bytes = await readFile(input);
+    if (bytes.length !== stat.size) throw new Error(`Web asset changed while packaging ${path}`);
+    if (path === 'music.html' && (!bytes.includes('data-tongpin-android') || !bytes.includes('src="./app.js"'))) {
+      throw new Error('Build the Android web assets with Gradle before packaging');
+    }
+    total += bytes.length;
+    const staged = join(stagedAssets, path);
+    await mkdir(dirname(staged), { recursive: true });
+    await writeFile(staged, bytes, { mode: 0o644 });
+    await utimes(staged, 946684800, 946684800);
+  }
+  const zip = join(stage, 'web.zip');
+  execFileSync('zip', ['-q', '-X', '-9', zip, ...entries], { cwd: stagedAssets, env: { ...process.env, TZ: 'UTC' } });
+  const archiveBytes = await readFile(zip);
+  if (!archiveBytes.length || archiveBytes.length > maxArchive) throw new Error('Android web bundle exceeds the download size limit');
+  const digest = sha256(archiveBytes);
+  const archive = `Tongpin-Web-${revisionArg}-${digest.slice(0, 16)}.zip`;
+  const manifests = Object.fromEntries(hosts.map(siteHost => {
+    const payload = Buffer.from(JSON.stringify({
+      schema: 1, webRevision: Number(revisionArg), versionName, minAppVersionCode: Number(minArg), maxAppVersionCode: Number(maxArg),
+      siteHost, archive, size: archiveBytes.length, sha256: digest, notes,
+    }));
+    const signature = sign('sha256', payload, key).toString('base64url');
+    return [siteHost, `${JSON.stringify({ payload: payload.toString('base64url'), signature })}\n`];
+  }));
+  await mkdir(output, { mode: 0o700 });
+  createdOutput = true;
+  await writeFile(join(output, archive), archiveBytes, { mode: 0o644, flag: 'wx' });
+  await writeFile(join(output, 'public-key.txt'), `${publicKey}\n`, { mode: 0o644, flag: 'wx' });
+  for (const [host, manifest] of Object.entries(manifests)) {
+    await mkdir(join(output, host));
+    await writeFile(join(output, host, 'manifest.json'), manifest, { mode: 0o644, flag: 'wx' });
+  }
+  console.log(JSON.stringify({ directory: output, webRevision: Number(revisionArg), versionName, archive, size: archiveBytes.length, sha256: digest, files: entries.length }));
+} catch (error) {
+  if (createdOutput) await rm(output, { recursive: true, force: true });
+  throw error;
+} finally {
+  await rm(stage, { recursive: true, force: true });
+}

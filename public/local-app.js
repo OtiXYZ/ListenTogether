@@ -1,0 +1,341 @@
+import { appPath, appURL } from './app-path.js';
+import { RoomClient, CATALOG, apiRequest, formatTime, playlistImportSummary } from './room-client.js';
+import { AudioPlayer } from './audio-player.js';
+import { LyricsPage } from './lyrics-page.js';
+import { memberVipBadges, renderTrackVip, trackVipBadge } from './vip-badges.js';
+import { roomPreparationLabel, toggleRoomPlayback } from './playback-actions.js';
+
+const $ = selector => document.querySelector(selector);
+const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
+let client = null;
+let player = null;
+let state = null;
+let audioStatus = { state: 'idle' };
+let seeking = false;
+let toastTimer;
+let librarySignature = '';
+let memberSignature = '';
+let queueSignature = '';
+let coverId;
+let busyImport = false;
+let entering = false;
+let sessionVersion = 0;
+const lyricsPage = new LyricsPage({
+  onPlay: () => $('#play-pause').click(),
+  onUnlock: () => $('#unlock').click(),
+  onSeek: position => client && run(null, () => client.seek(position)),
+  onVolume: volume => client?.setVolume(volume),
+  onNext: () => $('#vote-skip').click(),
+  fetchLyrics: (id, signal) => apiRequest(`/api/lyrics?trackId=${encodeURIComponent(id)}`, { signal }),
+});
+function updateLyrics() {
+  if (!state) return;
+  lyricsPage.update({
+    track: state.current || trackById(state.currentId), elapsed: state.elapsed,
+    playing: state.playing, volume: state.muted ? 0 : state.volume,
+    preparationLabel: roomPreparationLabel(state),
+    connected: state.connected, canSkip: Boolean(state.queue.length) && !state.votes?.includes(state.user?.username),
+    members: state.members.length, status: audioStatus,
+    localAudio: player ? { trackId: player.getStatus().currentId, currentTime: player.currentTime, readyState: player.audio.readyState, paused: player.audio.paused, error: Boolean(player.audio.error) } : null,
+  });
+}
+
+function toast(message) {
+  if (!message) return;
+  $('#toast').textContent = message;
+  $('#toast').hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { $('#toast').hidden = true; }, 6500);
+}
+function report(error) {
+  toast(error?.message || '操作没有完成，请稍后再试。');
+  if (error?.status === 401) showIdentities();
+}
+async function run(button, operation) {
+  if (button?.disabled) return;
+  if (button) button.disabled = true;
+  try { await operation(); }
+  catch (error) { report(error); }
+  finally { if (button?.isConnected) button.disabled = false; if (state) updateControls(); }
+}
+function trackById(id) { return CATALOG.find(track => track.id === id); }
+function platformName(platform) { return ({ netease: '网易云音乐', qq: 'QQ 音乐' })[platform] || '平台音源'; }
+function isSupportedPlaylistInput(input) {
+  if (/^(netease|qq):[1-9]\d{0,19}$/.test(input)) return true;
+  const link = input.match(/https?:\/\/[^\s<>"'，。]+/i)?.[0];
+  if (!link) return false;
+  try {
+    const url = new URL(link);
+    const hosts = ['music.163.com', 'y.music.163.com', 'm.music.163.com', '163cn.tv', 'www.163cn.tv', 'y.qq.com', 'i.y.qq.com', 'c.y.qq.com', 'c6.y.qq.com', 'c7.y.qq.com', 'c8.y.qq.com'];
+    return hosts.includes(url.hostname) && !url.username && !url.password && (!url.port || ['80', '443'].includes(url.port));
+  } catch { return false; }
+}
+function safeCover(value) {
+  if (typeof value !== 'string' || !value.trim()) return '';
+  try { const source = value.startsWith('/assets/') ? appPath(value) : value; const url = new URL(source, appURL('')); return ['https:', 'http:'].includes(url.protocol) ? url.href : ''; }
+  catch { return ''; }
+}
+function setConnection(connected, label) {
+  $('#connection').className = `connection ${connected ? 'online' : 'offline'}`;
+  $('#connection').textContent = label || (connected ? '已连接共享房间' : '连接中断，正在重连…');
+}
+function updateControls() {
+  if (!state) return;
+  const hasTrack = Boolean(state.currentId);
+  const preparationLabel = roomPreparationLabel(state);
+  $('#play-pause').disabled = !hasTrack || !state.connected || Boolean(preparationLabel);
+  $('#play-pause').setAttribute('aria-label', preparationLabel || (state.playing ? '暂停所有设备' : '播放所有设备'));
+  $('#play-symbol').textContent = state.playing && !preparationLabel ? 'Ⅱ' : '▶';
+  $('#unlock').disabled = !hasTrack || Boolean(preparationLabel);
+  $('#unlock').textContent = audioStatus.state === 'error' ? '重试本机收听' : audioStatus.state === 'playing' ? '重新对齐' : '开始收听';
+  $('#progress').disabled = !hasTrack || !state.connected || Boolean(preparationLabel) || !(state.current?.duration > 0);
+  const voted = state.votes?.includes(state.user?.username);
+  $('#vote-skip').disabled = !state.connected || !state.queue.length || voted;
+  $('#vote-skip').textContent = voted ? '已投票' : '投票切歌';
+  $('#vote-count').textContent = state.queue.length ? `${state.votes?.length || 0} / ${state.threshold} 票 · 多数听众同意后切歌` : '先点一首下一首，再来投票';
+}
+function renderAudioStatus() {
+  const labels = { idle: '等待添加歌曲', loading: '本机正在加载音源…', ready: '音源已就绪', paused: '本机已暂停', blocked: '点击「开始收听」，允许这台设备播放', playing: '本机正在播放', error: '这首歌暂时无法在本机完整播放' };
+  const preparationLabel = state ? roomPreparationLabel(state) : '';
+  $('#audio-status').textContent = preparationLabel || audioStatus.message || labels[audioStatus.state] || '等待音源就绪';
+  $('#audio-status').dataset.error = String(!preparationLabel && audioStatus.state === 'error');
+  $('#song-kind').textContent = !state?.current ? '等一首好歌' : audioStatus.kind === 'full' ? '完整音源 · 同步收听' : audioStatus.state === 'error' ? '音源暂不可用' : '共享房间选曲';
+  if (state) updateControls();
+  updateLyrics();
+}
+function render(next) {
+  state = next;
+  if (!state.user) return;
+  $('#room-name').textContent = state.roomName;
+  $('#current-user').textContent = state.user.username;
+  setConnection(state.connected);
+  document.title = `同频 · ${state.roomName}`;
+  const track = trackById(state.currentId) || state.current;
+  renderTrackVip($('#song-vip'), track);
+  $('#song-platform').textContent = track ? platformName(track.platform) : '网易云 · QQ 音乐';
+  if (coverId !== state.currentId) {
+    coverId = state.currentId;
+    $('#song-title').textContent = track?.title || '房间还很安静';
+    $('#song-artist').textContent = track?.artist || '从你的公开歌单里，选一首分享给大家。';
+    $('#song-album').textContent = track?.album ? `专辑 · ${track.album}` : '';
+    $('#song-requester').textContent = track?.requestedBy ? `${track.requestedBy} 点的歌` : '';
+    const url = safeCover(track?.cover);
+    $('#cover').hidden = !url;
+    $('#empty-cover').hidden = Boolean(url);
+    if (url) { $('#cover').src = url; $('#cover').alt = `${track?.title || '当前歌曲'} 专辑封面`; }
+    else { $('#cover').removeAttribute('src'); $('#cover').alt = ''; }
+  }
+  if (!seeking) {
+    $('#progress').max = track?.duration || 1;
+    $('#progress').value = state.expectedPosition || 0;
+    $('#elapsed').textContent = formatTime(state.expectedPosition);
+  }
+  $('#duration').textContent = formatTime(track?.duration);
+  if (document.activeElement !== $('#volume')) $('#volume').value = Math.round(state.volume * 100);
+  $('#progress').setAttribute('aria-valuetext', `${formatTime($('#progress').value)}，共 ${formatTime(track?.duration)}`);
+  const actual = player?.currentTime;
+  $('#drift').textContent = audioStatus.state === 'playing' && Number.isFinite(actual) ? `本机偏差 ${Math.round((actual - (state.expectedPosition || 0)) * 1000)} ms` : '';
+  const members = JSON.stringify([state.members, state.connected]);
+  if (members !== memberSignature) {
+    memberSignature = members;
+    $('#member-count').textContent = `${state.members.length} 人`;
+    $('#members-list').innerHTML = state.members.length ? state.members.map(member => `<div class="member"><span class="avatar">${esc(member.initials || member.name?.[0] || '听')}</span><span>${esc(member.name)}${member.id === state.user.username ? '<small class="you">你</small>' : ''}${state.connected ? memberVipBadges(member) : ''}</span><span class="dot" aria-label="在线"></span></div>`).join('') : '<p class="empty-state">正在确认在线听众…</p>';
+  }
+  const queueKey = JSON.stringify([state.queue, state.connected, CATALOG.filter(track => state.queue.includes(track.id))]);
+  if (queueKey !== queueSignature) {
+    queueSignature = queueKey;
+    $('#queue-count').textContent = `${state.queue.length} 首`;
+    $('#queue-list').innerHTML = state.queue.length ? state.queue.map((id, index) => {
+      const track = trackById(id);
+      return `<li class="queued-song"><span class="queue-number">${String(index + 1).padStart(2, '0')}</span><span class="row-copy"><strong>${esc(track?.title || id)} ${trackVipBadge(track)}</strong><small><span class="source-tag">${esc(platformName(track?.platform))}</span>${esc(track?.artist || '')} · ${esc(track?.requestedBy || '朋友')} 点播</small></span><button class="remove-button" data-remove="${esc(id)}" aria-label="移除 ${esc(track?.title || id)}" ${state.connected ? '' : 'disabled'}>×</button></li>`;
+    }).join('') : '<li class="empty-state">下一首，等你来点。</li>';
+  }
+  renderLibrary();
+  const importStatus = $('#playlist-import-status');
+  const summary = playlistImportSummary(state.playlistImports);
+  importStatus.hidden = !summary;
+  if (importStatus.textContent !== summary) importStatus.textContent = summary;
+  renderAudioStatus();
+}
+function renderLibrary() {
+  if (!state) return;
+  const playlists = state.playlists.filter(playlist => ['netease', 'qq'].includes(playlist.platform));
+  const selected = $('#playlist-select').value;
+  const optionKey = JSON.stringify(playlists.map(playlist => [playlist.id, playlist.name, playlist.platform]));
+  if ($('#playlist-select').dataset.signature !== optionKey) {
+    $('#playlist-select').dataset.signature = optionKey;
+    $('#playlist-select').innerHTML = '<option value="">全部平台 / 歌单</option>' + playlists.map(playlist => `<option value="${esc(playlist.id)}">${esc(platformName(playlist.platform))} · ${esc(playlist.name)}</option>`).join('');
+    if (playlists.some(playlist => playlist.id === selected)) $('#playlist-select').value = selected;
+  }
+  const query = $('#song-search').value.trim().toLocaleLowerCase();
+  const tracks = [...new Map(playlists.filter(playlist => !$('#playlist-select').value || playlist.id === $('#playlist-select').value).flatMap(playlist => playlist.tracks || []).map(track => [track.id, track])).values()].filter(track => `${track.title} ${track.artist} ${track.album}`.toLocaleLowerCase().includes(query));
+  $('#library-count').textContent = `${tracks.length} 首`;
+  const key = JSON.stringify([tracks, state.currentId, state.current?.vip, state.queue, state.queueVip, state.connected]);
+  if (key === librarySignature) return;
+  librarySignature = key;
+  $('#library-list').innerHTML = tracks.length ? tracks.map((track, index) => {
+    const queued = state.currentId === track.id || state.queue.includes(track.id);
+    return `<div class="library-song"><span class="song-number">${String(index + 1).padStart(2, '0')}</span><span class="row-copy"><strong>${esc(track.title)} ${trackVipBadge(trackById(track.id) || track)}</strong><small><span class="source-tag">${esc(platformName(track.platform))}</span>${esc(track.artist)}${track.album ? ` · ${esc(track.album)}` : ''}</small></span><span class="track-duration">${formatTime(track.duration)}</span><button class="add-button" data-add="${esc(track.id)}" aria-label="${queued ? '已加入' : '加入房间'} ${esc(track.title)}" ${queued || !state.connected ? 'disabled' : ''}>${queued ? '✓' : '+'}</button></div>`;
+  }).join('') : `<p class="empty-state">${query ? '没有找到匹配的歌曲。' : playlists.length ? '这个歌单还没有可用歌曲。' : '先导入一个公开歌单，再把喜欢的歌加入房间。'}</p>`;
+}
+function leaveRoom() {
+  if (lyricsPage.dialog.open) lyricsPage.close();
+  lyricsPage.update({});
+  client?.disconnect();
+  player?.destroy();
+  $('#tongpin-audio')?.remove();
+  client = null;
+  player = null;
+  state = null;
+  audioStatus = { state: 'idle' };
+  coverId = undefined;
+  queueSignature = memberSignature = librarySignature = '';
+  $('#room-panel').hidden = true;
+  $('#sign-out').hidden = true;
+}
+async function enterRoom() {
+  if (entering) return;
+  entering = true;
+  const version = ++sessionVersion;
+  try {
+    leaveRoom();
+    const currentClient = new RoomClient({ onError: report });
+    client = currentClient;
+    currentClient.subscribe(render);
+    await currentClient.connect();
+    if (version !== sessionVersion || client !== currentClient) return;
+    player = new AudioPlayer(currentClient, {
+      onStatus: status => { audioStatus = status; renderAudioStatus(); },
+      onError: error => toast(error.message),
+      onBlocked: () => renderAudioStatus(),
+    });
+    player.audio.id = 'tongpin-audio';
+    player.audio.hidden = true;
+    player.audio.setAttribute('aria-hidden', 'true');
+    document.body.append(player.audio);
+    $('#identity-panel').hidden = true;
+    $('#room-panel').hidden = false;
+    $('#sign-out').hidden = false;
+    render(currentClient.getState());
+    void currentClient.watchPlaylistImports();
+  } catch (error) {
+    if (version !== sessionVersion) return;
+    leaveRoom();
+    $('#identity-panel').hidden = false;
+    $('#boot-message').textContent = error.message || '暂时无法进入房间。';
+    setConnection(false, '尚未进入房间');
+    const session = await apiRequest('/api/session').catch(() => null);
+    if (session) fillIdentities(session.whitelist);
+  } finally { entering = false; }
+}
+function fillIdentities(names = []) {
+  const previous = $('#identity').value;
+  $('#identity').innerHTML = names.map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('') || '<option value="">还没有可用身份</option>';
+  if (names.includes(previous)) $('#identity').value = previous;
+  $('#identity-form button').disabled = !names.length;
+}
+async function showIdentities() {
+  ++sessionVersion;
+  leaveRoom();
+  $('#identity-panel').hidden = false;
+  setConnection(false, '请选择身份');
+  try {
+    const session = await apiRequest('/api/session');
+    fillIdentities(session.whitelist);
+  } catch (error) {
+    $('#boot-message').textContent = `${error.message} 请确认本地房间服务仍在运行，然后刷新页面。`;
+    $('#identity-form button').disabled = true;
+  }
+}
+$('#identity-form').addEventListener('submit', event => {
+  event.preventDefault();
+  run($('#identity-form button'), async () => {
+    $('#boot-message').textContent = '';
+    await apiRequest('/api/login', { method: 'POST', body: { username: $('#identity').value } });
+    await enterRoom();
+  });
+});
+$('#sign-out').addEventListener('click', () => run($('#sign-out'), async () => {
+  await apiRequest('/api/logout', { method: 'POST', body: {} });
+  await showIdentities();
+}));
+$('#play-pause').addEventListener('click', () => {
+  if (!client || !state?.connected) return;
+  const currentClient = client;
+  const currentPlayer = player;
+  run($('#play-pause'), async () => {
+    const result = await toggleRoomPlayback(currentClient, currentPlayer);
+    if (!result.ready && result.message) toast(result.message);
+    return result;
+  });
+});
+$('#unlock').addEventListener('click', () => {
+  const currentClient = client;
+  const attempt = player?.unlock();
+  Promise.resolve(attempt).then(() => currentClient?.tick()).catch(report);
+});
+$('#progress').addEventListener('input', () => {
+  seeking = true;
+  $('#elapsed').textContent = formatTime($('#progress').value);
+});
+$('#progress').addEventListener('change', () => {
+  const position = Number($('#progress').value);
+  seeking = false;
+  if (client) run(null, () => client.seek(position));
+});
+$('#progress').addEventListener('pointercancel', () => { seeking = false; if (state) render(state); });
+$('#volume').addEventListener('input', () => client?.setVolume(Number($('#volume').value) / 100));
+$('#vote-skip').addEventListener('click', () => run($('#vote-skip'), () => client.voteSkip()));
+$('#queue-list').addEventListener('click', event => {
+  const button = event.target.closest('button[data-remove]');
+  if (button && client) run(button, () => client.removeTrack(button.dataset.remove));
+});
+$('#library-list').addEventListener('click', event => {
+  const button = event.target.closest('button[data-add]');
+  if (button && client) run(button, () => client.addTrack(button.dataset.add));
+});
+$('#playlist-select').addEventListener('change', renderLibrary);
+$('#song-search').addEventListener('input', renderLibrary);
+$('#import-form').addEventListener('submit', event => {
+  event.preventDefault();
+  if (!client || busyImport) return;
+  const url = $('#playlist-url').value.trim();
+  if (!url) return;
+  if (!isSupportedPlaylistInput(url)) {
+    toast('请粘贴网易云 / QQ 音乐官方歌单链接；歌单 ID 请写成 netease:3778678 或 qq:歌单ID。');
+    return;
+  }
+  busyImport = true;
+  const currentClient = client;
+  run($('#import-button'), async () => {
+    $('#import-button').textContent = '正在提交…';
+    try {
+      const { job, playlist } = await currentClient.submitPlaylistImport(url);
+      if (currentClient !== client) return;
+      $('#playlist-url').value = '';
+      if (playlist) toast(`已导入 ${playlist.tracks.length} 首歌曲${playlist.partial ? '，部分曲目未能读取' : ''}。`);
+      else if (job.status === 'queued' || job.status === 'running') toast('已提交，关闭页面也会继续导入。');
+      else toast(playlistImportSummary([job]));
+    } finally {
+      busyImport = false;
+      $('#import-button').textContent = '导入歌单';
+    }
+  });
+});
+$('#cover').addEventListener('error', () => { $('#cover').hidden = true; $('#empty-cover').hidden = false; });
+$('#open-lyrics').addEventListener('click', () => lyricsPage.open());
+addEventListener('tongpin:session-expired', showIdentities);
+setInterval(() => client?.tick(), 500);
+async function boot() {
+  try {
+    const session = await apiRequest('/api/session');
+    fillIdentities(session.whitelist);
+    if (session.user) await enterRoom();
+    else setConnection(false, '请选择身份');
+  } catch (error) {
+    setConnection(false, '服务暂时不可用');
+    $('#boot-message').textContent = `${error.message} 请确认本地房间服务仍在运行，然后刷新页面。`;
+    $('#identity-form button').disabled = true;
+  }
+}
+boot();

@@ -1,0 +1,109 @@
+/**
+ * Browser system media controls (Media Session API). Desktop browsers, mobile
+ * lock screens and OS media keys read this surface. The Android shell uses its
+ * native bridge instead, so the page must not also publish here.
+ */
+const TRACK_HOSTS = new Set(['y.gtimg.cn', 'music.126.net']);
+
+/** Only official cover hosts over HTTPS may become system artwork. */
+export function mediaArtworkURL(cover) {
+  if (typeof cover !== 'string' || !cover || cover.length > 1000) return '';
+  try {
+    const url = new URL(cover);
+    if (url.protocol !== 'https:' || url.username || url.password || url.port) return '';
+    if (!(TRACK_HOSTS.has(url.hostname) || url.hostname.endsWith('.music.126.net'))) return '';
+    url.hash = '';
+    return url.href.length <= 1000 ? url.href : '';
+  } catch { return ''; }
+}
+
+const finite = value => Number.isFinite(Number(value)) ? Number(value) : 0;
+
+export class WebMediaSession {
+  constructor({ handlers = {}, session = globalThis.navigator?.mediaSession, Metadata = globalThis.MediaMetadata } = {}) {
+    this.handlers = handlers;
+    this.session = session || null;
+    this.Metadata = typeof Metadata === 'function' ? Metadata : null;
+    this.supported = Boolean(this.session && this.Metadata && typeof this.session.setActionHandler === 'function');
+    this.trackId = '';
+    this.playbackState = '';
+    this.positionAt = -Infinity;
+    this.nextEnabled = null;
+    if (this.supported) this._bind();
+  }
+
+  _action(action, handler) {
+    try { this.session.setActionHandler(action, handler); } catch { /* Unsupported action in this browser. */ }
+  }
+
+  _bind() {
+    this._action('play', () => this.handlers.onPlay?.());
+    this._action('pause', () => this.handlers.onPause?.());
+    this._action('stop', () => this.handlers.onPause?.());
+    this._action('seekto', details => { if (Number.isFinite(Number(details?.seekTime))) this.handlers.onSeek?.(Math.max(0, Number(details.seekTime))); });
+    this._action('seekbackward', details => this.handlers.onSeekRelative?.(-Math.abs(finite(details?.seekOffset) || 10)));
+    this._action('seekforward', details => this.handlers.onSeekRelative?.(Math.abs(finite(details?.seekOffset) || 10)));
+    this._action('previoustrack', () => this.handlers.onPrevious?.());
+    this._action('nexttrack', () => this.handlers.onNext?.());
+  }
+
+  _setMetadata(track) {
+    const artwork = mediaArtworkURL(track.cover);
+    try {
+      this.session.metadata = new this.Metadata({
+        title: String(track.title || '同频').slice(0, 160),
+        artist: String(track.artist || '同频').slice(0, 160),
+        album: String(track.album || '一起听').slice(0, 160),
+        ...(artwork ? { artwork: [{ src: artwork }] } : {}),
+      });
+    } catch { /* Metadata is optional; actions still work. */ }
+  }
+
+  _clearPosition() {
+    if (typeof this.session.setPositionState !== 'function') return;
+    try { this.session.setPositionState(null); } catch { /* Already cleared. */ }
+  }
+
+  _setPosition(position, duration) {
+    if (typeof this.session.setPositionState !== 'function' || !(duration > 0)) { this._clearPosition(); return; }
+    const at = Math.min(duration, Math.max(0, finite(position)));
+    const now = Date.now();
+    if (now - this.positionAt < 900) return;
+    this.positionAt = now;
+    try { this.session.setPositionState({ duration, position: at, playbackRate: 1 }); }
+    catch { this._clearPosition(); }
+  }
+
+  /** Drive from the same snapshot that renders the in-page playback controls. */
+  update({ track = null, playing = false, connected = false, status = '', position = 0, duration = 0, canSeek = false, canNext = false } = {}) {
+    if (!this.supported) return;
+    if (!track) { this.clear(); return; }
+    if (this.trackId !== track.id) {
+      this.trackId = track.id;
+      this.playbackState = '';
+      this.positionAt = -Infinity;
+      this._setMetadata(track);
+    }
+    const state = connected && playing && status === 'playing' ? 'playing' : 'paused';
+    if (state !== this.playbackState) {
+      this.playbackState = state;
+      try { this.session.playbackState = state; } catch { /* Read-only in this browser. */ }
+    }
+    if (canSeek && duration > 0) this._setPosition(position, duration);
+    else this._clearPosition();
+    if (canNext !== this.nextEnabled) {
+      this.nextEnabled = canNext;
+      this._action('nexttrack', canNext ? () => this.handlers.onNext?.() : null);
+    }
+  }
+
+  clear() {
+    if (!this.supported) return;
+    this.trackId = '';
+    this.playbackState = '';
+    this.positionAt = -Infinity;
+    try { this.session.metadata = null; } catch { /* Nothing to clear. */ }
+    try { this.session.playbackState = 'none'; } catch { /* Read-only in this browser. */ }
+    this._clearPosition();
+  }
+}

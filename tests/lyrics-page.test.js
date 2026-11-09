@@ -1,0 +1,333 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { parseLrc, currentLyricIndex, LyricsPage } from '../public/lyrics-page.js';
+import { appURL } from '../public/app-path.js';
+
+test('LRC supports timestamps, repeat stamps, offsets and ignores metadata', () => {
+  assert.deepEqual(parseLrc('[ar:同频]\n[offset:-500]\n[00:02.50][01:03.005]同一首歌\n[00:00.10]第一句'), [
+    { time: 0, text: '第一句' }, { time: 2, text: '同一首歌' }, { time: 62.505, text: '同一首歌' },
+  ]);
+});
+test('active line follows seeking forward and backward and waits through instrumental intro', () => {
+  const lines = parseLrc('[00:05]第一句\n[00:10]第二句\n[00:20]第三句');
+  assert.equal(currentLyricIndex(lines, 0), -1);
+  assert.equal(currentLyricIndex(lines, 10), 1);
+  assert.equal(currentLyricIndex(lines, 25), 2);
+  assert.equal(currentLyricIndex(lines, 6), 0);
+});
+test('untimed text stays readable without offering a false seek position', () => {
+  const lines = parseLrc('[ar:同频]\n没有时间的歌词\n也可以阅读');
+  assert.deepEqual(lines, [{ time: null, text: '没有时间的歌词' }, { time: null, text: '也可以阅读' }]);
+  assert.equal(currentLyricIndex(lines, 10), -1);
+  assert.equal(currentLyricIndex([], 10), -1);
+});
+
+test('immersive NetEase artwork falls back to its own proxy and stops after the placeholder', () => {
+  const page = Object.create(LyricsPage.prototype);
+  const image = { src: 'https://p1.music.126.net/unavailable.jpg', dataset: { artworkTrack: 'netease:13' } };
+  page.recoverArtwork(image);
+  assert.equal(image.src, appURL('api/artwork?trackId=netease%3A13'));
+  page.recoverArtwork(image);
+  assert.equal(image.src, appURL('assets/orange-sea.svg'));
+  Object.freeze(image);
+  page.recoverArtwork(image);
+});
+
+test('immersive preview and QQ artwork fall back to the placeholder directly', () => {
+  const page = Object.create(LyricsPage.prototype);
+  const image = { src: 'https://example.com/unavailable.jpg', dataset: { artworkTrack: 'qq:abcdefghijklmn' } };
+  page.recoverArtwork(image);
+  assert.equal(image.src, appURL('assets/orange-sea.svg'));
+  page.preview = true;
+  image.dataset.artworkTrack = 'netease:13';
+  image.src = 'https://example.com/unavailable.jpg';
+  page.recoverArtwork(image);
+  assert.equal(image.src, appURL('assets/orange-sea.svg'));
+});
+
+function lyricPageFixture() {
+  const rows = [
+    { time: 10.25, text: '第一行' },
+    { time: 24, text: '第二行' },
+    { time: null, text: '没有时间的歌词' },
+  ];
+  const buttons = rows.map((row, index) => {
+    const classes = new Set();
+    const attributes = new Map();
+    const timestamp = { hidden: true };
+    return {
+      dataset: { line: String(index) }, disabled: row.time === null,
+      classList: { add: name => classes.add(name), remove: name => classes.delete(name), contains: name => classes.has(name) },
+      setAttribute: (name, value) => attributes.set(name, value),
+      removeAttribute: name => attributes.delete(name),
+      getAttribute: name => attributes.get(name),
+      querySelector: selector => selector === '.lp-line-time' ? timestamp : null,
+      timestamp,
+    };
+  });
+  const calls = [];
+  const follow = { hidden: true };
+  const page = Object.create(LyricsPage.prototype);
+  Object.assign(page, {
+    state: { track: { id: 'track-a' }, connected: true, elapsed: 7 },
+    lines: rows, pendingLyric: null, browsing: false, preview: false,
+    callbacks: { onSeek: seconds => calls.push(seconds) },
+    dialog: {
+      open: false,
+      querySelectorAll: selector => selector === '.lp-line.is-pending' ? buttons.filter(b => b.classList.contains('is-pending')) : buttons,
+      close() { this.open = false; },
+    },
+    $: selector => selector === '.lp-follow' ? follow : buttons[Number(selector.match(/data-line="(\d+)"/)?.[1])],
+    scrollCurrent() {},
+    renderProgress() {},
+  });
+  const click = index => page.handleClick({ target: { closest: selector => selector === '[data-line]' ? buttons[index] : null } });
+  return { page, buttons, calls, click, follow };
+}
+
+
+test('first lyric activation previews time without seeking; second activation seeks exactly once', () => {
+  const { page, buttons, calls, click } = lyricPageFixture();
+  click(0);
+  assert.deepEqual(calls, []);
+  assert.equal(page.state.elapsed, 7);
+  assert.equal(buttons[0].timestamp.hidden, false);
+  assert.match(buttons[0].getAttribute('aria-label'), /0:10/);
+  assert.equal(page.browsing, true);
+  page.state.elapsed = 9;
+  click(0);
+  assert.deepEqual(calls, [10.25]);
+  assert.equal(page.pendingLyric, null);
+  assert.equal(buttons[0].timestamp.hidden, true);
+  assert.equal(page.browsing, false);
+});
+
+test('choosing another lyric replaces the preview and requires its own confirmation', () => {
+  const { buttons, calls, click } = lyricPageFixture();
+  click(0);
+  click(1);
+  assert.deepEqual(calls, []);
+  assert.equal(buttons[0].timestamp.hidden, true);
+  assert.equal(buttons[1].timestamp.hidden, false);
+  click(1);
+  assert.deepEqual(calls, [24]);
+});
+
+test('a changed track or lost connection cannot reuse a previous lyric confirmation', () => {
+  const { page, calls, click } = lyricPageFixture();
+  click(0);
+  page.update({ ...page.state, connected: false });
+  assert.equal(page.pendingLyric, null);
+  click(0);
+  assert.deepEqual(calls, []);
+  page.update({ ...page.state, track: { id: 'track-b' }, connected: true });
+  click(0);
+  page.update({ ...page.state, track: { id: 'track-c' } });
+  click(0);
+  assert.deepEqual(calls, []);
+  click(0);
+  assert.deepEqual(calls, [10.25]);
+});
+
+test('close, follow, and clicking outside a lyric cancel its pending timestamp', () => {
+  const { page, buttons, calls, click } = lyricPageFixture();
+  click(0);
+  page.close();
+  assert.equal(page.pendingLyric, null);
+  assert.equal(buttons[0].timestamp.hidden, true);
+  click(0);
+  page.follow();
+  assert.equal(page.pendingLyric, null);
+  click(0);
+  page.handleClick({ target: { closest: () => null } });
+  assert.equal(page.pendingLyric, null);
+  assert.deepEqual(calls, []);
+});
+
+test('untimed or invalid lyric positions never trigger a shared seek', () => {
+  const { page, calls, click } = lyricPageFixture();
+  click(2);
+  page.selectLyric(2);
+  page.selectLyric(-1);
+  page.selectLyric(Number.NaN);
+  page.selectLyric(20);
+  assert.equal(page.pendingLyric, null);
+  assert.deepEqual(calls, []);
+});
+
+test('design preview also requires two activations and never calls the room seek callback', () => {
+  const { page, calls, click } = lyricPageFixture();
+  page.preview = true;
+  click(1);
+  assert.equal(page.state.elapsed, 7);
+  click(1);
+  assert.equal(page.state.elapsed, 24);
+  assert.deepEqual(calls, []);
+});
+
+test('one button alternates the cover and lyrics without seeking or replacing the control', t => {
+  const { page, calls, click } = lyricPageFixture();
+  const previousFrame = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = callback => callback();
+  t.after(() => {
+    if (previousFrame) globalThis.requestAnimationFrame = previousFrame;
+    else delete globalThis.requestAnimationFrame;
+  });
+  page.mode = 'cover';
+  page.dialog.dataset = { mode: 'cover' };
+  let scrolls = 0;
+  page.scrollCurrent = () => { scrolls++; };
+  const button = { dataset: { lp: 'switch-view' }, setAttribute(key, value) { this[key] = value; } };
+  const toggle = () => page.handleClick({ target: { closest: selector => selector === '[data-lp]' ? button : null } });
+  click(0);
+  toggle();
+  assert.equal(page.dialog.dataset.mode, 'lyrics');
+  assert.equal(button['aria-label'], '切换到封面');
+  assert.equal(page.pendingLyric, null);
+  toggle();
+  assert.equal(page.dialog.dataset.mode, 'cover');
+  assert.equal(button['aria-label'], '切换到歌词');
+  assert.equal(scrolls, 1);
+  assert.deepEqual(calls, []);
+});
+
+function renderedLyricFixture(t) {
+  const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { activeElement: null } });
+  t.after(() => {
+    if (previousDocument) Object.defineProperty(globalThis, 'document', previousDocument);
+    else delete globalThis.document;
+  });
+  const fixture = lyricPageFixture();
+  const { page, buttons } = fixture;
+  const nodes = new Map();
+  const node = selector => {
+    if (!nodes.has(selector)) {
+      const attributes = new Map();
+      nodes.set(selector, {
+        textContent: '', innerHTML: '', value: 0, disabled: false, hidden: false, dataset: {},
+        style: { setProperty() {} },
+        setAttribute: (key, value) => attributes.set(key, value),
+        getAttribute: key => attributes.get(key),
+      });
+    }
+    return nodes.get(selector);
+  };
+  for (const button of buttons) button.classList.toggle = (name, on) => on ? button.classList.add(name) : button.classList.remove(name);
+  page.$ = selector => {
+    const index = selector.match(/data-line="(\d+)"/)?.[1];
+    return index === undefined ? node(selector) : buttons[Number(index)];
+  };
+  page.dialog.open = true;
+  page.dialog.dataset = {};
+  page.applyArtwork = () => {};
+  page.loadLyrics = () => {};
+  delete page.renderProgress;
+  page.lines = page.lines.filter(line => Number.isFinite(line.time));
+  page.lines[0].time = 0;
+  const queryLines = page.dialog.querySelectorAll;
+  page.dialog.querySelectorAll = selector => queryLines(selector).filter(button => Number(button.dataset.line) < page.lines.length);
+  const scrolls = [];
+  page.scrollCurrent = smooth => scrolls.push(smooth);
+  const state = (elapsed, status = 'playing', overrides = {}) => ({
+    track: { id: 'track-a', title: '示例歌曲', artist: '歌手', album: '专辑', duration: 100 },
+    connected: true, playing: true, elapsed,
+    status: { state: status, kind: 'full', currentId: 'track-a', ...(status === 'error' ? { message: '平台没有可用音源。' } : {}) },
+    localAudio: { trackId: 'track-a', readyState: 4, currentTime: elapsed, paused: status === 'paused', error: false },
+    ...overrides,
+  });
+  return { ...fixture, node, state, scrolls };
+}
+
+test('a failed local player freezes lyric progress while the supplied room clock keeps advancing', t => {
+  const f = renderedLyricFixture(t);
+  f.page.update(f.state(15, 'playing', { localAudio: { trackId: 'track-a', readyState: 4, currentTime: 12, paused: false, error: false } }));
+  assert.equal(f.node('.lp-progress').value, 12);
+  assert.equal(f.page.active, 0);
+  const followed = f.scrolls.length;
+  for (const elapsed of [35, 70]) {
+    f.page.update(f.state(elapsed, 'error', { localAudio: { trackId: 'track-a', readyState: 0, currentTime: 0, paused: true, error: false } }));
+    assert.equal(f.page.state.elapsed, elapsed, 'the room snapshot is retained unchanged');
+    assert.equal(f.page.state.playing, true, 'local failure cannot pause the room');
+    assert.equal(f.node('.lp-progress').value, 12);
+    assert.equal(f.page.active, 0);
+    assert.equal(f.scrolls.length, followed);
+  }
+  assert.equal(f.page.dialog.dataset.playing, 'false');
+  assert.equal(f.node('.lp-kicker').textContent, '本机未播放');
+  assert.match(f.node('.lp-audio-note').textContent, /本机未播放，歌词跟随已暂停。平台没有可用音源/);
+  assert.deepEqual(f.calls, []);
+});
+
+test('preparation displays its own state and disables lyric and transport seeks before playback', t => {
+  const f = renderedLyricFixture(t);
+  const preparationLabel = '正在准备下一首 · 已就绪 1/2';
+  f.page.update(f.state(0, 'paused', { preparationLabel, playing: false }));
+  assert.equal(f.node('.lp-kicker').textContent, preparationLabel);
+  assert.equal(f.node('[data-lp="play"]').disabled, true);
+  assert.equal(f.node('[data-lp="restart"]').disabled, true);
+  assert.equal(f.node('.lp-progress').disabled, true);
+  assert.equal(f.page.dialog.dataset.playing, 'false');
+  f.click(0);
+  f.click(0);
+  f.page.seek(30);
+  assert.deepEqual(f.calls, []);
+  f.page.update(f.state(0, 'playing'));
+  assert.equal(f.node('[data-lp="play"]').disabled, false);
+  assert.equal(f.node('.lp-progress').disabled, false);
+  assert.equal(f.page.dialog.dataset.playing, 'true');
+});
+
+test('initial refusal, buffering, browser blocking, and ready metadata cannot simulate local playback', t => {
+  const f = renderedLyricFixture(t);
+  for (const status of ['error', 'loading', 'blocked', 'disconnected', 'ready']) {
+    f.page.update(f.state(50, status));
+    assert.equal(f.node('.lp-progress').value, 0, status);
+    assert.equal(f.page.active, -1, status);
+    assert.equal(f.buttons.some(button => button.classList.contains('is-current')), false);
+    assert.equal(f.page.dialog.dataset.playing, 'false');
+    assert.match(f.node('.lp-audio-note').textContent, /本机未播放，歌词跟随已暂停/);
+  }
+  f.page.update(f.state(60, 'playing', { status: { state: 'playing', kind: 'client-check', currentId: 'track-a' } }));
+  assert.equal(f.node('.lp-progress').value, 0, 'an unvalidated public candidate is not a local timeline');
+  assert.equal(f.scrolls.length, 0);
+  assert.deepEqual(f.calls, []);
+});
+
+test('observed native recovery follows its time, resets on a new song, and respects manual browsing', t => {
+  const f = renderedLyricFixture(t);
+  f.page.update(f.state(10));
+  f.page.update(f.state(50, 'blocked'));
+  f.page.update(f.state(60, 'paused', { localAudio: { trackId: 'track-a', readyState: 0, currentTime: 60, paused: true, error: false } }));
+  assert.equal(f.node('.lp-progress').value, 10, 'paused without media metadata is not an observed seek');
+  f.page.update(f.state(70, 'paused', { localAudio: { trackId: 'track-a', readyState: 4, currentTime: 32, paused: true, error: false } }));
+  assert.equal(f.node('.lp-progress').value, 32);
+  assert.equal(f.page.active, 1);
+  assert.equal(f.page.dialog.dataset.playing, 'false');
+  assert.doesNotMatch(f.node('.lp-audio-note').textContent, /跟随已暂停/);
+  const scrolls = f.scrolls.length;
+  f.page.browsing = true;
+  f.page.update(f.state(80, 'playing', { localAudio: { trackId: 'track-a', readyState: 4, currentTime: 36, paused: false, error: false } }));
+  assert.equal(f.node('.lp-progress').value, 36);
+  assert.equal(f.page.dialog.dataset.playing, 'true');
+  assert.equal(f.scrolls.length, scrolls, 'recovering playback does not steal a manual browse');
+  f.page.update(f.state(90, 'error', { track: { id: 'track-b', title: '另一首', duration: 100 } }));
+  assert.equal(f.node('.lp-progress').value, 0, 'the previous song cannot supply the failed new song cursor');
+  assert.equal(f.page.active, -1);
+  assert.deepEqual(f.calls, []);
+});
+
+test('a frozen lyric view still requires two deliberate activations for a shared seek', t => {
+  const f = renderedLyricFixture(t);
+  f.page.update(f.state(70, 'error'));
+  f.click(1);
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.buttons[1].timestamp.hidden, false);
+  assert.match(f.buttons[1].getAttribute('aria-label'), /0:24/);
+  assert.equal(f.node('.lp-progress').value, 0);
+  f.click(1);
+  assert.deepEqual(f.calls, [24]);
+  assert.equal(f.buttons[1].timestamp.hidden, true);
+  f.page.update(f.state(80, 'error'));
+  assert.equal(f.node('.lp-progress').value, 0, 'a requested room seek cannot masquerade as local audio recovery');
+});

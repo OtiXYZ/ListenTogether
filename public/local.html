@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f6f5f0">
+  <meta name="description" content="同频本地房间，在不同设备上一起听网易云与 QQ 音乐。">
+  <title>同频 · 本地一起听</title>
+  <link rel="icon" href="./assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./local.css">
+  <link rel="stylesheet" href="./lyrics-page.css">
+  <link rel="stylesheet" href="./vip-badges.css">
+  <script type="module" src="./local-app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="./" aria-label="同频首页"><span class="brand-wave" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>同频<small>LISTEN TOGETHER</small></span></a>
+    <div class="top-status"><span id="connection" class="connection" role="status">正在连接…</span><button id="sign-out" class="text-button" hidden>切换身份</button></div>
+  </header>
+  <main>
+    <section id="identity-panel" class="identity-panel" aria-labelledby="identity-title">
+      <span class="eyebrow">ONE ROOM, ONE RHYTHM</span>
+      <h1 id="identity-title">把耳机里的世界，<br>分给同频的人。</h1>
+      <p class="lead">同一首歌，同一段旋律。选好你的身份，和朋友一起进入这个房间。</p>
+      <form id="identity-form" class="identity-card">
+        <label for="identity">选择白名单身份</label>
+        <div class="form-row"><select id="identity" name="identity" required><option value="">正在读取…</option></select><button type="submit" class="button primary">进入房间 <span aria-hidden="true">→</span></button></div>
+        <p class="fine-print">这是供朋友间本地测试使用的身份选择，不验证密码，也不会登录你的网易云或 QQ 音乐账户。</p>
+      </form>
+      <p id="boot-message" class="message" role="status"></p>
+      <div class="identity-decoration" aria-hidden="true"><div class="record"><span>同频</span></div><span>LET THE SAME SONG FIND US.</span></div>
+    </section>
+    <section id="room-panel" hidden aria-label="共享收听房间">
+      <div class="room-heading"><div><span class="eyebrow">OUR SHARED ROOM</span><h1 id="room-name">把日子慢慢听</h1><p>一间房间，几位朋友。让喜欢的音乐继续流动。</p></div><div class="identity-badge"><span class="dot"></span><span id="current-user"></span></div></div>
+      <div class="room-grid">
+        <div class="main-column">
+          <section class="player card" aria-labelledby="song-title">
+            <div class="card-heading"><span class="eyebrow">NOW PLAYING</span><div class="player-view-actions"><button id="open-lyrics" class="lyrics-entry" aria-label="打开沉浸歌词页" aria-haspopup="dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14M5 10h10M5 15h14M5 20h10"/></svg>沉浸歌词</button><span id="song-platform" class="platform-tag">网易云 · QQ 音乐</span></div></div>
+            <div class="song-stage"><div class="art-wrap"><img id="cover" alt="" hidden><div id="empty-cover" class="empty-cover" aria-hidden="true"><span class="record-small">同频</span></div></div><div class="song-copy"><span id="song-kind" class="song-kind">等一首好歌</span><div class="track-vip-title"><h2 id="song-title">房间还很安静</h2><span class="current-track-vip" id="song-vip" hidden></span></div><p id="song-artist">从你的公开歌单里，选一首分享给大家。</p><p id="song-album" class="muted"></p><p id="song-requester" class="requester"></p></div></div>
+            <div class="progress-area"><label class="sr-only" for="progress">共享播放进度</label><input id="progress" type="range" min="0" max="1" step="0.1" value="0" disabled><div class="time-row"><span id="elapsed">0:00</span><span>共享进度</span><span id="duration">0:00</span></div></div>
+            <div class="playback-row"><button id="play-pause" class="play-button" aria-label="播放" disabled><span id="play-symbol" aria-hidden="true">▶</span></button><button id="unlock" class="button outline" disabled>开始收听</button><label class="volume">本机音量<input id="volume" type="range" min="0" max="100" value="65" aria-label="本机音量"></label></div>
+            <div class="audio-state"><span id="audio-status" role="status">等待添加歌曲</span><span id="drift" class="muted"></span></div>
+            <div class="vote-row"><span id="vote-count">大家一起决定下一首</span><button id="vote-skip" class="button outline" disabled>投票切歌</button></div>
+          </section>
+          <section class="music-library card" aria-labelledby="library-title">
+            <div class="section-heading"><div><span class="eyebrow">MAKE IT OUR PLAYLIST</span><h2 id="library-title">你的歌单，大家一起听</h2></div><span id="library-count" class="count">0 首</span></div>
+            <form id="import-form"><label for="playlist-url">网易云 / QQ 音乐公开歌单链接或平台 ID</label><div class="form-row"><input id="playlist-url" name="url" placeholder="粘贴歌单分享链接，或 netease:3778678 / qq:歌单ID" maxlength="3000" required autocomplete="off"><button id="import-button" class="button primary" type="submit">导入歌单</button></div></form>
+            <p class="fine-print">支持公开歌单分享链接；歌单 ID 请注明 netease: 或 qq:。提交后可以关闭页面，歌单会保存在当前身份下。</p>
+            <div id="playlist-import-status" class="playlist-import-status" role="status" hidden></div>
+            <div class="library-filter"><label class="sr-only" for="playlist-select">选择歌单</label><select id="playlist-select"><option value="">全部歌单</option></select><label class="sr-only" for="song-search">搜索歌单歌曲</label><input id="song-search" type="search" placeholder="搜索歌名或歌手" autocomplete="off"></div>
+            <div id="library-list" class="song-list"><p class="empty-state">先导入一个公开歌单，再把喜欢的歌加入房间。</p></div>
+          </section>
+        </div>
+        <aside>
+          <section class="members card" aria-labelledby="members-title"><div class="section-heading"><h2 id="members-title">此刻同频</h2><span id="member-count" class="count">0 人</span></div><div id="members-list"></div><p class="fine-print">同一身份的多个设备只计为一位听众。</p></section>
+          <section class="queue card" aria-labelledby="queue-title"><div class="section-heading"><h2 id="queue-title">接下来听</h2><span id="queue-count" class="count">0 首</span></div><ol id="queue-list" class="queue-list"><li class="empty-state">下一首，等你来点。</li></ol></section>
+          <div class="listening-note"><span class="note-star" aria-hidden="true">✳</span><p>隔着一段距离，<br>也能听见同一个此刻。</p><span>STAY ON THE SAME FREQUENCY.</span></div>
+        </aside>
+      </div>
+      <footer>同频 · 本地共享房间<span>每台设备首次播放时，请点击「开始收听」。</span></footer>
+    </section>
+  </main>
+  <div id="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>
