@@ -1,0 +1,29 @@
+# 同频 · ListenTogether
+
+供朋友在同一个房间听歌。网页支持 QQ 音乐和网易云搜索、导入歌单、共享队列与播放同步。`mobile/` 包含 Android 和鸿蒙客户端。
+
+## 本地运行
+
+需要 Node.js 22.13 或以上。
+
+```sh
+npm run dev:local -- --host 127.0.0.1
+```
+
+打开 [本地简版](http://127.0.0.1:4180/)或[完整网页界面](http://127.0.0.1:4180/music.html)。本地服务使用 SQLite 保存房间状态，通过 SSE 推送更新。运行参数见[本地多人播放说明](docs/local-playback.md)。
+
+## 测试与打包
+
+```sh
+npm run install:ci
+npm run check
+npm test
+node scripts/package-selfhost.mjs
+```
+
+发布包生成在 `output/selfhost/`。账号授权、房间口令和签名私钥在各自环境配置。浏览器连接器、Android 安装包和网页更新包按发布说明生成。
+
+- [服务器部署和更新](docs/self-hosting.md)
+- [网易云浏览器连接器](docs/netease-browser-bridge-r021.md)
+- [Android 客户端](mobile/android/README.md)
+- [鸿蒙客户端](mobile/harmony/README.md)
