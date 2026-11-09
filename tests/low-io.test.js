@@ -74,6 +74,27 @@ test('room snapshots load live sessions and avatars together with four database 
   assert.equal(result.room.members.find(member => member.id === identities[1]).avatar, null);
 });
 
+test('offline unexpired sessions do not transfer avatar data in room snapshots', async t => {
+  const f = await fixture(t);
+  const cookies = await Promise.all(identities.map(f.login));
+  const avatar = JSON.stringify({ image: `data:image/jpeg;base64,${Buffer.alloc(15_000, 1).toString('base64')}` });
+  await f.DB.batch(identities.map(name => f.DB.prepare('INSERT INTO user_profiles (username, avatar_json, updated_at) VALUES (?, ?, ?)')
+    .bind(name, avatar, 1_800_000_000_000)));
+  f.advance(31_000);
+  await f.request('/api/room', cookies[0]);
+  let transferred = 0;
+  const call = f.DB.call.bind(f.DB);
+  f.DB.call = async (...args) => {
+    const result = await call(...args);
+    transferred += (result?.results || []).filter(row => row.avatar_json === avatar).length;
+    return result;
+  };
+  const result = await f.request('/api/room', cookies[0]);
+  assert.deepEqual(result.room.members.map(member => member.id), [identities[0]]);
+  assert.equal(transferred, 1);
+  assert.equal(await f.DB.prepare('SELECT COUNT(*) AS count FROM sessions').first('count'), 4);
+});
+
 test('memory presence expires, deduplicates devices, and forgets only the logged-out session', async t => {
   const f = await fixture(t);
   const a = await f.login(identities[0]);
