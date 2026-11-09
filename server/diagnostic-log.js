@@ -6,6 +6,7 @@ import { join } from 'node:path';
 const DAY = 24 * 60 * 60 * 1000;
 const RETENTION = 2 * DAY;
 const FILE_PATTERN = /^playback-diagnostics-(\d{4}-\d{2}-\d{2})\.jsonl$/;
+const TEMP_PATTERN = /^playback-diagnostics-(\d{4}-\d{2}-\d{2})\.jsonl\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/i;
 const date = time => new Date(time).toISOString().slice(0, 10);
 const failure = code => Object.assign(new Error(code), { code });
 
@@ -62,13 +63,15 @@ export function createDiagnosticLog({
     const boundary = date(cutoff);
     const full = time < lastFullCleanup || time - lastFullCleanup >= cleanupIntervalMs;
     for (const file of await readdir(directory, { withFileTypes: true })) {
-      const match = file.isFile() && FILE_PATTERN.exec(file.name);
+      if (!file.isFile()) continue;
+      const temporary = TEMP_PATTERN.exec(file.name);
+      const match = FILE_PATTERN.exec(file.name) || temporary;
       if (!match) continue;
       const day = match[1];
       const parsed = Date.parse(`${day}T00:00:00.000Z`);
       if (!Number.isFinite(parsed) || date(parsed) !== day) continue;
       const filename = join(directory, file.name);
-      if (parsed + DAY <= cutoff || day > today) await unlink(filename);
+      if (temporary || parsed + DAY <= cutoff || day > today) await unlink(filename);
       else if (full && day === boundary) await compact(filename, cutoff, time);
     }
     if (full) lastFullCleanup = time;

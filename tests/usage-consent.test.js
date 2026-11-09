@@ -140,6 +140,44 @@ test('entry points await consent before startup and mobile profile exposes both 
   assert.match(local, /if \(await ensureUsageConsent\([\s\S]*await boot\(\)/);
   assert.match(mobile, /data-ms-action="usage"/);
   assert.match(mobile, /data-ms-action="revoke-usage">取消同意用户协议/);
+  assert.match(app, /data-action="usage"/);
+  assert.match(app, /data-action="revoke-usage"/);
   assert.ok(native.indexOf('source != web || !mainFrame') < native.indexOf('"TONGPIN_EXIT"'));
   assert.match(native, /"TONGPIN_EXIT"[\s\S]*json.length\(\) == 2 && Integer.valueOf\(1\).equals\(json.opt\("version"\)\)\) finish\(\)/);
+});
+
+test('the installed Android readiness script can reveal consent before any room request', async t => {
+  const c = await fixture(t);
+  const app = document.createElement('div');
+  app.id = 'app';
+  app.innerHTML = '<div class="boot-screen">正在连接房间</div>';
+  document.body.append(app);
+  const messages = [];
+  c.window.TongpinNative = { postMessage: value => messages.push(JSON.parse(value)) };
+  const [readinessSource, appSource] = await Promise.all([
+    readFile(new URL('../mobile/android/app/src/main/assets/page-readiness.js', import.meta.url), 'utf8'),
+    readFile(new URL('../public/app.js', import.meta.url), 'utf8'),
+  ]);
+  const origin = 'https://example.test';
+  c.window.history.replaceState(null, '', '/music/');
+  const readiness = new Function('window', 'document', 'location', 'MutationObserver', `return ${readinessSource}`)
+    (c.window, document, c.window.location, c.window.MutationObserver);
+  readiness(true, origin);
+  let requests = 0;
+  const renderSource = appSource.slice(appSource.indexOf('function renderAndroidConnection('), appSource.indexOf('async function openAndroidRoom('));
+  const render = new Function('$', 'brand', 'openAndroidRoom', `${renderSource}; return renderAndroidConnection;`)
+    (selector => document.querySelector(selector), '', () => { requests++; });
+  const startupSource = appSource.slice(appSource.lastIndexOf('watchUsageConsent({beforeExit:stopForUsageExit});'));
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  const startup = new AsyncFunction('androidShell', 'renderAndroidConnection', 'ensureUsageConsent', 'stopForUsageExit', 'openAndroidRoom', 'openBrowserRoom', 'watchUsageConsent', startupSource);
+  const entering = startup(true, render, c.ensureUsageConsent, () => {}, () => { requests++; }, () => assert.fail('Android startup'), () => {});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(c.hasAcceptedUsage(), false);
+  assert.equal(c.dialog().open, true);
+  assert.equal(readiness(false, origin), 1);
+  assert.ok(messages.some(message => message.type === 'TONGPIN_PAGE_READY'));
+  assert.equal(requests, 0);
+  c.dialog().querySelector('[data-usage="accept"]').click();
+  await entering;
+  assert.equal(requests, 1);
 });
