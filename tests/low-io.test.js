@@ -93,6 +93,11 @@ test('offline unexpired sessions do not transfer avatar data in room snapshots',
   assert.deepEqual(result.room.members.map(member => member.id), [identities[0]]);
   assert.equal(transferred, 1);
   assert.equal(await f.DB.prepare('SELECT COUNT(*) AS count FROM sessions').first('count'), 4);
+  f.env.PRESENCE.activeSessionIds = undefined;
+  transferred = 0;
+  const fallback = await f.request('/api/room', cookies[0]);
+  assert.deepEqual(fallback.room.members.map(member => member.id), [identities[0]]);
+  assert.equal(transferred, 1, 'other presence adapters filter online users before loading profiles');
 });
 
 test('memory presence expires, deduplicates devices, and forgets only the logged-out session', async t => {
