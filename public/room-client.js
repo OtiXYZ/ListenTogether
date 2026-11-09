@@ -1,4 +1,5 @@
 import { appPath } from './app-path.js';
+import { PlaybackDiagnostics } from './playback-diagnostics.js';
 import { ServerClock } from './playback-sync.js';
 import { resolveQQPublicSource } from './qq-public-source.js';
 
@@ -108,8 +109,9 @@ export class RoomClient {
     eventSourceFactory = typeof globalThis.EventSource === 'function' ? url => new EventSource(url) : null,
     eventTarget = typeof window !== 'undefined' ? window : null,
     visibilityTarget = typeof document !== 'undefined' ? document : null,
-    resolvePublicQQ = resolveQQPublicSource,
+    resolvePublicQQ = resolveQQPublicSource, diagnostics,
   } = {}) {
+    this._diagnostics = diagnostics === undefined ? new PlaybackDiagnostics({ fetchImpl, storage, clock, monotonicClock, eventTarget, visibilityTarget }) : diagnostics;
     this._fetch = fetchImpl;
     this._storage = storage;
     this._clock = clock;
@@ -173,6 +175,10 @@ export class RoomClient {
     if (typeof listener !== 'function') throw new TypeError('A listener function is required.');
     this._listeners.add(listener);
     return () => this._listeners.delete(listener);
+  }
+
+  reportDiagnostic(type, data) {
+    try { this._diagnostics?.record(type, data); } catch { /* Diagnostics never interrupt playback. */ }
   }
 
   _emit() { for (const listener of this._listeners) listener(this.getState()); }
@@ -262,6 +268,7 @@ export class RoomClient {
   _applyRoom(room, serverTime) {
     if (!this._canApplyRoom(room, serverTime)) return false;
     const trackChanged = room.current?.id !== this._room.current?.id || room.playbackVersion !== this._room.playbackVersion;
+    if (room.revision !== this._room.revision || trackChanged || room.playing !== this._room.playing) this.reportDiagnostic('room-state', { trackId: room.current?.id, playing: Boolean(room.playing), revision: room.revision, playbackVersion: room.playbackVersion, startAt: room.startAt, expectedPosition: room.position });
     this._room = clone({ ...room, queue: room.queue || [], members: room.members || [], votes: room.votes || [] });
     const ownMember = this._room.members.find(member => member.id === this._user?.username);
     if (ownMember) { this._avatar = ownMember.avatar || null; if (this._user) this._user.avatar = this._avatar; }
@@ -290,8 +297,10 @@ export class RoomClient {
       if (controller.signal.aborted) throw new DOMException('请求已取消。', 'AbortError');
       // A late snapshot cannot adjust either the room or the time base of a newer snapshot.
       if (!data?.room || this._canApplyRoom(data.room, data.serverTime)) this._serverClock.observe(sent, data, sequence);
+      if (path === '/api/bootstrap' || path.includes('/resolve') || (path === '/api/room' && options?.method)) this.reportDiagnostic('http-result', { action: path.includes('resolve') ? 'resolve' : path === '/api/bootstrap' ? 'bootstrap' : 'request', rtt: this._monotonicClock() - sent.monotonicTime, status: 200 });
       return data;
     } catch (cause) {
+      if (generation === this._generation && cause?.name !== 'AbortError') this.reportDiagnostic('http-result', { action: path.includes('resolve') ? 'resolve' : path === '/api/bootstrap' ? 'bootstrap' : 'request', status: cause.status || 0, code: cause.code, rtt: this._monotonicClock() - sent.monotonicTime });
       if (generation !== this._generation) throw new ApiError('登录状态已更新，请重试。', { code: 'SESSION_CHANGED', cause });
       if (timedOut) throw new ApiError('连接超时，正在尝试重新连接。', { code: 'NETWORK_ERROR', cause });
       throw cause;
@@ -305,6 +314,7 @@ export class RoomClient {
   async connect({ retry = false } = {}) {
     this.disconnect();
     this._active = true;
+    try { this._diagnostics?.start(); } catch { /* Diagnostics availability must not block a room connection. */ }
     this._serverClock.reset();
     this._roomServerTime = -Infinity;
     this._room = { revision: -1, current: null, queue: [], votes: [], members: [], playing: false, position: 0, updatedAt: this._serverClock.now() };
@@ -359,6 +369,7 @@ export class RoomClient {
   }
 
   disconnect() {
+    try { this._diagnostics?.stop(); } catch { /* Session teardown still owns the room and media lifecycle. */ }
     ++this._generation;
     this._active = false;
     if (this._timer) clearInterval(this._timer);
@@ -396,13 +407,13 @@ export class RoomClient {
       source = this._eventSourceFactory(appPath('/api/room/events'));
       if (!source) return;
       this._stream = source;
-    } catch { this._nextStreamAttemptAt = this._monotonicClock() + 10_000; return; }
+    } catch { this.reportDiagnostic('sse-error', { code: 'CONSTRUCTION_FAILED' }); this._nextStreamAttemptAt = this._monotonicClock() + 10_000; return; }
     const current = () => this._active && generation === this._generation && this._stream === source;
     const listen = (event, handler) => {
       if (typeof source.addEventListener === 'function') source.addEventListener(event, handler);
       else source[`on${event}`] = handler;
     };
-    listen('open', () => { if (current()) this._streamOpen = true; });
+    listen('open', () => { if (current()) { this._streamOpen = true; this.reportDiagnostic('sse-open', { connected: true }); } });
     const receive = event => {
       if (!current()) return;
       let data;
@@ -418,11 +429,12 @@ export class RoomClient {
     };
     listen('room', receive);
     listen('message', receive);
-    listen('session-expired', () => { if (current()) this._expireSession(); });
+    listen('session-expired', () => { if (current()) { this.reportDiagnostic('sse-session-error', { code: 'UNAUTHORIZED' }); this._expireSession(); } });
     listen('session-error', event => {
       if (!current()) return;
       let error;
       try { error = JSON.parse(event.data)?.error; } catch { /* HTTP refresh confirms unreadable stream failures. */ }
+      this.reportDiagnostic('sse-session-error', { code: error?.code });
       if (String(error?.code || '').toLowerCase() === 'unauthorized') {
         this._handleFailure(new ApiError(error.message || '登录已过期，请重新登录。', { code: 'UNAUTHORIZED', status: 401 }));
       } else {
@@ -434,6 +446,7 @@ export class RoomClient {
     });
     listen('error', () => {
       if (!current()) return;
+      this.reportDiagnostic('sse-error', { connected: this._connected });
       this._closeStream();
       this._nextStreamAttemptAt = this._monotonicClock() + Math.min(30_000, 1000 * 2 ** Math.min(5, this._streamFailures++));
       // A failed event stream alone does not invalidate the last usable room snapshot.
@@ -521,6 +534,7 @@ export class RoomClient {
   }
 
   async _roomAction(action) {
+    if (action.action !== 'ready') this.reportDiagnostic('user-action', { action: action.action, trackId: this._room.current?.id, currentTime: this.getExpectedPosition() });
     if (!this._active || !this._connected || !this._user) throw new ApiError('房间连接已中断，重新连接后再操作。', { code: 'ROOM_OFFLINE' });
     if (['play', 'seek'].includes(action.action) && (this._room.transition || this._room.startAt > this._serverClock.now())) {
       throw new ApiError('下一首正在准备，请稍候。', { code: 'ROOM_PREPARING' });

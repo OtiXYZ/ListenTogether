@@ -182,13 +182,15 @@ export class AudioPlayer {
       if (this._visibilityTarget?.hidden || this._destroyed) return;
       this._sync(this.client.getState());
     };
+    this._stallSample = null;
+    this._stallReported = false;
     this._handlers = {
       loadedmetadata: () => this._metadataReady(true),
       canplay: () => this._canPlay(),
       timeupdate: () => this._observeTime(),
       seeked: () => { if (this._needsAlignment) this._sync(this.client.getState()); },
       playing: () => {
-        if (this._kind !== 'full' || ['error', 'blocked'].includes(this._status.state)) { this.audio.pause(); return; }
+        if (this._kind !== 'full' || ['error', 'blocked'].includes(this._status.state)) { this._pause('playback-guard'); return; }
         this._buffering = false;
         if (this.client.getState().playing && this.client.getState().connected !== false && !this._ending) {
           this._playbackActivated = true;
@@ -204,13 +206,63 @@ export class AudioPlayer {
       ended: () => this._handleEnded(),
       error: () => this._handleMediaError(),
     };
+    for (const event of ['pause', 'waiting', 'stalled', 'playing', 'canplay', 'seeking', 'seeked', 'ended', 'error']) {
+      const handler = this._handlers[event];
+      this._handlers[event] = () => {
+        this._reportDiagnostic(`media-${event}`, { mediaErrorCode: this.audio.error?.code });
+        handler?.();
+      };
+    }
     for (const [event, handler] of Object.entries(this._handlers)) this.audio.addEventListener(event, handler);
     this._unsubscribe = client.subscribe(state => this._sync(state));
     this._eventTarget?.addEventListener('pageshow', this._resume);
     this._visibilityTarget?.addEventListener('visibilitychange', this._resume);
     this._syncTimer = syncInterval > 0 ? setInterval(() => this._sync(this.client.getState()), syncInterval) : null;
     this._syncTimer?.unref?.();
+    this._stallTimer = setInterval(() => this._checkStall(), 5_000);
+    this._stallTimer?.unref?.();
     this._sync(client.getState());
+  }
+
+  _reportDiagnostic(type, data = {}) {
+    if (this._destroyed) return;
+    const state = this.client.getState();
+    let bufferedAhead = 0;
+    try {
+      for (let index = 0; index < this.audio.buffered.length; index++) {
+        if (this.audio.buffered.start(index) <= this.currentTime && this.audio.buffered.end(index) >= this.currentTime) {
+          bufferedAhead = this.audio.buffered.end(index) - this.currentTime;
+          break;
+        }
+      }
+    } catch { /* Detached media can invalidate a buffered range. */ }
+    this.client.reportDiagnostic?.(type, {
+      trackId: this._currentId, currentTime: this.currentTime,
+      expectedPosition: this.client.getExpectedPosition(), bufferedAhead,
+      readyState: this.audio.readyState, networkState: this.audio.networkState,
+      playbackRate: this.audio.playbackRate, paused: Boolean(this.audio.paused),
+      playing: Boolean(state.playing), connected: state.connected !== false,
+      shared: this._shared, ...data,
+    });
+  }
+
+  _pause(reason) {
+    if (!this.audio.paused) this._reportDiagnostic('media-pause', { action: reason });
+    this.audio.pause();
+  }
+
+  _checkStall() {
+    const state = this.client.getState();
+    const sample = this._stallSample;
+    const currentTime = this.currentTime;
+    const eligible = !this._destroyed && state.playing && state.connected !== false
+      && this._kind === 'full' && !this._ending && !state.transition && !state.startInMs
+      && !this.audio.seeking && !['blocked', 'error'].includes(this._status.state);
+    if (eligible && sample?.trackId === this._currentId && Math.abs(currentTime - sample.currentTime) < .1) {
+      if (!this._stallReported) this._reportDiagnostic('playback-stall', { duration: 5 });
+      this._stallReported = true;
+    } else this._stallReported = false;
+    this._stallSample = eligible ? { trackId: this._currentId, currentTime } : null;
   }
 
   get currentTime() { return Number(this.audio.currentTime) || 0; }
@@ -258,7 +310,7 @@ export class AudioPlayer {
     const state = this.client.getState();
     // Never pause another listener's legitimate shared start, or a newer source.
     if ((!state.playing || state.connected === false) && this._generation === start.generation && this._currentId === start.currentId) {
-      this.audio.pause();
+      this._pause('playback-guard');
       this._setRate(1);
       if (!this._destroyed && !['error', 'blocked'].includes(this._status.state)) this._setStatus('paused');
       this._observeTime();
@@ -414,7 +466,7 @@ export class AudioPlayer {
     if (!connected) {
       this._clearScheduledStart();
       this._discardNext();
-      this.audio.pause();
+      this._pause('disconnected');
       this._setRate(1);
       this._wasConnected = false;
       if (state.currentId && !['error', 'blocked'].includes(this._status.state)) this._setStatus('disconnected', { message: '连接已中断，重连后将自动跟上房间。' });
@@ -449,7 +501,7 @@ export class AudioPlayer {
       this._qualityLimited = false;
       this._serverFallbackReason = null;
       this._codecFallback = false;
-      this.audio.pause();
+      this._pause('track-change');
       this._abort?.abort();
       ++this._generation;
       this._playPromise = null;
@@ -484,14 +536,14 @@ export class AudioPlayer {
       }
     }
     if (!state.currentId || this._loading || this._ending) return;
-    if (this._kind === 'client-check') { this.audio.pause(); this._observeTime(); return; }
+    if (this._kind === 'client-check') { this._pause('playback-guard'); this._observeTime(); return; }
     // A failed end notification may be refreshed, but must never replay/loop its last fraction.
     if (this._endedKey === key && this.client.getExpectedPosition() >= Number(this.audio.duration) - .25) return;
     if (!state.playing) {
       if (state.transition) this._reportReady(state);
       this._releasePreload(this._next);
       if (starting) { this._observeTime(); return; }
-      this.audio.pause();
+      this._pause(state.transition ? 'room-transition' : 'room-paused');
       this._setRate(1);
       if (this._url && !['error', 'blocked'].includes(this._status.state)) this._setStatus('paused');
       this._correctDrift(true);
@@ -547,12 +599,13 @@ export class AudioPlayer {
       this._qualityLimited = this._publicOuter || resolved.qualityLimited === true;
       this._serverFallbackReason = this._publicOuter ? '正在验证网易云公开外链的完整时长，音质参数未提供。' : publicReason(resolved.fallbackReason) || null;
       this._url = url.href;
+      this._reportDiagnostic('source-load', { sourceHost: url.hostname });
       this.audio.preload = this.client.getState().transition ? 'auto' : 'metadata';
       this.audio.src = this._url;
       if (this._publicOuter) {
         // Metadata loading must never briefly play a trial or publish its
         // timeline. Only a fresh loadedmetadata event may promote this source.
-        this.audio.pause();
+        this._pause('playback-guard');
         this._setStatus('loading');
         this.audio.load();
         this._observeTime();
@@ -597,9 +650,9 @@ export class AudioPlayer {
       this._setStatus('ready');
       this._correctDrift(true);
       this._observeTime();
-      if (state.connected === false) { this.audio.pause(); this._setStatus('disconnected', { message: '连接已中断，重连后将自动跟上房间。' }); }
+      if (state.connected === false) { this._pause('playback-guard'); this._setStatus('disconnected', { message: '连接已中断，重连后将自动跟上房间。' }); }
       else if (state.playing) this._tryPlay();
-      else { this.audio.pause(); this._setStatus('paused'); }
+      else { this._pause('playback-guard'); this._setStatus('paused'); }
       return;
     }
     const duration = Number(this.audio.duration);
@@ -616,7 +669,7 @@ export class AudioPlayer {
 
   _canPlay() {
     if (this._destroyed || this._ending || ['error', 'blocked'].includes(this._status.state)) return;
-    if (this._kind !== 'full') { this.audio.pause(); return; }
+    if (this._kind !== 'full') { this._pause('playback-guard'); return; }
     this._buffering = false;
     if (this.isRoomStartPending(this._roomStart)) { this._observeTime(); return; }
     this._correctDrift();
@@ -644,6 +697,9 @@ export class AudioPlayer {
     const correction = driftCorrection(this.currentTime, target, {
       force: this._needsAlignment, playing: state.playing, playbackRate: this.audio.playbackRate,
     });
+    if (correction.seek !== null || correction.playbackRate !== this.audio.playbackRate) {
+      this._reportDiagnostic('drift-correction', { drift: target - this.currentTime, action: correction.seek !== null ? 'seek' : 'rate', playbackRate: correction.playbackRate });
+    }
     this._setRate(correction.playbackRate);
     if (correction.seek !== null) {
       try { this.audio.currentTime = correction.seek; }
@@ -667,7 +723,7 @@ export class AudioPlayer {
     catch (error) { return this._playRejected(error, generation); }
     const promise = Promise.resolve(attempt).then(() => {
       if (this._destroyed || generation !== this._generation) return false;
-      if (!this.client.getState().playing || this.client.getState().connected === false) { this.audio.pause(); this._setStatus('paused'); return false; }
+      if (!this.client.getState().playing || this.client.getState().connected === false) { this._pause('playback-guard'); this._setStatus('paused'); return false; }
       this._playbackActivated = true;
       this._setStatus('playing');
       this._observeTime();
@@ -708,7 +764,7 @@ export class AudioPlayer {
     this._ending = false;
     this._endedKey = null;
     this._retryCount = 0;
-    this.audio.pause();
+    this._pause('playback-guard');
     this.audio.removeAttribute?.('src');
     this.audio.load?.();
     this._setRate(1);
@@ -731,7 +787,7 @@ export class AudioPlayer {
     if (this._url && this._kind === 'client-check') {
       // Some mobile browsers defer preload until a gesture. Loading here is a
       // user action, not a retry loop, and cannot grant full-song playback.
-      this.audio.pause();
+      this._pause('playback-guard');
       this.audio.load();
       this._observeTime();
       return Promise.resolve(false);
@@ -750,10 +806,10 @@ export class AudioPlayer {
         const state = this.client.getState();
         // A late native completion belongs to the cancelled gesture. Do not
         // silence a newer gesture or a room another listener has since started.
-        if (!this._roomStart && (!state.playing || state.connected === false)) this.audio.pause();
+        if (!this._roomStart && (!state.playing || state.connected === false)) this._pause('playback-guard');
         return false;
       }
-      if (this.client.getState().connected === false) { this.audio.pause(); return false; }
+      if (this.client.getState().connected === false) { this._pause('playback-guard'); return false; }
       this._playbackActivated = true;
       // The caller may still be sending the matching room play action. _sync will pause if it fails.
       this._setStatus('playing');
@@ -831,8 +887,9 @@ export class AudioPlayer {
   }
 
   _fail(error, extra = {}) {
+    this._reportDiagnostic('media-error', { code: error?.code, mediaErrorCode: this.audio.error?.code });
     this.finishRoomStart(this._roomStart);
-    this.audio.pause();
+    this._pause('playback-guard');
     this._setRate(1);
     this._quality = null;
     this._requestedQuality = null;
@@ -852,9 +909,10 @@ export class AudioPlayer {
     this._abort?.abort();
     this._unsubscribe?.();
     clearInterval(this._syncTimer);
+    clearInterval(this._stallTimer);
     this._eventTarget?.removeEventListener('pageshow', this._resume);
     this._visibilityTarget?.removeEventListener('visibilitychange', this._resume);
-    this.audio.pause();
+    this._pause('playback-guard');
     this._setRate(1);
     this.audio.removeAttribute?.('src');
     this.audio.load?.();

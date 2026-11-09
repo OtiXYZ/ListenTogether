@@ -6,6 +6,7 @@
 import { ResolverCache } from './resolver-cache.js';
 import { MAX_IMPORT_TRACKS, MAX_QQ_IMPORT_TRACKS, normalizePlaylistImportInput, parseRequestedQuality, validateAudioUrl } from './music-providers.js';
 import { MAX_SAVED_PLAYLISTS, createPlaylistImportJobs } from './playlist-import-jobs.js';
+import { createClientDiagnostics, MAX_BATCH_BYTES } from './client-diagnostics.js';
 
 const DEFAULT_WHITELIST = ['听众'];
 const COOKIE = 'tongpin_sid';
@@ -148,8 +149,12 @@ async function nameRegistry(db) {
 }
 
 async function allowedNames(env) {
-  const { registered, retired } = await nameRegistry(env.DB);
-  return [...new Set([...whitelist(env).filter(name => !retired.has(name)), ...registered])];
+  const configured = whitelist(env);
+  const load = async () => {
+    const { registered, retired } = await nameRegistry(env.DB);
+    return [...new Set([...configured.filter(name => !retired.has(name)), ...registered])];
+  };
+  return env.SESSION_CACHE ? env.SESSION_CACHE.get(`names:${JSON.stringify(configured)}`, load) : load();
 }
 const utf8 = new TextEncoder();
 const hex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
@@ -230,11 +235,25 @@ async function body(request, limit = BODY_LIMIT) {
 async function authenticate(request, env, now, required = true, names = null) {
   const token = cookieToken(request, env);
   const sidHash = /^[a-f0-9]{64}$/.test(token) ? await tokenHash(token) : '';
-  const session = sidHash ? await env.DB.prepare('SELECT username, expires_at FROM sessions WHERE sid_hash = ?').bind(sidHash).first() : null;
-  const allowed = names || (session ? await allowedNames(env) : []);
+  const load = () => env.DB.prepare('SELECT username, expires_at FROM sessions WHERE sid_hash = ?').bind(sidHash).first();
+  const cache = env.SESSION_CACHE;
+  let session;
+  let allowed;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    cache?.sync();
+    const generation = cache?.generation;
+    session = sidHash ? await (cache
+      ? cache.get(`session:${sidHash}`, load, { expiresAt: value => value?.expires_at ?? 0 })
+      : load()) : null;
+    allowed = session && (cache || !names) ? await allowedNames(env) : names || [];
+    cache?.sync();
+    if (!cache || generation === cache.generation) break;
+    if (attempt === 3) bad('authentication-busy', '登录状态正在更新，请稍后重试。', 503);
+  }
   if (!session || session.expires_at <= now || !allowed.includes(session.username)) {
     env.PRESENCE?.forget(sidHash);
-    if (session) await env.DB.prepare('DELETE FROM sessions WHERE sid_hash = ?').bind(sidHash).run();
+    if (session) await env.DB.prepare('DELETE FROM sessions WHERE sid_hash = ? AND username = ? AND expires_at = ?')
+      .bind(sidHash, session.username, session.expires_at).run();
     if (required) bad('unauthorized', '请先输入名字登录。', 401);
     return null;
   }
@@ -613,6 +632,7 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
 }
 
 export function createHandler({ importPlaylist = providerImport, resolveTrack = providerResolve, checkMembership = providerMembership, fetchLyrics = providerLyrics, fetchArtwork = providerArtwork, searchTracks = providerSearch, now = () => Date.now(), random = Math.random, resolverCache = new ResolverCache({ now }) } = {}) {
+  const clientDiagnostics = createClientDiagnostics({ now });
   // Older stored tracks can pick up authoritative metadata from normal use
   // without a migration or background requests to the music platforms.
   const trackVip = new Map();
@@ -846,6 +866,9 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
       }
       const session = await authenticate(request, env, time, true, names);
       const { username } = session;
+      if (path === '/api/diagnostics' && request.method === 'POST') {
+        return clientDiagnostics(await body(request, MAX_BATCH_BYTES), { session, sink: env.CLIENT_DIAGNOSTICS });
+      }
       if (path === '/api/profile/avatar' && request.method === 'GET') {
         const profile = await env.DB.prepare('SELECT avatar_json FROM user_profiles WHERE username = ?').bind(username).first();
         return timedJson({ avatar: profile ? parseJSON(profile.avatar_json, null) : null });

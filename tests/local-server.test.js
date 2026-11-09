@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtemp, mkdir, writeFile, rm, symlink } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, symlink } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { request as httpRequest, createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createHandler } from '../server/api.js';
 import { createLocalServer } from '../server/local-server.js';
+import { RoomClient } from '../public/room-client.js';
+import { PlaybackDiagnostics, DIAGNOSTICS_INTERVAL } from '../public/playback-diagnostics.js';
 
 const track = sourceId => ({ id: `netease:${sourceId}`, platform: 'netease', sourceId: String(sourceId), title: `测试歌曲 ${sourceId}`, artist: '测试歌手', album: '测试专辑', duration: 180, cover: '' });
 const testHandler = now => createHandler({
@@ -115,6 +118,76 @@ async function events(t, url, cookie, headers = {}) {
     },
   };
 }
+
+test('authenticated diagnostics use the HTTP size budget, private files and no SQLite writes', async t => {
+  const f = await fixture(t);
+  const payload = {
+    clientId: randomUUID(), batchId: randomUUID(), client: { surface: 'android' },
+    events: Array.from({ length: 64 }, (_, id) => ({ id, time: Date.now(), type: 'media-waiting',
+      data: { currentTime: id, expectedPosition: id + .1, bufferedAhead: 0, drift: .1,
+        readyState: 2, networkState: 2, playbackRate: 1, revision: 1, playbackVersion: 1,
+        trackId: 'netease:123', sourceHost: 'm10.music.126.net', paused: false, connected: true } })),
+    cookie: 'must-not-be-logged',
+  };
+  assert.ok(Buffer.byteLength(JSON.stringify(payload)) > 12_000);
+  assert.equal((await f.request('/api/diagnostics', { method: 'POST', data: payload })).status, 401);
+  const cookie = await f.login('柠檬');
+  const before = await f.app.db.prepare('SELECT total_changes() AS count').first('count');
+  assert.equal((await f.request('/api/diagnostics', { method: 'POST', cookie, data: payload, headers: { Origin: 'https://foreign.test' } })).status, 403);
+  const accepted = await f.request('/api/diagnostics', { method: 'POST', cookie, data: payload });
+  assert.equal(accepted.status, 200, JSON.stringify(accepted.data));
+  assert.equal(accepted.data.accepted, 64);
+  const duplicate = await f.request('/api/diagnostics', { method: 'POST', cookie, data: payload });
+  assert.equal(duplicate.data.duplicate, true);
+  assert.equal((await f.request('/api/diagnostics', { method: 'POST', cookie, data: { ...payload, extra: 'x'.repeat(32_768) } })).status, 413);
+  assert.equal(await f.app.db.prepare('SELECT total_changes() AS count').first('count'), before);
+  const directory = join(dirname(f.app.db.path), 'diagnostics');
+  const files = await readdir(directory);
+  assert.equal(files.length, 1);
+  const contents = await readFile(join(directory, files[0]), 'utf8');
+  assert.equal(contents.trim().split('\n').length, 1);
+  assert.equal(JSON.parse(contents).client.surface, 'android');
+  assert.doesNotMatch(contents, /must-not-be-logged/);
+  assert.equal((await fetch(`${f.origin}/diagnostics/${files[0]}`)).status, 404);
+});
+
+test('web and Android reporters upload through the real diagnostics API at their fifteen-minute boundary', async t => {
+  const f = await fixture(t);
+  const cookie = await f.login('柠檬');
+  const directory = join(dirname(f.app.db.path), 'diagnostics');
+  const ids = new Set();
+  for (const surface of ['web', 'android']) {
+    let elapsed = 0;
+    let uploads = 0;
+    const fetchImpl = (path, options) => {
+      if (path === '/api/diagnostics') uploads++;
+      return fetch(`${f.origin}${path}`, { ...options, headers: { ...options.headers, Cookie: cookie, Origin: f.origin } });
+    };
+    const diagnostics = new PlaybackDiagnostics({ enabled: true, consent: () => true, fetchImpl,
+      monotonicClock: () => elapsed, surface, eventTarget: null, visibilityTarget: null });
+    const client = new RoomClient({ fetchImpl, diagnostics, storage: null, pollInterval: 0,
+      eventSourceFactory: null, eventTarget: null, visibilityTarget: null });
+    try {
+      await client.connect();
+      client.reportDiagnostic('media-waiting', { currentTime: 12, bufferedAhead: 0, connected: true });
+      elapsed = DIAGNOSTICS_INTERVAL - 1;
+      await diagnostics.flush();
+      assert.equal(uploads, 0);
+      elapsed++;
+      assert.equal(await diagnostics.flush(), true);
+      assert.equal(uploads, 1);
+      ids.add(diagnostics._clientId);
+    } finally { client.disconnect(); }
+  }
+  assert.equal(ids.size, 2);
+  const records = [];
+  for (const name of await readdir(directory)) {
+    const contents = await readFile(join(directory, name), 'utf8');
+    records.push(...contents.trim().split('\n').map(line => JSON.parse(line)));
+  }
+  assert.deepEqual(records.map(record => record.client.surface).sort(), ['android', 'web']);
+  assert.ok(records.every(record => record.events.some(event => event.type === 'media-waiting')));
+});
 
 test('a mounted HTTPS proxy preserves CSRF, Secure scoped cookies, the main UI and authenticated SSE', async t => {
   const origin = 'https://listen.example';

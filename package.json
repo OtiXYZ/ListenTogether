@@ -13,7 +13,7 @@
     "start": "node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js dev --config dist/server/wrangler.json --local --persist-to .wrangler/state --ip 127.0.0.1 --inspector-port 0",
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next",
     "db:generate": "drizzle-kit generate",
-    "check": "node --check public/app.js && node --check public/room-client.js && node --check public/audio-player.js && node --check public/platform-auth.js && node --check public/netease-login-sdk.js && node --check server/api.js && node --check server/music-providers.js && node --check server/account-vault.js && node --check server/music-account-service.js && node --check server/netease-login.js && node --check server/qq-login.js && node --check server/local-server.js",
+    "check": "node --check public/app.js && node --check public/room-client.js && node --check public/audio-player.js && node --check public/platform-auth.js && node --check public/netease-login-sdk.js && node --check server/api.js && node --check server/music-providers.js && node --check server/account-vault.js && node --check server/music-account-service.js && node --check server/netease-login.js && node --check server/qq-login.js && node --check server/local-server.js && node --check public/playback-diagnostics.js && node --check public/usage-consent.js && node --check server/client-diagnostics.js && node --check server/diagnostic-log.js && node --check server/session-cache.js",
     "test": "node --test tests/*.test.js",
     "dev:local": "node server/local-server.js"
   },
