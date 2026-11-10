@@ -6,6 +6,7 @@
 import { ResolverCache } from './resolver-cache.js';
 import { MAX_IMPORT_TRACKS, MAX_QQ_IMPORT_TRACKS, normalizePlaylistImportInput, parseRequestedQuality, validateAudioUrl } from './music-providers.js';
 import { MAX_SAVED_PLAYLISTS, createPlaylistImportJobs } from './playlist-import-jobs.js';
+import { createClientDiagnostics, MAX_BATCH_BYTES } from './client-diagnostics.js';
 
 const DEFAULT_WHITELIST = ['听众'];
 const COOKIE = 'tongpin_sid';
@@ -148,8 +149,12 @@ async function nameRegistry(db) {
 }
 
 async function allowedNames(env) {
-  const { registered, retired } = await nameRegistry(env.DB);
-  return [...new Set([...whitelist(env).filter(name => !retired.has(name)), ...registered])];
+  const configured = whitelist(env);
+  const load = async () => {
+    const { registered, retired } = await nameRegistry(env.DB);
+    return [...new Set([...configured.filter(name => !retired.has(name)), ...registered])];
+  };
+  return env.SESSION_CACHE ? env.SESSION_CACHE.get(`names:${JSON.stringify(configured)}`, load) : load();
 }
 const utf8 = new TextEncoder();
 const hex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
@@ -227,18 +232,33 @@ async function body(request, limit = BODY_LIMIT) {
   return result;
 }
 
-async function authenticate(request, env, now, required = true, names = null) {
+async function authenticate(request, env, now, { required = true, names = null, revisionChecked = false } = {}) {
+  if (env.SESSION_CACHE && !revisionChecked) await env.DB.refreshAuthRevision?.();
   const token = cookieToken(request, env);
   const sidHash = /^[a-f0-9]{64}$/.test(token) ? await tokenHash(token) : '';
-  const session = sidHash ? await env.DB.prepare('SELECT username, expires_at FROM sessions WHERE sid_hash = ?').bind(sidHash).first() : null;
-  const allowed = names || (session ? await allowedNames(env) : []);
+  const load = () => env.DB.prepare('SELECT username, expires_at FROM sessions WHERE sid_hash = ?').bind(sidHash).first();
+  const cache = env.SESSION_CACHE;
+  let session;
+  let allowed;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    cache?.sync();
+    const generation = cache?.generation;
+    session = sidHash ? await (cache
+      ? cache.get(`session:${sidHash}`, load, { expiresAt: value => value?.expires_at ?? 0 })
+      : load()) : null;
+    allowed = session && (cache || !names) ? await allowedNames(env) : names || [];
+    cache?.sync();
+    if (!cache || generation === cache.generation) break;
+    if (attempt === 3) bad('authentication-busy', '登录状态正在更新，请稍后重试。', 503);
+  }
   if (!session || session.expires_at <= now || !allowed.includes(session.username)) {
     env.PRESENCE?.forget(sidHash);
-    if (session) await env.DB.prepare('DELETE FROM sessions WHERE sid_hash = ?').bind(sidHash).run();
+    if (session) await env.DB.prepare('DELETE FROM sessions WHERE sid_hash = ? AND username = ? AND expires_at = ?')
+      .bind(sidHash, session.username, session.expires_at).run();
     if (required) bad('unauthorized', '请先输入名字登录。', 401);
     return null;
   }
-  const authenticated = { username: session.username, sidHash, expiresAt: session.expires_at };
+  const authenticated = { username: session.username, sidHash, expiresAt: session.expires_at, allowedNames: allowed };
   if (env.PRESENCE) env.PRESENCE.touch(authenticated, now);
   else await env.DB.prepare('UPDATE sessions SET last_seen = ? WHERE sid_hash = ?').bind(now, sidHash).run();
   return authenticated;
@@ -626,6 +646,7 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
 }
 
 export function createHandler({ importPlaylist = providerImport, resolveTrack = providerResolve, checkMembership = providerMembership, fetchLyrics = providerLyrics, fetchArtwork = providerArtwork, searchTracks = providerSearch, now = () => Date.now(), random = Math.random, resolverCache = new ResolverCache({ now }) } = {}) {
+  const clientDiagnostics = createClientDiagnostics({ now });
   // Older stored tracks can pick up authoritative metadata from normal use
   // without a migration or background requests to the music platforms.
   const trackVip = new Map();
@@ -804,6 +825,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
           bad('room-access-required', '请先输入房间口令。', 401);
         }
       }
+      if (env.SESSION_CACHE) await env.DB.refreshAuthRevision?.();
       const names = await allowedNames(env);
       const offers = shareOffers(env, roomProtected);
       if (path === '/api/register' && request.method === 'POST') {
@@ -827,9 +849,9 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         return timedJson({ username: wanted }, 200, { 'set-cookie': clientCookieValue(request, clientToken, env) });
       }
       if (path === '/api/session' && request.method === 'GET') {
-        const session = await authenticate(request, env, time, false, names);
+        const session = await authenticate(request, env, time, { required: false, names, revisionChecked: true });
         const profile = session ? await env.DB.prepare('SELECT avatar_json FROM user_profiles WHERE username = ?').bind(session.username).first() : null;
-        return timedJson({ user: session ? { username: session.username, avatar: profile ? parseJSON(profile.avatar_json, null) : null } : null, whitelist: names });
+        return timedJson({ user: session ? { username: session.username, avatar: profile ? parseJSON(profile.avatar_json, null) : null } : null, whitelist: session?.allowedNames ?? names });
       }
       if (path === '/api/login' && request.method === 'POST') {
         const data = await body(request);
@@ -857,8 +879,11 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         if (previousHash) env.PRESENCE?.forget(previousHash);
         return timedJson({ user: { username } }, 200, { 'set-cookie': cookieValue(request, token, SESSION_AGE / 1000, env) });
       }
-      const session = await authenticate(request, env, time, true, names);
+      const session = await authenticate(request, env, time, { names, revisionChecked: true });
       const { username } = session;
+      if (path === '/api/diagnostics' && request.method === 'POST') {
+        return clientDiagnostics(await body(request, MAX_BATCH_BYTES), { session, sink: env.CLIENT_DIAGNOSTICS });
+      }
       if (path === '/api/profile/avatar' && request.method === 'GET') {
         const profile = await env.DB.prepare('SELECT avatar_json FROM user_profiles WHERE username = ?').bind(username).first();
         return timedJson({ avatar: profile ? parseJSON(profile.avatar_json, null) : null });
@@ -934,7 +959,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         try {
           const result = await searchTracks(query, { platform, limit, signal: controller.signal });
           if (controller.signal.aborted || activeSearches.get(session.sidHash) !== controller) bad('SEARCH_CANCELLED', '搜索已取消。', 499);
-          if (!await authenticate(request, env, now(), false)) { searchCatalog.clear(session.sidHash); bad('unauthorized', '请先输入名字登录。', 401); }
+          if (!await authenticate(request, env, now(), { required: false })) { searchCatalog.clear(session.sidHash); bad('unauthorized', '请先输入名字登录。', 401); }
           if (controller.signal.aborted || activeSearches.get(session.sidHash) !== controller) bad('SEARCH_CANCELLED', '搜索已取消。', 499);
           if (!result || !Array.isArray(result.tracks) || !Array.isArray(result.platforms)) bad('INVALID_SEARCH_RESPONSE', '平台暂时没有返回有效搜索结果，请重试。', 502);
           const tracks = [...new Map(result.tracks.map(normalizeTrack).filter(track => track && (platform === 'all' || track.platform === platform)).map(track => [track.id, track])).values()].slice(0, limit * (platform === 'all' ? 2 : 1));
@@ -962,7 +987,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         if (!accounts) bad('music-login-unavailable', '此运行环境尚未启用平台登录。', 503);
         if (path.endsWith('/start')) return timedJson(await accounts.browserStart(session, { origin: url.origin }));
         const result = await accounts.browserComplete(session, data, { origin: url.origin, signal: request.signal, validateOwner: async () => {
-          const latest = await authenticate(request, env, now(), false);
+          const latest = await authenticate(request, env, now(), { required: false });
           return latest?.sidHash === session.sidHash;
         } });
         if (result.state === 'authorized') {
@@ -1087,7 +1112,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         const shared = !playback || ['preview', 'unknown', 'client-check'].includes(playback.kind)
           ? await findSharedPlayback(env, offers, names, session, track, quality, request) : null;
         const validDonor = shared && await donorStillOnline(env, offers, shared.offer, shared.cookie, now());
-        if (!await authenticate(request, env, now(), false)) {
+        if (!await authenticate(request, env, now(), { required: false })) {
           resolverCache.invalidate(session.sidHash);
           bad('unauthorized', '请先输入名字登录。', 401);
         }

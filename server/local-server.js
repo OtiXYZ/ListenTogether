@@ -12,6 +12,9 @@ import { NETEASE_BRIDGE_ORIGIN } from './netease-browser-bridge.js';
 import { resolveTrack } from './music-providers.js';
 import { songUrlV1 } from './netease-enhanced-protocol.js';
 import { MemoryPresence } from './memory-presence.js';
+import { SessionCache } from './session-cache.js';
+import { createDiagnosticLog } from './diagnostic-log.js';
+import { MAX_BATCH_BYTES } from './client-diagnostics.js';
 
 const WEB_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const PRIVATE_CONFIG_KEYS = ['ALLOWED_USERNAMES', 'NETEASE_MUSIC_COOKIE', 'QQ_MUSIC_COOKIE', 'NETEASE_LOGIN_TRANSPORT', 'PUBLIC_ORIGIN', 'PUBLIC_DIRECT_ORIGIN', 'COOKIE_PATH', 'SESSION_COOKIE_NAME', 'HOMEPAGE', 'ROOM_ENTRY_CODE', 'ROOM_ACCESS_SIGNING_KEY'];
@@ -152,7 +155,7 @@ async function staticResponse(pathname, request, response, publicRoot, homepage)
 export function createLocalServer({
   dbPath, database, handler = createHandler({ resolveTrack: (track, options) => resolveTrack(track, { ...options, neteaseSongUrl: songUrlV1 }) }),
   publicRoot = join(WEB_ROOT, 'public'),
-  env: extraEnv = {}, host = '0.0.0.0', port = 4180, eventInterval = 1000, keepaliveInterval = 15_000,
+  env: extraEnv = {}, host = '0.0.0.0', port = 4180, eventInterval = 1000, keepaliveInterval = 15_000, diagnosticsDirectory,
 } = {}) {
   const canonicalOrigin = publicOrigin(extraEnv.PUBLIC_ORIGIN);
   const directOrigin = publicOrigin(extraEnv.PUBLIC_DIRECT_ORIGIN, 'PUBLIC_DIRECT_ORIGIN');
@@ -161,7 +164,11 @@ export function createLocalServer({
   const homepage = extraEnv.HOMEPAGE || 'local.html';
   if (!['local.html', 'music.html'].includes(homepage)) throw new Error('Invalid HOMEPAGE');
   const db = database || createWorkerDatabase({ dbPath });
-  const env = { ...extraEnv, DB: db, PRESENCE: extraEnv.PRESENCE || new MemoryPresence(), PLAYLIST_IMPORT_JOBS: typeof handler.startPlaylistImports === 'function' };
+  const sessionCache = extraEnv.SESSION_CACHE || (typeof db.authRevision === 'number'
+    ? new SessionCache({ revision: () => db.authRevision }) : null);
+  const databasePath = db.path && db.path !== ':memory:' ? db.path : join(WEB_ROOT, '.local', 'tongpin.sqlite');
+  const diagnosticLog = extraEnv.CLIENT_DIAGNOSTICS || createDiagnosticLog({ directory: diagnosticsDirectory || join(dirname(databasePath), 'diagnostics') });
+  const env = { ...extraEnv, DB: db, SESSION_CACHE: sessionCache, CLIENT_DIAGNOSTICS: diagnosticLog, PRESENCE: extraEnv.PRESENCE || new MemoryPresence(), PLAYLIST_IMPORT_JOBS: typeof handler.startPlaylistImports === 'function' };
   const connections = new Set();
   let sequence = 0;
   let closing = false;
@@ -257,7 +264,7 @@ export function createLocalServer({
             if (Array.isArray(value)) headers.set(name, value.join(', '));
             else if (value !== undefined) headers.set(name, value);
           }
-          const bodyLimit = pathname === '/api/profile/avatar' ? 25_000 : BODY_LIMIT;
+          const bodyLimit = pathname === '/api/diagnostics' ? MAX_BATCH_BYTES : pathname === '/api/profile/avatar' ? 25_000 : BODY_LIMIT;
           const payload = ['GET', 'HEAD'].includes(incoming.method) ? undefined : await readBody(incoming, bodyLimit);
           const request = new Request(url, { method: incoming.method, headers, signal: controller.signal, ...(payload === undefined ? {} : { body: payload }) });
           const result = await handler(request, env);
@@ -309,6 +316,8 @@ export function createLocalServer({
         if (server.listening) await new Promise((resolveClose, reject) => server.close(error => error ? reject(error) : resolveClose()));
         await refreshQueue;
         await handler.stopPlaylistImports?.(db);
+        if (!extraEnv.CLIENT_DIAGNOSTICS) await diagnosticLog.close();
+        sessionCache?.invalidate();
         if (!database) await db.close();
       })();
       return closePromise;
