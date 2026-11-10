@@ -44,6 +44,7 @@ const badge = platform => {
 };
 const time = seconds => `${Math.floor(Math.max(0, Number(seconds) || 0) / 60)}:${String(Math.floor(Math.max(0, Number(seconds) || 0) % 60)).padStart(2, '0')}`;
 const countLabel = count => count > 999 ? `${(count / 1000).toFixed(1)}k` : String(count);
+const PAGE_SCROLL_AREA = '.ms-room-queue, .ms-main:not(.ms-room-page)';
 
 /** Mobile presentation only. Playback, identity and room state stay in the shared client. */
 export class MobileShell {
@@ -134,7 +135,7 @@ export class MobileShell {
     if (signature !== this.signature) {
       const page = this.root.querySelector('.ms-page');
       const pageKey = JSON.stringify([this.tab, this.libraryMode, state.view]);
-      const scrollTop = page.dataset.view === pageKey ? page.querySelector('.ms-main')?.scrollTop : 0;
+      const scrollTop = page.dataset.view === pageKey ? page.querySelector(PAGE_SCROLL_AREA)?.scrollTop : 0;
       const sharing = page.querySelector('.room-source-sharing');
       const importStatus = page.querySelector('.playlist-import-status');
       const focused = document.activeElement?.closest('.mobile-shell .ms-page [data-ms-action]');
@@ -149,7 +150,7 @@ export class MobileShell {
       else if (nextSharing) this.callbacks.onSourceSharingRender?.(nextSharing);
       const nextImportStatus = page.querySelector('.playlist-import-status');
       if (nextImportStatus && importStatus) nextImportStatus.replaceWith(importStatus);
-      if (scrollTop) page.querySelector('.ms-main').scrollTop = scrollTop;
+      if (scrollTop) page.querySelector(PAGE_SCROLL_AREA).scrollTop = scrollTop;
       for (const button of this.root.querySelectorAll('.ms-tabs button')) {
         const active = button.dataset.msTab === this.tab;
         button.classList.toggle('ms-tab-active', active);
@@ -228,8 +229,10 @@ export class MobileShell {
       <button class="ms-current" data-ms-action="${track ? 'player' : 'import'}" aria-label="${track ? '打开完整播放器' : '导入第一张歌单'}"><span class="ms-current-cover">${track ? this.trackImage(track) : `<span class="ms-empty-record" aria-hidden="true"><i>同频</i></span>`}<span class="ms-cover-play">${icon('play')}</span></span><span class="ms-current-copy"><small class="ms-live-status">${this.audioLabel()}</small><strong>${escape(track?.title || '喜欢的音乐，放在一起')}</strong><span class="ms-current-artist">${escape(track?.artist || '导入一张歌单，开始我们的音乐时光')}</span>${track ? `<span class="track-vip-title">${badge(track.platform)}${trackVipBadge(track)}</span>` : '<span class="ms-empty-platforms">网易云 · QQ 音乐</span>'}</span></button>
       <div class="ms-room-company"><div class="ms-avatar-stack">${members.slice(0, 5).map(m => this.avatar(m)).join('')}${members.length > 5 ? `<span class="ms-avatar ms-avatar-more">+${members.length - 5}</span>` : ''}</div><span>${members.length > 1 ? '音乐，把我们拉近一点' : '你已在房间，等朋友一起听'}</span></div>
       <div class="ms-room-actions"><button class="ms-primary" data-ms-action="search">${icon('plus')}点一首歌</button><button class="ms-vote${voted ? ' ms-voted' : ''}" data-ms-action="vote" ${!state.queue.length || voted || state.connected === false ? 'disabled' : ''}>${icon(voted ? 'check' : 'next')}<span>${voted ? '已投票' : '投票切歌'}</span><small>${state.votes.length}/${state.threshold || 1}</small></button></div></section>
-      <div class="ms-section-title"><h2>接下来播放 <span>${state.queue.length}</span></h2><button class="ms-text-button" data-ms-action="search">点歌 ${icon('plus')}</button></div>
-      ${state.queue.length ? `<div class="ms-tracks">${state.queue.map((id, index) => this.trackRow(id, index, true)).join('')}</div>` : this.empty('下一首，想听什么？', state.playlists.length ? '去你的歌单，挑一首分享给大家。' : '把网易云或 QQ 的歌单带进来。', state.playlists.length ? 'library-tab' : 'import', state.playlists.length ? '从我的音乐点歌' : '导入我的歌单')}
+      <div class="ms-section-title"><h2 id="ms-room-queue-title">接下来播放 <span>${state.queue.length}</span></h2><button class="ms-text-button" data-ms-action="search">点歌 ${icon('plus')}</button></div>
+      <section class="ms-room-queue" aria-labelledby="ms-room-queue-title">
+        ${state.queue.length ? `<div class="ms-tracks">${state.queue.map((id, index) => this.trackRow(id, index, true)).join('')}</div>` : this.empty('下一首，想听什么？', state.playlists.length ? '去你的歌单，挑一首分享给大家。' : '把网易云或 QQ 的歌单带进来。', state.playlists.length ? 'library-tab' : 'import', state.playlists.length ? '从我的音乐点歌' : '导入我的歌单')}
+      </section>
       </main>`;
   }
 
@@ -339,7 +342,7 @@ export class MobileShell {
   openQueue() { this.sheetSignature = ''; this.renderQueueSheet(); if (!this.sheet.open) this.sheet.showModal(); }
   closeQueue() { if (this.sheet.open) this.sheet.close(); }
   scrollTop() {
-    const content = this.root?.querySelector('.ms-main');
+    const content = this.root?.querySelector(PAGE_SCROLL_AREA);
     if (content) content.scrollTop = 0;
   }
 
