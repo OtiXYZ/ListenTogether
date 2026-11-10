@@ -109,7 +109,10 @@ test('warm local room reads use three database calls including the external revi
   await ready.promise;
   assert.equal((await request('/api/profile/name', renamed.cookie, { username: '新名字' })).status, 200);
   held.resolve();
-  assert.equal((await concurrent).data.user.username, '新名字');
+  const concurrentSession = await concurrent;
+  assert.equal(concurrentSession.status, 200);
+  assert.equal(concurrentSession.data.user.username, '新名字');
+  assert.deepEqual(concurrentSession.data.whitelist, ['新名字']);
   cache.get = get;
   const session = await request('/api/session', renamed.cookie);
   assert.equal(session.data.user.username, '新名字');
