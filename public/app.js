@@ -633,7 +633,20 @@ function render(nextState){
 function openDialog(id,content){const d=$(`#${id}-dialog`);if(id==='search'){cancelSearch();d.classList.remove('song-search-dialog');}d.innerHTML=content;if(!d.open)d.showModal();return d;}
 const dialogHeader=(id,title)=>`<div class="dialog-header"><h2 id="${id}-title">${title}</h2><button class="icon-button" data-action="close-dialog" aria-label="关闭">${icon('close')}</button></div>`;
 function openImport(){openDialog('import',`${dialogHeader('import','把你的歌单带过来')}<form class="dialog-body" id="import-form"><p>粘贴网易云或 QQ 音乐的公开歌单链接。提交后可以关闭页面，导入结果会保存在「我的歌单」。</p><div class="import-platforms">${badge('netease')}${badge('qq')}</div><label class="form-label" for="playlist-url">歌单链接</label><input class="text-input" id="playlist-url" name="url" type="text" inputmode="url" placeholder="粘贴歌单链接或分享文字…" maxlength="3000" required/><p class="form-error" id="import-error" role="alert"></p><button type="submit" class="button primary wide" id="import-submit">${icon('import')}导入我的歌单</button><p class="dialog-note">QQ 音乐每单最多导入 2,000 首，网易云最多 500 首。</p></form>`);$('#playlist-url').focus();}
-function cancelSearch(){const session=searchSession;searchSession=null;if(session){clearTimeout(session.timer);session.controller?.abort();session.version++;}}
+function cancelSongSearchRequest(session) {
+  clearTimeout(session.timer);
+  session.timer = null;
+  session.controller?.abort();
+  session.controller = null;
+  return ++session.version;
+}
+function cancelSearch() {
+  const session = searchSession;
+  searchSession = null;
+  if (!session) return;
+  cancelSongSearchRequest(session);
+  session.bilibili?.destroy();
+}
 function activeSearch(session){return searchSession===session&&store===session.store&&state?.user?.username===session.username&&$('#search-dialog')?.open&&Boolean($('#song-search'));}
 function localSearchTracks(session){
   if(session.playlistId)return libraryPlaylists(state).find(p=>p.id===session.playlistId)?.tracks||[];
@@ -645,6 +658,10 @@ function searchScopeName(session){return session.playlistId?`歌单《${libraryP
 function renderSearchControls(){
   const session=searchSession;if(!session||!activeSearch(session))return;
   for(const button of document.querySelectorAll('.search-scope-tabs [data-action="search-scope"]')){const active=button.dataset.scope===session.scope;button.setAttribute('aria-selected',String(active));button.tabIndex=active?0:-1;button.classList.toggle('active',active);}
+  const bilibili = session.scope === 'bilibili';
+  $('#search-panel').hidden = bilibili;
+  $('#bilibili-search-panel').hidden = !bilibili;
+  if (bilibili) return;
   for(const button of document.querySelectorAll('[data-action="search-platform"]')){const active=button.dataset.platform===session.platform;button.setAttribute('aria-pressed',String(active));button.classList.toggle('active',active);}
   const global=session.scope==='global';
   $('#search-platforms').hidden=!global;
@@ -654,7 +671,7 @@ function renderSearchControls(){
   $('#search-panel').setAttribute('aria-labelledby',global?'search-scope-global':'search-scope-local');
 }
 function renderSearchResults(){
-  const session=searchSession;if(!session||!activeSearch(session))return;
+  const session=searchSession;if(!session||!activeSearch(session)||session.scope==='bilibili')return;
   let results=session.results,localTotal=0;
   if(session.scope==='local'){const words=session.query.trim().toLocaleLowerCase();const matches=localSearchTracks(session).filter(t=>`${t.title} ${t.artist} ${t.album}`.toLocaleLowerCase().includes(words));localTotal=matches.length;results=matches.slice(0,80);}
   const signature=JSON.stringify([session.scope,session.query,session.platform,session.phase,session.error,session.platforms,results,state.currentId,state.queue,state.connected,localTotal]);
@@ -674,8 +691,8 @@ function renderSearchResults(){
   if(focusId){const replacement=[...document.querySelectorAll('#search-results button')].find(b=>b.dataset.id===focusId&&!b.disabled);(replacement||$('#song-search')).focus({preventScroll:true});}
 }
 function queueSongSearch(immediate=false){
-  const session=searchSession;if(!session||!activeSearch(session)||session.composing)return;
-  clearTimeout(session.timer);session.controller?.abort();session.controller=null;const version=++session.version;
+  const session=searchSession;if(!session||!activeSearch(session)||session.scope==='bilibili'||session.composing)return;
+  const version=cancelSongSearchRequest(session);
   session.query=$('#song-search').value;session.error='';session.platforms=[];session.results=[];
   if(session.scope==='local'){session.phase='ready';renderSearchResults();return;}
   const query=session.query.trim();
@@ -697,12 +714,46 @@ function queueSongSearch(immediate=false){
   };
   if(immediate)run();else session.timer=setTimeout(run,350);
 }
-function changeSearchScope(scope){const session=searchSession;if(!session||!['global','local'].includes(scope)||scope===session.scope)return;session.scope=scope;renderSearchControls();queueSongSearch(true);}
+function changeSearchScope(scope) {
+  const session = searchSession;
+  if (!session || !activeSearch(session) || !['global', 'local', 'bilibili'].includes(scope) || scope === session.scope) return;
+  session.bilibili?.destroy();
+  session.bilibili = null;
+  session.scope = scope;
+  renderSearchControls();
+  if (scope === 'bilibili') {
+    cancelSongSearchRequest(session);
+    session.composing = false;
+    session.bilibili = new BilibiliLibrary(session.store, { container: $('#bilibili-search-panel') });
+  } else queueSongSearch(true);
+}
 function openSearch(context){
   const explicit=context&&typeof context==='object';
   const playlist=explicit?libraryPlaylists(state).find(p=>p.id===context.playlistId):currentPlaylist();
   const scope=explicit&&context.scope?context.scope:playlist?'local':'global';
-  const dialog=openDialog('search',`${dialogHeader('search','搜索歌曲')}<div class="dialog-body song-search-body"><div class="search-scope-tabs" role="tablist" aria-label="搜索范围"><button id="search-scope-global" type="button" role="tab" aria-controls="search-panel" data-action="search-scope" data-scope="global">全平台</button><button id="search-scope-local" type="button" role="tab" aria-controls="search-panel" data-action="search-scope" data-scope="local">${playlist?'歌单内':'我的音乐'}</button></div><p id="search-scope-description" class="search-scope-description"></p><form id="song-search-form" class="song-search-form" role="search"><label class="search-field">${icon('search')}<input id="song-search" type="search" maxlength="80" autocomplete="off" enterkeyhint="search" aria-describedby="search-scope-description"/><button type="submit" class="search-submit" aria-label="开始搜索">搜索</button></label></form><div id="search-platforms" class="search-platforms" role="group" aria-label="音乐平台"><button type="button" data-action="search-platform" data-platform="all">全部</button><button type="button" data-action="search-platform" data-platform="netease">网易云</button><button type="button" data-action="search-platform" data-platform="qq">QQ 音乐</button></div><section id="search-panel" role="tabpanel"><div id="search-results-label" class="search-label"></div><p id="search-feedback" class="search-feedback" role="status" aria-live="polite"></p><div id="search-results" class="search-results" aria-busy="false"></div></section></div>`);
+  const dialog = openDialog('search', `${dialogHeader('search', '搜索歌曲')}
+    <div class="dialog-body song-search-body">
+      <div class="search-scope-tabs" role="tablist" aria-label="搜索范围">
+        <button id="search-scope-global" type="button" role="tab" aria-controls="search-panel" data-action="search-scope" data-scope="global">全平台</button>
+        <button id="search-scope-local" type="button" role="tab" aria-controls="search-panel" data-action="search-scope" data-scope="local">${playlist ? '歌单内' : '我的音乐'}</button>
+        <button id="search-scope-bilibili" type="button" role="tab" aria-controls="bilibili-search-panel" data-action="search-scope" data-scope="bilibili">B 站搜索</button>
+      </div>
+      <section id="search-panel" class="song-search-panel" role="tabpanel">
+        <p id="search-scope-description" class="search-scope-description"></p>
+        <form id="song-search-form" class="song-search-form" role="search">
+          <label class="search-field">${icon('search')}<input id="song-search" type="search" maxlength="80" autocomplete="off" enterkeyhint="search" aria-describedby="search-scope-description"/><button type="submit" class="search-submit" aria-label="开始搜索">搜索</button></label>
+        </form>
+        <div id="search-platforms" class="search-platforms" role="group" aria-label="音乐平台">
+          <button type="button" data-action="search-platform" data-platform="all">全部</button>
+          <button type="button" data-action="search-platform" data-platform="netease">网易云</button>
+          <button type="button" data-action="search-platform" data-platform="qq">QQ 音乐</button>
+        </div>
+        <div id="search-results-label" class="search-label"></div>
+        <p id="search-feedback" class="search-feedback" role="status" aria-live="polite"></p>
+        <div id="search-results" class="search-results" aria-busy="false"></div>
+      </section>
+      <section id="bilibili-search-panel" class="song-search-panel" role="tabpanel" aria-labelledby="search-scope-bilibili" hidden></section>
+    </div>`);
   dialog.classList.add('song-search-dialog');
   searchSession={store,username:state.user.username,playlistId:playlist?.id||null,playlistName:playlist?.name||'',scope:scope==='local'?'local':'global',platform:'all',query:'',phase:scope==='local'?'ready':'idle',results:[],platforms:[],error:'',version:0,controller:null,timer:null,renderKey:null,composing:false};
   renderSearchControls();renderSearchResults();$('#song-search').focus();
@@ -875,7 +926,7 @@ let seekTimer;
 document.addEventListener('click',event=>{const color=event.target.closest('[data-avatar-color]');if(color){color.closest('.avatar-color-list').querySelectorAll('[data-avatar-color]').forEach(item=>{item.setAttribute('aria-pressed',String(item===color));item.classList.toggle('selected',item===color);});const preview=$('#avatar-preview');if(preview){delete preview.dataset.image;preview.style.background=color.dataset.avatarColor;preview.innerHTML=esc($('#avatar-text')?.value||[...state.user.username][0]);}return;}const mode=event.target.closest('[data-avatar-mode]');if(mode){const upload=mode.dataset.avatarMode==='upload';document.querySelectorAll('[data-avatar-panel]').forEach(panel=>panel.hidden=(panel.dataset.avatarPanel==='upload')!==upload);if(!upload){const preview=$('#avatar-preview');if(preview){delete preview.dataset.image;preview.style.background=document.querySelector('[data-avatar-color][aria-pressed="true"]')?.dataset.avatarColor||'#d17952';preview.textContent=[...($('#avatar-text')?.value||'')].slice(0,2).join('')||[...state.user.username][0];}}return;}});
 document.addEventListener('change',event=>{if(event.target.id!=='avatar-file')return;const file=event.target.files?.[0];if(!file)return;if(!file.type.startsWith('image/')||file.size>5*1024*1024){$('#avatar-error').textContent='请选择 5 MB 以内的图片。';event.target.value='';return;}const reader=new FileReader();reader.onerror=()=>$('#avatar-error').textContent='图片读取失败，请重试。';reader.onload=()=>{const image=new Image();image.onerror=()=>$('#avatar-error').textContent='无法识别这张图片。';image.onload=()=>{const canvas=document.createElement('canvas');const side=Math.min(image.width,image.height);const size=Math.min(128,side);canvas.width=size;canvas.height=size;canvas.getContext('2d').drawImage(image,(image.width-side)/2,(image.height-side)/2,side,side,0,0,size,size);let data=canvas.toDataURL('image/jpeg',.82);for(const quality of [.7,.58,.46]){if(data.length<18_000)break;data=canvas.toDataURL('image/jpeg',quality);}if(data.length>=18_000){$('#avatar-error').textContent='这张图片无法压缩到上传限制内，请换一张简单些的图片。';return;}const preview=$('#avatar-preview');preview.innerHTML=`<img src="${data}" alt="头像预览">`;preview.style.background='transparent';preview.dataset.image=data;$('#avatar-error').textContent='';};image.src=reader.result;};reader.readAsDataURL(file);});
 document.addEventListener('input',event=>{if(event.target.id==='avatar-text'){const preview=$('#avatar-preview');if(preview){delete preview.dataset.image;preview.style.background=document.querySelector('[data-avatar-color][aria-pressed="true"]')?.dataset.avatarColor||'#d17952';preview.textContent=[...event.target.value].slice(0,2).join('');}}if(event.target.id==='volume'&&store)store.setVolume(Number(event.target.value)/100);if(event.target.id==='song-search'&&!event.isComposing)queueSongSearch();if(event.target.id==='room-name')event.target.setCustomValidity('');if(event.target.id==='progress'){clearTimeout(seekTimer);$('#elapsed').textContent=formatTime(event.target.value);}});
-document.addEventListener('compositionstart',event=>{if(event.target.id==='song-search'&&searchSession){searchSession.composing=true;clearTimeout(searchSession.timer);searchSession.controller?.abort();searchSession.version++;}});
+document.addEventListener('compositionstart',event=>{if(event.target.id==='song-search'&&searchSession){searchSession.composing=true;cancelSongSearchRequest(searchSession);}});
 document.addEventListener('compositionend',event=>{if(event.target.id==='song-search'&&searchSession){searchSession.composing=false;queueSongSearch();}});
 document.addEventListener('change',event=>{if(event.target.id==='device-quality-select')changeAudioQuality(event.target.value);if(event.target.id==='progress'&&store){const position=Number(event.target.value);clearTimeout(seekTimer);seekTimer=setTimeout(()=>store?.seek(position).catch(report),100);}});
 document.addEventListener('submit',async event=>{
@@ -934,7 +985,17 @@ document.querySelectorAll('dialog').forEach(dialog=>dialog.addEventListener('cli
   else dialog.close();
 }));
 $('#search-dialog')?.addEventListener('close',()=>{if(!$('#search-dialog').open)cancelSearch();});
-document.addEventListener('keydown',event=>{const tab=event.target.closest('[role="tab"][data-action="search-scope"]');if(!tab||!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;event.preventDefault();const scope=event.key==='Home'?'global':event.key==='End'?'local':tab.dataset.scope==='global'?'local':'global';changeSearchScope(scope);$(`#search-scope-${scope}`).focus();});
+document.addEventListener('keydown', event => {
+  const tab = event.target.closest('[role="tab"][data-action="search-scope"]');
+  if (!tab || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+  event.preventDefault();
+  const tabs = [...tab.parentElement.querySelectorAll('[role="tab"]')];
+  const step = event.key === 'ArrowLeft' ? -1 : 1;
+  const next = event.key === 'Home' ? tabs[0] : event.key === 'End' ? tabs.at(-1)
+    : tabs[(tabs.indexOf(tab) + tabs.length + step) % tabs.length];
+  changeSearchScope(next.dataset.scope);
+  next.focus();
+});
 document.addEventListener('error', event => {
   const image = event.target;
   if (!(image instanceof HTMLImageElement) || image.matches('.lp-art') || image.closest('.platform-auth-dialog') || image.src === appURL('assets/favicon.svg')) return;

@@ -14,7 +14,7 @@ function videoCover(cover) {
 }
 
 export class BilibiliLibrary {
-  constructor(client, { mode = 'search', track } = {}) {
+  constructor(client, { mode = 'search', track, container } = {}) {
     this.client = client;
     this.results = [];
     this.qualities = new Map();
@@ -32,21 +32,18 @@ export class BilibiliLibrary {
             <div class="bilibili-link-field"><input class="text-input" id="bilibili-link" name="value" required maxlength="2000" placeholder="粘贴 B 站视频分享链接"><button class="button primary">添加</button></div>
           </form>`
         : '';
-    this.dialog = document.createElement('dialog');
-    this.dialog.className = search ? 'bilibili-dialog song-search-dialog' : 'bilibili-dialog';
-    this.dialog.setAttribute('aria-labelledby', 'bilibili-library-title');
-    this.dialog.innerHTML = `
-      <header class="dialog-header"><h2 id="bilibili-library-title">${titles[mode]}</h2><button type="button" class="icon-button" data-bili-action="close" aria-label="关闭">×</button></header>
-      <div class="dialog-body bilibili-content${search ? ' song-search-body' : ''}">
-        ${form}
-        <p class="bilibili-status" role="status"></p>
-        ${mode !== 'link' ? '<section class="bilibili-preview" hidden><strong></strong><small></small><audio controls preload="none"></audio></section>' : ''}
-        ${search ? '<div class="search-results bilibili-results" aria-label="搜索结果"><p class="empty-state">输入视频标题或关键词开始搜索。</p></div>' : ''}
-      </div>`;
-    this.status = this.dialog.querySelector('.bilibili-status');
-    this.preview = this.dialog.querySelector('.bilibili-preview');
+    const content = document.createElement('div');
+    this.content = content;
+    content.className = `bilibili-content${container ? '' : ' dialog-body'}${search ? ' song-search-body' : ''}`;
+    content.innerHTML = `
+      ${form}
+      <p class="bilibili-status" role="status"></p>
+      ${mode !== 'link' ? '<section class="bilibili-preview" hidden><strong></strong><small></small><audio controls preload="none"></audio></section>' : ''}
+      ${search ? '<div class="search-results bilibili-results" aria-label="搜索结果"><p class="empty-state">输入视频标题或关键词开始搜索。</p></div>' : ''}`;
+    this.status = content.querySelector('.bilibili-status');
+    this.preview = content.querySelector('.bilibili-preview');
     this.audio = this.preview?.querySelector('audio');
-    this.resultsPane = this.dialog.querySelector('.bilibili-results');
+    this.resultsPane = content.querySelector('.bilibili-results');
     if (this.resultsPane && typeof IntersectionObserver === 'function') {
       this.qualityObserver = new IntersectionObserver(entries => {
         for (const { target, isIntersecting } of entries) {
@@ -57,12 +54,23 @@ export class BilibiliLibrary {
         void this.loadVisibleQuality();
       }, { root: this.resultsPane });
     }
-    this.dialog.addEventListener('submit', event => this.submit(event));
-    this.dialog.addEventListener('click', event => this.click(event));
-    this.dialog.addEventListener('close', () => this.destroy());
-    document.body.append(this.dialog);
-    this.dialog.showModal();
-    this.dialog.querySelector('input')?.focus();
+    content.addEventListener('submit', event => this.submit(event));
+    content.addEventListener('click', event => this.click(event));
+    if (container) {
+      container.append(content);
+    } else {
+      const dialog = document.createElement('dialog');
+      this.dialog = dialog;
+      dialog.className = search ? 'bilibili-dialog song-search-dialog' : 'bilibili-dialog';
+      dialog.setAttribute('aria-labelledby', 'bilibili-library-title');
+      dialog.innerHTML = `<header class="dialog-header"><h2 id="bilibili-library-title">${titles[mode]}</h2><button type="button" class="icon-button" data-bili-action="close" aria-label="关闭">×</button></header>`;
+      dialog.querySelector('[data-bili-action="close"]').addEventListener('click', () => dialog.close());
+      dialog.addEventListener('close', () => this.destroy());
+      dialog.append(content);
+      document.body.append(dialog);
+      dialog.showModal();
+      content.querySelector('input')?.focus();
+    }
     if (track) void this.previewTrack(track);
   }
 
@@ -71,7 +79,8 @@ export class BilibiliLibrary {
     const state = this.client.getState();
     const savedIds = new Set((state.bilibiliVideos || []).map(track => track.id));
     const queuedIds = new Set([state.currentId, ...(state.queue || [])]);
-    const focused = document.activeElement?.closest('button[data-bili-action][data-id]');
+    const focused = this.resultsPane.contains(document.activeElement)
+      ? document.activeElement.closest('button[data-bili-action][data-id]') : null;
     this.qualityObserver?.disconnect();
     this.visibleRows.clear();
     this.qualityNodes.clear();
@@ -106,7 +115,7 @@ export class BilibiliLibrary {
       const buttons = [...this.resultsPane.querySelectorAll('button[data-id]')];
       const replacement = buttons.find(button => button.dataset.id === focused.dataset.id
         && button.dataset.biliAction === focused.dataset.biliAction && !button.disabled);
-      (replacement || this.dialog.querySelector('input'))?.focus({ preventScroll: true });
+      (replacement || this.content.querySelector('input'))?.focus({ preventScroll: true });
     }
   }
 
@@ -152,7 +161,7 @@ export class BilibiliLibrary {
     this.searchRequest?.abort();
     this.qualityObserver?.disconnect();
     this.stopPreview();
-    this.dialog.remove();
+    (this.dialog || this.content).remove();
   }
 
   async previewTrack(track) {
@@ -224,7 +233,6 @@ export class BilibiliLibrary {
     const button = event.target.closest('button[data-bili-action]');
     if (!button || button.disabled || this.closed) return;
     const { biliAction, id } = button.dataset;
-    if (biliAction === 'close') { this.dialog.close(); return; }
     const track = this.results.find(result => result.id === id);
     if (!track) return;
     if (biliAction === 'preview') {

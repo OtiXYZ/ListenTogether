@@ -86,6 +86,18 @@
   overflow: hidden auto;
   overscroll-behavior: none;
 }
+.mobile-shell .ms-room-page {
+  display: grid;
+  grid-template-rows: max-content max-content minmax(0, 1fr);
+  padding-bottom: 0;
+  overflow: hidden;
+}
+.mobile-shell .ms-room-queue {
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  padding-bottom: 24px;
+}
+.mobile-shell .ms-room-queue .ms-track-action { margin-right: 0; }
 .mobile-shell .ms-room-hero {
   border-radius: 19px;
   background: linear-gradient(135deg, #e7eddf 0%, #edf1e7 62%, #e9efdf 100%);
@@ -327,24 +339,48 @@
   .mobile-shell .ms-collection-art { width: 94px; height: 94px; }
   .mobile-shell .ms-collection-intro h2 { font-size: 16px; }
 }
-@media (max-width: 1000px) and (max-height: 500px) and (min-width: 721px) {
-  .compact-music-ui .mobile-shell { --ms-dock-height: 108px; }
+@media (max-height: 700px) {
+  .mobile-shell .ms-room-hero { padding: 10px 14px; }
+  .mobile-shell .ms-current { padding-block: 8px 6px; }
+  .mobile-shell .ms-current-cover, .mobile-shell .ms-empty-record { width: 72px; height: 72px; }
+  .mobile-shell .ms-empty-record > i { width: 86%; height: 86%; }
+  .mobile-shell .ms-room-company { min-height: 25px; margin-bottom: 6px; }
+  .mobile-shell .ms-room-page > .ms-section-title { padding-block: 8px 0; }
+}
+@media (max-height: 600px) {
+  .mobile-shell .ms-current-copy > strong { -webkit-line-clamp: 1; }
+  .mobile-shell .ms-current-artist { margin-block: 2px 4px; }
+  .mobile-shell .ms-room-queue { padding-bottom: 8px; }
+}
+@media (min-width: 521px) and (max-width: 1000px) and (max-height: 500px) and (orientation: landscape) {
+  .compact-music-ui .mobile-shell { --ms-dock-height: calc(108px + var(--tp-safe-bottom, env(safe-area-inset-bottom, 0px))); }
   .mobile-shell .ms-page { max-width: 760px; margin: 0 auto; }
-  .mobile-shell .ms-header { padding-top: 15px; padding-bottom: 14px; }
-  .mobile-shell .ms-header h1 { font-size: 24px; }
-  .mobile-shell .ms-room-hero { padding: 14px 17px; display: grid; grid-template-columns: minmax(0,1fr) 250px; gap: 0 17px; }
-  .mobile-shell .ms-room-topline { grid-column: 1 / -1; }
-  .mobile-shell .ms-current { grid-column: 1; grid-row: 2 / 4; padding-top: 12px; padding-bottom: 9px; }
-  .mobile-shell .ms-current-cover, .mobile-shell .ms-empty-record { width: 91px; height: 91px; }
-  .mobile-shell .ms-room-company { grid-column: 2; grid-row: 2; margin: 10px 0 0; align-self: center; }
+  .mobile-shell .ms-page > .ms-header { padding-block: calc(6px + var(--tp-safe-top, env(safe-area-inset-top, 0px))) 6px; }
+  .mobile-shell .ms-header h1 { font-size: 22px; }
+  .mobile-shell .ms-header p { margin-top: 3px; }
+  .mobile-shell .ms-room-hero { padding: 6px 14px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(175px, 40%); gap: 0 14px; }
+  .mobile-shell .ms-room-topline { grid-column: 1; grid-row: 1; }
+  .mobile-shell .ms-current { grid-column: 1; grid-row: 2; padding-block: 4px; gap: 9px; }
+  .mobile-shell .ms-current-cover, .mobile-shell .ms-empty-record { width: 54px; height: 54px; }
+  .mobile-shell .ms-current-copy > strong { font-size: 15px; line-height: 1.2; }
+  .mobile-shell .ms-live-status { margin-bottom: 2px; }
+  .mobile-shell .ms-current-artist { margin-block: 2px; }
+  .mobile-shell .ms-room-company { grid-column: 2; grid-row: 1; margin: 0; align-self: center; justify-content: flex-end; }
   .mobile-shell .ms-room-company > span { display: none; }
-  .mobile-shell .ms-room-actions { grid-column: 2; grid-row: 3; align-self: start; margin: 4px 0 9px; gap: 8px; }
+  .mobile-shell .ms-room-actions { grid-column: 2; grid-row: 2; align-self: center; gap: 8px; }
+  .mobile-shell .ms-room-actions > button { white-space: nowrap; font-size: 10px; padding-inline: 5px; }
+  .mobile-shell .ms-room-page > .ms-section-title { padding-block: 0; }
   .mobile-shell .ms-mini { height: 56px; padding-inline: max(20px, calc((100vw - 730px) / 2)); }
-  .mobile-shell .ms-tabs { min-height: 50px; padding-top: 0; padding-bottom: 3px; }
+  .compact-music-ui .mobile-shell .ms-tabs { min-height: 50px; padding-block: 0 calc(3px + var(--tp-safe-bottom, env(safe-area-inset-bottom, 0px))); }
   .mobile-shell .ms-tabs > button { min-height: 47px; }
   .mobile-shell .ms-tabs > button > .ms-icon { width: 20px; height: 20px; }
   .mobile-shell .ms-playlist-grid { grid-template-columns: repeat(4,1fr); }
   .mobile-shell .ms-library-shortcuts { max-width: 480px; }
+}
+@media (min-width: 521px) and (max-width: 1000px) and (max-height: 370px) and (orientation: landscape) {
+  .mobile-shell .ms-room-page { grid-template-columns: minmax(0, 1fr) max-content; grid-template-rows: max-content minmax(0, 1fr); column-gap: 12px; }
+  .mobile-shell .ms-room-page > .ms-section-title { flex-direction: column; justify-content: center; gap: 0; }
+  .mobile-shell .ms-room-queue { grid-column: 1 / -1; }
 }
 @media (prefers-reduced-motion: reduce) {
   .mobile-shell *, .ms-sheet * { animation: none !important; transition: none !important; }

@@ -9,12 +9,13 @@
 .bilibili-dialog > .dialog-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 20px 24px 14px; flex: none; }
 .bilibili-dialog h2 { margin: 0; font-size: 20px; }
 .bilibili-dialog [data-bili-action="close"] { font-size: 23px; min-width: 36px; min-height: 36px; }
-.bilibili-dialog .bilibili-content { display: flex; flex-direction: column; min-height: 0; gap: 8px; padding: 0 24px 20px; }
-.bilibili-dialog .bilibili-content > form { margin: 0; flex-shrink: 0; }
-.bilibili-dialog .search-field, .bilibili-link-field { display: flex; align-items: center; gap: 8px; margin: 0; }
-.bilibili-dialog .search-field input, .bilibili-link-field input { flex: 1; width: auto; min-width: 0; min-height: 44px; padding: 0 11px; font-size: 16px; }
-.bilibili-dialog .search-submit { flex: none; padding: 0 12px; min-height: 38px; border-radius: 6px; color: #536947; background: #e9efdf; font-size: 11px; font-weight: 600; }
-.bilibili-dialog .bilibili-quality-note, .bilibili-dialog .bilibili-status { flex: none; margin: 0; font-size: 12px; line-height: 1.5; color: #627455; overflow-wrap: anywhere; }
+.bilibili-content { display: flex; flex: 1; flex-direction: column; min-height: 0; gap: 8px; }
+.bilibili-dialog .bilibili-content { padding: 0 24px 20px; }
+.bilibili-content > form { margin: 0; flex-shrink: 0; }
+.bilibili-content .search-field, .bilibili-link-field { display: flex; align-items: center; gap: 8px; margin: 0; }
+.bilibili-content .search-field input, .bilibili-link-field input { flex: 1; width: auto; min-width: 0; min-height: 44px; padding: 0 11px; font-size: 16px; }
+.bilibili-content .search-submit { flex: none; padding: 0 12px; min-height: 38px; border-radius: 6px; color: #536947; background: #e9efdf; font-size: 11px; font-weight: 600; }
+.bilibili-content .bilibili-quality-note, .bilibili-content .bilibili-status { flex: none; margin: 0; font-size: 12px; line-height: 1.5; color: #627455; overflow-wrap: anywhere; }
 .bilibili-status:empty, .bilibili-preview small:empty { display: none; }
 .bilibili-preview { flex: none; font-size: 13px; }
 .bilibili-preview small, .bilibili-preview audio { display: block; margin-top: 5px; }
