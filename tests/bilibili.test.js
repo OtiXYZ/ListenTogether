@@ -55,6 +55,27 @@ test('Bilibili search returns only normalized video rows and removes upstream hi
   assert.equal(search.tracks[0].duration, 180);
 });
 
+test('Bilibili retries a 412 once with its official visitor context and preserves account scope', async () => {
+  const attempts = [];
+  const fetchImpl = async (raw, options) => {
+    const path = new URL(raw).pathname;
+    attempts.push([path, options.headers.Cookie]);
+    if (path.endsWith('/finger/spi')) {
+      assert.equal(options.headers.Cookie, undefined);
+      return Response.json({ code: 0, data: { b_3: 'guest-three', b_4: 'guest-four' } });
+    }
+    if (attempts.length === 1) return Response.json({ code: -412 }, { status: 412 });
+    assert.equal(options.headers.Cookie, 'SESSDATA=fixture; buvid3=guest-three; buvid4=guest-four');
+    return videoResponse();
+  };
+  const opts = { fetchImpl, cookie: 'SESSDATA=fixture' };
+  assert.equal((await readBilibiliVideo(videoURL, opts)).id, id);
+  assert.equal((await readBilibiliVideo(videoURL, opts)).id, id);
+  assert.deepEqual(attempts.map(([path]) => path), [
+    '/x/web-interface/view', '/x/frontend/finger/spi', '/x/web-interface/view', '/x/web-interface/view',
+  ]);
+});
+
 test('Bilibili QR states verify the returned session before committing credentials', async () => {
   const loginURL = 'https://account.bilibili.com/h5/account-h5/auth/scan-web?key=fixture';
   const qr = await createBilibiliLogin({ now: () => now, fetchImpl: async () => Response.json({
