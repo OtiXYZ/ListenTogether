@@ -272,7 +272,7 @@ async function members(env, names, now) {
     const valid = await env.DB.prepare('SELECT sid_hash, username FROM sessions WHERE expires_at > ?').bind(now).all();
     onlineRows = (valid.results || []).filter(row => names.includes(row.username) && env.PRESENCE.isOnline(row.sid_hash, now));
     usernames = [...new Set(onlineRows.map(row => row.username))].sort();
-    const result = usernames.length ? await env.DB.prepare(`SELECT username, avatar_json FROM user_profiles WHERE username IN (${usernames.map(() => '?').join(',')})`).bind(...usernames).all() : { results: [] };
+    const result = usernames.length ? await env.DB.prepare('SELECT username, avatar_json FROM user_profiles WHERE username IN (SELECT value FROM json_each(?))').bind(JSON.stringify(usernames)).all() : { results: [] };
     profiles = result.results || [];
   } else {
     // Only online candidate sessions reach the avatar join. SQLite still checks expiry/revocation.
@@ -280,11 +280,11 @@ async function members(env, names, now) {
       FROM (
         SELECT username, json_group_array(sid_hash) AS sid_hashes FROM sessions
         WHERE expires_at > ? AND ${env.PRESENCE ? 'sid_hash IN (SELECT value FROM json_each(?))' : 'last_seen >= ?'}
-          AND username IN (${names.map(() => '?').join(',') || 'NULL'})
+          AND username IN (SELECT value FROM json_each(?))
         GROUP BY username
       ) AS live LEFT JOIN user_profiles ON user_profiles.username = live.username`;
     const candidates = env.PRESENCE ? JSON.stringify(activeIds) : now - PRESENCE_AGE;
-    const valid = await env.DB.prepare(query).bind(now, candidates, ...names).all();
+    const valid = await env.DB.prepare(query).bind(now, candidates, JSON.stringify(names)).all();
     profiles = valid.results || [];
     onlineRows = profiles.flatMap(row => JSON.parse(row.sid_hashes)
       .filter(sidHash => !env.PRESENCE || env.PRESENCE.isOnline(sidHash, now))
