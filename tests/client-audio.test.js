@@ -27,6 +27,24 @@ test('an empty room is readable before connect and after an empty bootstrap', as
   client.disconnect();
 });
 
+test('unchanged room heartbeats preserve catalog entries while library and metadata changes rebuild them', async () => {
+  const client = new RoomClient({ fetchImpl: async () => json(bootstrap()), clock: () => 100_000,
+    storage: null, pollInterval: 0, eventSourceFactory: null });
+  try {
+    await client.connect();
+    const first = CATALOG[0];
+    client._applyRoom(room(), 100_001);
+    assert.equal(CATALOG[0], first);
+    client._applyRoom(room({ revision: 2, position: 20 }), 100_002);
+    assert.equal(CATALOG[0], first, 'timeline-only updates keep song metadata');
+    client._applyRoom(room({ revision: 3, current: { ...track, title: 'Updated' } }), 100_003);
+    assert.equal(CATALOG.find(item => item.id === track.id).title, 'Updated');
+    client._applyBootstrap(bootstrap({ room: room({ revision: 3, current: { ...track, title: 'Updated' } }),
+      playlists: [{ id: 'new', tracks: [{ ...track2, id: 'qq:new', sourceId: 'new' }] }], serverTime: 100_004 }));
+    assert.ok(CATALOG.some(item => item.id === 'qq:new'));
+  } finally { client.disconnect(); }
+});
+
 test('client keeps server state separate from device preferences and observed media time', async () => {
   let now = 100_000;
   const saved = new Map();

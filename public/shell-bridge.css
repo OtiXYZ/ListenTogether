@@ -19,7 +19,7 @@ body.session-active.compact-music-ui #toast {
   line-height: 1.7;
   z-index: 120;
 }
-body.session-active.compact-music-ui dialog:not(.lyrics-page):not(.ms-sheet) {
+body.session-active.compact-music-ui dialog:not(.lyrics-page):not(.ms-sheet):not(.usage-consent-dialog) {
   width: 100%;
   max-width: 600px;
   max-height: calc(100dvh - 24px);

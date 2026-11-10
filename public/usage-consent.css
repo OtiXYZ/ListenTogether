@@ -1,0 +1,56 @@
+.usage-consent-dialog {
+  box-sizing: border-box;
+  width: min(620px, calc(100vw - 32px));
+  max-width: 620px;
+  max-height: min(760px, calc(100dvh - 48px));
+  margin: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 16px;
+  color: #303d2d;
+  background: #fafaf4;
+  box-shadow: 0 24px 80px #27312538;
+  overflow: hidden;
+  font-family: inherit;
+}
+.usage-consent-dialog[open] { display: flex; flex-direction: column; }
+body.session-active.compact-music-ui dialog.usage-consent-dialog {
+  width: calc(100vw - 24px);
+  max-width: 620px;
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: 0;
+  border-radius: 16px;
+  background: #fafaf4;
+}
+.usage-consent-dialog::backdrop { background: #2731257d; }
+.usage-consent-dialog .usage-consent-header { flex: none; padding: 27px 28px 18px; }
+.usage-consent-header h2 { margin: 0; font-size: 22px; line-height: 1.4; font-weight: 650; letter-spacing: -.02em; text-wrap: balance; }
+.usage-consent-content { min-height: 0; padding: 0 28px 12px; overflow-y: auto; overscroll-behavior: contain; scrollbar-color: #a1ad95 #edf0e6; scrollbar-width: thin; }
+.usage-consent-content p { max-width: 70ch; margin: 0 0 12px; color: #58634e; font-size: 14px; line-height: 1.85; overflow-wrap: anywhere; }
+.usage-consent-content > section:first-child { margin-top: 0; }
+.usage-consent-choice { padding-top: 10px; }
+.usage-consent-content section { margin-top: 23px; }
+.usage-consent-content h3 { margin: 0 0 8px; color: #303d2d; font-size: 14px; font-weight: 650; line-height: 1.5; }
+.usage-consent-dialog .usage-consent-footer { display: flex; flex: none; justify-content: flex-end; gap: 12px; margin: 0; padding: 18px 28px 22px; border-top: 1px solid #e0e5d7; background: #fafaf4; }
+.usage-consent-footer .button { display: inline-flex; align-items: center; justify-content: center; min-height: 46px; padding: 0 23px; border-radius: 8px; font-size: 13px; font-weight: 550; }
+.usage-consent-footer .button.primary { background: #455b39; color: #fffef6; border: 1px solid #455b39; }
+.usage-consent-footer .button.outline { color: #526447; border: 1px solid #bac6ac; background: transparent; }
+.usage-consent-footer .button.primary:hover { background: #34482b; }
+.usage-consent-footer .button.outline:hover { background: #edf0e6; }
+.usage-consent-dialog :focus-visible { outline: 2px solid #526447; outline-offset: 3px; }
+.usage-consent-content:focus-visible { outline: none; }
+.usage-consent-dialog ::selection { background: #dbe5cd; color: #26362b; }
+.mobile-shell .usage-revoke-button, .usage-revoke-button { display: block; min-height: 48px; margin: 22px auto 0; padding: 12px 16px; color: #a33e38; font-size: 13px; background: transparent; border: 0; border-radius: 8px; text-align: center; }
+.usage-revoke-button:hover { background: #f4e7de; }
+.sidebar-account-actions .usage-revoke-button { color: #a33e38; margin: 0; text-align: left; }
+.usage-local-links { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 20px; padding: 16px 20px 24px; }
+.usage-local-links button { min-height: 44px; margin: 0; font-size: 12px; }
+@media (max-width: 650px) {
+  .usage-consent-dialog { width: calc(100vw - 24px); max-height: calc(100dvh - 32px); }
+  .usage-consent-dialog .usage-consent-header { padding: 23px 22px 16px; }
+  .usage-consent-header h2 { font-size: 20px; }
+  .usage-consent-content { padding: 0 22px 8px; }
+  .usage-consent-dialog .usage-consent-footer { padding: 16px 22px max(18px, env(safe-area-inset-bottom)); gap: 10px; }
+  .usage-consent-footer .button { flex: 1; padding: 0 12px; }
+}

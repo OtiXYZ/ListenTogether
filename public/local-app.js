@@ -4,6 +4,7 @@ import { AudioPlayer } from './audio-player.js';
 import { LyricsPage } from './lyrics-page.js';
 import { memberVipBadges, renderTrackVip, trackVipBadge } from './vip-badges.js';
 import { roomPreparationLabel, toggleRoomPlayback } from './playback-actions.js';
+import { ensureUsageConsent, hasAcceptedUsage, showUsageConsent, revokeUsageConsent, watchUsageConsent } from './usage-consent.js';
 
 const $ = selector => document.querySelector(selector);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
@@ -20,6 +21,7 @@ let coverId;
 let busyImport = false;
 let entering = false;
 let sessionVersion = 0;
+let usageExiting = false;
 const lyricsPage = new LyricsPage({
   onPlay: () => $('#play-pause').click(),
   onUnlock: () => $('#unlock').click(),
@@ -194,7 +196,7 @@ function leaveRoom() {
   $('#sign-out').hidden = true;
 }
 async function enterRoom() {
-  if (entering) return;
+  if (entering || usageExiting || !hasAcceptedUsage()) return;
   entering = true;
   const version = ++sessionVersion;
   try {
@@ -203,7 +205,10 @@ async function enterRoom() {
     client = currentClient;
     currentClient.subscribe(render);
     await currentClient.connect();
-    if (version !== sessionVersion || client !== currentClient) return;
+    if (version !== sessionVersion || client !== currentClient || usageExiting || !hasAcceptedUsage()) {
+      currentClient.disconnect();
+      return;
+    }
     player = new AudioPlayer(currentClient, {
       onStatus: status => { audioStatus = status; renderAudioStatus(); },
       onError: error => toast(error.message),
@@ -235,6 +240,7 @@ function fillIdentities(names = []) {
   $('#identity-form button').disabled = !names.length;
 }
 async function showIdentities() {
+  if (usageExiting) return;
   ++sessionVersion;
   leaveRoom();
   $('#identity-panel').hidden = false;
@@ -338,4 +344,12 @@ async function boot() {
     $('#identity-form button').disabled = true;
   }
 }
-boot();
+function stopForUsageExit() {
+  usageExiting = true;
+  ++sessionVersion;
+  leaveRoom();
+}
+$('#usage-details').addEventListener('click', () => showUsageConsent({ review: true }));
+$('#usage-revoke').addEventListener('click', () => revokeUsageConsent({ beforeExit: stopForUsageExit }));
+watchUsageConsent({ beforeExit: stopForUsageExit });
+if (await ensureUsageConsent({ beforeExit: stopForUsageExit })) await boot();
