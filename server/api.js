@@ -258,7 +258,7 @@ async function authenticate(request, env, now, { required = true, names = null, 
     if (required) bad('unauthorized', '请先输入名字登录。', 401);
     return null;
   }
-  const authenticated = { username: session.username, sidHash, expiresAt: session.expires_at };
+  const authenticated = { username: session.username, sidHash, expiresAt: session.expires_at, allowedNames: allowed };
   if (env.PRESENCE) env.PRESENCE.touch(authenticated, now);
   else await env.DB.prepare('UPDATE sessions SET last_seen = ? WHERE sid_hash = ?').bind(now, sidHash).run();
   return authenticated;
@@ -851,7 +851,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
       if (path === '/api/session' && request.method === 'GET') {
         const session = await authenticate(request, env, time, { required: false, names, revisionChecked: true });
         const profile = session ? await env.DB.prepare('SELECT avatar_json FROM user_profiles WHERE username = ?').bind(session.username).first() : null;
-        return timedJson({ user: session ? { username: session.username, avatar: profile ? parseJSON(profile.avatar_json, null) : null } : null, whitelist: names });
+        return timedJson({ user: session ? { username: session.username, avatar: profile ? parseJSON(profile.avatar_json, null) : null } : null, whitelist: session?.allowedNames ?? names });
       }
       if (path === '/api/login' && request.method === 'POST') {
         const data = await body(request);
