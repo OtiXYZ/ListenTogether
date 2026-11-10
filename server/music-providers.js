@@ -828,9 +828,9 @@ async function resolveQQTrack(sourceId, options) {
     const preview = info.freeTrialInfo || info.preview;
     const trial = Boolean(preview || number(info.is_preview) || number(info.isPreview) || number(info.try_play));
     const permissionUnclear = number(info.pneedbuy) > 0 || number(info.pneed) > 0;
-    // Subscribers may have no purchase flags. Require the official signer to
-    // issue a key for this exact file and explicitly clear both payment flags.
-    const membershipPlayback = membershipTrack && candidate.prefix === 'F000'
+    // Subscribers may have no individual purchase flags. For ordinary audio,
+    // require a signed grant for this exact file and both payment flags cleared.
+    const membershipPlayback = membershipTrack && ['F000', 'M800', 'M500', 'C400'].includes(candidate.prefix)
       && info.result === 0 && info.pneed === 0 && info.pneedbuy === 0
       && [info.is_preview, info.isPreview, info.try_play].every(flag => [undefined, null, false, 0, '0'].includes(flag))
       && Boolean(new URL(direct).searchParams.get('vkey'));

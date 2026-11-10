@@ -16,9 +16,47 @@ const headers = (referer = WEB + '/', cookie) => ({
   Referer: referer, Origin: WEB, 'User-Agent': USER_AGENT, ...(cookie ? { Cookie: cookie } : {}),
 });
 
-async function query(path, parameters, { fetchImpl, signal, cookie } = {}) {
-  const params = new URLSearchParams(parameters);
-  return jsonRequest(API + path + '?' + params, { fetchImpl, signal, maxBytes: 2 * 1024 * 1024, headers: headers(undefined, cookie) });
+const visitors = new WeakMap();
+
+async function officialVisitor(fetchImpl) {
+  const existing = visitors.get(fetchImpl);
+  if (existing?.pending) return existing.pending;
+  if (existing?.expiresAt > Date.now()) return existing.cookie;
+  const pending = jsonRequest(API + '/x/frontend/finger/spi', {
+    fetchImpl, signal: AbortSignal.timeout(4000), maxBytes: 32768, headers: headers(),
+  }).then(result => {
+    const { b_3, b_4 } = result.data || {};
+    return result.code === 0 && cookieValue(b_3) && cookieValue(b_4) ? 'buvid3=' + b_3 + '; buvid4=' + b_4 : null;
+  }).catch(() => null);
+  visitors.set(fetchImpl, { pending });
+  const cookie = await pending;
+  visitors.set(fetchImpl, { cookie, expiresAt: Date.now() + (cookie ? 10 * 60_000 : 30_000) });
+  return cookie;
+}
+
+async function query(path, parameters, { fetchImpl = fetch, signal, cookie } = {}) {
+  const url = API + path + '?' + new URLSearchParams(parameters);
+  const request = async visitor => {
+    const response = await timedFetch(url, { fetchImpl, signal, headers: headers(undefined, [cookie, visitor].filter(Boolean).join('; ')) });
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      if (response.status === 412) return { code: -412 };
+      throw error('PROVIDER_HTTP_ERROR', 'B 站暂时拒绝了这次请求，请稍后重试。', 502);
+    }
+    try { return JSON.parse(await responseText(response, { signal, maxBytes: 2 * 1024 * 1024 })); }
+    catch (cause) {
+      if (cause instanceof ProviderError) throw cause;
+      throw error('PROVIDER_INVALID_RESPONSE', 'B 站返回了无法识别的数据，请稍后重试。', 502);
+    }
+  };
+  const cached = visitors.get(fetchImpl);
+  const visitor = cached?.expiresAt > Date.now() ? cached.cookie : null;
+  const result = await request(visitor);
+  if (result?.code !== -412 || visitor || signal?.aborted) return result;
+  // Ask Bilibili for its official anonymous browser context once. It does not
+  // grant video access and is never used as a substitute for an account cookie.
+  const fresh = await officialVisitor(fetchImpl);
+  return fresh && !signal?.aborted ? request(fresh) : result;
 }
 
 function publicCover(value) {
