@@ -1160,7 +1160,11 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
       if (path === '/api/resolve' && request.method === 'GET') {
         if (url.searchParams.getAll('quality').length > 1) bad('INVALID_AUDIO_QUALITY', '请选择有效的音质。');
         const quality = parseRequestedQuality(url.searchParams.get('quality') ?? undefined);
-        const track = await knownTrack(env.DB, username, url.searchParams.get('trackId'), time, searchedTrack);
+        const metadataOnly = url.searchParams.get('metadata') === '1';
+        const trackId = url.searchParams.get('trackId');
+        const track = (metadataOnly && searchedTrack(trackId)) || await knownTrack(env.DB, username, trackId, time, searchedTrack);
+        if (metadataOnly && track.platform !== 'bilibili') bad('INVALID_AUDIO_METADATA', '此音质查询仅适用于 B 站视频。');
+        const shareAllowed = !metadataOnly && url.searchParams.get('preview') !== '1';
         const accountCookie = () => env.MUSIC_ACCOUNTS ? env.MUSIC_ACCOUNTS.cookie(session, track.platform) : track.platform === 'netease' ? env.NETEASE_MUSIC_COOKIE : track.platform === 'qq' ? env.QQ_MUSIC_COOKIE : undefined;
         const cookie = await accountCookie();
         const authFingerprint = await tokenHash(cookie || 'anonymous');
@@ -1172,11 +1176,10 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
               onTrackVip: vip => rememberTrackVip(track.id, vip),
             }));
         } catch (error) {
-          if (!offers?.size || error?.code !== 'AUDIO_UNAVAILABLE' || error.status !== 422) throw error;
+          if (!shareAllowed || !offers?.size || error?.code !== 'AUDIO_UNAVAILABLE' || error.status !== 422) throw error;
           ownError = error;
         }
         const bilibiliUpgrade = track.platform === 'bilibili' && ['auto', 'hires', 'lossless', 'high'].includes(quality) && playback?.quality?.level !== 'hires';
-        const shareAllowed = url.searchParams.get('preview') !== '1';
         const shared = shareAllowed && (!playback || ['preview', 'unknown', 'client-check'].includes(playback.kind) || bilibiliUpgrade)
           ? await findSharedPlayback(env, offers, session.allowedNames ?? names, session, track, quality, request, playback?.quality) : null;
         const validDonor = shared && await donorStillOnline(env, offers, shared.offer, shared.cookie, now());
@@ -1200,6 +1203,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
           }
         }
         if (ownError) throw ownError;
+        if (metadataOnly) return timedJson({ quality: playback.quality ?? null });
         return timedJson(track.platform === 'bilibili' ? issueBilibiliMedia(playback, session, track) : playback);
       }
       if (path === '/api/lyrics' && request.method === 'GET') {

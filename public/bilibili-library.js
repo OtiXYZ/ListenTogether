@@ -1,67 +1,145 @@
-import { isBilibiliMediaURL } from './app-path.js';
+import { appPath, isBilibiliMediaURL } from './app-path.js';
+import { formatAudioQuality } from './audio-player.js';
 import { formatTime } from './room-client.js';
 
 const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
+const titles = { search: '搜索 B 站视频', link: '添加 B 站视频链接', preview: '试听 B 站音轨' };
+
+function videoCover(cover) {
+  try {
+    const url = new URL(cover);
+    if (url.protocol === 'https:') return escape(url.href);
+  } catch { /* Missing cover. */ }
+  return appPath('assets/favicon.svg');
+}
 
 export class BilibiliLibrary {
-  constructor(client) {
+  constructor(client, { mode = 'search', track } = {}) {
     this.client = client;
     this.results = [];
+    this.qualities = new Map();
+    this.qualityNodes = new Map();
+    this.visibleRows = new Set();
+    this.pending = new Set();
+
+    const search = mode === 'search';
+    const form = search
+      ? `<form class="song-search-form" data-bili-form="search" role="search">
+          <div class="search-field"><input type="search" id="bilibili-search" name="value" required maxlength="80" placeholder="搜索视频标题或关键词…" aria-label="搜索 B 站视频" autocomplete="off" enterkeyhint="search"><button class="search-submit">搜索</button></div>
+        </form><p class="bilibili-quality-note">音质按当前 B 站授权查询。</p>`
+      : mode === 'link'
+        ? `<form data-bili-form="link"><label class="form-label" for="bilibili-link">视频分享链接</label>
+            <div class="bilibili-link-field"><input class="text-input" id="bilibili-link" name="value" required maxlength="2000" placeholder="粘贴 B 站视频分享链接"><button class="button primary">添加</button></div>
+          </form>`
+        : '';
     this.dialog = document.createElement('dialog');
-    this.dialog.className = 'bilibili-dialog';
+    this.dialog.className = search ? 'bilibili-dialog song-search-dialog' : 'bilibili-dialog';
     this.dialog.setAttribute('aria-labelledby', 'bilibili-library-title');
     this.dialog.innerHTML = `
-      <header><h2 id="bilibili-library-title">收藏的 B 站视频</h2><button type="button" data-bili-action="close" aria-label="关闭">×</button></header>
-      <div class="bilibili-content">
-        <p>收藏视频的音轨，可以在这里试听，或加入房间一起听。</p>
-        <form data-bili-form="link">
-          <label for="bilibili-link">添加单条视频链接</label>
-          <div><input id="bilibili-link" name="value" required maxlength="2000" placeholder="粘贴 B 站视频分享链接"><button>添加</button></div>
-        </form>
-        <form data-bili-form="search">
-          <label for="bilibili-search">搜索 B 站视频</label>
-          <div><input type="search" id="bilibili-search" name="value" required maxlength="80" placeholder="标题或关键词"><button>搜索</button></div>
-        </form>
+      <header class="dialog-header"><h2 id="bilibili-library-title">${titles[mode]}</h2><button type="button" class="icon-button" data-bili-action="close" aria-label="关闭">×</button></header>
+      <div class="dialog-body bilibili-content${search ? ' song-search-body' : ''}">
+        ${form}
         <p class="bilibili-status" role="status"></p>
-        <section class="bilibili-preview" hidden><strong></strong><audio controls preload="none"></audio></section>
-        <section class="bilibili-results" hidden><h3>搜索结果</h3><div></div></section>
-        <section class="bilibili-saved"><h3>我的收藏</h3><div></div></section>
+        ${mode !== 'link' ? '<section class="bilibili-preview" hidden><strong></strong><small></small><audio controls preload="none"></audio></section>' : ''}
+        ${search ? '<div class="search-results bilibili-results" aria-label="搜索结果"><p class="empty-state">输入视频标题或关键词开始搜索。</p></div>' : ''}
       </div>`;
     this.status = this.dialog.querySelector('.bilibili-status');
     this.preview = this.dialog.querySelector('.bilibili-preview');
-    this.audio = this.preview.querySelector('audio');
+    this.audio = this.preview?.querySelector('audio');
+    this.resultsPane = this.dialog.querySelector('.bilibili-results');
+    if (this.resultsPane && typeof IntersectionObserver === 'function') {
+      this.qualityObserver = new IntersectionObserver(entries => {
+        for (const { target, isIntersecting } of entries) {
+          if (!target.isConnected) continue;
+          if (isIntersecting) this.visibleRows.add(target.dataset.biliQuality);
+          else this.visibleRows.delete(target.dataset.biliQuality);
+        }
+        void this.loadVisibleQuality();
+      }, { root: this.resultsPane });
+    }
     this.dialog.addEventListener('submit', event => this.submit(event));
     this.dialog.addEventListener('click', event => this.click(event));
     this.dialog.addEventListener('close', () => this.destroy());
     document.body.append(this.dialog);
-    this.render();
     this.dialog.showModal();
+    this.dialog.querySelector('input')?.focus();
+    if (track) void this.previewTrack(track);
   }
 
-  render() {
+  renderResults(emptyMessage) {
     if (this.closed) return;
-    const saved = this.client.getState().bilibiliVideos || [];
-    const savedIds = new Set(saved.map(track => track.id));
-    const rows = (tracks, collection) => tracks.map(track => {
+    const state = this.client.getState();
+    const savedIds = new Set((state.bilibiliVideos || []).map(track => track.id));
+    const queuedIds = new Set([state.currentId, ...(state.queue || [])]);
+    const focused = document.activeElement?.closest('button[data-bili-action][data-id]');
+    this.qualityObserver?.disconnect();
+    this.visibleRows.clear();
+    this.qualityNodes.clear();
+    this.resultsPane.innerHTML = this.results.map(track => {
       const id = escape(track.id);
-      return `<div class="bilibili-row">
-        <div><strong>${escape(track.title)}</strong><small>${escape(track.artist)} · ${formatTime(track.duration)}</small></div>
+      const title = escape(track.title);
+      const saved = savedIds.has(track.id);
+      const queued = queuedIds.has(track.id);
+      const pending = this.pending.has(track.id);
+      return `<div class="search-result bilibili-result">
+        <div class="queue-track"><img class="queue-cover" src="${videoCover(track.cover)}" alt="" width="40" height="40" loading="lazy" referrerpolicy="no-referrer"><div class="queue-track-info">
+          <strong><span class="song-name" title="${title}">${title}</span><span class="platform-badge bilibili" aria-label="来自 B 站"><i aria-hidden="true">B</i>B 站</span></strong>
+          <small>${escape(track.artist)} · ${formatTime(track.duration)}</small>
+          <span class="bilibili-result-quality" data-bili-quality="${id}">${escape(this.qualities.get(track.id) || '等待查询音质')}</span>
+        </div></div>
         <div class="bilibili-actions">
-          <button type="button" data-bili-action="preview" data-id="${id}">试听</button>
-          ${collection ? `<button type="button" data-bili-action="remove" data-id="${id}">取消收藏</button>` : `<button type="button" data-bili-action="save" data-id="${id}" ${savedIds.has(track.id) ? 'disabled' : ''}>${savedIds.has(track.id) ? '已收藏' : '收藏'}</button>`}
-          <button type="button" data-bili-action="queue" data-id="${id}">一起听</button>
+          <button type="button" class="button outline" data-bili-action="preview" data-id="${id}" aria-label="试听 ${title}">试听</button>
+          <button type="button" class="button outline" data-bili-action="save" data-id="${id}" aria-label="收藏 ${title}" ${saved || pending ? 'disabled' : ''}>${saved ? '已收藏' : '收藏'}</button>
+          <button type="button" class="button outline" data-bili-action="queue" data-id="${id}" aria-label="将 ${title} 加入房间" ${queued || pending ? 'disabled' : ''}>${queued ? '已点歌' : '点歌'}</button>
         </div>
       </div>`;
-    }).join('');
-    const results = this.dialog.querySelector('.bilibili-results');
-    results.hidden = !this.searched;
-    results.querySelector('div').innerHTML = rows(this.results, false) || '<p>没有找到匹配的视频。</p>';
-    this.dialog.querySelector('.bilibili-saved > div').innerHTML = rows(saved, true) || '<p>这里还没有收藏的视频。</p>';
+    }).join('') || `<p class="empty-state">${escape(emptyMessage || '没有找到匹配的视频。')}</p>`;
+    for (const node of this.resultsPane.querySelectorAll('[data-bili-quality]')) {
+      const id = node.dataset.biliQuality;
+      this.qualityNodes.set(id, node);
+      if (this.qualities.has(id)) continue;
+      if (this.qualityObserver) this.qualityObserver.observe(node);
+      else this.visibleRows.add(id);
+    }
+    if (!this.qualityObserver) void this.loadVisibleQuality();
+    if (focused) {
+      const buttons = [...this.resultsPane.querySelectorAll('button[data-id]')];
+      const replacement = buttons.find(button => button.dataset.id === focused.dataset.id
+        && button.dataset.biliAction === focused.dataset.biliAction && !button.disabled);
+      (replacement || this.dialog.querySelector('input'))?.focus({ preventScroll: true });
+    }
+  }
+
+  async loadVisibleQuality() {
+    const search = this.searchRequest;
+    if (!search || search.signal.aborted || this.closed || this.qualitySearch === search) return;
+    this.qualitySearch = search;
+    try {
+      // Resolve one visible result at a time so scrolling does not send a burst of CDN probes.
+      while (!search.signal.aborted && !this.closed) {
+        const id = [...this.visibleRows].find(candidate => !this.qualities.has(candidate));
+        if (!id) break;
+        const node = this.qualityNodes.get(id);
+        if (node) node.textContent = '查询音质中…';
+        let label = '暂未查到音质';
+        try {
+          const quality = await this.client.getBilibiliAudioQuality(id, { signal: search.signal });
+          label = formatAudioQuality({ quality }) || '音质未确认';
+        } catch { /* A failed check should not hide the search result or its actions. */ }
+        if (search.signal.aborted || this.closed) break;
+        this.qualities.set(id, label);
+        const current = this.qualityNodes.get(id);
+        if (current) current.textContent = label;
+      }
+    } finally {
+      if (this.qualitySearch === search) this.qualitySearch = null;
+    }
   }
 
   stopPreview() {
     this.previewRequest?.abort();
     this.previewRequest = null;
+    if (!this.audio) return;
     this.audio.pause();
     this.audio.removeAttribute('src');
     this.audio.load();
@@ -72,8 +150,34 @@ export class BilibiliLibrary {
     if (this.closed) return;
     this.closed = true;
     this.searchRequest?.abort();
+    this.qualityObserver?.disconnect();
     this.stopPreview();
     this.dialog.remove();
+  }
+
+  async previewTrack(track) {
+    this.stopPreview();
+    const request = new AbortController();
+    this.previewRequest = request;
+    this.status.textContent = '正在准备试听…';
+    try {
+      const result = await this.client.resolveTrack(track.id, { quality: 'auto', signal: request.signal, preview: true });
+      if (request.signal.aborted || this.closed) return;
+      const url = new URL(result.url);
+      if (!isBilibiliMediaURL(url) || result.kind !== 'full') throw new Error('该视频暂时无法试听。');
+      this.preview.querySelector('strong').textContent = track.title;
+      this.preview.querySelector('small').textContent = formatAudioQuality(result);
+      this.audio.src = url.href;
+      this.preview.hidden = false;
+      try {
+        await this.audio.play();
+        if (!request.signal.aborted) this.status.textContent = '试听仅在本机播放。';
+      } catch {
+        if (!request.signal.aborted) this.status.textContent = this.audio.error ? '试听播放失败，请重新加载。' : '音轨已加载，可点击播放。';
+      }
+    } catch (error) {
+      if (!request.signal.aborted && !this.closed) this.status.textContent = error.message || '试听失败，请重试。';
+    }
   }
 
   async submit(event) {
@@ -82,29 +186,35 @@ export class BilibiliLibrary {
     event.preventDefault();
     const input = form.elements.value;
     const value = input.value.trim();
-    if (!value || this.closed) return;
     const button = form.querySelector('button');
+    if (!value || button.disabled || this.closed) return;
     button.disabled = true;
     try {
       if (form.dataset.biliForm === 'link') {
+        this.status.textContent = '正在添加视频…';
         const track = await this.client.saveBilibiliVideo({ url: value });
         input.value = '';
         this.status.textContent = `已收藏《${track.title}》。`;
-      } else {
-        this.searchRequest?.abort();
-        const request = new AbortController();
-        this.searchRequest = request;
-        this.status.textContent = '正在搜索 B 站视频…';
-        const response = await this.client.searchTracks(value, { platform: 'bilibili', signal: request.signal });
-        if (request.signal.aborted || this.closed) return;
-        this.results = response.tracks;
-        this.searched = true;
-        const failed = response.platforms.some(platform => platform.state === 'error');
-        this.status.textContent = failed ? 'B 站搜索暂时不可用，请稍后重试。' : `找到 ${this.results.length} 条结果。`;
+        return;
       }
-      this.render();
+      this.searchRequest?.abort();
+      this.stopPreview();
+      const request = new AbortController();
+      this.searchRequest = request;
+      this.results = [];
+      this.qualities.clear();
+      this.status.textContent = '正在搜索 B 站视频…';
+      this.renderResults('正在查询 B 站…');
+      const response = await this.client.searchTracks(value, { platform: 'bilibili', signal: request.signal });
+      if (request.signal.aborted || this.closed) return;
+      this.results = response.tracks;
+      const failed = response.platforms.some(platform => platform.state === 'error');
+      this.status.textContent = failed ? 'B 站搜索暂时不可用，请稍后重试。' : `找到 ${this.results.length} 条结果。`;
+      this.renderResults(failed ? '请重新搜索。' : undefined);
     } catch (error) {
-      if (error?.name !== 'AbortError' && !this.closed) this.status.textContent = error.message || '操作失败，请重试。';
+      if (error?.name === 'AbortError' || this.closed) return;
+      this.status.textContent = error.message || '操作失败，请重试。';
+      if (this.resultsPane) this.renderResults('请重新搜索。');
     } finally {
       button.disabled = false;
     }
@@ -115,47 +225,28 @@ export class BilibiliLibrary {
     if (!button || button.disabled || this.closed) return;
     const { biliAction, id } = button.dataset;
     if (biliAction === 'close') { this.dialog.close(); return; }
-    const saved = (this.client.getState().bilibiliVideos || []).find(track => track.id === id);
-    const track = saved || this.results.find(track => track.id === id);
+    const track = this.results.find(result => result.id === id);
     if (!track) return;
+    if (biliAction === 'preview') {
+      await this.previewTrack(track);
+      return;
+    }
+    if (this.pending.has(id)) return;
+    this.pending.add(id);
     button.disabled = true;
     try {
-      if (biliAction === 'preview') {
+      const saved = this.client.getState().bilibiliVideos?.find(video => video.id === id);
+      const selected = saved || await this.client.saveBilibiliVideo({ trackId: id });
+      if (biliAction === 'queue') {
         this.stopPreview();
-        const request = new AbortController();
-        this.previewRequest = request;
-        this.status.textContent = '正在准备试听…';
-        const result = await this.client.resolveTrack(id, { quality: 'standard', signal: request.signal, preview: true });
-        if (request.signal.aborted || this.closed) return;
-        const url = new URL(result.url);
-        if (!isBilibiliMediaURL(url) || result.kind !== 'full') throw new Error('该视频暂时无法试听。');
-        this.preview.querySelector('strong').textContent = track.title;
-        this.audio.src = url.href;
-        this.preview.hidden = false;
-        try {
-          await this.audio.play();
-          if (!request.signal.aborted) this.status.textContent = '试听仅在本机播放。';
-        } catch {
-          if (!request.signal.aborted) this.status.textContent = this.audio.error ? '试听播放失败，请重新加载。' : '音轨已加载，可点击播放。';
-        }
-        return;
-      }
-      if (biliAction === 'remove') {
-        if (saved) await this.client.toggleLike(id);
-        this.status.textContent = '已取消收藏。';
-      } else {
-        const selected = saved || await this.client.saveBilibiliVideo({ trackId: id });
-        if (biliAction === 'queue') {
-          this.stopPreview();
-          await this.client.addTrack(selected.id);
-          this.status.textContent = `《${selected.title}》已加入房间。`;
-        } else this.status.textContent = `已收藏《${selected.title}》。`;
-      }
-      this.render();
+        await this.client.addTrack(selected.id);
+        this.status.textContent = `《${selected.title}》已加入房间。`;
+      } else this.status.textContent = `已收藏《${selected.title}》。`;
     } catch (error) {
-      if (error?.name !== 'AbortError' && !this.closed) this.status.textContent = error.message || '操作失败，请重试。';
+      if (!this.closed) this.status.textContent = error.message || '操作失败，请重试。';
     } finally {
-      button.disabled = false;
+      this.pending.delete(id);
+      this.renderResults();
     }
   }
 }

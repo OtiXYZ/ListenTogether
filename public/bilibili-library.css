@@ -1,38 +1,38 @@
-.bilibili-dialog {
-  width: min(640px, calc(100% - 24px));
-  max-height: min(84dvh, 760px);
-  padding: 0;
-  border: 0;
-  border-radius: 16px;
-  color: #272d20;
-  background: #fbf9f4;
-  box-shadow: 0 20px 60px #171a1655;
-}
-.bilibili-dialog::backdrop { background: #222a2380; }
-.bilibili-dialog > header, .bilibili-content { padding: 18px 22px; }
-.bilibili-dialog > header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #deded0; }
-.bilibili-dialog h2, .bilibili-dialog h3, .bilibili-dialog p { margin: 0; }
-.bilibili-dialog h2 { font-size: 1.24rem; }
-.bilibili-dialog h3 { font-size: 1rem; margin-bottom: .55rem; }
-.bilibili-content { display: grid; gap: 16px; }
-.bilibili-dialog form label { display: block; margin-bottom: 6px; font-weight: 650; }
-.bilibili-dialog form > div { display: flex; gap: 8px; }
-.bilibili-dialog input { min-width: 0; flex: 1; padding: 9px 10px; border: 1px solid #d1d4c6; border-radius: 8px; }
-.bilibili-dialog button {
-  padding: 7px 11px; border: 1px solid #ced5c2; border-radius: 8px;
-  background: #eef0e6; color: #2f4228; font: inherit; cursor: pointer; white-space: nowrap;
-}
-.bilibili-dialog button:disabled { opacity: .58; cursor: default; }
-.bilibili-status { min-height: 1.3em; color: #56674c; }
-.bilibili-preview audio { display: block; width: 100%; margin-top: 8px; }
-.bilibili-row { display: flex; align-items: center; gap: 10px; justify-content: space-between; padding: 9px 0; border-top: 1px solid #e6e5d9; }
-.bilibili-row strong { overflow-wrap: anywhere; }
-.bilibili-row small { display: block; margin-top: 3px; color: #5d6756; }
-.bilibili-actions { display: flex; gap: 5px; flex-wrap: wrap; }
-.bilibili-library-link { width: 100%; margin: 8px 0; }
-.platform-badge.bilibili i, .ms-source-bili i, .pa-card-bilibili .pa-platform-mark { background: #f7e1eb; color: #9c3d69; }
+#track-list.bilibili-track-list { --track-actions-width: 108px; }
+.platform-badge.bilibili i, .mini-platform.bilibili, .ms-source-bili i, .pa-card-bilibili .pa-platform-mark { background: #f7e1eb; color: #9c3d69; }
 .vip-badge-bilibili { color: #a42f61; background: #f7e1eb; }
+.mobile-shell .ms-track-preview { color: #7d9072; flex-shrink: 0; margin-right: -6px; }
+
+.bilibili-dialog { width: min(560px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); padding: 0; border: 1px solid #dfe3d5; border-radius: 18px; background: #fafaf4; color: #30382d; box-shadow: 0 25px 80px #1e281e33; }
+.bilibili-dialog::backdrop { background: #222a2380; }
+.bilibili-dialog.song-search-dialog[open] { display: flex; flex-direction: column; width: min(650px, calc(100vw - 24px)); height: min(720px, calc(100dvh - 24px)); overflow: hidden; }
+.bilibili-dialog > .dialog-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 20px 24px 14px; flex: none; }
+.bilibili-dialog h2 { margin: 0; font-size: 20px; }
+.bilibili-dialog [data-bili-action="close"] { font-size: 23px; min-width: 36px; min-height: 36px; }
+.bilibili-dialog .bilibili-content { display: flex; flex-direction: column; min-height: 0; gap: 8px; padding: 0 24px 20px; }
+.bilibili-dialog .bilibili-content > form { margin: 0; flex-shrink: 0; }
+.bilibili-dialog .search-field, .bilibili-link-field { display: flex; align-items: center; gap: 8px; margin: 0; }
+.bilibili-dialog .search-field input, .bilibili-link-field input { flex: 1; width: auto; min-width: 0; min-height: 44px; padding: 0 11px; font-size: 16px; }
+.bilibili-dialog .search-submit { flex: none; padding: 0 12px; min-height: 38px; border-radius: 6px; color: #536947; background: #e9efdf; font-size: 11px; font-weight: 600; }
+.bilibili-dialog .bilibili-quality-note, .bilibili-dialog .bilibili-status { flex: none; margin: 0; font-size: 12px; line-height: 1.5; color: #627455; overflow-wrap: anywhere; }
+.bilibili-status:empty, .bilibili-preview small:empty { display: none; }
+.bilibili-preview { flex: none; font-size: 13px; }
+.bilibili-preview small, .bilibili-preview audio { display: block; margin-top: 5px; }
+.bilibili-preview audio { width: 100%; }
+.bilibili-results { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.bilibili-result { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid #e8eadf; }
+.bilibili-result .queue-track { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; }
+.bilibili-result .queue-cover { width: 40px; height: 40px; border-radius: 6px; object-fit: cover; flex: none; }
+.bilibili-result .queue-track-info { min-width: 0; flex: 1; }
+.bilibili-result .queue-track-info strong { display: flex; align-items: center; gap: 5px; min-width: 0; font-size: 13px; }
+.bilibili-result .song-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bilibili-result .queue-track-info small { display: block; color: #718066; font-size: 11px; }
+.bilibili-result-quality { display: block; color: #536947; font-size: 11px; margin-top: 4px; }
+.bilibili-actions, .local-bilibili-tools { display: flex; gap: 5px; flex-wrap: wrap; }
+.local-bilibili-tools { margin: 8px 0; }
 @media (max-width: 520px) {
-  .bilibili-dialog > header, .bilibili-content { padding: 14px; }
-  .bilibili-row { align-items: flex-start; flex-direction: column; }
+  .bilibili-dialog > .dialog-header { padding: 16px 16px 12px; }
+  .bilibili-dialog .bilibili-content { padding: 0 16px 16px; }
+  .bilibili-result { align-items: stretch; flex-direction: column; gap: 8px; }
+  .bilibili-actions { justify-content: flex-end; }
 }

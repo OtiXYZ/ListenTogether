@@ -792,7 +792,7 @@
 
   .session-active .queue-head,
   .session-active .queue-item {
-    grid-template-columns: 23px minmax(100px, 1fr) 75px 44px 72px;
+    grid-template-columns: 23px minmax(100px, 1fr) 75px 44px var(--track-actions-width, 72px);
     gap: 12px;
     padding-left: 12px;
     padding-right: 10px;
@@ -1135,7 +1135,7 @@
 
   .session-active .queue-head,
   .session-active .queue-item {
-    grid-template-columns: 24px minmax(100px, 1fr) 42px 72px;
+    grid-template-columns: 24px minmax(100px, 1fr) 42px var(--track-actions-width, 72px);
   }
 
   .session-active .queued-by {
