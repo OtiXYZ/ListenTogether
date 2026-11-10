@@ -37,6 +37,11 @@ export class MemoryPresence {
     return Boolean(entry && entry.expiresAt > now && entry.lastSeen >= now - this.lifetime);
   }
 
+  activeSessionIds(now) {
+    this.prune(now);
+    return [...this.sessions.keys()];
+  }
+
   members(now, validSessions) {
     this.prune(now);
     const valid = validSessions && new Map(validSessions.map(entry => [entry.sid_hash, entry.username]));
