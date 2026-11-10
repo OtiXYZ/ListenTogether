@@ -6,6 +6,7 @@
  * - api-enhanced/module/search.js, 984cc021b8598cf94c22134f32a8426887fb2de7
  * - QQMusicApi/modules/search.py, 27861e51432ea6b6e88dc35c4e8c8e239c0339e8
  */
+import { searchBilibili } from './bilibili.js';
 import { neteaseSongDetailsURL, normalizeNetEaseTrack, normalizeQQTrack, ProviderError } from './music-providers.js';
 
 export const SEARCH_TIMEOUT_MS = 8000;
@@ -14,6 +15,7 @@ const PLATFORMS = ['netease', 'qq'];
 const messages = {
   netease: '网易云搜索暂时不可用，请稍后重试。',
   qq: 'QQ 音乐搜索暂时不可用，请稍后重试。',
+  bilibili: 'B 站视频搜索暂时不可用，请稍后重试。',
 };
 const aborted = () => new ProviderError('REQUEST_ABORTED', '搜索已取消。', 499);
 const unavailable = () => new ProviderError('SEARCH_PROVIDER_UNAVAILABLE', '音乐平台搜索暂时不可用。', 502);
@@ -145,13 +147,13 @@ export async function searchTracks(input, { platform = 'all', limit = 20, signal
   if (typeof input !== 'string' || /[\u0000-\u001f\u007f]/.test(input)) throw new ProviderError('INVALID_SEARCH_QUERY', '请输入歌名或歌手。', 400);
   const query = input.trim();
   if (!query || [...query].length > 80) throw new ProviderError('INVALID_SEARCH_QUERY', '搜索词需要 1 到 80 个字。', 400);
-  if (!['all', ...PLATFORMS].includes(platform)) throw new ProviderError('INVALID_SEARCH_PLATFORM', '请选择全部平台、网易云或 QQ 音乐。', 400);
+  if (!['all', ...PLATFORMS, 'bilibili'].includes(platform)) throw new ProviderError('INVALID_SEARCH_PLATFORM', '请选择全部平台、网易云或 QQ 音乐。', 400);
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 30) throw new ProviderError('INVALID_SEARCH_LIMIT', '搜索数量需要在 1 到 30 首之间。', 400);
   if (signal?.aborted) throw aborted();
   const selected = platform === 'all' ? PLATFORMS : [platform];
   const results = await Promise.all(selected.map(async name => {
     try {
-      const result = await (name === 'netease' ? searchNetEase : searchQQ)(query, limit, { signal, fetchImpl });
+      const result = await ({ netease: searchNetEase, qq: searchQQ, bilibili: searchBilibili })[name](query, limit, { signal, fetchImpl });
       return { name, ...result, state: 'ok' };
     } catch (error) {
       if (signal?.aborted || error?.code === 'REQUEST_ABORTED') throw aborted();

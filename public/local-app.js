@@ -1,3 +1,4 @@
+import { BilibiliLibrary } from './bilibili-library.js';
 import { appPath, appURL } from './app-path.js';
 import { RoomClient, CATALOG, apiRequest, formatTime, playlistImportSummary } from './room-client.js';
 import { AudioPlayer } from './audio-player.js';
@@ -10,6 +11,7 @@ const $ = selector => document.querySelector(selector);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
 let client = null;
 let player = null;
+let bilibiliLibrary = null;
 let state = null;
 let audioStatus = { state: 'idle' };
 let seeking = false;
@@ -61,7 +63,7 @@ async function run(button, operation) {
   finally { if (button?.isConnected) button.disabled = false; if (state) updateControls(); }
 }
 function trackById(id) { return CATALOG.find(track => track.id === id); }
-function platformName(platform) { return ({ netease: '网易云音乐', qq: 'QQ 音乐' })[platform] || '平台音源'; }
+function platformName(platform) { return ({ netease: '网易云音乐', qq: 'QQ 音乐', bilibili: 'B 站' })[platform] || '平台音源'; }
 function isSupportedPlaylistInput(input) {
   if (/^(netease|qq):[1-9]\d{0,19}$/.test(input)) return true;
   const link = input.match(/https?:\/\/[^\s<>"'，。]+/i)?.[0];
@@ -181,6 +183,8 @@ function renderLibrary() {
   }).join('') : `<p class="empty-state">${query ? '没有找到匹配的歌曲。' : playlists.length ? '这个歌单还没有可用歌曲。' : '先导入一个公开歌单，再把喜欢的歌加入房间。'}</p>`;
 }
 function leaveRoom() {
+  bilibiliLibrary?.destroy();
+  bilibiliLibrary = null;
   if (lyricsPage.dialog.open) lyricsPage.close();
   lyricsPage.update({});
   client?.disconnect();
@@ -301,6 +305,11 @@ $('#library-list').addEventListener('click', event => {
   if (button && client) run(button, () => client.addTrack(button.dataset.add));
 });
 $('#playlist-select').addEventListener('change', renderLibrary);
+$('#open-bilibili-library').addEventListener('click', () => {
+  if (!client?.getState().user) return;
+  bilibiliLibrary?.destroy();
+  bilibiliLibrary = new BilibiliLibrary(client);
+});
 $('#song-search').addEventListener('input', renderLibrary);
 $('#import-form').addEventListener('submit', event => {
   event.preventDefault();
