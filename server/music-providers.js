@@ -106,7 +106,7 @@ export function normalizePlaylistImportInput(input) {
   }
 }
 
-async function timedFetch(url, { fetchImpl = fetch, signal, method = 'GET', headers = {}, body } = {}) {
+export async function timedFetch(url, { fetchImpl = fetch, signal, method = 'GET', headers = {}, body } = {}) {
   const controller = new AbortController();
   const aborted = () => controller.abort(signal?.reason);
   if (signal?.aborted) aborted(); else signal?.addEventListener('abort', aborted, { once: true });
@@ -125,7 +125,7 @@ async function timedFetch(url, { fetchImpl = fetch, signal, method = 'GET', head
   }
 }
 
-async function responseText(response, { signal, maxBytes = MAX_BODY_BYTES } = {}) {
+export async function responseText(response, { signal, maxBytes = MAX_BODY_BYTES } = {}) {
   if (Number(response.headers.get('content-length')) > maxBytes) {
     void response.body?.cancel().catch(() => {});
     throw new ProviderError('PROVIDER_RESPONSE_TOO_LARGE', '歌单响应过大，请换一个较小的歌单。', 502);
@@ -166,7 +166,7 @@ async function responseText(response, { signal, maxBytes = MAX_BODY_BYTES } = {}
   }
 }
 
-async function jsonRequest(url, options) {
+export async function jsonRequest(url, options) {
   const response = await timedFetch(url, options);
   if (!response.ok) {
     response.body?.cancel?.().catch(() => {});
@@ -398,6 +398,7 @@ export async function importPlaylist(input, options = {}) {
 
 /** Public line-timed lyrics; no platform credentials or third-party proxy. */
 export async function fetchLyrics(track, options = {}) {
+  if (track?.platform === 'bilibili') return { lrc: '', translation: '', instrumental: true };
   if (!track || !['netease', 'qq'].includes(track.platform)) throw new ProviderError('INVALID_TRACK', '不支持的音乐平台。', 400);
   const sourceId = String(track.sourceId ?? '');
   let rawLrc, rawTranslation, noLyric;
@@ -525,7 +526,8 @@ export function validateAudioUrl(value, platform) {
   const host = url.hostname;
   const allowed = platform === 'netease'
     ? host.endsWith('.music.126.net')
-    : host === 'aqqmusic.tc.qq.com' || host === 'stream.qqmusic.qq.com' || host.endsWith('.stream.qqmusic.qq.com');
+    : platform === 'bilibili' ? /\.bilivideo\.(com|cn)$/.test(host) && /\.m4s$/.test(url.pathname)
+      : host === 'aqqmusic.tc.qq.com' || host === 'stream.qqmusic.qq.com' || host.endsWith('.stream.qqmusic.qq.com');
   if (!allowed || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.port) throw new ProviderError('INVALID_AUDIO_URL', '平台返回了无法使用的播放地址。', 502);
   url.protocol = 'https:';
   // SPlayer's Web compatibility mapping (SongManager.ts, commit
@@ -623,6 +625,7 @@ async function neteasePublicCandidate(track, sourceId, requestedQuality, options
 /** Request the highest source; report the actual platform-issued format. */
 export async function resolveTrack(track, options = {}) {
   const requestedQuality = parseRequestedQuality(options.quality);
+  if (track?.platform === 'bilibili') return (await import('./bilibili.js')).resolveBilibiliTrack(track.sourceId, { ...options, quality: requestedQuality });
   if (!track || !['netease', 'qq'].includes(track.platform)) throw new ProviderError('INVALID_TRACK', '不支持的音乐平台。', 400);
   const sourceId = String(track.sourceId ?? '');
   if (track.platform === 'netease') {
@@ -727,7 +730,7 @@ async function requestNetEaseMembership(cookie, options) {
 
 /** Check music membership on the supplied account. An unknown result stays null. */
 export async function checkMusicMembership(platform, cookie, { signal, fetchImpl } = {}) {
-  if (!['qq', 'netease'].includes(platform) || typeof cookie !== 'string' || !/^[\x20-\x7e]{1,16384}$/.test(cookie) || signal?.aborted) return null;
+  if (!['qq', 'netease', 'bilibili'].includes(platform) || typeof cookie !== 'string' || !/^[\x20-\x7e]{1,16384}$/.test(cookie) || signal?.aborted) return null;
   const timeout = AbortSignal.timeout(MEMBERSHIP_TIMEOUT_MS);
   const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
   const options = { signal: requestSignal, fetchImpl, maxBytes: MEMBERSHIP_BODY_LIMIT };
@@ -747,6 +750,7 @@ export async function checkMusicMembership(platform, cookie, { signal, fetchImpl
       if (states.includes(true)) return true;
       return states.every(state => state === false) ? false : null;
     }
+    if (platform === 'bilibili') return await (await import('./bilibili.js')).checkBilibiliMembership(cookie, options);
     const auth = qqAuthorization(cookie);
     if (!auth.hasMusicLogin) return null;
     const result = await requestQQ(auth, 'VipLogin.VipLoginInter', 'vip_login_base', {}, options);
