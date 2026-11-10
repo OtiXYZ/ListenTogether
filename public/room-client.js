@@ -1,4 +1,4 @@
-import { appPath } from './app-path.js';
+import { appPath, appURL } from './app-path.js';
 import { PlaybackDiagnostics } from './playback-diagnostics.js';
 import { ServerClock } from './playback-sync.js';
 import { resolveQQPublicSource } from './qq-public-source.js';
@@ -214,6 +214,7 @@ export class RoomClient {
       muted: this._muted,
       votes: room.votes || [],
       liked: this._library.favorites.map(track => track.id),
+      bilibiliVideos: this._library.favorites.filter(track => track.platform === 'bilibili'),
       history: this._library.history.map(track => track.id),
       requestedBy: Object.fromEntries([room.current, ...room.queue].filter(Boolean).map(track => [track.id, track.requestedBy])),
       view: this._view,
@@ -569,7 +570,7 @@ export class RoomClient {
   async searchTracks(query, { platform = 'all', signal } = {}) {
     if (!this._active || !this._user) throw new ApiError('请先进入房间再搜索歌曲。', { code: 'ROOM_OFFLINE' });
     if (typeof query !== 'string' || !query.trim() || [...query.trim()].length > 80 || /[\u0000-\u001f\u007f-\u009f]/u.test(query)) throw new ApiError('请输入1到80个字的歌名、歌手或专辑。', { code: 'INVALID_SEARCH_QUERY' });
-    if (!['all', 'netease', 'qq'].includes(platform)) throw new ApiError('请选择有效的音乐平台。', { code: 'INVALID_SEARCH_PLATFORM' });
+    if (!['all', 'netease', 'qq', 'bilibili'].includes(platform)) throw new ApiError('请选择有效的音乐平台。', { code: 'INVALID_SEARCH_PLATFORM' });
     this._searchController?.abort();
     const controller = new AbortController();
     const sequence = ++this._searchSequence;
@@ -580,7 +581,8 @@ export class RoomClient {
       const data = await this._request(`/api/search?q=${encodeURIComponent(query.trim())}&platform=${encodeURIComponent(platform)}`, { signal: controller.signal });
       if (controller.signal.aborted || sequence !== this._searchSequence) throw new DOMException('搜索已取消。', 'AbortError');
       if (!data || !Array.isArray(data.tracks) || !Array.isArray(data.platforms)) throw new ApiError('平台暂时没有返回有效搜索结果。', { code: 'INVALID_RESPONSE' });
-      const tracks = data.tracks.filter(track => track && ['netease', 'qq'].includes(track.platform) && (track.platform === 'netease' ? /^\d{1,24}$/ : /^[a-zA-Z0-9]{1,40}$/).test(String(track.sourceId || '')) && typeof track.id === 'string' && track.id === `${track.platform}:${track.sourceId}` && (platform === 'all' || track.platform === platform)).slice(0, 60);
+      const sourcePatterns = { netease: /^\d{1,24}$/, qq: /^[a-zA-Z0-9]{1,40}$/, bilibili: /^BV[A-Za-z0-9]{10}(?:-p[2-9]|-p[1-9]\d{1,3})?$/ };
+      const tracks = data.tracks.filter(track => track && Object.hasOwn(sourcePatterns, track.platform) && sourcePatterns[track.platform].test(String(track.sourceId || '')) && typeof track.id === 'string' && track.id === `${track.platform}:${track.sourceId}` && (platform === 'all' || track.platform === platform)).slice(0, 60);
       for (const track of tracks) { this._searchTracks.delete(track.id); this._searchTracks.set(track.id, clone(track)); }
       while (this._searchTracks.size > 160) this._searchTracks.delete(this._searchTracks.keys().next().value);
       this._rebuildCatalog();
@@ -597,6 +599,15 @@ export class RoomClient {
   voteSkip() { return this._roomAction({ action: 'vote', currentId: this._room.current?.id ?? null }); }
   setRoomName(name) { return this._roomAction({ action: 'rename', name }); }
   onEnded(currentId, revision, playbackVersion) { return this._roomAction({ action: 'ended', currentId, revision, ...(Number.isFinite(playbackVersion) ? { playbackVersion } : {}) }); }
+
+  async saveBilibiliVideo(input) {
+    const data = await this._request('/api/favorites/bilibili', { method: 'POST', body: input });
+    if (!data?.track || !Array.isArray(data.favorites)) throw new ApiError('没有收到 B 站收藏结果。', { code: 'INVALID_RESPONSE' });
+    this._library.favorites = data.favorites;
+    this._rebuildCatalog();
+    this._emit();
+    return data.track;
+  }
 
   async toggleLike(trackId = this._room.current?.id) {
     const data = await this._request('/api/favorites', { method: 'POST', body: { trackId } });
@@ -693,7 +704,7 @@ export class RoomClient {
     await this.refreshLibrary();
     return { ok: true, ...data };
   }
-  async resolveTrack(trackId, { signal, quality = 'auto' } = {}) {
+  async resolveTrack(trackId, { signal, quality = 'auto', preview = false } = {}) {
     const generation = this._generation;
     const username = this._user?.username;
     const controller = new AbortController();
@@ -707,7 +718,15 @@ export class RoomClient {
       && this._room.current?.id === trackId;
     try {
       try {
-        return await this._request(`/api/resolve?trackId=${encodeURIComponent(trackId)}&quality=${encodeURIComponent(quality)}`, { signal: controller.signal });
+        const resolved = await this._request(`/api/resolve?trackId=${encodeURIComponent(trackId)}&quality=${encodeURIComponent(quality)}${preview ? '&preview=1' : ''}`, { signal: controller.signal });
+        if (resolved?.source === 'bilibili-media') {
+          if (!trackId.startsWith('bilibili:') || !/^\/api\/bilibili\/media\/[a-f0-9]{32}$/.test(resolved.mediaPath || '')) {
+            throw new ApiError('B 站音频地址无效。', { code: 'INVALID_AUDIO_URL' });
+          }
+          const { mediaPath, ...playback } = resolved;
+          return { ...playback, url: appURL(mediaPath) };
+        }
+        return resolved;
       } catch (error) {
         const track = this._room.current;
         if (error.code !== 'AUDIO_UNAVAILABLE' || error.status !== 422 || !valid() || track?.platform !== 'qq'

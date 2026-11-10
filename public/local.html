@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="./vip-badges.css">
   <link rel="stylesheet" href="./usage-consent.css">
   <script type="module" src="./local-app.js"></script>
+  <link rel="stylesheet" href="./bilibili-library.css" />
 </head>
 <body>
   <header class="topbar">
@@ -47,6 +48,7 @@
             <div class="section-heading"><div><span class="eyebrow">MAKE IT OUR PLAYLIST</span><h2 id="library-title">你的歌单，大家一起听</h2></div><span id="library-count" class="count">0 首</span></div>
             <form id="import-form"><label for="playlist-url">网易云 / QQ 音乐公开歌单链接或平台 ID</label><div class="form-row"><input id="playlist-url" name="url" placeholder="粘贴歌单分享链接，或 netease:3778678 / qq:歌单ID" maxlength="3000" required autocomplete="off"><button id="import-button" class="button primary" type="submit">导入歌单</button></div></form>
             <p class="fine-print">支持公开歌单分享链接；歌单 ID 请注明 netease: 或 qq:。提交后可以关闭页面，歌单会保存在当前身份下。</p>
+            <button type="button" class="button bilibili-library-link" id="open-bilibili-library">收藏的 B 站视频</button>
             <div id="playlist-import-status" class="playlist-import-status" role="status" hidden></div>
             <div class="library-filter"><label class="sr-only" for="playlist-select">选择歌单</label><select id="playlist-select"><option value="">全部歌单</option></select><label class="sr-only" for="song-search">搜索歌单歌曲</label><input id="song-search" type="search" placeholder="搜索歌名或歌手" autocomplete="off"></div>
             <div id="library-list" class="song-list"><p class="empty-state">先导入一个公开歌单，再把喜欢的歌加入房间。</p></div>

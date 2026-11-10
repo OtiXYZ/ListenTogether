@@ -1,4 +1,6 @@
 import { createServer } from 'node:http';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { networkInterfaces } from 'node:os';
 import { createReadStream, readFileSync, statSync, realpathSync } from 'node:fs';
 import { realpath, stat } from 'node:fs/promises';
@@ -49,11 +51,15 @@ function errorResponse(status, code, message) {
   });
 }
 
-async function writeResponse(response, outgoing, head = false) {
+async function writeResponse(response, outgoing, head = false, stream = false) {
   outgoing.statusCode = response.status;
   for (const [name, value] of response.headers) outgoing.setHeader(name, value);
   outgoing.setHeader('x-content-type-options', 'nosniff');
   if (head) { await response.body?.cancel(); outgoing.end(); return; }
+  if (stream && response.ok && response.body) {
+    await pipeline(Readable.fromWeb(response.body), outgoing);
+    return;
+  }
   outgoing.end(Buffer.from(await response.arrayBuffer()));
 }
 
@@ -268,9 +274,9 @@ export function createLocalServer({
           const payload = ['GET', 'HEAD'].includes(incoming.method) ? undefined : await readBody(incoming, bodyLimit);
           const request = new Request(url, { method: incoming.method, headers, signal: controller.signal, ...(payload === undefined ? {} : { body: payload }) });
           const result = await handler(request, env);
-          if (controller.signal.aborted || outgoing.destroyed) return;
+          if (controller.signal.aborted || outgoing.destroyed) { await result.body?.cancel(); return; }
           const refreshNeeded = result.ok && ((pathname === '/api/room' && incoming.method === 'POST') || (pathname === '/api/profile/avatar' && incoming.method === 'PUT') || ['/api/login', '/api/logout'].includes(pathname));
-          await writeResponse(result, outgoing, incoming.method === 'HEAD');
+          await writeResponse(result, outgoing, incoming.method === 'HEAD', pathname.startsWith('/api/bilibili/media/'));
           if (refreshNeeded) await refreshAll();
           return;
         } finally {

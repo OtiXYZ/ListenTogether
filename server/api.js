@@ -1,12 +1,13 @@
 /**
- * Small, single-room listening API. Music bytes are never fetched here: the
- * resolver returns a platform CDN URL which the browser's <audio> plays directly.
+ * Small, single-room listening API. Music sources normally use direct CDN URLs.
+ * Bilibili uses an authenticated stream for its required referrer.
  * Username-only login is intentionally a shared-friends identity selector.
  */
 import { ResolverCache } from './resolver-cache.js';
 import { MAX_IMPORT_TRACKS, MAX_QQ_IMPORT_TRACKS, normalizePlaylistImportInput, parseRequestedQuality, validateAudioUrl } from './music-providers.js';
 import { MAX_SAVED_PLAYLISTS, createPlaylistImportJobs } from './playlist-import-jobs.js';
 import { createClientDiagnostics, MAX_BATCH_BYTES } from './client-diagnostics.js';
+import { BILIBILI_SOURCE_ID, bilibiliVideoURL, readBilibiliTrack, readBilibiliVideo, streamBilibiliAudio } from './bilibili.js';
 
 const DEFAULT_WHITELIST = ['听众'];
 const COOKIE = 'tongpin_sid';
@@ -41,6 +42,17 @@ const SEARCH_SESSIONS = 64;
 const SEARCH_TRACKS = 160;
 const TRACK_VIP_CACHE_LIMIT = 4096;
 const MUSIC_PLATFORMS = ['netease', 'qq'];
+const SEARCH_PLATFORMS = [...MUSIC_PLATFORMS, 'bilibili'];
+const membershipPlatforms = env => env.MUSIC_ACCOUNTS?.supports?.('bilibili') ? SEARCH_PLATFORMS : MUSIC_PLATFORMS;
+const searchPlatformNames = { netease: '网易云', qq: 'QQ音乐', bilibili: 'B 站' };
+
+function betterBilibiliAudio(candidate, own) {
+  if (!candidate || !own) return Boolean(candidate);
+  if (candidate.lossless !== own.lossless) return candidate.lossless === true;
+  if (candidate.sampleRate && own.sampleRate && candidate.sampleRate !== own.sampleRate) return candidate.sampleRate > own.sampleRate;
+  if (candidate.bitDepth && own.bitDepth && candidate.bitDepth !== own.bitDepth) return candidate.bitDepth > own.bitDepth;
+  return (candidate.bitrate || 0) > (own.bitrate || 0);
+}
 const MAX_SHARING_SESSIONS = 64;
 const MEMBERSHIP_CHECK_LIMIT = 4;
 const MEMBER_RECHECK_MS = 5 * 60_000;
@@ -79,7 +91,7 @@ function roomWithSharing(room, env, offers, names, session, time) {
   }
   const members = room.members.map(member => memberships.has(member.id)
     ? { ...member, musicMembership: memberships.get(member.id) } : member);
-  return { ...room, members, sourceSharing: Object.fromEntries(MUSIC_PLATFORMS.map(platform => [platform, {
+  return { ...room, members, sourceSharing: Object.fromEntries(membershipPlatforms(env).map(platform => [platform, {
     active: online.some(offer => offer.platform === platform),
     mine: online.some(offer => offer.platform === platform && offer.owner.sidHash === session.sidHash),
     connected: Boolean(env.MUSIC_ACCOUNTS.cookie(session, platform)),
@@ -475,7 +487,8 @@ async function readRoom(db, online, clock, readiness, report) {
 function normalizeTrack(track) {
   const platform = track?.platform;
   const sourceId = String(track?.sourceId ?? '');
-  if (!['netease', 'qq'].includes(platform) || !(platform === 'netease' ? /^\d{1,24}$/ : /^[a-zA-Z0-9]{1,40}$/).test(sourceId)) return null;
+  const idPattern = { netease: /^\d{1,24}$/, qq: /^[a-zA-Z0-9]{1,40}$/, bilibili: BILIBILI_SOURCE_ID };
+  if (!Object.hasOwn(idPattern, platform) || !idPattern[platform].test(sourceId)) return null;
   return {
     id: `${platform}:${sourceId}`, platform, sourceId,
     title: String(track.title || '未命名歌曲').slice(0, 300),
@@ -484,7 +497,8 @@ function normalizeTrack(track) {
     duration: Math.max(0, Math.min(24 * 60 * 60, Number(track.duration) || 0)),
     cover: String(track.cover || '').slice(0, 2000),
     ...(typeof track.vip === 'boolean' ? { vip: track.vip } : {}),
-    sourceUrl: platform === 'netease' ? `https://music.163.com/#/song?id=${sourceId}` : `https://y.qq.com/n/ryqq/songDetail/${sourceId}`,
+    sourceUrl: platform === 'netease' ? `https://music.163.com/#/song?id=${sourceId}`
+      : platform === 'bilibili' ? bilibiliVideoURL(sourceId) : `https://y.qq.com/n/ryqq/songDetail/${sourceId}`,
   };
 }
 
@@ -645,7 +659,7 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
   bad('room-busy', '房间正在更新，请稍后再试。', 409);
 }
 
-export function createHandler({ importPlaylist = providerImport, resolveTrack = providerResolve, checkMembership = providerMembership, fetchLyrics = providerLyrics, fetchArtwork = providerArtwork, searchTracks = providerSearch, now = () => Date.now(), random = Math.random, resolverCache = new ResolverCache({ now }) } = {}) {
+export function createHandler({ importPlaylist = providerImport, resolveTrack = providerResolve, checkMembership = providerMembership, fetchLyrics = providerLyrics, fetchArtwork = providerArtwork, searchTracks = providerSearch, loadBilibiliLink = readBilibiliVideo, loadBilibiliTrack = readBilibiliTrack, fetchBilibiliAudio = streamBilibiliAudio, now = () => Date.now(), random = Math.random, resolverCache = new ResolverCache({ now }) } = {}) {
   const clientDiagnostics = createClientDiagnostics({ now });
   // Older stored tracks can pick up authoritative metadata from normal use
   // without a migration or background requests to the music platforms.
@@ -674,6 +688,18 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
   const readinessByRoom = new WeakMap();
   const sharingByRoom = new WeakMap();
   const joinsByRoom = new WeakMap();
+  const bilibiliMedia = new Map();
+
+  function issueBilibiliMedia(playback, session, track, offer) {
+    const time = now();
+    const expiresAt = Math.min(playback.expiresAt || time + 30 * 60_000, session.expiresAt);
+    for (const [key, item] of bilibiliMedia) if (item.expiresAt <= time) bilibiliMedia.delete(key);
+    const handle = randomToken().slice(0, 32);
+    const { url, ...metadata } = playback;
+    bilibiliMedia.set(handle, { sidHash: session.sidHash, url, referer: bilibiliVideoURL(track.sourceId), expiresAt, trackId: track.id, offer });
+    while (bilibiliMedia.size > 512) bilibiliMedia.delete(bilibiliMedia.keys().next().value);
+    return { ...metadata, source: 'bilibili-media', mediaPath: '/api/bilibili/media/' + handle, expiresAt };
+  }
   let accessConfig;
   let membershipChecks = 0;
   function shareOffers(env, roomProtected) {
@@ -694,7 +720,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
     if (!offers) return;
     const time = now();
     const mine = offers.get(owner.sidHash) || new Map();
-    for (const platform of MUSIC_PLATFORMS) {
+    for (const platform of membershipPlatforms(env)) {
       const cached = mine.get(platform);
       if (cached?.pending || cached?.checkAfter > time || membershipChecks >= MEMBERSHIP_CHECK_LIMIT) continue;
       const cookie = env.MUSIC_ACCOUNTS.cookie(owner, platform);
@@ -735,7 +761,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
       && !(room.state.playing && current.duration > 0 && elapsed(room.state, time) >= current.duration);
   }
 
-  async function findSharedPlayback(env, offers, names, session, track, quality, request) {
+  async function findSharedPlayback(env, offers, names, session, track, quality, request, ownQuality) {
     if (!offers?.size || request.signal.aborted) return null;
     const time = now();
     const donors = onlineOffers(env, offers, names, time)
@@ -753,6 +779,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         const source = await resolverCache.resolve({ sidHash: offer.owner.sidHash, platform: track.platform, trackId: track.id, quality, authFingerprint: offer.fingerprint, signal: request.signal },
           ({ signal }) => resolveTrack(room.state.current, { signal, cookie, quality, allowLossyFallback: true }));
         if (source?.kind !== 'full' || (source.expiresAt != null && source.expiresAt <= now())) continue;
+        if (track.platform === 'bilibili' && !betterBilibiliAudio(source.quality, ownQuality)) continue;
         const url = validateAudioUrl(source.url, track.platform);
         return { offer, cookie, playbackVersion: room.state.playbackVersion, playback: {
           url, kind: 'full', quality: source.quality, expiresAt: source.expiresAt,
@@ -881,6 +908,25 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
       }
       const session = await authenticate(request, env, time, { names, revisionChecked: true });
       const { username } = session;
+      if (path.startsWith('/api/bilibili/media/') && ['GET', 'HEAD'].includes(request.method)) {
+        const handle = path.slice('/api/bilibili/media/'.length);
+        const source = /^[a-f0-9]{32}$/.test(handle) ? bilibiliMedia.get(handle) : null;
+        if (!source || source.sidHash !== session.sidHash || source.expiresAt <= now()) {
+          bad('bilibili-audio-expired', '音频地址已失效，请重新加载。', 404);
+        }
+        if (source.offer) {
+          const offer = source.offer;
+          const active = offers?.get(offer.owner.sidHash)?.get('bilibili') === offer && offer.member
+            && env.PRESENCE.isOnline(offer.owner.sidHash, now());
+          const cookie = active && env.MUSIC_ACCOUNTS.cookie(offer.owner, 'bilibili');
+          const room = cookie && await roomRow(env.DB, now());
+          if (!room || !isCurrentTrack(room, { id: source.trackId }, now()) || await tokenHash(cookie) !== offer.fingerprint
+            || !await donorStillOnline(env, offers, offer, cookie, now())) {
+            bad('bilibili-shared-audio-ended', '本次会员音源共享已结束，请重新加载。', 404);
+          }
+        }
+        return await fetchBilibiliAudio(source, request);
+      }
       if (path === '/api/diagnostics' && request.method === 'POST') {
         return clientDiagnostics(await body(request, MAX_BATCH_BYTES), { session, sink: env.CLIENT_DIAGNOSTICS });
       }
@@ -943,7 +989,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         const query = (url.searchParams.get('q') || '').trim();
         if (!query || [...query].length > 80 || /[\u0000-\u001f\u007f-\u009f]/u.test(query)) bad('INVALID_SEARCH_QUERY', '请输入1到80个字的歌名、歌手或专辑。');
         const platform = url.searchParams.get('platform') || 'all';
-        if (!['all', 'netease', 'qq'].includes(platform)) bad('INVALID_SEARCH_PLATFORM', '请选择全部平台、网易云或QQ音乐。');
+        if (!['all', ...SEARCH_PLATFORMS].includes(platform)) bad('INVALID_SEARCH_PLATFORM', '请选择全部平台、网易云或QQ音乐。');
         const rawLimit = url.searchParams.get('limit');
         const limit = rawLimit === null ? 20 : /^\d{1,2}$/.test(rawLimit) ? Number(rawLimit) : 0;
         if (limit < 1 || limit > 30) bad('INVALID_SEARCH_LIMIT', '每次搜索最多返回30首歌曲。');
@@ -962,8 +1008,8 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
           if (!await authenticate(request, env, now(), { required: false })) { searchCatalog.clear(session.sidHash); bad('unauthorized', '请先输入名字登录。', 401); }
           if (controller.signal.aborted || activeSearches.get(session.sidHash) !== controller) bad('SEARCH_CANCELLED', '搜索已取消。', 499);
           if (!result || !Array.isArray(result.tracks) || !Array.isArray(result.platforms)) bad('INVALID_SEARCH_RESPONSE', '平台暂时没有返回有效搜索结果，请重试。', 502);
-          const tracks = [...new Map(result.tracks.map(normalizeTrack).filter(track => track && (platform === 'all' || track.platform === platform)).map(track => [track.id, track])).values()].slice(0, limit * (platform === 'all' ? 2 : 1));
-          const platforms = result.platforms.filter(item => item && ['netease', 'qq'].includes(item.platform) && (platform === 'all' || item.platform === platform)).map(item => ({ platform: item.platform, state: item.state === 'ok' ? 'ok' : 'error', total: Number.isSafeInteger(item.total) && item.total >= 0 ? item.total : null, ...(item.state === 'ok' ? {} : { message: `${item.platform === 'netease' ? '网易云' : 'QQ音乐'}暂时搜索失败，可重试或切换平台。` }) }));
+          const tracks = [...new Map(result.tracks.map(normalizeTrack).filter(track => track && (platform === 'all' ? MUSIC_PLATFORMS.includes(track.platform) : track.platform === platform)).map(track => [track.id, track])).values()].slice(0, limit * (platform === 'all' ? 2 : 1));
+          const platforms = result.platforms.filter(item => item && (platform === 'all' ? MUSIC_PLATFORMS.includes(item.platform) : item.platform === platform)).map(item => ({ platform: item.platform, state: item.state === 'ok' ? 'ok' : 'error', total: Number.isSafeInteger(item.total) && item.total >= 0 ? item.total : null, ...(item.state === 'ok' ? {} : { message: `${searchPlatformNames[item.platform]}暂时搜索失败，可重试或切换平台。` }) }));
           searchCatalog.add(session.sidHash, tracks, now());
           for (const track of tracks) rememberTrackVip(track.id, track.vip);
           return timedJson({ query, platform, tracks: tracks.map(withTrackVip), platforms, searchExpiresAt: now() + SEARCH_TTL });
@@ -997,7 +1043,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         return timedJson(result);
       }
       if (path.startsWith('/api/music-accounts/')) {
-        const match = path.match(/^\/api\/music-accounts\/(netease|qq)(?:\/(login|poll|cancel))?$/);
+        const match = path.match(/^\/api\/music-accounts\/(netease|qq|bilibili)(?:\/(login|poll|cancel))?$/);
         if (!match) bad('invalid-music-account', '音乐账号请求无效。', 400);
         const [, platform, action] = match;
         const data = await body(request);
@@ -1079,6 +1125,26 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         if (!Number(result.meta?.changes ?? result.changes ?? 0)) bad('playlist-not-found', '找不到这个歌单。', 404);
         return timedJson({ ok: true });
       }
+      if (path === '/api/favorites/bilibili' && request.method === 'POST') {
+        const data = await body(request);
+        if (Object.hasOwn(data, 'url') === Object.hasOwn(data, 'trackId')) bad('invalid-bilibili-input', '每次请添加一个 B 站视频。');
+        const cookie = env.MUSIC_ACCOUNTS?.cookie(session, 'bilibili');
+        const options = { signal: request.signal, cookie };
+        let video;
+        if (Object.hasOwn(data, 'url')) {
+          video = await loadBilibiliLink(data.url, options);
+        } else {
+          const candidate = searchedTrack(data.trackId);
+          if (candidate?.platform !== 'bilibili') bad('unknown-track', 'B 站搜索结果已过期，请重新搜索。', 403);
+          video = await loadBilibiliTrack(candidate.sourceId, options);
+        }
+        const track = normalizeTrack(video);
+        if (track?.platform !== 'bilibili' || track.duration <= 0) bad('invalid-provider-response', 'B 站返回的视频信息无效。', 502);
+        const owner = await authenticate(request, env, now());
+        const favorites = await mutateLibrary(env.DB, owner.username, 'favorites',
+          list => list.some(item => item.id === track.id) ? list : [track, ...list].slice(0, 500));
+        return timedJson({ track, favorites });
+      }
       if (path === '/api/favorites' && request.method === 'POST') {
         const data = await body(request);
         const track = withTrackVip(await knownTrack(env.DB, username, data.trackId, time, searchedTrack));
@@ -1095,7 +1161,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         if (url.searchParams.getAll('quality').length > 1) bad('INVALID_AUDIO_QUALITY', '请选择有效的音质。');
         const quality = parseRequestedQuality(url.searchParams.get('quality') ?? undefined);
         const track = await knownTrack(env.DB, username, url.searchParams.get('trackId'), time, searchedTrack);
-        const accountCookie = () => env.MUSIC_ACCOUNTS ? env.MUSIC_ACCOUNTS.cookie(session, track.platform) : track.platform === 'netease' ? env.NETEASE_MUSIC_COOKIE : env.QQ_MUSIC_COOKIE;
+        const accountCookie = () => env.MUSIC_ACCOUNTS ? env.MUSIC_ACCOUNTS.cookie(session, track.platform) : track.platform === 'netease' ? env.NETEASE_MUSIC_COOKIE : track.platform === 'qq' ? env.QQ_MUSIC_COOKIE : undefined;
         const cookie = await accountCookie();
         const authFingerprint = await tokenHash(cookie || 'anonymous');
         let playback, ownError;
@@ -1109,8 +1175,10 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
           if (!offers?.size || error?.code !== 'AUDIO_UNAVAILABLE' || error.status !== 422) throw error;
           ownError = error;
         }
-        const shared = !playback || ['preview', 'unknown', 'client-check'].includes(playback.kind)
-          ? await findSharedPlayback(env, offers, names, session, track, quality, request) : null;
+        const bilibiliUpgrade = track.platform === 'bilibili' && ['auto', 'hires', 'lossless', 'high'].includes(quality) && playback?.quality?.level !== 'hires';
+        const shareAllowed = url.searchParams.get('preview') !== '1';
+        const shared = shareAllowed && (!playback || ['preview', 'unknown', 'client-check'].includes(playback.kind) || bilibiliUpgrade)
+          ? await findSharedPlayback(env, offers, session.allowedNames ?? names, session, track, quality, request, playback?.quality) : null;
         const validDonor = shared && await donorStillOnline(env, offers, shared.offer, shared.cookie, now());
         if (!await authenticate(request, env, now(), { required: false })) {
           resolverCache.invalidate(session.sidHash);
@@ -1127,10 +1195,12 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
           const current = isCurrentTrack(room, track, now()) && room.state.playbackVersion === playbackVersion;
           const validOffer = offer.member && offers.get(offer.owner.sidHash)?.get(track.platform) === offer
             && env.PRESENCE.isOnline(offer.owner.sidHash, now()) && env.MUSIC_ACCOUNTS.cookie(offer.owner, track.platform) === shared.cookie;
-          if (current && validOffer && !request.signal.aborted && (shared.playback.expiresAt == null || shared.playback.expiresAt > now())) return timedJson(shared.playback);
+          if (current && validOffer && !request.signal.aborted && (shared.playback.expiresAt == null || shared.playback.expiresAt > now())) {
+            return timedJson(track.platform === 'bilibili' ? issueBilibiliMedia(shared.playback, session, track, offer) : shared.playback);
+          }
         }
         if (ownError) throw ownError;
-        return timedJson(playback);
+        return timedJson(track.platform === 'bilibili' ? issueBilibiliMedia(playback, session, track) : playback);
       }
       if (path === '/api/lyrics' && request.method === 'GET') {
         const track = await knownTrack(env.DB, username, url.searchParams.get('trackId'), time, searchedTrack);

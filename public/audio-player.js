@@ -1,3 +1,4 @@
+import { isBilibiliMediaURL } from './app-path.js';
 import { driftCorrection } from './playback-sync.js';
 
 export const AUDIO_QUALITY_STORAGE_KEY = 'tongpin.audio-quality.v1';
@@ -433,7 +434,9 @@ export class AudioPlayer {
     const trackId = state.queue?.[0];
     const quality = this._effectiveQuality(false);
     if (this._next && (this._next.trackId !== trackId || this._next.quality !== quality)) this._discardNext();
-    if (this._next || !trackId || trackId === state.currentId || !this._playbackActivated
+    // Bilibili checks room membership when the video becomes current. Avoid
+    // preloading a proxy stream that would be superseded by a member source.
+    if (this._next || !trackId || (typeof trackId === 'string' && trackId.startsWith('bilibili:')) || trackId === state.currentId || !this._playbackActivated
       || this._status.state !== 'playing' || this._buffering || this.audio.readyState < 3 || globalThis.navigator?.connection?.saveData) return;
     const remaining = (Number(this.audio.duration) || Number(state.current?.duration)) - this.currentTime;
     if (!(remaining > 0 && remaining <= NEXT_PRELOAD_WINDOW)) return;
@@ -442,7 +445,7 @@ export class AudioPlayer {
     void this.client.resolveTrack(trackId, { signal: next.controller.signal, quality: next.quality }).then(resolved => {
       if (this._next !== next || resolved?.kind !== 'full' || resolved.shared || resolved.source === PUBLIC_OUTER_SOURCE) return;
       const url = new URL(resolved.url);
-      if (url.protocol !== 'https:' || url.username || url.password || (url.hostname === 'music.163.com' && url.pathname === '/song/media/outer/url')) return;
+      if ((url.protocol !== 'https:' && !isBilibiliMediaURL(url)) || url.username || url.password || (url.hostname === 'music.163.com' && url.pathname === '/song/media/outer/url')) return;
       next.resolved = resolved;
       next.resolvedAt = Date.now();
       if (this._buffering || !this.client.getState().playing) return;
@@ -593,7 +596,7 @@ export class AudioPlayer {
         return;
       }
       const url = new URL(resolved.url);
-      if (url.protocol !== 'https:' || url.username || url.password) throw new Error('平台没有返回安全的音频地址。');
+      if ((url.protocol !== 'https:' && !isBilibiliMediaURL(url)) || url.username || url.password) throw new Error('平台没有返回安全的音频地址。');
       if (!this._publicOuter && (resolved.source === PUBLIC_OUTER_SOURCE || url.hostname === 'music.163.com' && url.pathname === '/song/media/outer/url')) throw Object.assign(new Error('公开外链必须先验证完整时长。'), { code: 'PUBLIC_AUDIO_CANDIDATE_INVALID' });
       this._shared = resolved.shared === true;
       this._quality = this._publicOuter ? null : qualitySnapshot(resolved.quality);

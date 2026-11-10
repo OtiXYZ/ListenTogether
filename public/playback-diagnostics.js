@@ -6,7 +6,7 @@ const EVENT_TYPES = new Set(['session-start', 'sse-open', 'sse-error', 'sse-sess
 const NUMBERS = new Set(['currentTime', 'expectedPosition', 'drift', 'bufferedAhead', 'readyState', 'networkState', 'playbackRate', 'revision', 'playbackVersion', 'startAt', 'duration', 'rtt', 'status', 'mediaErrorCode']);
 const BOOLEANS = new Set(['paused', 'playing', 'connected', 'hidden', 'shared']);
 const STRINGS = {
-  trackId: /^(netease|qq):[A-Za-z0-9_-]{1,80}$/,
+  trackId: /^(netease|qq|bilibili):[A-Za-z0-9_-]{1,80}$/,
   code: /^[A-Za-z0-9_.-]{1,64}$/, action: /^[A-Za-z0-9_.-]{1,64}$/,
   sourceHost: /^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/,
 };

@@ -1,0 +1,38 @@
+.bilibili-dialog {
+  width: min(640px, calc(100% - 24px));
+  max-height: min(84dvh, 760px);
+  padding: 0;
+  border: 0;
+  border-radius: 16px;
+  color: #272d20;
+  background: #fbf9f4;
+  box-shadow: 0 20px 60px #171a1655;
+}
+.bilibili-dialog::backdrop { background: #222a2380; }
+.bilibili-dialog > header, .bilibili-content { padding: 18px 22px; }
+.bilibili-dialog > header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #deded0; }
+.bilibili-dialog h2, .bilibili-dialog h3, .bilibili-dialog p { margin: 0; }
+.bilibili-dialog h2 { font-size: 1.24rem; }
+.bilibili-dialog h3 { font-size: 1rem; margin-bottom: .55rem; }
+.bilibili-content { display: grid; gap: 16px; }
+.bilibili-dialog form label { display: block; margin-bottom: 6px; font-weight: 650; }
+.bilibili-dialog form > div { display: flex; gap: 8px; }
+.bilibili-dialog input { min-width: 0; flex: 1; padding: 9px 10px; border: 1px solid #d1d4c6; border-radius: 8px; }
+.bilibili-dialog button {
+  padding: 7px 11px; border: 1px solid #ced5c2; border-radius: 8px;
+  background: #eef0e6; color: #2f4228; font: inherit; cursor: pointer; white-space: nowrap;
+}
+.bilibili-dialog button:disabled { opacity: .58; cursor: default; }
+.bilibili-status { min-height: 1.3em; color: #56674c; }
+.bilibili-preview audio { display: block; width: 100%; margin-top: 8px; }
+.bilibili-row { display: flex; align-items: center; gap: 10px; justify-content: space-between; padding: 9px 0; border-top: 1px solid #e6e5d9; }
+.bilibili-row strong { overflow-wrap: anywhere; }
+.bilibili-row small { display: block; margin-top: 3px; color: #5d6756; }
+.bilibili-actions { display: flex; gap: 5px; flex-wrap: wrap; }
+.bilibili-library-link { width: 100%; margin: 8px 0; }
+.platform-badge.bilibili i, .ms-source-bili i, .pa-card-bilibili .pa-platform-mark { background: #f7e1eb; color: #9c3d69; }
+.vip-badge-bilibili { color: #a42f61; background: #f7e1eb; }
+@media (max-width: 520px) {
+  .bilibili-dialog > header, .bilibili-content { padding: 14px; }
+  .bilibili-row { align-items: flex-start; flex-direction: column; }
+}

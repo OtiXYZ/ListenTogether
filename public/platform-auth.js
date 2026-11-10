@@ -2,9 +2,9 @@ import { apiRequest } from './room-client.js';
 import { appPath } from './app-path.js';
 import { getNetEaseDeviceToken, runNetEaseChallenge, isDeviceToken, isCaptchaValidate } from './netease-login-sdk.js';
 
-const PLATFORMS = ['netease', 'qq'];
-const NAMES = { netease: '网易云音乐', qq: 'QQ 音乐' };
-const SCANNERS = { netease: '网易云音乐 App', qq: 'QQ App' };
+const PLATFORMS = ['netease', 'qq', 'bilibili'];
+const NAMES = { netease: '网易云音乐', qq: 'QQ 音乐', bilibili: 'B 站' };
+const SCANNERS = { netease: '网易云音乐 App', qq: 'QQ App', bilibili: '哔哩哔哩 App' };
 const TERMINAL_LOGIN_CODES = new Set([
   'NETEASE_LOGIN_COOKIE_MISSING', 'NETEASE_LOGIN_INVALID',
   'NETEASE_LOGIN_ACCOUNT_REJECTED',
@@ -14,7 +14,7 @@ const TERMINAL_LOGIN_CODES = new Set([
 const clone = value => JSON.parse(JSON.stringify(value));
 const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
 const emptyFlow = () => ({ state: 'idle', flowId: null, qrUrl: null, qrImage: null, verificationUrl: null, verificationMessage: '', captchaId: null, challengeBusy: false, expiresAt: 0, error: '' });
-const defaultBrowserContext = () => ({ netease: true, qq: false });
+const defaultBrowserContext = () => ({ netease: true, qq: false, bilibili: false });
 const emptyBrowserBridge = () => ({ netease: { available: false } });
 const bridgeId = value => typeof value === 'string' && /^[a-p]{32}$/.test(value);
 const bridgeKey = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
@@ -96,6 +96,7 @@ function waitForBrowserBridge(promise, signal) {
 }
 const officialHosts = {
   netease: new Set(['music.163.com', 'y.music.163.com']),
+  bilibili: new Set(['passport.bilibili.com', 'account.bilibili.com']),
   qq: new Set(['y.qq.com', 'i.y.qq.com', 'c.y.qq.com', 'ssl.ptlogin2.qq.com', 'xui.ptlogin2.qq.com', 'ptlogin2.qq.com']),
 };
 
@@ -103,7 +104,9 @@ export function officialLoginURL(platform, value) {
   try {
     const url = new URL(value);
     return url.protocol === 'https:' && !url.username && !url.password && (!url.port || url.port === '443')
-      && officialHosts[platform]?.has(url.hostname) ? url.href : null;
+      && officialHosts[platform]?.has(url.hostname)
+      && (platform !== 'bilibili' || (url.hostname === 'account.bilibili.com'
+        ? url.pathname === '/h5/account-h5/auth/scan-web' : url.pathname === '/qrcode/h5/login')) ? url.href : null;
   } catch { return null; }
 }
 
@@ -140,7 +143,7 @@ export class PlatformAuthSession {
     this.pollInterval = pollInterval;
     this.listeners = new Set();
     this.accounts = Object.fromEntries(PLATFORMS.map(platform => [platform, { connected: false }]));
-    this.support = { netease: false, qq: false };
+    this.support = { netease: false, qq: false, bilibili: false };
     this.requiresBrowserContext = defaultBrowserContext();
     this.flows = Object.fromEntries(PLATFORMS.map(platform => [platform, emptyFlow()]));
     this.runtime = Object.fromEntries(PLATFORMS.map(platform => [platform, { serial: 0, timer: null, expiryTimer: null, polling: null, pollController: null, failures: 0, interruptions: 0, rateLimits: 0, contextController: null, challengePending: false }]));
@@ -635,7 +638,7 @@ export class PlatformAuth {
     const focus = document.activeElement?.closest('.platform-auth-dialog [data-pa-action]');
     const focusAction = focus?.dataset.paAction;
     const focusPlatform = focus?.dataset.paPlatform;
-    content.innerHTML = `<p class="pa-intro">网易云请用<span>网易云音乐 App</span>，QQ 音乐请用<span>QQ App</span>扫码，并在手机官方页面确认。</p><p class="pa-privacy">确认后，登录态由同频服务端加密保存；退出同频后清除。<br>仅用于当前这次同频登录，同名重新登录不会继承。</p>${state.loadError ? `<div class="pa-load-error" role="alert">${escape(state.loadError)}<button type="button" class="pa-text-button" data-pa-action="refresh">重试</button></div>` : ''}<div class="pa-cards">${PLATFORMS.map(platform => this.card(platform, state)).join('')}</div><p class="pa-footer">连接账号不会自动确认会员或最高音质，实际播放音质以平台返回为准。</p>`;
+    content.innerHTML = `<p class="pa-intro">网易云请用<span>网易云音乐 App</span>，QQ 音乐请用<span>QQ App</span>，B 站请用<span>哔哩哔哩 App</span>扫码，并在手机官方页面确认。</p><p class="pa-privacy">确认后，登录态由同频服务端加密保存；退出同频后清除。<br>仅用于当前这次同频登录，同名重新登录不会继承。</p>${state.loadError ? `<div class="pa-load-error" role="alert">${escape(state.loadError)}<button type="button" class="pa-text-button" data-pa-action="refresh">重试</button></div>` : ''}<div class="pa-cards">${PLATFORMS.map(platform => this.card(platform, state)).join('')}</div><p class="pa-footer">连接账号不会自动确认会员或最高音质，实际播放音质以平台返回为准。</p>`;
     if (focusAction) [...content.querySelectorAll('[data-pa-action]')].find(node => node.dataset.paAction === focusAction && node.dataset.paPlatform === focusPlatform && !node.disabled)?.focus({ preventScroll: true });
     this.fillQRCodes(state);
   }
@@ -679,7 +682,7 @@ export class PlatformAuth {
     else if (!active) action = `<p class="pa-card-placeholder">${flow.state === 'expired' ? '重新生成二维码，再试一次。' : '扫码后，在手机官方页面确认。'}</p><button type="button" class="pa-button" data-pa-action="start" data-pa-platform="${platform}" ${flow.state === 'starting' ? 'disabled' : ''}>${flow.state === 'starting' ? '正在生成二维码…' : flow.state === 'expired' || flow.state === 'error' ? '重新获取二维码' : '扫码连接'}</button>`;
     const browserPanel = browserWaiting ? `<div class="pa-qr-panel"><p class="pa-card-placeholder" role="status">请在连接器中确认，并在网易云官网完成登录。确认后将验证账号连接。</p><button class="pa-text-button" type="button" data-pa-action="cancel" data-pa-platform="netease">取消连接</button></div>` : '';
     const browserAction = browserAvailable && !connected && !state.loading && !browserWaiting ? `<div class="pa-browser-connect"><button class="pa-button pa-button-outline" type="button" data-pa-action="browser-connect" data-pa-platform="netease">连接官网登录</button><p class="pa-scan-hint">仅供电脑 Edge / Chrome，连接当前同频会话。<a href="${escape(appPath('/netease-browser-bridge.zip'))}" download>下载网易云连接器</a>；安装后先在网易云官网登录，无需复制 Cookie。</p></div>` : '';
-    return `<section class="pa-card pa-card-${platform}"><div class="pa-card-header"><span class="pa-platform-mark" aria-hidden="true">${platform === 'netease' ? '云' : 'Q'}</span><div><h3>${NAMES[platform]}</h3><span class="pa-connection${connected ? ' pa-connected' : ''}">${label}</span></div></div>${action}${qr}${verificationPanel}${browserPanel}${browserAction}${!active && flow.error ? `<p class="pa-card-error" role="alert">${escape(flow.error)}</p>` : ''}</section>`;
+    return `<section class="pa-card pa-card-${platform}"><div class="pa-card-header"><span class="pa-platform-mark" aria-hidden="true">${{ netease: '云', qq: 'Q', bilibili: 'B' }[platform]}</span><div><h3>${NAMES[platform]}</h3><span class="pa-connection${connected ? ' pa-connected' : ''}">${label}</span></div></div>${action}${qr}${verificationPanel}${browserPanel}${browserAction}${!active && flow.error ? `<p class="pa-card-error" role="alert">${escape(flow.error)}</p>` : ''}</section>`;
   }
 
   async fillQRCodes(state) {
