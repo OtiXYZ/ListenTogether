@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { mkdirSync, chmodSync, readFileSync, writeFileSync, renameSync, statSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 
-const PLATFORM = new Set(['netease', 'qq']);
+const PLATFORM = new Set(['netease', 'qq', 'bilibili']);
 const AAD = Buffer.from('tongpin-music-accounts:v1');
 const SESSION_AGE = 30 * 24 * 60 * 60 * 1000;
 const validOwner = owner => /^[a-f0-9]{64}$/.test(owner?.sidHash || '');
@@ -93,7 +93,7 @@ export class AccountVault {
   }
 
   prune() {
-    const next = Object.fromEntries(Object.entries(this.entries).filter(([id, value]) => /^[a-f0-9]{64}:(netease|qq)$/.test(id) && value && value.expiresAt > this.now()));
+    const next = Object.fromEntries(Object.entries(this.entries).filter(([id, value]) => /^[a-f0-9]{64}:(netease|qq|bilibili)$/.test(id) && value && value.expiresAt > this.now()));
     if (Object.keys(next).length !== Object.keys(this.entries).length) this._write(next);
   }
 }

@@ -3,7 +3,7 @@ const MAX_EVENTS = 64;
 const MINUTE = 60_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SAFE_CODE = /^[A-Za-z0-9_.-]{1,64}$/;
-const TRACK_ID = /^(netease|qq):[A-Za-z0-9_-]{1,80}$/;
+const TRACK_ID = /^(netease|qq|bilibili):[A-Za-z0-9_-]{1,80}$/;
 const HOSTNAME = /^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
 const EVENT_TYPES = new Set([
   'session-start', 'sse-open', 'sse-error', 'sse-session-error', 'http-result', 'room-state',

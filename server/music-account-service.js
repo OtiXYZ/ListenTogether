@@ -3,12 +3,13 @@ import { AccountVault } from './account-vault.js';
 import { createNetEaseLogin, pollNetEaseLogin } from './netease-login.js';
 import { createNetEasePCLogin, pollNetEasePCLogin } from './netease-pc-login.js';
 import { createQQLogin, pollQQLogin } from './qq-login.js';
+import { createBilibiliLogin, isBilibiliLoginURL, pollBilibiliLogin } from './bilibili.js';
 import { join } from 'node:path';
 import { NetEaseBrowserBridge } from './netease-browser-bridge.js';
 import { loadBrowserBridgeKey } from './browser-bridge-keys.js';
 import { verifyNetEasePCCookie } from './netease-pc-login.js';
 
-const PLATFORMS = ['netease', 'qq'];
+const PLATFORMS = ['netease', 'qq', 'bilibili'];
 const POLL_INTERVAL = 2000;
 const normalizeNickname = value => typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 80) : '';
 const browserUserAgent = value => typeof value === 'string' && /^[\x20-\x7e]{1,512}$/.test(value) ? value : undefined;
@@ -68,16 +69,19 @@ export class MusicAccountService {
   status(owner, { origin } = {}) {
     this._check(owner, 'netease');
     this._cleanup();
+    const platforms = this.supports('bilibili') ? PLATFORMS : PLATFORMS.slice(0, 2);
     return {
-      accounts: Object.fromEntries(PLATFORMS.map(platform => {
+      accounts: Object.fromEntries(platforms.map(platform => {
         const account = this.vault.get(owner, platform);
         return [platform, account ? { connected: true, nickname: account.nickname } : { connected: false }];
       })),
-      support: Object.fromEntries(PLATFORMS.map(platform => [platform, Boolean(this.providers[platform])])),
-      requiresBrowserContext: Object.fromEntries(PLATFORMS.map(platform => [platform, this.providers[platform]?.requiresBrowserContext === true])),
+      support: Object.fromEntries(platforms.map(platform => [platform, this.supports(platform)])),
+      requiresBrowserContext: Object.fromEntries(platforms.map(platform => [platform, this.providers[platform]?.requiresBrowserContext === true])),
       browserBridge: { netease: this.browserBridge?.supportsOrigin(origin) ? { available: true, keyId: this.browserBridge.keyId, extensionId: this.browserBridge.extensionId } : { available: false } },
     };
   }
+
+  supports(platform) { return Boolean(this.providers[platform]); }
 
   cookie(owner, platform) { this._check(owner, platform); return this.vault.get(owner, platform)?.cookie; }
 
@@ -88,6 +92,9 @@ export class MusicAccountService {
 
   _publicError(error) {
     if (error instanceof MusicAccountError) return error;
+    if (/^BILIBILI_LOGIN_[A-Z_]+$/.test(error?.code || '') && error?.name === 'ProviderError') {
+      return new MusicAccountError(error.code, error.publicMessage, error.status);
+    }
     if (['NetEaseLoginError', 'QQLoginError', 'NetEaseBrowserBridgeError'].includes(error?.name)) return new MusicAccountError(String(error.code || 'MUSIC_LOGIN_UNAVAILABLE'), error.publicMessage || '音乐平台暂时无法登录，请稍后重试。', [400, 401, 403, 404, 409, 410, 422, 429, 502, 503, 504].includes(error.status) ? error.status : 502);
     return new MusicAccountError('MUSIC_LOGIN_UNAVAILABLE', '音乐平台暂时无法登录，请稍后重试。', 502);
   }
@@ -115,7 +122,9 @@ export class MusicAccountService {
       if (expiresAt <= this.now()) throw new Error();
       if (qrUrl) {
         const url = new URL(qrUrl);
-        if (url.protocol !== 'https:' || url.username || url.password || url.port || !['music.163.com', 'y.qq.com', 'ssl.ptlogin2.qq.com', 'graph.qq.com'].includes(url.hostname)) throw new Error();
+        if (url.protocol !== 'https:' || url.username || url.password || url.port || !(platform === 'bilibili'
+          ? isBilibiliLoginURL(url)
+          : ['music.163.com', 'y.qq.com', 'ssl.ptlogin2.qq.com', 'graph.qq.com'].includes(url.hostname))) throw new Error();
       }
       if (qrImage && (qrImage.length > 600_000 || !/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(qrImage))) throw new Error();
       if (!qrUrl && !qrImage) throw new Error();
@@ -236,5 +245,6 @@ export function createLocalMusicAccounts({ directory, providers, now = () => Dat
       ? { create: createNetEasePCLogin, poll: pollNetEasePCLogin, requiresBrowserContext: false }
       : { create: createNetEaseLogin, poll: pollNetEaseLogin, requiresBrowserContext: true },
     qq: { create: createQQLogin, poll: pollQQLogin },
+    bilibili: { create: createBilibiliLogin, poll: pollBilibiliLogin },
   } });
 }

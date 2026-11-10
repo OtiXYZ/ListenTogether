@@ -638,7 +638,7 @@ test('explicit PC capability starts and polls without loading the NetEase device
     },
   });
   await manager.open();
-  assert.deepEqual(manager.getState().requiresBrowserContext, { netease: false, qq: false });
+  assert.deepEqual(manager.getState().requiresBrowserContext, { netease: false, qq: false, bilibili: false });
   await manager.start('netease');
   await manager.poll('netease');
   await manager.poll('netease');

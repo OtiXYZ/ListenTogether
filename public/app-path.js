@@ -21,3 +21,9 @@ const paths = createAppPaths(import.meta.url);
 export const APP_BASE = paths.base;
 export const appPath = paths.appPath;
 export const appURL = paths.appURL;
+
+export function isBilibiliMediaURL(url) {
+  return url.origin === new URL(appURL()).origin && !url.search && !url.hash
+    && url.pathname.startsWith(appPath('/api/bilibili/media/'))
+    && /^[a-f0-9]{32}$/.test(url.pathname.slice(appPath('/api/bilibili/media/').length));
+}

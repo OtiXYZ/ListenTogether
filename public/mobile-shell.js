@@ -36,7 +36,12 @@ const imageURL = value => {
   try { const source = String(value).startsWith('/assets/') ? appPath(value) : value; const url = new URL(source, appURL('')); return url.protocol === 'https:' || url.origin === location.origin ? escape(url.href) : appPath('assets/favicon.svg'); }
   catch { return appPath('assets/favicon.svg'); }
 };
-const badge = platform => `<span class="ms-source ${platform === 'netease' ? 'ms-source-cloud' : 'ms-source-qq'}" aria-label="${platform === 'netease' ? '网易云音乐' : 'QQ 音乐'}"><i aria-hidden="true">${platform === 'netease' ? '云' : 'Q'}</i><span>${platform === 'netease' ? '网易云' : 'QQ 音乐'}</span></span>`;
+const badge = platform => {
+  const [label, mark, style] = {
+    netease: ['网易云', '云', 'cloud'], qq: ['QQ 音乐', 'Q', 'qq'], bilibili: ['B 站', 'B', 'bili'],
+  }[platform] || ['平台音源', '♪', 'other'];
+  return `<span class="ms-source ms-source-${style}" aria-label="${label}"><i aria-hidden="true">${mark}</i><span>${label}</span></span>`;
+};
 const time = seconds => `${Math.floor(Math.max(0, Number(seconds) || 0) / 60)}:${String(Math.floor(Math.max(0, Number(seconds) || 0) % 60)).padStart(2, '0')}`;
 const countLabel = count => count > 999 ? `${(count / 1000).toFixed(1)}k` : String(count);
 
@@ -237,6 +242,7 @@ export class MobileShell {
       else return this.renderCollection(playlist);
     }
     return `${this.header('我的音乐', { subtitle: '把喜欢的，都留在这里', importButton: true })}<main class="ms-main ms-library-page"><div class="ms-library-shortcuts"><button data-ms-action="collection" data-ms-view="favorites"><span class="ms-shortcut-heart">${icon('heart')}</span><strong>我喜欢</strong><small>${state.liked.length} 首</small>${icon('arrow')}</button><button data-ms-action="collection" data-ms-view="history"><span class="ms-shortcut-history">${icon('clock')}</span><strong>最近播放</strong><small>${state.history.length} 首</small>${icon('arrow')}</button></div>
+      <button class="ms-text-button bilibili-library-link" data-ms-action="bilibili-library">收藏的 B 站视频 · ${state.bilibiliVideos?.length || 0} 条 ${icon('arrow')}</button>
       <div class="ms-section-title"><h2>我的歌单 <span>${state.playlists.length}</span></h2><button class="ms-text-button" data-ms-action="import">${icon('import')}导入歌单</button></div>
       <div class="playlist-import-status" role="status" hidden></div>
       ${state.playlists.length ? `<div class="ms-playlist-grid">${state.playlists.map(p => `<button class="ms-playlist" data-ms-action="playlist" data-ms-id="${escape(p.id)}"><span class="ms-playlist-art">${this.trackImage({ cover: p.cover || p.tracks[0]?.cover })}<span>${icon('music')}${countLabel(p.tracks.length)}</span></span><strong>${escape(p.name)}</strong><small>${badge(p.platform)}</small></button>`).join('')}</div>` : this.empty('每个人，都有自己的音乐私藏', '复制歌单分享链接，一次带来整张歌单。', 'import', '导入网易云 / QQ 歌单')}
@@ -371,10 +377,10 @@ export class MobileShell {
       else this.callbacks.onImport?.();
       return;
     }
-    if (['search', 'import', 'settings', 'info', 'accounts', 'quality', 'rename', 'usage'].includes(action)) {
+    if (['search', 'import', 'settings', 'info', 'accounts', 'quality', 'rename', 'usage', 'bilibili-library'].includes(action)) {
       this.closeQueue();
       if (action === 'search') this.callbacks.onSearch?.({ scope: button.dataset.msSearchScope || 'global', playlistId: button.dataset.msPlaylistId || null });
-      else this.callbacks[{ import: 'onImport', settings: 'onSettings', info: 'onInfo', accounts: 'onAccounts', quality: 'onQuality', rename: 'onRename', usage: 'onUsage' }[action]]?.();
+      else this.callbacks[{ import: 'onImport', settings: 'onSettings', info: 'onInfo', accounts: 'onAccounts', quality: 'onQuality', rename: 'onRename', usage: 'onUsage', 'bilibili-library': 'onBilibiliLibrary' }[action]]?.();
       return;
     }
     const callback = { play: 'onPlay', vote: 'onVote', add: 'onAdd', remove: 'onRemove', like: 'onLike', 'delete-playlist': 'onDeletePlaylist', logout: 'onLogout', 'revoke-usage': 'onRevokeUsage' }[action];

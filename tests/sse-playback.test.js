@@ -213,7 +213,7 @@ async function installAppExpiryHandler(client, player) {
   const target = new EventTarget();
   const noop = () => {};
   const context = vm.createContext({ window: target, returningToLogin: false, cancelSearch: noop,
-    platformAuth: null, mobileShell: null, lyricsPage: { close: noop, update: noop },
+    platformAuth: null, mobileShell: null, bilibiliLibrary: null, lyricsPage: { close: noop, update: noop },
     document: { body: { classList: { remove: noop } }, querySelectorAll: () => [] },
     unsubscribe: null, audio: player, clearAndroidMediaState: noop, clearWebMediaState: noop,
     store: client, state: client.getState(), androidShell: false, $: () => ({}),
