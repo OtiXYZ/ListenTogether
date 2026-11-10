@@ -1,6 +1,6 @@
 import { BilibiliLibrary } from './bilibili-library.js';
 import { appPath, appURL } from './app-path.js';
-import { RoomClient, CATALOG, apiRequest, formatTime, playlistImportSummary } from './room-client.js';
+import { RoomClient, CATALOG, apiRequest, formatTime, playlistImportSummary, libraryPlaylists } from './room-client.js';
 import { AudioPlayer } from './audio-player.js';
 import { LyricsPage } from './lyrics-page.js';
 import { memberVipBadges, renderTrackVip, trackVipBadge } from './vip-badges.js';
@@ -163,7 +163,7 @@ function render(next) {
 }
 function renderLibrary() {
   if (!state) return;
-  const playlists = state.playlists.filter(playlist => ['netease', 'qq'].includes(playlist.platform));
+  const playlists = libraryPlaylists(state).filter(playlist => ['netease', 'qq', 'bilibili'].includes(playlist.platform));
   const selected = $('#playlist-select').value;
   const optionKey = JSON.stringify(playlists.map(playlist => [playlist.id, playlist.name, playlist.platform]));
   if ($('#playlist-select').dataset.signature !== optionKey) {
@@ -179,8 +179,10 @@ function renderLibrary() {
   librarySignature = key;
   $('#library-list').innerHTML = tracks.length ? tracks.map((track, index) => {
     const queued = state.currentId === track.id || state.queue.includes(track.id);
-    return `<div class="library-song"><span class="song-number">${String(index + 1).padStart(2, '0')}</span><span class="row-copy"><strong>${esc(track.title)} ${trackVipBadge(trackById(track.id) || track)}</strong><small><span class="source-tag">${esc(platformName(track.platform))}</span>${esc(track.artist)}${track.album ? ` · ${esc(track.album)}` : ''}</small></span><span class="track-duration">${formatTime(track.duration)}</span><button class="add-button" data-add="${esc(track.id)}" aria-label="${queued ? '已加入' : '加入房间'} ${esc(track.title)}" ${queued || !state.connected ? 'disabled' : ''}>${queued ? '✓' : '+'}</button></div>`;
-  }).join('') : `<p class="empty-state">${query ? '没有找到匹配的歌曲。' : playlists.length ? '这个歌单还没有可用歌曲。' : '先导入一个公开歌单，再把喜欢的歌加入房间。'}</p>`;
+    const id = esc(track.id);
+    const bilibili = track.platform === 'bilibili' ? `<button class="add-button" data-preview="${id}" aria-label="试听 ${esc(track.title)}">▷</button><button class="add-button" data-unlike="${id}" aria-label="取消收藏 ${esc(track.title)}">♥</button>` : '';
+    return `<div class="library-song"><span class="song-number">${String(index + 1).padStart(2, '0')}</span><span class="row-copy"><strong>${esc(track.title)} ${trackVipBadge(trackById(track.id) || track)}</strong><small><span class="source-tag">${esc(platformName(track.platform))}</span>${esc(track.artist)}${track.album ? ` · ${esc(track.album)}` : ''}</small></span><span class="track-duration">${formatTime(track.duration)}</span>${bilibili}<button class="add-button" data-add="${id}" aria-label="${queued ? '已加入' : '加入房间'} ${esc(track.title)}" ${queued || !state.connected ? 'disabled' : ''}>${queued ? '✓' : '+'}</button></div>`;
+  }).join('') : `<p class="empty-state">${query ? '没有找到匹配的歌曲。' : state.playlists.length || $('#playlist-select').value ? '这个歌单还没有可用歌曲。' : '先导入一个公开歌单，再把喜欢的歌加入房间。'}</p>`;
 }
 function leaveRoom() {
   bilibiliLibrary?.destroy();
@@ -301,14 +303,22 @@ $('#queue-list').addEventListener('click', event => {
   if (button && client) run(button, () => client.removeTrack(button.dataset.remove));
 });
 $('#library-list').addEventListener('click', event => {
-  const button = event.target.closest('button[data-add]');
-  if (button && client) run(button, () => client.addTrack(button.dataset.add));
+  const button = event.target.closest('button');
+  if (!button || !client) return;
+  const { add, preview, unlike } = button.dataset;
+  if (add) run(button, () => client.addTrack(add));
+  if (unlike) run(button, () => client.toggleLike(unlike));
+  if (preview) openBilibiliTool('preview', trackById(preview));
 });
 $('#playlist-select').addEventListener('change', renderLibrary);
-$('#open-bilibili-library').addEventListener('click', () => {
+function openBilibiliTool(mode, track) {
   if (!client?.getState().user) return;
   bilibiliLibrary?.destroy();
-  bilibiliLibrary = new BilibiliLibrary(client);
+  bilibiliLibrary = new BilibiliLibrary(client, { mode, track });
+}
+$('.local-bilibili-tools').addEventListener('click', event => {
+  const button = event.target.closest('button[data-bili-tool]');
+  if (button) openBilibiliTool(button.dataset.biliTool);
 });
 $('#song-search').addEventListener('input', renderLibrary);
 $('#import-form').addEventListener('submit', event => {

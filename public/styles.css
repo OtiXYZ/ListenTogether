@@ -30,7 +30,7 @@
 .song-search-dialog[open]{display:flex;flex-direction:column;width:min(650px,calc(100vw - 32px));height:min(720px,calc(100dvh - 32px));max-height:calc(100dvh - 32px);overflow:hidden}
 .song-search-dialog .dialog-header{flex:none;padding-bottom:18px}
 .song-search-body{display:flex;flex:1;flex-direction:column;min-height:0}
-.search-scope-tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:4px;margin-bottom:12px;border:1px solid #e1e5d9;border-radius:11px;background:#edf0e6;flex:none}
+.search-scope-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;padding:4px;margin-bottom:12px;border:1px solid #e1e5d9;border-radius:11px;background:#edf0e6;flex:none}
 .search-scope-tabs button{min-height:40px;border-radius:7px;color:#7c8972;font-size:13px;font-weight:600}
 .search-scope-tabs button.active{background:#fffef8;color:#405334;box-shadow:0 1px 5px #32432a12}
 .search-scope-tabs button:focus-visible,.search-platforms button:focus-visible,.search-submit:focus-visible{outline:2px solid #6c8458;outline-offset:2px}
@@ -43,7 +43,7 @@
 .search-platforms[hidden]{display:none}
 .search-platforms button{min-height:32px;padding:0 13px;border:1px solid #e1e6d8;border-radius:999px;font-size:11px;color:#8a967e}
 .search-platforms button.active{border-color:#c5d1b8;color:#4f663f;background:#e9eedf}
-#search-panel{display:flex;flex:1;flex-direction:column;min-height:0}
+.song-search-panel{display:flex;flex:1;flex-direction:column;min-height:0}
 #search-results-label{font-size:10px;letter-spacing:.3px;line-height:1.7;overflow-wrap:anywhere;flex:none}
 .song-search-body p.search-feedback{font-size:10px;line-height:1.7;color:#879576;margin:0 0 10px;flex:none}
 .song-search-body p.search-feedback:empty{display:none}

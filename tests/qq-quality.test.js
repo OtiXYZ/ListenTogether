@@ -213,6 +213,32 @@ test('QQ recognizes an exact member FLAC grant without individual purchase flags
   assert.equal(result.quality.lossless, true);
 });
 
+test('QQ recognizes signed complete member MP3 and AAC when there is no FLAC', async () => {
+  const cookie = 'uin=123; qqmusic_key=fixture';
+  const pay = { pay_play: 1, pay_month: 1, pay_status: 0 };
+  for (const [prefix, format, bitrate] of [['M800', 'mp3', 320000], ['M500', 'mp3', 128000], ['C400', 'm4a', 96000]]) {
+    const f = fixture({
+      file: { size_flac: 0 },
+      pay,
+      issue: name => name.startsWith(prefix) && { isbuy: 0, hisbuy: 0 },
+    });
+    const result = await resolveTrack(track, { cookie, fetchImpl: f.fetchImpl });
+    assert.equal(result.kind, 'full', prefix);
+    assert.equal(result.quality.format, format);
+    assert.equal(result.quality.bitrate, bitrate);
+    assert.equal(result.quality.lossless, false);
+  }
+});
+
+test('QQ signed member MP3 still requires payment clearance and no trial', async () => {
+  const cookie = 'uin=123; qqmusic_key=fixture';
+  const pay = { pay_play: 1, pay_month: 1, pay_status: 0 };
+  for (const [row, kind] of [[{ pneed: undefined }, 'unknown'], [{ pneedbuy: 1 }, 'unknown'], [{ is_preview: 1 }, 'preview']]) {
+    const f = fixture({ file: { size_flac: 0 }, pay, issue: name => name.startsWith('M800') && row });
+    assert.equal((await resolveTrack(track, { cookie, fetchImpl: f.fetchImpl })).kind, kind);
+  }
+});
+
 test('QQ member tracks still require a login, a signed file, and explicit clearance', async () => {
   const member = 'uin=123; qqmusic_key=fixture';
   const pay = { pay_play: 1, pay_month: 1, pay_status: 0 };

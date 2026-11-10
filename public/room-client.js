@@ -58,6 +58,15 @@ export function playlistImportSummary(jobs = []) {
   return lines.join('\n');
 }
 
+export const BILIBILI_PLAYLIST_ID = 'bilibili-favorites';
+
+export function libraryPlaylists(state) {
+  return [
+    { id: BILIBILI_PLAYLIST_ID, name: '收藏的 B 站视频', platform: 'bilibili', tracks: state.bilibiliVideos || [] },
+    ...state.playlists,
+  ];
+}
+
 export class ApiError extends Error {
   constructor(message, { code = 'REQUEST_FAILED', status = 0, cause } = {}) {
     super(message, { cause });
@@ -609,6 +618,11 @@ export class RoomClient {
     return data.track;
   }
 
+  async getBilibiliAudioQuality(trackId, { signal } = {}) {
+    const data = await this._request(`/api/resolve?trackId=${encodeURIComponent(trackId)}&metadata=1`, { signal });
+    return data?.quality ?? null;
+  }
+
   async toggleLike(trackId = this._room.current?.id) {
     const data = await this._request('/api/favorites', { method: 'POST', body: { trackId } });
     this._library.favorites = data.favorites || [];
@@ -773,7 +787,8 @@ export class RoomClient {
     return { ok: true };
   }
   setView(view) {
-    if (!['queue', 'favorites', 'history'].includes(view) && !this._library.playlists.some(playlist => `playlist:${playlist.id}` === view)) return { ok: false, reason: 'unknown-view' };
+    if (!['queue', 'favorites', 'history', `playlist:${BILIBILI_PLAYLIST_ID}`].includes(view)
+      && !this._library.playlists.some(playlist => `playlist:${playlist.id}` === view)) return { ok: false, reason: 'unknown-view' };
     this._view = view;
     this._emit();
     return { ok: true };
