@@ -3,7 +3,7 @@ import { formatAudioQuality, isPlayingSharedAudio } from './audio-player.js';
 import { neteaseArtworkPath } from './track-artwork.js';
 import { memberVipBadges, renderTrackVip, trackVipBadge } from './vip-badges.js';
 import { roomPreparationLabel } from './playback-actions.js';
-import { formatRoomActivity } from './room-client.js';
+import { formatRoomActivity, libraryPlaylists } from './room-client.js';
 
 const GLYPHS = {
   room: '<path d="M4 11a8 8 0 0 1 16 0v6a3 3 0 0 1-3 3h-1v-8h4M4 12h4v8H7a3 3 0 0 1-3-3z"/>',
@@ -104,11 +104,14 @@ export class MobileShell {
   trackImage(track, className = '') {
     return `<img class="${className}" data-artwork-track="${escape(track?.id)}" src="${imageURL(track?.cover || neteaseArtworkPath(track?.id))}" alt="" referrerpolicy="no-referrer" loading="lazy">`;
   }
-  header(title, { back = false, subtitle = '', importButton = false, settings = false, searchScope = 'global', playlistId = '' } = {}) {
+  header(title, { back = false, subtitle = '', importButton = false, settings = false, searchScope = 'global', playlistId = '', bilibili = false } = {}) {
     const leading = back
       ? `<button class="ms-icon-button" data-ms-action="back" aria-label="返回我的音乐">${icon('back')}</button>`
       : '';
-    return `<header class="ms-header ${back ? 'ms-detail-header' : 'ms-tab-header'}">${leading}<div><h1>${escape(title)}</h1>${subtitle ? `<p>${escape(subtitle)}</p>` : ''}</div><div class="ms-header-actions"><button class="ms-icon-button" data-ms-action="${importButton ? 'import' : 'search'}" data-ms-search-scope="${searchScope}" data-ms-playlist-id="${escape(playlistId)}" aria-label="${importButton ? '导入歌单' : playlistId ? '搜索当前歌单' : searchScope === 'local' ? '搜索我的音乐' : '全平台搜索歌曲'}">${icon(importButton ? 'plus' : 'search')}</button>${settings ? `<button class="ms-icon-button" data-ms-action="settings" aria-label="房间设置">${icon('settings')}</button>` : ''}</div></header>`;
+    const action = importButton ? 'import' : bilibili ? 'bilibili-search' : 'search';
+    const label = importButton ? '导入歌单' : bilibili ? '搜索 B 站视频'
+      : playlistId ? '搜索当前歌单' : searchScope === 'local' ? '搜索我的音乐' : '全平台搜索歌曲';
+    return `<header class="ms-header ${back ? 'ms-detail-header' : 'ms-tab-header'}">${leading}<div><h1>${escape(title)}</h1>${subtitle ? `<p>${escape(subtitle)}</p>` : ''}</div><div class="ms-header-actions"><button class="ms-icon-button" data-ms-action="${action}" data-ms-search-scope="${searchScope}" data-ms-playlist-id="${escape(playlistId)}" aria-label="${label}">${icon(importButton ? 'plus' : 'search')}</button>${settings ? `<button class="ms-icon-button" data-ms-action="settings" aria-label="房间设置">${icon('settings')}</button>` : ''}</div></header>`;
   }
 
   update(state, status = {}) {
@@ -236,16 +239,17 @@ export class MobileShell {
 
   renderLibrary() {
     const state = this.state;
+    const playlists = libraryPlaylists(state);
     if (this.libraryMode !== 'overview') {
-      const playlist = state.playlists.find(p => `playlist:${p.id}` === state.view);
+      const playlist = playlists.find(p => `playlist:${p.id}` === state.view);
       if (this.libraryMode === 'playlist' && !playlist) this.libraryMode = 'overview';
       else return this.renderCollection(playlist);
     }
     return `${this.header('我的音乐', { subtitle: '把喜欢的，都留在这里', importButton: true })}<main class="ms-main ms-library-page"><div class="ms-library-shortcuts"><button data-ms-action="collection" data-ms-view="favorites"><span class="ms-shortcut-heart">${icon('heart')}</span><strong>我喜欢</strong><small>${state.liked.length} 首</small>${icon('arrow')}</button><button data-ms-action="collection" data-ms-view="history"><span class="ms-shortcut-history">${icon('clock')}</span><strong>最近播放</strong><small>${state.history.length} 首</small>${icon('arrow')}</button></div>
-      <button class="ms-text-button bilibili-library-link" data-ms-action="bilibili-library">收藏的 B 站视频 · ${state.bilibiliVideos?.length || 0} 条 ${icon('arrow')}</button>
-      <div class="ms-section-title"><h2>我的歌单 <span>${state.playlists.length}</span></h2><button class="ms-text-button" data-ms-action="import">${icon('import')}导入歌单</button></div>
+      <div class="ms-section-title"><h2>我的歌单 <span>${playlists.length}</span></h2><button class="ms-text-button" data-ms-action="import">${icon('import')}导入歌单</button></div>
       <div class="playlist-import-status" role="status" hidden></div>
-      ${state.playlists.length ? `<div class="ms-playlist-grid">${state.playlists.map(p => `<button class="ms-playlist" data-ms-action="playlist" data-ms-id="${escape(p.id)}"><span class="ms-playlist-art">${this.trackImage({ cover: p.cover || p.tracks[0]?.cover })}<span>${icon('music')}${countLabel(p.tracks.length)}</span></span><strong>${escape(p.name)}</strong><small>${badge(p.platform)}</small></button>`).join('')}</div>` : this.empty('每个人，都有自己的音乐私藏', '复制歌单分享链接，一次带来整张歌单。', 'import', '导入网易云 / QQ 歌单')}
+      <div class="ms-playlist-grid">${playlists.map(p => `<button class="ms-playlist" data-ms-action="playlist" data-ms-id="${escape(p.id)}"><span class="ms-playlist-art">${this.trackImage({ cover: p.cover || p.tracks[0]?.cover })}<span>${icon('music')}${countLabel(p.tracks.length)}</span></span><strong>${escape(p.name)}</strong><small>${badge(p.platform)}</small></button>`).join('')}</div>
+      ${state.playlists.length ? '' : this.empty('每个人，都有自己的音乐私藏', '复制歌单分享链接，一次带来整张歌单。', 'import', '导入网易云 / QQ 歌单')}
       <p class="ms-library-footnote">歌单与收藏，跟着你的名字保存。</p></main>`;
   }
 
@@ -254,14 +258,19 @@ export class MobileShell {
     const history = this.libraryMode === 'history';
     const ids = playlist ? playlist.tracks.map(t => t.id) : favorites ? this.state.liked : this.state.history;
     const title = playlist?.name || (favorites ? '我喜欢的音乐' : '最近播放');
-    return `${this.header(playlist ? '歌单' : title, { back: true, searchScope: 'local', playlistId: playlist?.id || '' })}<main class="ms-main ms-collection-page"><section class="ms-collection-intro"><div class="ms-collection-art${favorites ? ' ms-favorite-art' : history ? ' ms-history-art' : ''}">${playlist ? this.trackImage({ cover: playlist.cover || playlist.tracks[0]?.cover }) : icon(favorites ? 'heart' : 'clock')}</div><div><h2>${escape(title)}</h2>${playlist ? badge(playlist.platform) : '<span class="ms-private-label">只属于你的音乐</span>'}<p>${ids.length} 首歌曲</p></div></section>
-      <div class="ms-collection-toolbar"><span>${icon('list')}歌曲列表 <b>${ids.length}</b></span>${playlist ? `<button class="ms-text-button" data-ms-action="delete-playlist" data-ms-id="${escape(playlist.id)}" aria-label="移除这张歌单">${icon('trash')}</button>` : ''}</div>
+    const bilibili = playlist?.platform === 'bilibili';
+    const toolbar = bilibili ? `<button class="ms-text-button" data-ms-action="bilibili-link">${icon('plus')}添加链接</button>`
+      : playlist ? `<button class="ms-text-button" data-ms-action="delete-playlist" data-ms-id="${escape(playlist.id)}" aria-label="移除这张歌单">${icon('trash')}</button>` : '';
+    const empty = bilibili ? this.empty('这里还没有收藏的 B 站视频', '搜索视频或粘贴分享链接来收藏。', 'bilibili-search', '搜索 B 站视频')
+      : this.empty(favorites ? '把每一次心动收藏起来' : '听过的歌，会留在这里', favorites ? '在播放器点亮爱心，就能在这里找到。' : '让一首歌陪你慢慢听完。', 'library-back', '去看看我的歌单');
+    return `${this.header(playlist ? '歌单' : title, { back: true, searchScope: 'local', playlistId: playlist?.id || '', bilibili })}<main class="ms-main ms-collection-page"><section class="ms-collection-intro"><div class="ms-collection-art${favorites ? ' ms-favorite-art' : history ? ' ms-history-art' : ''}">${playlist ? this.trackImage({ cover: playlist.cover || playlist.tracks[0]?.cover }) : icon(favorites ? 'heart' : 'clock')}</div><div><h2>${escape(title)}</h2>${playlist ? badge(playlist.platform) : '<span class="ms-private-label">只属于你的音乐</span>'}<p>${ids.length} ${bilibili ? '条视频' : '首歌曲'}</p></div></section>
+      <div class="ms-collection-toolbar"><span>${icon('list')}${bilibili ? '视频列表' : '歌曲列表'} <b>${ids.length}</b></span>${toolbar}</div>
       ${playlist?.partial ? `<p class="ms-import-note">已导入 ${playlist.tracks.length} / ${playlist.total} 首，部分曲目未能读取。</p>` : ''}
-      ${ids.length ? `<div class="ms-tracks">${ids.map((id, index) => this.trackRow(id, index)).join('')}</div>` : this.empty(favorites ? '把每一次心动收藏起来' : '听过的歌，会留在这里', favorites ? '在播放器点亮爱心，就能在这里找到。' : '让一首歌陪你慢慢听完。', 'library-back', '去看看我的歌单')}
+      ${ids.length ? `<div class="ms-tracks">${ids.map((id, index) => this.trackRow(id, index, false, bilibili)).join('')}</div>` : empty}
       </main>`;
   }
 
-  trackRow(id, index, queued = false) {
+  trackRow(id, index, queued = false, preview = false) {
     const track = this.getTrack(id);
     if (!track) return '';
     const current = id === this.state.currentId;
@@ -270,7 +279,8 @@ export class MobileShell {
     const offline = this.state.connected === false;
     const liked = this.state.liked.includes(id);
     const requester = track.requestedBy === this.state.user.username ? '你' : track.requestedBy;
-    return `<div class="ms-track${current ? ' ms-track-current' : ''}"><span class="ms-track-index">${current ? '<i class="ms-row-wave"><i></i><i></i><i></i></i>' : String(index + 1).padStart(2, '0')}</span>${queued ? `<span class="ms-track-image">${this.trackImage(track)}</span><span class="ms-track-copy"><strong><span>${escape(track.title)}</span>${badge(track.platform)}${trackVipBadge(track)}</strong><small>${escape(requester ? `${requester} 点的歌` : track.artist)}</small></span>` : `<button class="ms-track-main" ${offline && rowAction === 'add' ? 'disabled' : ''} data-ms-action="${rowAction}" data-ms-id="${escape(id)}" aria-label="${current ? '打开播放器' : alreadyQueued ? '查看待播列表' : '点歌'}：${escape(track.title)}"><span class="ms-track-image">${this.trackImage(track)}</span><span class="ms-track-copy"><strong><span>${escape(track.title)}</span>${badge(track.platform)}${trackVipBadge(track)}</strong><small>${escape(track.artist)}</small></span></button>`}${!queued ? `<button class="ms-track-like ms-icon-button${liked ? ' ms-liked' : ''}" data-ms-action="like" data-ms-id="${escape(id)}" aria-label="${liked ? '取消收藏' : '收藏'}：${escape(track.title)}" aria-pressed="${liked}" ${offline ? 'disabled' : ''}>${icon('heart')}</button>` : ''}<button class="ms-track-action ms-icon-button" data-ms-action="${queued ? 'remove' : 'add'}" data-ms-id="${escape(id)}" ${offline || (!queued && (current || alreadyQueued)) ? 'disabled' : ''} aria-label="${queued ? '移除待播歌曲' : current || alreadyQueued ? '已加入房间' : '将歌曲加入房间'}：${escape(track.title)}">${icon(queued ? 'close' : current || alreadyQueued ? 'check' : 'plus')}</button></div>`;
+    const audition = preview ? `<button class="ms-icon-button ms-track-preview" data-ms-action="bilibili-preview" data-ms-id="${escape(id)}" aria-label="试听：${escape(track.title)}" ${offline ? 'disabled' : ''}>${icon('play')}</button>` : '';
+    return `<div class="ms-track${current ? ' ms-track-current' : ''}"><span class="ms-track-index">${current ? '<i class="ms-row-wave"><i></i><i></i><i></i></i>' : String(index + 1).padStart(2, '0')}</span>${queued ? `<span class="ms-track-image">${this.trackImage(track)}</span><span class="ms-track-copy"><strong><span>${escape(track.title)}</span>${badge(track.platform)}${trackVipBadge(track)}</strong><small>${escape(requester ? `${requester} 点的歌` : track.artist)}</small></span>` : `<button class="ms-track-main" ${offline && rowAction === 'add' ? 'disabled' : ''} data-ms-action="${rowAction}" data-ms-id="${escape(id)}" aria-label="${current ? '打开播放器' : alreadyQueued ? '查看待播列表' : '点歌'}：${escape(track.title)}"><span class="ms-track-image">${this.trackImage(track)}</span><span class="ms-track-copy"><strong><span>${escape(track.title)}</span>${badge(track.platform)}${trackVipBadge(track)}</strong><small>${escape(track.artist)}</small></span></button>`}${audition}${!queued ? `<button class="ms-track-like ms-icon-button${liked ? ' ms-liked' : ''}" data-ms-action="like" data-ms-id="${escape(id)}" aria-label="${liked ? '取消收藏' : '收藏'}：${escape(track.title)}" aria-pressed="${liked}" ${offline ? 'disabled' : ''}>${icon('heart')}</button>` : ''}<button class="ms-track-action ms-icon-button" data-ms-action="${queued ? 'remove' : 'add'}" data-ms-id="${escape(id)}" ${offline || (!queued && (current || alreadyQueued)) ? 'disabled' : ''} aria-label="${queued ? '移除待播歌曲' : current || alreadyQueued ? '已加入房间' : '将歌曲加入房间'}：${escape(track.title)}">${icon(queued ? 'close' : current || alreadyQueued ? 'check' : 'plus')}</button></div>`;
   }
 
   renderMe() {
@@ -377,13 +387,18 @@ export class MobileShell {
       else this.callbacks.onImport?.();
       return;
     }
-    if (['search', 'import', 'settings', 'info', 'accounts', 'quality', 'rename', 'usage', 'bilibili-library'].includes(action)) {
+    if (action === 'bilibili-search' || action === 'bilibili-link') {
       this.closeQueue();
-      if (action === 'search') this.callbacks.onSearch?.({ scope: button.dataset.msSearchScope || 'global', playlistId: button.dataset.msPlaylistId || null });
-      else this.callbacks[{ import: 'onImport', settings: 'onSettings', info: 'onInfo', accounts: 'onAccounts', quality: 'onQuality', rename: 'onRename', usage: 'onUsage', 'bilibili-library': 'onBilibiliLibrary' }[action]]?.();
+      this.callbacks.onBilibiliTool?.(action === 'bilibili-search' ? 'search' : 'link');
       return;
     }
-    const callback = { play: 'onPlay', vote: 'onVote', add: 'onAdd', remove: 'onRemove', like: 'onLike', 'delete-playlist': 'onDeletePlaylist', logout: 'onLogout', 'revoke-usage': 'onRevokeUsage' }[action];
+    if (['search', 'import', 'settings', 'info', 'accounts', 'quality', 'rename', 'usage'].includes(action)) {
+      this.closeQueue();
+      if (action === 'search') this.callbacks.onSearch?.({ scope: button.dataset.msSearchScope || 'global', playlistId: button.dataset.msPlaylistId || null });
+      else this.callbacks[{ import: 'onImport', settings: 'onSettings', info: 'onInfo', accounts: 'onAccounts', quality: 'onQuality', rename: 'onRename', usage: 'onUsage' }[action]]?.();
+      return;
+    }
+    const callback = { play: 'onPlay', vote: 'onVote', add: 'onAdd', remove: 'onRemove', like: 'onLike', 'bilibili-preview': 'onPreviewBilibili', 'delete-playlist': 'onDeletePlaylist', logout: 'onLogout', 'revoke-usage': 'onRevokeUsage' }[action];
     if (!callback) return;
     this.pending.add(key);
     button.setAttribute('aria-busy', 'true');

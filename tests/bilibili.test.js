@@ -218,7 +218,16 @@ test('Bilibili favorites survive bootstrap and only current room audio uses a ve
   ownerTokens.add(createHash('sha256').update(a.split(';')[0].split('=')[1]).digest('hex'));
   assert.equal((await request('/api/favorites/bilibili', null, { url: videoURL })).status, 401);
   assert.equal((await request('/api/favorites/bilibili', a, { trackId: id })).status, 403);
+  const source = '/api/resolve?trackId=' + encodeURIComponent(id);
+  const metadata = source + '&metadata=1';
+  assert.equal((await request(metadata, null)).status, 401);
+  assert.equal((await request(metadata, a)).status, 403);
   assert.equal((await request('/api/search?platform=bilibili&q=示例', b)).data.tracks[0].id, id);
+  const beforePlayback = await request(metadata, b);
+  assert.equal(beforePlayback.status, 200);
+  assert.deepEqual(beforePlayback.data, {
+    quality: { level: 'aac', lossless: false, sampleRate: 48000 }, serverReceivedAt: now, serverTime: now,
+  });
   assert.equal((await request('/api/favorites/bilibili', b, { trackId: id })).status, 200);
   await request('/api/favorites/bilibili', a, { url: videoURL });
   await request('/api/favorites/bilibili', a, { url: videoURL });
@@ -230,12 +239,13 @@ test('Bilibili favorites survive bootstrap and only current room audio uses a ve
   const room = (await request('/api/room', b)).data.room;
   assert.equal(room.sourceSharing.bilibili.active, true);
   assert.match(memberVipBadges(room.members.find(member => member.id === '甲')), /大会员/);
-  const source = '/api/resolve?trackId=' + encodeURIComponent(id);
   assert.notEqual((await request(source, b)).data.shared, true);
   assert.equal((await request('/api/room', a, { action: 'enqueue', trackId: id })).status, 200);
   assert.equal((await request('/api/room', a, { action: 'play' })).status, 200);
   assert.notEqual((await request(source + '&preview=1', b)).data.shared, true);
   assert.notEqual((await request(source + '&quality=standard', b)).data.shared, true);
+  assert.deepEqual((await request(metadata, b)).data.quality, { level: 'aac', lossless: false, sampleRate: 48000 });
+  assert.deepEqual((await request(metadata, a)).data.quality, { level: 'hires', lossless: true, sampleRate: 96000 });
   const shared = (await request(source, b)).data;
   assert.equal(shared.shared, true);
   assert.equal(shared.quality.sampleRate, 96000);
