@@ -140,16 +140,18 @@ node scripts/prepare-android-web-update.mjs \
 
 ## 独立数据备份与升级
 
-代码包不备份用户数据。升级前记录 `readlink /opt/listentogether/current`，停止服务后单独备份整个数据目录与环境配置，再启动服务或切换版本。短暂停服可让 SQLite 主文件、WAL 与加密账号文件保持一致；不要只在运行中复制主 `.sqlite` 文件。
+代码包不备份用户数据。升级前记录 `readlink /opt/listentogether/current`，停止服务后单独备份业务数据与环境配置，再启动服务或切换版本。长期业务备份仅保存 SQLite 主文件及其 WAL、账号密钥与授权文件、环境配置。短暂停服可让 SQLite 主文件、WAL 与加密账号文件保持一致；不要只在运行中复制主 `.sqlite` 文件。
 
 ```sh
 sudo systemctl stop listentogether
-sudo tar -czf /var/backups/listentogether-before-upgrade.tar.gz -C / var/lib/listentogether etc/listentogether/listentogether.env
+sudo tar -czf /var/backups/listentogether-before-upgrade.tar.gz --exclude='var/lib/listentogether/diagnostics' -C / var/lib/listentogether etc/listentogether/listentogether.env
 sudo chmod 600 /var/backups/listentogether-before-upgrade.tar.gz
 sudo systemctl start listentogether
 ```
 
 备份名应为每次升级的唯一名称。若备份失败，应先恢复原服务并处理错误。备份包含账号加密密钥及平台会话，按私有数据保管；`accounts.enc` 与 `accounts.key` 应成对备份和恢复。
+
+上述命令排除整个 `diagnostics/` 目录，包括 JSONL 和临时文件。在线诊断日志保留 48 小时，过期记录每小时自动清理，诊断不纳入长期备份。历史备份若已包含诊断，管理员需按日志的 48 小时期限移除旧副本；应用的清理范围为在线诊断目录，无法扫描或清理系统备份及其他外部复制品。
 
 上传并校验新代码后，用新链接原子替换 `current`：
 

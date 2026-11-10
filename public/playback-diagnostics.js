@@ -58,8 +58,7 @@ export class PlaybackDiagnostics {
     this._nextId = 0;
     this._due = this._monotonic() + DIAGNOSTICS_INTERVAL;
     this.record('session-start', {});
-    this._timer = setInterval(() => { void this.flush(); }, DIAGNOSTICS_INTERVAL);
-    this._timer?.unref?.();
+    this._schedule();
     this._eventTarget?.addEventListener('pageshow', this._resume);
     this._visibilityTarget?.addEventListener('visibilitychange', this._resume);
   }
@@ -67,7 +66,7 @@ export class PlaybackDiagnostics {
   stop() {
     this._active = false;
     ++this._generation;
-    clearInterval(this._timer);
+    clearTimeout(this._timer);
     clearTimeout(this._requestTimer);
     this._timer = null;
     this._controller?.abort();
@@ -114,12 +113,34 @@ export class PlaybackDiagnostics {
     return payload;
   }
 
+  _schedule() {
+    clearTimeout(this._timer);
+    this._timer = null;
+    if (!this._active || this._inflight) return;
+    const generation = this._generation;
+    this._timer = setTimeout(() => {
+      if (generation !== this._generation) return;
+      this._timer = null;
+      void this.flush();
+    }, Math.max(0, this._due - this._monotonic()));
+    this._timer?.unref?.();
+  }
+
   flush() {
     if (!this._active) return Promise.resolve(false);
     if (!this._consent()) { this.stop(); return Promise.resolve(false); }
-    if (this._inflight || this._monotonic() < this._due) return this._inflight || Promise.resolve(false);
+    if (this._inflight) return this._inflight;
+    if (this._monotonic() < this._due) {
+      this._schedule();
+      return Promise.resolve(false);
+    }
+    clearTimeout(this._timer);
+    this._timer = null;
     this._due = this._monotonic() + DIAGNOSTICS_INTERVAL;
-    if (!this._batch && !this._queue.length) return Promise.resolve(false);
+    if (!this._batch && !this._queue.length) {
+      this._schedule();
+      return Promise.resolve(false);
+    }
     this._batch ||= this._makeBatch();
     const batch = this._batch;
     const generation = this._generation;
@@ -152,6 +173,7 @@ export class PlaybackDiagnostics {
       if (generation === this._generation) {
         this._inflight = null;
         this._controller = null;
+        this._schedule();
       }
     });
     this._inflight = operation;

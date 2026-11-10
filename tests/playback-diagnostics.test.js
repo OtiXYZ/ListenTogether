@@ -214,3 +214,74 @@ test('AudioPlayer records native media snapshots, pause reasons and one stall pe
     assert.equal(events.filter(event => event.type === 'playback-stall').length, 2);
   } finally { player.destroy(); }
 });
+
+test('automatic uploads keep the next fifteen-minute deadline after a callback arrives 250ms late', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const f = fixture();
+  f.reporter.start();
+  try {
+    f.advance(DIAGNOSTICS_INTERVAL + 250);
+    t.mock.timers.tick(DIAGNOSTICS_INTERVAL + 250);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.calls.length, 1);
+    f.reporter.record('media-playing', { currentTime: 30 });
+    f.advance(DIAGNOSTICS_INTERVAL - 250);
+    t.mock.timers.tick(DIAGNOSTICS_INTERVAL - 250);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.calls.length, 1);
+    f.advance(250);
+    t.mock.timers.tick(250);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.calls.length, 2);
+  } finally { f.reporter.stop(); }
+});
+
+test('an early automatic callback waits only the remaining deadline', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture();
+  f.reporter.start();
+  try {
+    f.advance(DIAGNOSTICS_INTERVAL - 250);
+    t.mock.timers.tick(DIAGNOSTICS_INTERVAL);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.calls.length, 0);
+    f.advance(249);
+    t.mock.timers.tick(249);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.calls.length, 0);
+    f.advance(1);
+    t.mock.timers.tick(1);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.calls.length, 1);
+  } finally { f.reporter.stop(); }
+});
+
+test('an upload settling past its next deadline resumes automatic scheduling without concurrent uploads', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let finish;
+  let calls = 0;
+  const f = fixture({ requestTimeout: DIAGNOSTICS_INTERVAL * 3, fetchImpl: () => {
+    calls++;
+    return calls === 1 ? new Promise(resolve => { finish = resolve; }) : Promise.resolve({ ok: true });
+  } });
+  f.reporter.start();
+  try {
+    f.advance(DIAGNOSTICS_INTERVAL);
+    t.mock.timers.tick(DIAGNOSTICS_INTERVAL);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls, 1);
+    f.reporter.record('media-waiting', { currentTime: 40 });
+    f.advance(DIAGNOSTICS_INTERVAL + 250);
+    t.mock.timers.tick(DIAGNOSTICS_INTERVAL + 250);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls, 1);
+    finish({ ok: true });
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(0);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls, 2);
+    t.mock.timers.tick(0);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls, 2);
+  } finally { f.reporter.stop(); }
+});

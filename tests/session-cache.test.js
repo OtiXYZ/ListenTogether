@@ -119,3 +119,40 @@ test('warm local room reads use three database calls including the external revi
   assert.equal((await request('/api/room', renamed.cookie)).status, 401);
   now += SESSION_CACHE_TTL;
 });
+
+test('RETURNING writes through first and all revoke a hot cached token', async t => {
+  const now = 1_800_000_000_000;
+  const DB = createWorkerDatabase({ dbPath: ':memory:' });
+  await DB.ready;
+  t.after(() => DB.close());
+  const env = { DB, PRESENCE: new MemoryPresence(),
+    SESSION_CACHE: new SessionCache({ now: () => now, revision: () => DB.authRevision }) };
+  const handle = createHandler({ now: () => now });
+  const login = async () => {
+    const response = await handle(new Request('http://returning.test/api/login', { method: 'POST',
+      headers: { origin: 'http://returning.test', 'content-type': 'application/json' },
+      body: JSON.stringify({ username: '听众' }),
+    }), env);
+    assert.equal(response.status, 200);
+    return response.headers.get('set-cookie').split(';')[0];
+  };
+  const protectedRead = cookie => handle(new Request('http://returning.test/api/playlists', { headers: { cookie } }), env);
+  const writes = [
+    ['first', 'DELETE FROM sessions WHERE username = ? RETURNING username', ['听众']],
+    ['all', 'DELETE FROM sessions WHERE username = ? RETURNING username', ['听众']],
+    ['first', 'WITH target AS (SELECT sid_hash FROM sessions WHERE username = ?) DELETE FROM sessions WHERE sid_hash IN (SELECT sid_hash FROM target) RETURNING username', ['听众']],
+    ['all', 'UPDATE sessions SET expires_at = ? WHERE username = ? RETURNING username', [now - 1, '听众']],
+  ];
+  for (const [method, sql, parameters] of writes) {
+    const cookie = await login();
+    assert.equal((await protectedRead(cookie)).status, 200);
+    assert.equal((await protectedRead(cookie)).status, 200);
+    const revision = DB.authRevision;
+    await DB.prepare('SELECT 1 AS value').first();
+    assert.equal(DB.authRevision, revision, 'ordinary reads preserve the auth cache');
+    const result = await DB.prepare(sql).bind(...parameters)[method]();
+    assert.equal((method === 'all' ? result.results[0] : result).username, '听众');
+    assert.equal((await protectedRead(cookie)).status, 401, `${method}: ${sql}`);
+    assert.ok(DB.authRevision > revision);
+  }
+});

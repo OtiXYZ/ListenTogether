@@ -142,7 +142,11 @@ export class WorkerDatabase {
   call(operation, data = {}) {
     if (this.failure || this.closing) return Promise.reject(this.failure || new Error('Database is closing'));
     if (this.pending.size >= 512 && operation !== 'close') return Promise.reject(Object.assign(new Error('Database queue is full'), { code: 'DATABASE_QUEUE_FULL' }));
-    const write = ['run', 'batch', 'exec'].includes(operation);
+    // first/all can execute RETURNING writes. Unknown SQL kinds are conservatively
+    // treated as writes, including PRAGMA and WITH, rather than trusting the API name.
+    const queryRead = ['first', 'all'].includes(operation) && /^\s*(SELECT|VALUES|EXPLAIN)\b/i.test(data.sql);
+    const write = ['run', 'batch', 'exec'].includes(operation)
+      || (['first', 'all'].includes(operation) && !queryRead);
     if (write) this.authRevision++;
     const id = ++this.sequence;
     return new Promise((resolveRequest, rejectRequest) => {
