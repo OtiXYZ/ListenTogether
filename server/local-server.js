@@ -7,7 +7,7 @@ import { realpath, stat } from 'node:fs/promises';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseEnv } from 'node:util';
-import { createHandler } from './api.js';
+import { createHandler, isXenoBridgePath } from './api.js';
 import { createWorkerDatabase } from './local-db.js';
 import { createLocalMusicAccounts } from './music-account-service.js';
 import { NETEASE_BRIDGE_ORIGIN } from './netease-browser-bridge.js';
@@ -19,7 +19,7 @@ import { createDiagnosticLog } from './diagnostic-log.js';
 import { MAX_BATCH_BYTES } from './client-diagnostics.js';
 
 const WEB_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
-const PRIVATE_CONFIG_KEYS = ['ALLOWED_USERNAMES', 'NETEASE_MUSIC_COOKIE', 'QQ_MUSIC_COOKIE', 'NETEASE_LOGIN_TRANSPORT', 'PUBLIC_ORIGIN', 'PUBLIC_DIRECT_ORIGIN', 'COOKIE_PATH', 'SESSION_COOKIE_NAME', 'HOMEPAGE', 'ROOM_ENTRY_CODE', 'ROOM_ACCESS_SIGNING_KEY'];
+const PRIVATE_CONFIG_KEYS = ['ALLOWED_USERNAMES', 'NETEASE_MUSIC_COOKIE', 'QQ_MUSIC_COOKIE', 'NETEASE_LOGIN_TRANSPORT', 'PUBLIC_ORIGIN', 'PUBLIC_DIRECT_ORIGIN', 'COOKIE_PATH', 'SESSION_COOKIE_NAME', 'HOMEPAGE', 'ROOM_ENTRY_CODE', 'ROOM_ACCESS_SIGNING_KEY', 'LISTEN_TOGETHER_XENO_TOKEN'];
 
 /** Local operator configuration, never part of public/ or an API response. */
 export function localMusicEnvironment({ configPath = join(WEB_ROOT, '.local/music.env'), environment = process.env } = {}) {
@@ -105,6 +105,17 @@ function requestURL(request, publicHosts) {
   catch { throw errorResponse(400, 'invalid-host', '请求地址无效。'); }
   if (base.username || base.password || base.pathname !== '/' || base.search || base.hash) throw errorResponse(400, 'invalid-host', '请求地址无效。');
   return { url: new URL(request.url, base), pathname: decoded };
+}
+
+function directXenoRequest(request) {
+  const localAddresses = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
+  const localHost = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i;
+  return localAddresses.includes(request.socket.remoteAddress)
+    && localHost.test(request.headers.host || '')
+    && !Object.keys(request.headers).some(name => (
+      name === 'forwarded' || name === 'x-real-ip' || name.startsWith('x-forwarded-')
+      || name === 'origin' || name === 'cookie' || name.startsWith('sec-fetch-')
+    ));
 }
 
 async function staticResponse(pathname, request, response, publicRoot, homepage) {
@@ -233,7 +244,14 @@ export function createLocalServer({
   const server = createServer(async (incoming, outgoing) => {
     outgoing.setHeader('x-content-type-options', 'nosniff');
     try {
-      const { url, pathname } = requestURL(incoming, publicHosts);
+      const rawPath = incoming.url?.split('?')[0];
+      const xenoBridge = isXenoBridgePath(rawPath);
+      if (xenoBridge && !directXenoRequest(incoming)) {
+        return writeResponse(errorResponse(404, 'bridge-unavailable', '点歌联动未启用。'), outgoing);
+      }
+      const { url, pathname } = xenoBridge
+        ? { url: new URL(incoming.url, 'http://127.0.0.1'), pathname: rawPath }
+        : requestURL(incoming, publicHosts);
       if (pathname === '/api/room/events') {
         if (incoming.method !== 'GET') return writeResponse(errorResponse(405, 'method-not-allowed', '不支持这个请求。'), outgoing);
         const origin = incoming.headers.origin;
@@ -270,12 +288,12 @@ export function createLocalServer({
             if (Array.isArray(value)) headers.set(name, value.join(', '));
             else if (value !== undefined) headers.set(name, value);
           }
-          const bodyLimit = pathname === '/api/diagnostics' ? MAX_BATCH_BYTES : pathname === '/api/profile/avatar' ? 25_000 : BODY_LIMIT;
+          const bodyLimit = xenoBridge ? 1024 : pathname === '/api/diagnostics' ? MAX_BATCH_BYTES : pathname === '/api/profile/avatar' ? 25_000 : BODY_LIMIT;
           const payload = ['GET', 'HEAD'].includes(incoming.method) ? undefined : await readBody(incoming, bodyLimit);
           const request = new Request(url, { method: incoming.method, headers, signal: controller.signal, ...(payload === undefined ? {} : { body: payload }) });
-          const result = await handler(request, env);
+          const result = await handler(request, env, { directXenoBridge: xenoBridge });
           if (controller.signal.aborted || outgoing.destroyed) { await result.body?.cancel(); return; }
-          const refreshNeeded = result.ok && ((pathname === '/api/room' && incoming.method === 'POST') || (pathname === '/api/profile/avatar' && incoming.method === 'PUT') || ['/api/login', '/api/logout'].includes(pathname));
+          const refreshNeeded = result.ok && ((['/api/room', '/api/xeno/request'].includes(pathname) && incoming.method === 'POST') || (pathname === '/api/profile/avatar' && incoming.method === 'PUT') || ['/api/login', '/api/logout'].includes(pathname));
           await writeResponse(result, outgoing, incoming.method === 'HEAD', pathname.startsWith('/api/bilibili/media/'));
           if (refreshNeeded) await refreshAll();
           return;

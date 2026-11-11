@@ -70,6 +70,12 @@ sudo systemctl status listentogether --no-pager
 
 首次部署使用上述 `ln -s`；已有 `current` 时按下方升级流程切换。不要覆盖既有链接或数据目录。
 
+### 与 Xeno 联动
+
+同机部署时，使用 `openssl rand -hex 32` 生成独立的 `LISTEN_TOGETHER_XENO_TOKEN`，放入 ListenTogether 和 Xeno 各自的私有环境配置。Xeno 直连 `http://127.0.0.1:4188`，凭专用令牌搜索网易云或 QQ 音乐并写入共享房间队列。
+
+ListenTogether 每轮切歌投票的第一票成功保存后产生通知事件，供 Xeno 读取。事件超过两分钟会跳过。联动默认关闭，接口仅接受不经反向代理的回环请求。
+
 ## 现有 Nginx 站点
 
 只将 `deploy/nginx-music.conf` 的 location 片段加入 **现有 otisuki.xyz 的 TLS server 块**，或在该块内 include。不要拿片段替换整个站点文件。检查已有 `/music` location 冲突，保留其他应用、证书与默认路由。
