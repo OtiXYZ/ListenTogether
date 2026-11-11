@@ -184,7 +184,8 @@ final class StartupUpdates {
         if (closed || offer == null || dialog != null || !canPresent.getAsBoolean() || apkUpdates.busy()) return;
         Offer next = offer;
         offer = null;
-        boolean apk = next.apk() != null;
+        // Prefer the compatible web update before offering a new native shell.
+        boolean apk = next.apk() != null && next.web() == null;
         String notes = apk ? next.apk().notes() : next.web().notes();
         String version = apk ? next.apk().version() : next.web().version();
         if (apk) offeredApk = next.apk().code();
