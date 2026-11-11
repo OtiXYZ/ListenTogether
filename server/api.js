@@ -3,6 +3,7 @@
  * Bilibili uses an authenticated stream for its required referrer.
  * Username-only login is intentionally a shared-friends identity selector.
  */
+import { timingSafeEqual } from 'node:crypto';
 import { ResolverCache } from './resolver-cache.js';
 import { MAX_IMPORT_TRACKS, MAX_QQ_IMPORT_TRACKS, normalizePlaylistImportInput, parseRequestedQuality, validateAudioUrl } from './music-providers.js';
 import { MAX_SAVED_PLAYLISTS, createPlaylistImportJobs } from './playlist-import-jobs.js';
@@ -43,6 +44,12 @@ const SEARCH_TRACKS = 160;
 const TRACK_VIP_CACHE_LIMIT = 4096;
 const MUSIC_PLATFORMS = ['netease', 'qq'];
 const SEARCH_PLATFORMS = [...MUSIC_PLATFORMS, 'bilibili'];
+const XENO_PATHS = new Set(['/api/xeno/search', '/api/xeno/request', '/api/xeno/events']);
+const XENO_TOKEN = /^[a-f0-9]{64}$/;
+const XENO_REQUEST_ID = /^[A-Za-z0-9_-]{1,80}$/;
+const XENO_RECORD_LIMIT = 128;
+const XENO_SEARCH_LIMIT = 8;
+const XENO_EVENT_AGE = 120_000;
 const membershipPlatforms = env => env.MUSIC_ACCOUNTS?.supports?.('bilibili') ? SEARCH_PLATFORMS : MUSIC_PLATFORMS;
 const searchPlatformNames = { netease: '网易云', qq: 'QQ音乐', bilibili: 'B 站' };
 
@@ -219,10 +226,10 @@ async function unlockRoom(request, origin, time, env, credentials) {
   return privateCookie(request, ROOM_ACCESS_COOKIE, `${payload}.${signature}`, ROOM_ACCESS_AGE / 1000, env);
 }
 
-async function body(request, limit = BODY_LIMIT) {
+async function body(request, limit = BODY_LIMIT, { checkOrigin = true } = {}) {
   if (!/^application\/json(?:;|$)/i.test(request.headers.get('content-type') || '')) bad('json-required', '请求必须使用 JSON。', 415);
   const origin = request.headers.get('origin');
-  if (!origin || origin !== new URL(request.url).origin || request.headers.get('sec-fetch-site') === 'cross-site') bad('origin-mismatch', '请从同频网页发起操作。', 403);
+  if (checkOrigin && (!origin || origin !== new URL(request.url).origin || request.headers.get('sec-fetch-site') === 'cross-site')) bad('origin-mismatch', '请从同频网页发起操作。', 403);
   if (Number(request.headers.get('content-length') || 0) > limit) bad('body-too-large', '请求内容过长。', 413);
   const reader = request.body?.getReader();
   let length = 0;
@@ -442,7 +449,7 @@ function settleTransition(state, transition, now) {
 }
 
 function snapshot(row, online, now, transition) {
-  const { recent, transitionStartedAt, queueFinished, activities, ...publicState } = row.state;
+  const { recent, transitionStartedAt, queueFinished, activities, xenoRequests, xenoSkipVotes, ...publicState } = row.state;
   return {
     ...clone(publicState), revision: row.revision, members: online.members, threshold: majority(online.members.length),
     activities: [...activities, ...online.joins].sort((a, b) => b.time - a.time).slice(0, ROOM_ACTIVITY_LIMIT),
@@ -585,11 +592,62 @@ async function mutateLibrary(db, username, key, transform) {
   bad('library-busy', '音乐库正在更新，请稍后再试。', 409);
 }
 
-async function mutateRoom(db, username, online, data, now, searchedTrack, readiness, withTrackVip) {
-  const track = data.action === 'enqueue' ? await knownTrack(db, username, data.trackId, now, searchedTrack) : null;
+function xenoRecords(state, key) {
+  return Array.isArray(state?.[key]) ? state[key] : [];
+}
+
+function addXenoRecord(state, key, record) {
+  state[key] = [record, ...xenoRecords(state, key)].slice(0, XENO_RECORD_LIMIT);
+}
+
+function xenoTrack(track) {
+  const label = (value, fallback) => [...value.toWellFormed().replace(/[\p{Cc}]/gu, ' ').trim()].slice(0, 120).join('') || fallback;
+  return { id: track.id, title: label(track.title, '未命名歌曲'), artist: label(track.artist, '未知艺术家') };
+}
+
+export const isXenoBridgePath = path => XENO_PATHS.has(path);
+const xenoBridgeConfigured = env => typeof env.LISTEN_TOGETHER_XENO_TOKEN === 'string'
+  && XENO_TOKEN.test(env.LISTEN_TOGETHER_XENO_TOKEN);
+
+function authorizeXenoBridge(request, env, direct) {
+  if (!direct || !xenoBridgeConfigured(env)) bad('bridge-unavailable', '点歌联动未启用。', 404);
+  const bearer = /^Bearer ([a-f0-9]{64})$/.exec(request.headers.get('authorization') || '');
+  if (!bearer || !timingSafeEqual(utf8.encode(bearer[1]), utf8.encode(env.LISTEN_TOGETHER_XENO_TOKEN))) {
+    bad('bridge-unauthorized', '点歌联动授权无效。', 401);
+  }
+}
+
+async function xenoVoteEvents(db, params, now) {
+  const values = params.getAll('after');
+  if (values.length > 1 || [...params.keys()].some(key => key !== 'after')
+    || (values.length && (!/^\d{1,16}$/.test(values[0]) || !Number.isSafeInteger(Number(values[0]))))) {
+    bad('invalid-event-cursor', '点歌联动事件游标无效。');
+  }
+  const row = await db.prepare('SELECT revision, state_json FROM room WHERE id = ?').bind(ROOM_ID).first();
+  const cursor = row?.revision ?? 0;
+  if (!values.length || Number(values[0]) > cursor) return { cursor, events: [] };
+  const after = Number(values[0]);
+  const events = xenoRecords(parseJSON(row?.state_json, null), 'xenoSkipVotes')
+    .filter(event => Number.isSafeInteger(event?.id) && event.id > after && event.id <= cursor
+      && Number.isFinite(event.at) && event.at <= now && now - event.at <= XENO_EVENT_AGE)
+    .map(({ id }) => ({ id })).sort((a, b) => a.id - b.id);
+  return { cursor, events };
+}
+
+async function mutateRoom(db, username, online, data, now, searchedTrack, readiness, withTrackVip, { bridge, recordXenoVotes = false } = {}) {
+  const track = bridge ? bridge.track
+    : data.action === 'enqueue' ? await knownTrack(db, username, data.trackId, now, searchedTrack) : null;
   for (let attempt = 0; attempt < 4; attempt++) {
     const row = await roomRow(db, now);
     const state = row.state;
+    if (bridge) {
+      const receipt = xenoRecords(state, 'xenoRequests').find(entry => entry.requestId === bridge.requestId);
+      if (receipt) {
+        if (receipt.track.id !== data.trackId) bad('request-id-conflict', '点歌请求编号已被另一首歌使用。', 409);
+        return { track: receipt.track };
+      }
+      if (!track) bad('unknown-track', '搜索结果已过期，请重新点歌。', 403);
+    }
     if (data.action !== 'ended' && reconcilePlayback(state, now)) {
       await saveCAS(db, row.revision, state);
       continue;
@@ -612,6 +670,7 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
         if (state.queueFinished) reconcilePlayback(state, now);
       }
       addRoomActivity(state.activities, { type: 'request', time: now, memberId: username, trackTitle: track.title });
+      if (bridge) addXenoRecord(state, 'xenoRequests', { requestId: bridge.requestId, track: xenoTrack(track) });
     } else if (data.action === 'remove') {
       if (!state.queue.some(track => track.id === data.trackId)) bad('not-queued', '这首歌已经不在待播列表中。', 404);
       state.queue = state.queue.filter(track => track.id !== data.trackId);
@@ -638,7 +697,10 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
       if (Object.hasOwn(data, 'currentId') && data.currentId !== (state.current?.id ?? null)) bad('stale-playback', '歌曲已更新，请重新确认是否切歌。', 409);
       if (!state.queue.length) bad('empty-queue', '先添加下一首歌，再来投票。', 409);
       if (state.votes.includes(username)) bad('already-voted', '你已经投过票了，等待其他听众的选择。', 409);
-      if (!state.votes.length) addRoomActivity(state.activities, { type: 'skip', time: now });
+      if (!state.votes.length) {
+        addRoomActivity(state.activities, { type: 'skip', time: now });
+        if (recordXenoVotes) addXenoRecord(state, 'xenoSkipVotes', { id: row.revision + 1, at: now });
+      }
       state.votes.push(username);
       if (state.votes.length >= majority(online.members.length)) skipped = advance(state, now, true);
     } else if (data.action === 'ended') {
@@ -652,6 +714,7 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
       state.roomName = data.name.trim();
     } else bad('unknown-action', '未知房间操作。');
     if (await saveCAS(db, row.revision, state)) {
+      if (bridge) return { track: xenoTrack(track) };
       const transition = transitionStatus(db, state, online, readiness);
       return { room: snapshot({ revision: row.revision + 1, state }, online, now, transition), skipped };
     }
@@ -683,6 +746,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
   };
   const playlistImports = createPlaylistImportJobs({ readPlaylist, now });
   const searchCatalog = new SearchCatalog();
+  const xenoSearchCatalog = new SearchCatalog();
   const activeSearches = new Map();
   const roomMutations = new WeakMap();
   const readinessByRoom = new WeakMap();
@@ -820,7 +884,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
     });
   }
   let searchCount = 0;
-  async function handle(request, env) {
+  async function handle(request, env, { directXenoBridge = false } = {}) {
     const receivedAt = now();
     const timedJson = (value, status = 200, headers = {}) => json({ ...value, serverReceivedAt: receivedAt, serverTime: now() }, status, headers);
     try {
@@ -828,6 +892,48 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
       const path = url.pathname.replace(/\/$/, '');
       if (!env.DB) bad('database-unavailable', '音乐库正在准备，请稍后再试。', 503);
       const time = now();
+      if (isXenoBridgePath(path)) {
+        authorizeXenoBridge(request, env, directXenoBridge && path === url.pathname);
+        if (path === '/api/xeno/events' && request.method === 'GET') return json(await xenoVoteEvents(env.DB, url.searchParams, time));
+        if (path === '/api/xeno/search' && request.method === 'POST') {
+          const data = await body(request, 1024, { checkOrigin: false });
+          const query = typeof data.query === 'string' ? data.query.trim() : '';
+          if (!query || [...query].length > 80 || /[\u0000-\u001f\u007f-\u009f]/u.test(query)) bad('INVALID_SEARCH_QUERY', '请输入1到80个字的歌名、歌手或专辑。');
+          if (request.signal.aborted) bad('SEARCH_CANCELLED', '搜索已取消。', 499);
+          if (searchCount >= 4) bad('SEARCH_BUSY', '正在搜索歌曲，请稍后再试。', 429);
+          searchCount++;
+          try {
+            const result = await searchTracks(query, { platform: 'all', limit: XENO_SEARCH_LIMIT, signal: request.signal });
+            if (request.signal.aborted) bad('SEARCH_CANCELLED', '搜索已取消。', 499);
+            if (!Array.isArray(result?.tracks)) bad('INVALID_SEARCH_RESPONSE', '平台暂时没有返回有效搜索结果，请重试。', 502);
+            const tracks = [...new Map(result.tracks.map(normalizeTrack).filter(track => track && MUSIC_PLATFORMS.includes(track.platform)).map(track => [track.id, track])).values()].slice(0, XENO_SEARCH_LIMIT);
+            xenoSearchCatalog.add(env.DB, tracks, now());
+            for (const track of tracks) rememberTrackVip(track.id, track.vip);
+            return json({ tracks: tracks.map(xenoTrack) });
+          } catch (error) {
+            if (request.signal.aborted || error?.name === 'AbortError') bad('SEARCH_CANCELLED', '搜索已取消。', 499);
+            throw error;
+          } finally {
+            searchCount--;
+          }
+        }
+        if (path === '/api/xeno/request' && request.method === 'POST') {
+          const data = await body(request, 1024, { checkOrigin: false });
+          const { trackId, requestId } = data;
+          if (typeof trackId !== 'string' || !/^(?:netease:\d{1,24}|qq:[A-Za-z0-9]{1,40})$/.test(trackId)
+            || typeof requestId !== 'string' || !XENO_REQUEST_ID.test(requestId)) bad('invalid-song-request', '点歌编号无效。');
+          const result = await serializeRoom(env.DB, async () => {
+            const time = now();
+            if (request.signal.aborted) bad('request-cancelled', '点歌请求已取消。', 499);
+            if (env.SESSION_CACHE) await env.DB.refreshAuthRevision?.();
+            const online = await onlineRoom(env, await allowedNames(env), time);
+            const track = xenoSearchCatalog.get(env.DB, trackId, time);
+            return mutateRoom(env.DB, 'Xeno', online, { action: 'enqueue', trackId }, time, null, readinessByRoom, withTrackVip, { bridge: { track, requestId } });
+          });
+          return json(result);
+        }
+        bad('method-not-allowed', '不支持这个请求。', 405);
+      }
       const entryCode = env.ROOM_ENTRY_CODE;
       const roomProtected = entryCode !== undefined;
       if (roomProtected) {
@@ -1096,7 +1202,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
             const report = { currentId: data.currentId, playbackVersion: data.playbackVersion, sidHash: currentSession.sidHash };
             return { room: await readRoom(env.DB, online, now, readinessByRoom, report), skipped: false };
           }
-          return mutateRoom(env.DB, currentSession.username, online, data, currentTime, searchedTrack, readinessByRoom, withTrackVip);
+          return mutateRoom(env.DB, currentSession.username, online, data, currentTime, searchedTrack, readinessByRoom, withTrackVip, { recordXenoVotes: xenoBridgeConfigured(env) });
         });
         return timedJson({ ...result, room: withSharing(result.room) });
       }
