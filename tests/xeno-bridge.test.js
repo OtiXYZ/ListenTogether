@@ -75,6 +75,7 @@ async function fixture(t, configuredToken = token) {
   return {
     request, bridge, login, browser, searchCalls, get base() { return base; },
     advanceTime(ms) { now += ms; },
+    storedRoom() { return app.db.prepare("SELECT revision, state_json FROM room WHERE id = 'shared'").first(); },
     async restart() { await app.close(); await start(); },
   };
 }
@@ -83,20 +84,75 @@ test('Xeno routes are disabled without a valid dedicated token', async t => {
   const f = await fixture(t, 'short');
   assert.equal((await f.bridge('events')).status, 404);
   assert.equal((await f.bridge('search', { query: '歌曲' })).status, 404);
+  assert.equal((await f.bridge('playing')).status, 404);
   assert.deepEqual(f.searchCalls, []);
 });
 
 test('Xeno routes require direct loopback and bearer auth and do not unlock browser routes', async t => {
   const f = await fixture(t);
   assert.equal((await f.request('/api/xeno/events')).status, 401);
+  assert.equal((await f.request('/api/xeno/playing')).status, 401);
   assert.equal((await f.request('/api/xeno/events', { headers: { authorization: `Bearer ${'b'.repeat(64)}` } })).status, 401);
   for (const headers of [{ host: 'listen.test' }, { 'x-forwarded-for': '203.0.113.2' }, { origin: 'http://localhost' }, { cookie: 'browser=1' }]) {
     assert.equal((await f.request('/api/xeno/events', { headers: { authorization: `Bearer ${token}`, ...headers } })).status, 404);
+    assert.equal((await f.request('/api/xeno/playing', { headers: { authorization: `Bearer ${token}`, ...headers } })).status, 404);
   }
   assert.equal((await f.request('/api/room', { browser: true, headers: { authorization: `Bearer ${token}` } })).status, 401);
   assert.deepEqual((await f.bridge('events')).data, { cursor: 0, events: [] });
   assert.equal((await f.bridge('events?after=0&after=1')).status, 400);
   assert.equal((await f.bridge('events?after=9007199254740992')).status, 400);
+});
+
+test('Xeno playing shows server-time progress, preserves paused progress and projects natural ends without changing the room', async t => {
+  const f = await fixture(t);
+  const status = async () => {
+    const result = await f.bridge('playing');
+    assert.equal(result.status, 200);
+    return result.data;
+  };
+  const empty = { current: null, positionSeconds: 0, durationSeconds: 0, playing: false, nextTitle: null };
+  const song = id => ({ title: `歌曲 ${id}`, artist: '测试歌手', source: 'netease' });
+  const initial = await f.storedRoom();
+  assert.deepEqual(await status(), empty);
+  assert.deepEqual(await f.storedRoom(), initial);
+
+  const alice = await f.login('Alice');
+  await f.browser('/api/search?q=歌曲', alice);
+  const act = async data => {
+    const result = await f.browser('/api/room', alice, data);
+    assert.equal(result.status, 200);
+    return result.data.room;
+  };
+  await act({ action: 'enqueue', trackId: 'netease:1' });
+  await act({ action: 'enqueue', trackId: 'netease:2' });
+  const first = { current: song(1), durationSeconds: 180, nextTitle: '歌曲 2' };
+  assert.deepEqual(await status(), { ...first, positionSeconds: 0, playing: false });
+  await act({ action: 'play' });
+  f.advanceTime(3_250);
+  assert.deepEqual(await status(), { ...first, positionSeconds: 3.25, playing: true });
+  await act({ action: 'pause' });
+  f.advanceTime(4_000);
+  assert.deepEqual(await status(), { ...first, positionSeconds: 3.25, playing: false });
+
+  await act({ action: 'seek', position: 179 });
+  await act({ action: 'play' });
+  f.advanceTime(2_000);
+  const beforeNaturalEnd = await f.storedRoom();
+  const second = { current: song(2), durationSeconds: 180, nextTitle: null };
+  assert.deepEqual(await status(), { ...second, positionSeconds: 0, playing: false });
+  assert.deepEqual(await f.storedRoom(), beforeNaturalEnd);
+
+  const transitioned = (await f.browser('/api/room', alice)).data.room;
+  assert.equal(transitioned.current.id, 'netease:2');
+  await act({ action: 'ready', currentId: transitioned.current.id, playbackVersion: transitioned.playbackVersion });
+  assert.deepEqual(await status(), { ...second, positionSeconds: 0, playing: false });
+  f.advanceTime(1_000);
+  assert.deepEqual(await status(), { ...second, positionSeconds: 0.25, playing: true });
+  await act({ action: 'seek', position: 179 });
+  f.advanceTime(2_000);
+  const beforeFinish = await f.storedRoom();
+  assert.deepEqual(await status(), empty);
+  assert.deepEqual(await f.storedRoom(), beforeFinish);
 });
 
 test('Xeno can only request its own canonical results and refreshes the room immediately', async t => {
@@ -158,10 +214,25 @@ test('only a successful first browser skip vote creates a durable, ordered notif
   assert.equal(next.status, 200);
   const ids = [first.data.room.revision, next.data.room.revision];
   assert.equal('xenoSkipVotes' in next.data.room, false);
-  assert.deepEqual((await f.bridge(`events?after=${baseline.cursor}`)).data, { cursor: ids[1], events: ids.map(id => ({ id })) });
+  assert.deepEqual((await f.bridge(`events?after=${baseline.cursor}`)).data, {
+    cursor: ids[1], events: [{ id: ids[0], nextTitle: '歌曲 2' }, { id: ids[1], nextTitle: '歌曲 3' }],
+  });
   assert.deepEqual((await f.bridge('events')).data, { cursor: ids[1], events: [] });
   await f.restart();
-  assert.deepEqual((await f.bridge(`events?after=${ids[0]}`)).data, { cursor: ids[1], events: [{ id: ids[1] }] });
+  assert.deepEqual((await f.bridge(`events?after=${ids[0]}`)).data, { cursor: ids[1], events: [{ id: ids[1], nextTitle: '歌曲 3' }] });
   f.advanceTime(120_001);
   assert.deepEqual((await f.bridge(`events?after=${baseline.cursor}`)).data, { cursor: ids[1], events: [] });
+});
+
+test('an immediate solo skip records the first queued song before advancing', async t => {
+  const f = await fixture(t);
+  const alice = await f.login('Alice');
+  await f.browser('/api/search?q=歌曲', alice);
+  const act = data => f.browser('/api/room', alice, data);
+  for (const id of [1, 2, 3]) assert.equal((await act({ action: 'enqueue', trackId: `netease:${id}` })).status, 200);
+  const { cursor } = (await f.bridge('events')).data;
+  const result = await act({ action: 'vote', currentId: 'netease:1' });
+  assert.equal(result.data.skipped, true);
+  assert.equal((await f.bridge('playing')).data.nextTitle, '歌曲 3');
+  assert.deepEqual((await f.bridge(`events?after=${cursor}`)).data.events, [{ id: result.data.room.revision, nextTitle: '歌曲 2' }]);
 });

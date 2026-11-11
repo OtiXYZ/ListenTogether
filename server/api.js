@@ -44,7 +44,7 @@ const SEARCH_TRACKS = 160;
 const TRACK_VIP_CACHE_LIMIT = 4096;
 const MUSIC_PLATFORMS = ['netease', 'qq'];
 const SEARCH_PLATFORMS = [...MUSIC_PLATFORMS, 'bilibili'];
-const XENO_PATHS = new Set(['/api/xeno/search', '/api/xeno/request', '/api/xeno/events']);
+const XENO_PATHS = new Set(['/api/xeno/search', '/api/xeno/request', '/api/xeno/events', '/api/xeno/playing']);
 const XENO_TOKEN = /^[a-f0-9]{64}$/;
 const XENO_REQUEST_ID = /^[A-Za-z0-9_-]{1,80}$/;
 const XENO_RECORD_LIMIT = 128;
@@ -344,8 +344,9 @@ function initialRoom(now) {
   return { roomName: '把日子慢慢听', playbackVersion: 0, current: null, queue: [], playing: false, queueFinished: false, position: 0, updatedAt: now, votes: [], recent: [], activities: [] };
 }
 
-async function roomRow(db, now) {
+async function roomRow(db, now, { initialize = true } = {}) {
   let row = await db.prepare('SELECT revision, state_json FROM room WHERE id = ?').bind(ROOM_ID).first();
+  if (!row && !initialize) return { revision: 0, state: initialRoom(now) };
   if (!row) {
     await db.prepare('INSERT OR IGNORE INTO room (id, revision, state_json) VALUES (?, ?, ?)').bind(ROOM_ID, 0, JSON.stringify(initialRoom(now))).run();
     row = await db.prepare('SELECT revision, state_json FROM room WHERE id = ?').bind(ROOM_ID).first();
@@ -600,9 +601,36 @@ function addXenoRecord(state, key, record) {
   state[key] = [record, ...xenoRecords(state, key)].slice(0, XENO_RECORD_LIMIT);
 }
 
+function xenoLabel(value, fallback) {
+  return [...String(value ?? '').toWellFormed().replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, ' ').trim()].slice(0, 120).join('') || fallback;
+}
+
 function xenoTrack(track) {
-  const label = (value, fallback) => [...value.toWellFormed().replace(/[\p{Cc}]/gu, ' ').trim()].slice(0, 120).join('') || fallback;
-  return { id: track.id, title: label(track.title, '未命名歌曲'), artist: label(track.artist, '未知艺术家') };
+  return { id: track.id, title: xenoLabel(track.title, '未命名歌曲'), artist: xenoLabel(track.artist, '未知艺术家') };
+}
+
+function xenoNextTitle(state) {
+  return state.queue.length ? xenoLabel(state.queue[0].title, '未命名歌曲') : null;
+}
+
+async function xenoPlayback(db, clock) {
+  const { state } = await roomRow(db, clock(), { initialize: false });
+  const now = clock();
+  // Apply the normal end-of-track rules to this snapshot without writing
+  // room state or advancing the browser's readiness barrier.
+  reconcilePlayback(state, now);
+  const track = state.queueFinished ? null : state.current;
+  return {
+    current: track ? {
+      title: xenoLabel(track.title, '未命名歌曲'),
+      artist: xenoLabel(track.artist, '未知艺术家'),
+      source: track.platform,
+    } : null,
+    positionSeconds: track ? elapsed(state, now) : 0,
+    durationSeconds: track?.duration || 0,
+    playing: Boolean(track && state.playing && state.updatedAt <= now),
+    nextTitle: xenoNextTitle(state),
+  };
 }
 
 export const isXenoBridgePath = path => XENO_PATHS.has(path);
@@ -630,7 +658,10 @@ async function xenoVoteEvents(db, params, now) {
   const events = xenoRecords(parseJSON(row?.state_json, null), 'xenoSkipVotes')
     .filter(event => Number.isSafeInteger(event?.id) && event.id > after && event.id <= cursor
       && Number.isFinite(event.at) && event.at <= now && now - event.at <= XENO_EVENT_AGE)
-    .map(({ id }) => ({ id })).sort((a, b) => a.id - b.id);
+    .map(event => Object.hasOwn(event, 'nextTitle')
+      ? { id: event.id, nextTitle: xenoLabel(event.nextTitle, null) }
+      : { id: event.id })
+    .sort((a, b) => a.id - b.id);
   return { cursor, events };
 }
 
@@ -699,7 +730,7 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
       if (state.votes.includes(username)) bad('already-voted', '你已经投过票了，等待其他听众的选择。', 409);
       if (!state.votes.length) {
         addRoomActivity(state.activities, { type: 'skip', time: now });
-        if (recordXenoVotes) addXenoRecord(state, 'xenoSkipVotes', { id: row.revision + 1, at: now });
+        if (recordXenoVotes) addXenoRecord(state, 'xenoSkipVotes', { id: row.revision + 1, at: now, nextTitle: xenoNextTitle(state) });
       }
       state.votes.push(username);
       if (state.votes.length >= majority(online.members.length)) skipped = advance(state, now, true);
@@ -895,6 +926,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
       if (isXenoBridgePath(path)) {
         authorizeXenoBridge(request, env, directXenoBridge && path === url.pathname);
         if (path === '/api/xeno/events' && request.method === 'GET') return json(await xenoVoteEvents(env.DB, url.searchParams, time));
+        if (path === '/api/xeno/playing' && request.method === 'GET') return json(await xenoPlayback(env.DB, now));
         if (path === '/api/xeno/search' && request.method === 'POST') {
           const data = await body(request, 1024, { checkOrigin: false });
           const query = typeof data.query === 'string' ? data.query.trim() : '';
