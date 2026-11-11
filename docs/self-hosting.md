@@ -74,7 +74,7 @@ sudo systemctl status listentogether --no-pager
 
 同机部署时，使用 `openssl rand -hex 32` 生成独立的 `LISTEN_TOGETHER_XENO_TOKEN`，放入 ListenTogether 和 Xeno 各自的私有环境配置。Xeno 直连 `http://127.0.0.1:4188`，凭专用令牌搜索网易云或 QQ 音乐并写入共享房间队列。
 
-ListenTogether 每轮切歌投票的第一票成功保存后产生通知事件，供 Xeno 读取。事件超过两分钟会跳过。联动默认关闭，接口仅接受不经反向代理的回环请求。
+Xeno 的 `/正在播放` 和 `/playing` 通过 `GET /api/xeno/playing` 读取当前曲目、服务端播放进度和下一首歌。ListenTogether 每轮切歌投票的第一票成功保存后产生通知事件，并记录当时待播队列的第一首歌。事件超过两分钟会跳过。联动默认关闭，接口仅接受不经反向代理的回环请求。
 
 ## 现有 Nginx 站点
 
