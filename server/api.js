@@ -42,6 +42,10 @@ const SEARCH_TTL = 10 * 60 * 1000;
 const SEARCH_SESSIONS = 64;
 const SEARCH_TRACKS = 160;
 const TRACK_VIP_CACHE_LIMIT = 4096;
+const MAX_CUSTOM_PLAYLIST_TRACKS = 500;
+const PLAYLIST_NAME_MAX = 40;
+const PLAYLIST_REFRESH_TIMEOUT_MS = 12_000;
+const MAX_OPEN_PLAYLIST_REFRESHES = 8;
 const MUSIC_PLATFORMS = ['netease', 'qq'];
 const SEARCH_PLATFORMS = [...MUSIC_PLATFORMS, 'bilibili'];
 const XENO_PATHS = new Set(['/api/xeno/search', '/api/xeno/request', '/api/xeno/events', '/api/xeno/playing']);
@@ -388,6 +392,13 @@ function advance(state, now, prepare = false) {
   return true;
 }
 
+function advanceFromVote({ state, revision }, now, threshold) {
+  const fromTrackId = state.current?.id ?? null;
+  if (!advance(state, now, true)) return false;
+  state.lastVoteSkip = { revision: revision + 1, fromTrackId, toTrackId: state.current.id, threshold };
+  return true;
+}
+
 // Reconcile even when no browser reports ended. The next track gets its own
 // clock anchor rather than inheriting time lost to a delayed room update.
 function reconcilePlayback(state, now) {
@@ -482,9 +493,10 @@ async function readRoom(db, online, clock, readiness, report) {
     const transition = transitionStatus(db, row.state, online, readiness, report);
     changed = settleTransition(row.state, transition, now) || changed;
     changed = reconcilePlayback(row.state, now) || changed;
-    const qualified = row.state.queue.length && row.state.votes.length >= majority(online.members.length);
+    const threshold = majority(online.members.length);
+    const qualified = row.state.queue.length && row.state.votes.length >= threshold;
     if (!changed && !qualified) return snapshot(row, online, now, transition);
-    if (qualified) advance(row.state, now, true);
+    if (qualified) advanceFromVote(row, now, threshold);
     if (await saveCAS(db, row.revision, row.state)) {
       return snapshot({ revision: row.revision + 1, state: row.state }, online, now, transitionStatus(db, row.state, online, readiness));
     }
@@ -510,15 +522,17 @@ function normalizeTrack(track) {
   };
 }
 
-function normalizeImportedPlaylist(imported) {
+function normalizeImportedPlaylist(imported, { allowEmpty = false } = {}) {
   if (!['netease', 'qq'].includes(imported?.platform) || !imported.id || !Array.isArray(imported.tracks)) {
     bad('invalid-provider-response', '平台返回的歌单内容无效。', 502);
   }
   const { platform } = imported;
   const limit = platform === 'qq' ? MAX_QQ_IMPORT_TRACKS : MAX_IMPORT_TRACKS;
   const tracks = [...new Map(imported.tracks.map(normalizeTrack).filter(Boolean).map(track => [track.id, track])).values()].slice(0, limit);
-  if (!tracks.length) bad('empty-playlist', '没有读取到可导入歌曲，请确认这是公开歌单。', 422);
   const total = Math.max(imported.tracks.length, Number(imported.total) || 0);
+  if (!tracks.length && !(allowEmpty && imported.emptyConfirmed === true && total === 0 && !imported.partial)) {
+    bad('empty-playlist', '没有读取到可导入歌曲，请确认这是公开歌单。', 422);
+  }
   return {
     name: String(imported.title || '导入的歌单').slice(0, 200), platform, sourceId: String(imported.id),
     cover: String(imported.cover || '').slice(0, 2000), tracks, total,
@@ -526,30 +540,124 @@ function normalizeImportedPlaylist(imported) {
   };
 }
 
-async function saveImportedPlaylist(db, username, imported, time) {
+async function saveImportedPlaylist(db, username, imported, time, refreshOnOpen) {
   const { platform, sourceId, name } = imported;
   const playlist = { ...imported, updatedAt: time };
   const saved = await db.prepare(`
-    INSERT INTO user_playlists (id, username, platform, source_id, name, data_json, updated_at)
-    SELECT ?, ?, ?, ?, ?, ?, ?
-    WHERE (SELECT COUNT(*) FROM user_playlists WHERE username = ?) < ?
-       OR EXISTS (SELECT 1 FROM user_playlists WHERE username = ? AND platform = ? AND source_id = ?)
-    ON CONFLICT(username, platform, source_id) DO UPDATE SET name = excluded.name, data_json = excluded.data_json, updated_at = excluded.updated_at
-    WHERE ? = 0 OR CASE WHEN json_valid(user_playlists.data_json) THEN COALESCE(json_array_length(user_playlists.data_json, '$.tracks'), 0) ELSE 0 END <= ?
-    RETURNING id
-  `).bind(crypto.randomUUID(), username, platform, sourceId, name, JSON.stringify(playlist), time, username, MAX_SAVED_PLAYLISTS,
-    username, platform, sourceId, Number(imported.partial), imported.tracks.length).first();
+    INSERT INTO user_playlists (id, username, platform, source_id, name, data_json, updated_at, refresh_on_open)
+    SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, COALESCE(?8, 0)
+    WHERE (SELECT COUNT(*) FROM user_playlists WHERE username = ?2) < ?9
+       OR EXISTS (SELECT 1 FROM user_playlists WHERE username = ?2 AND platform = ?3 AND source_id = ?4)
+    ON CONFLICT(username, platform, source_id) DO UPDATE SET
+      name = excluded.name, data_json = excluded.data_json,
+      updated_at = MAX(user_playlists.updated_at + 1, excluded.updated_at),
+      refresh_on_open = COALESCE(?8, user_playlists.refresh_on_open)
+    WHERE ?10 = 0 OR CASE WHEN json_valid(user_playlists.data_json) THEN COALESCE(json_array_length(user_playlists.data_json, '$.tracks'), 0) ELSE 0 END <= ?11
+    RETURNING id, updated_at, refresh_on_open
+  `).bind(crypto.randomUUID(), username, platform, sourceId, name, JSON.stringify(playlist), time,
+    refreshOnOpen === null ? null : Number(refreshOnOpen), MAX_SAVED_PLAYLISTS, Number(imported.partial), imported.tracks.length).first();
   if (!saved) {
     const existing = imported.partial && await db.prepare('SELECT id FROM user_playlists WHERE username = ? AND platform = ? AND source_id = ?').bind(username, platform, sourceId).first();
     if (existing) bad('playlist-partial-reimport', '这次读到的歌曲较少，已保留之前保存的歌单。', 409);
     bad('playlist-limit', '每位用户最多保存 20 个歌单。', 409);
   }
-  return { ...playlist, id: saved.id };
+  return { ...playlist, id: saved.id, updatedAt: saved.updated_at, refreshOnOpen: Boolean(saved.refresh_on_open) };
+}
+
+function savedPlaylist(row) {
+  const playlist = { ...parseJSON(row.data_json, {}), id: row.id, updatedAt: row.updated_at };
+  if (MUSIC_PLATFORMS.includes(row.platform)) playlist.refreshOnOpen = Boolean(row.refresh_on_open);
+  return playlist;
 }
 
 async function listPlaylists(db, username) {
-  const rows = await db.prepare('SELECT id, data_json, updated_at FROM user_playlists WHERE username = ? ORDER BY updated_at DESC').bind(username).all();
-  return (rows.results || []).map(row => ({ ...parseJSON(row.data_json, {}), id: row.id, updatedAt: row.updated_at }));
+  const rows = await db.prepare('SELECT id, platform, data_json, updated_at, refresh_on_open FROM user_playlists WHERE username = ? ORDER BY updated_at DESC').bind(username).all();
+  return (rows.results || []).map(savedPlaylist);
+}
+
+async function readImportedPlaylist(db, username, id) {
+  const row = await db.prepare('SELECT id, platform, source_id, data_json, updated_at, refresh_on_open FROM user_playlists WHERE id = ? AND username = ?')
+    .bind(id, username).first();
+  if (!row) bad('playlist-not-found', '找不到这个歌单。', 404);
+  if (!MUSIC_PLATFORMS.includes(row.platform)) bad('playlist-not-imported', '只有网易云和 QQ 音乐的导入歌单支持打开时更新。', 409);
+  return row;
+}
+
+async function setPlaylistRefresh(db, session, id, refreshOnOpen, time) {
+  const { username, sidHash } = session;
+  const row = await db.prepare(`
+    UPDATE user_playlists SET refresh_on_open = ?,
+      updated_at = CASE WHEN refresh_on_open = ? THEN updated_at ELSE MAX(updated_at + 1, ?) END
+    WHERE id = ? AND username = ? AND platform IN ('netease', 'qq')
+      AND EXISTS (SELECT 1 FROM sessions WHERE sid_hash = ? AND username = ? AND expires_at > ?)
+    RETURNING id, platform, data_json, updated_at, refresh_on_open
+  `).bind(Number(refreshOnOpen), Number(refreshOnOpen), time, id, username, sidHash, username, time).first();
+  if (row) return savedPlaylist(row);
+  await readImportedPlaylist(db, username, id);
+  bad('unauthorized', '登录状态已更新，请重新登录。', 401);
+}
+
+async function createCustomPlaylist(db, session, data, time) {
+  const name = typeof data.name === 'string' ? data.name.trim() : '';
+  if (!name || [...name].length > PLAYLIST_NAME_MAX || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(name)) {
+    bad('invalid-playlist-name', `歌单名称需要 1 到 ${PLAYLIST_NAME_MAX} 个字。`);
+  }
+  const sourceId = data.requestId === undefined ? randomToken().slice(0, 32) : data.requestId;
+  if (typeof sourceId !== 'string' || !/^[a-f0-9]{32}$/.test(sourceId)) bad('invalid-request-id', '新建歌单的请求编号无效。');
+  const { username, sidHash } = session;
+  const playlist = { id: crypto.randomUUID(), platform: 'custom', sourceId, name, tracks: [], total: 0, updatedAt: time };
+  const saved = await db.prepare(`
+    INSERT INTO user_playlists (id, username, platform, source_id, name, data_json, updated_at)
+    SELECT ?, username, 'custom', ?, ?, ?, ? FROM sessions
+    WHERE sid_hash = ? AND username = ? AND expires_at > ?
+      AND (SELECT COUNT(*) FROM user_playlists WHERE username = ?) < ?
+    ON CONFLICT(username, platform, source_id) DO NOTHING
+    RETURNING id
+  `).bind(playlist.id, sourceId, name, JSON.stringify(playlist), time, sidHash, username, time, username, MAX_SAVED_PLAYLISTS).first();
+  if (saved) return { playlist, created: true };
+
+  const existing = await db.prepare("SELECT data_json FROM user_playlists WHERE username = ? AND platform = 'custom' AND source_id = ?")
+    .bind(username, sourceId).first();
+  if (existing) {
+    const previous = JSON.parse(existing.data_json);
+    if (previous.name !== name) bad('playlist-request-conflict', '这个请求编号已用于新建另一张歌单。', 409);
+    return { playlist: previous, created: false };
+  }
+  const active = await db.prepare('SELECT 1 FROM sessions WHERE sid_hash = ? AND username = ? AND expires_at > ?').bind(sidHash, username, time).first();
+  if (!active) bad('unauthorized', '登录状态已更新，请重新登录。', 401);
+  bad('playlist-limit', '每位用户最多保存 20 个歌单。', 409);
+}
+
+async function editCustomPlaylist(db, session, id, trackId, { remove, readTrack, now }) {
+  if (typeof trackId !== 'string' || !trackId || trackId.length > 70) bad('invalid-track', '歌曲编号无效。');
+  const { username, sidHash } = session;
+  let track;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const row = await db.prepare('SELECT platform, data_json, updated_at FROM user_playlists WHERE id = ? AND username = ?').bind(id, username).first();
+    if (!row) bad('playlist-not-found', '找不到这个歌单。', 404);
+    if (row.platform !== 'custom') bad('playlist-read-only', '只能编辑自建歌单。', 409);
+    const playlist = { ...JSON.parse(row.data_json), id, updatedAt: row.updated_at };
+    const containsTrack = playlist.tracks.some(item => item.id === trackId);
+    if (containsTrack !== remove) return playlist;
+    if (!remove && playlist.tracks.length >= MAX_CUSTOM_PLAYLIST_TRACKS) {
+      bad('playlist-track-limit', `自建歌单最多保存 ${MAX_CUSTOM_PLAYLIST_TRACKS} 首。`, 409);
+    }
+    if (!remove) track ??= await readTrack(trackId);
+    const tracks = remove ? playlist.tracks.filter(item => item.id !== trackId) : [...playlist.tracks, track];
+    const time = now();
+    const updated = { ...playlist, tracks, total: tracks.length, updatedAt: Math.max(time, playlist.updatedAt + 1) };
+    // Re-read on conflict so concurrent edits preserve each other's changes.
+    const saved = await db.prepare(`
+      UPDATE user_playlists SET data_json = ?, updated_at = ?
+      WHERE id = ? AND username = ? AND platform = 'custom' AND data_json = ?
+        AND EXISTS (SELECT 1 FROM sessions WHERE sid_hash = ? AND username = ? AND expires_at > ?)
+      RETURNING id
+    `).bind(JSON.stringify(updated), updated.updatedAt, id, username, row.data_json, sidHash, username, time).first();
+    if (saved) return updated;
+    const active = await db.prepare('SELECT 1 FROM sessions WHERE sid_hash = ? AND username = ? AND expires_at > ?').bind(sidHash, username, time).first();
+    if (!active) bad('unauthorized', '登录状态已更新，请重新登录。', 401);
+  }
+  bad('playlist-busy', '歌单正在更新，请稍后再试。', 409);
 }
 
 async function library(db, username) {
@@ -574,7 +682,7 @@ async function knownTrack(db, username, trackId, now, searchedTrack) {
   const own = await library(db, username);
   const saved = [...own.favorites, ...own.history].find(track => track.id === trackId);
   if (saved) return saved;
-  const searched = searchedTrack?.(trackId);
+  const searched = await searchedTrack?.(trackId);
   if (searched) return clone(searched);
   bad('unknown-track', '歌曲尚未载入或搜索结果已过期，请重新搜索，或从自己的歌单点歌。', 403);
 }
@@ -733,7 +841,8 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
         if (recordXenoVotes) addXenoRecord(state, 'xenoSkipVotes', { id: row.revision + 1, at: now, nextTitle: xenoNextTitle(state) });
       }
       state.votes.push(username);
-      if (state.votes.length >= majority(online.members.length)) skipped = advance(state, now, true);
+      const threshold = majority(online.members.length);
+      if (state.votes.length >= threshold) skipped = advanceFromVote(row, now, threshold);
     } else if (data.action === 'ended') {
       if (data.currentId !== state.current?.id || (!Object.hasOwn(data, 'playbackVersion') && data.revision !== row.revision)) bad('stale-playback', '歌曲状态已更新。', 409);
       if (!state.playing || !state.current || elapsed(state, now) < (state.current.duration || Infinity)) bad('not-ended', '歌曲尚未播放完毕。', 409);
@@ -770,12 +879,49 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
   }
   const withPlaylistTrackVip = playlist => Array.isArray(playlist.tracks)
     ? { ...playlist, tracks: playlist.tracks.map(withTrackVip) } : playlist;
-  const readPlaylist = async (input, options) => {
-    const playlist = normalizeImportedPlaylist(await importPlaylist(input, options));
+  const readPlaylist = async (input, { allowEmpty = false, ...options } = {}) => {
+    const playlist = normalizeImportedPlaylist(await importPlaylist(input, options), { allowEmpty });
     for (const track of playlist.tracks) rememberTrackVip(track.id, track.vip);
     return withPlaylistTrackVip(playlist);
   };
   const playlistImports = createPlaylistImportJobs({ readPlaylist, now });
+  const openingPlaylistReads = new Map();
+  async function refreshImportedPlaylist(db, session, id, callerSignal) {
+    const { username, sidHash } = session;
+    const row = await readImportedPlaylist(db, username, id);
+    if (!row.refresh_on_open) return { playlist: savedPlaylist(row) };
+    const key = `${row.platform}:${row.source_id}`;
+    let pending = openingPlaylistReads.get(key);
+    if (!pending) {
+      if (openingPlaylistReads.size >= MAX_OPEN_PLAYLIST_REFRESHES) {
+        return { playlist: savedPlaylist(row), refreshFailed: true };
+      }
+      const signal = AbortSignal.timeout(PLAYLIST_REFRESH_TIMEOUT_MS);
+      pending = readPlaylist(key, { signal, allowEmpty: true }).finally(() => openingPlaylistReads.delete(key));
+      openingPlaylistReads.set(key, pending);
+    }
+    const imported = await pending.catch(() => null);
+    const maxTracks = row.platform === 'qq' ? MAX_QQ_IMPORT_TRACKS : MAX_IMPORT_TRACKS;
+    const minimum = imported && Math.max(savedPlaylist(row).tracks?.length || 0, Math.min(imported.total, maxTracks));
+    if (!imported || imported.platform !== row.platform || imported.sourceId !== row.source_id
+      || (imported.partial && imported.tracks.length < minimum)) {
+      const latest = await readImportedPlaylist(db, username, id);
+      return { playlist: savedPlaylist(latest), refreshFailed: Boolean(latest.refresh_on_open && latest.updated_at === row.updated_at) };
+    }
+    if (callerSignal.aborted) bad('request-cancelled', '歌单更新已取消。', 499);
+    const time = now();
+    const updated = await db.prepare(`
+      UPDATE user_playlists SET name = ?, data_json = ?, updated_at = MAX(updated_at + 1, ?)
+      WHERE id = ? AND username = ? AND refresh_on_open = 1 AND updated_at = ?
+        AND EXISTS (SELECT 1 FROM sessions WHERE sid_hash = ? AND username = ? AND expires_at > ?)
+      RETURNING id, platform, data_json, updated_at, refresh_on_open
+    `).bind(imported.name, JSON.stringify(imported), time, id, username, row.updated_at, sidHash, username, time).first();
+    if (updated) return { playlist: savedPlaylist(updated) };
+    const latest = await readImportedPlaylist(db, username, id);
+    const active = await db.prepare('SELECT 1 FROM sessions WHERE sid_hash = ? AND username = ? AND expires_at > ?').bind(sidHash, username, time).first();
+    if (!active) bad('unauthorized', '登录状态已更新，请重新登录。', 401);
+    return { playlist: savedPlaylist(latest) };
+  }
   const searchCatalog = new SearchCatalog();
   const xenoSearchCatalog = new SearchCatalog();
   const activeSearches = new Map();
@@ -1239,6 +1385,10 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         return timedJson({ ...result, room: withSharing(result.room) });
       }
       if (path === '/api/playlists' && request.method === 'GET') return timedJson({ playlists: (await listPlaylists(env.DB, username)).map(withPlaylistTrackVip) });
+      if (path === '/api/playlists' && request.method === 'POST') {
+        const result = await createCustomPlaylist(env.DB, session, await body(request), now());
+        return timedJson({ playlist: withPlaylistTrackVip(result.playlist) }, result.created ? 201 : 200);
+      }
       if (path === '/api/playlists/import' && request.method === 'GET') {
         const jobs = env.PLAYLIST_IMPORT_JOBS ? await playlistImports.list(env.DB, username) : [];
         return timedJson({ jobs });
@@ -1246,19 +1396,55 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
       if (path === '/api/playlists/import' && request.method === 'POST') {
         const data = await body(request);
         if (typeof data.url !== 'string' || data.url.length > 3000 || !data.url.trim()) bad('invalid-playlist', '请粘贴网易云或 QQ 音乐歌单链接。');
+        if (data.refreshOnOpen !== undefined && typeof data.refreshOnOpen !== 'boolean') bad('invalid-playlist-refresh', '请选择是否在打开歌单时更新。');
+        const refreshOnOpen = data.refreshOnOpen ?? null;
         if (data.background === true && env.PLAYLIST_IMPORT_JOBS) {
           const input = normalizePlaylistImportInput(data.url);
-          const job = await playlistImports.enqueue(env.DB, username, input);
+          const job = await playlistImports.enqueue(env.DB, username, input, refreshOnOpen);
           if (!job) bad('playlist-import-busy', '导入队列暂时无法接收任务，请稍后再试。', 409);
           return timedJson({ job }, 202);
         }
         const imported = await readPlaylist(data.url, { signal: request.signal });
-        const playlist = await saveImportedPlaylist(env.DB, username, imported, now());
+        const playlist = await saveImportedPlaylist(env.DB, username, imported, now(), refreshOnOpen);
         return timedJson({ playlist });
       }
-      if (path.startsWith('/api/playlists/') && request.method === 'DELETE') {
+      const playlistRefreshPath = /^\/api\/playlists\/([^/]+)\/refresh$/.exec(path);
+      if (playlistRefreshPath && request.method === 'POST') {
         await body(request);
-        const id = decodeURIComponent(path.slice('/api/playlists/'.length));
+        const result = await refreshImportedPlaylist(env.DB, session, decodeURIComponent(playlistRefreshPath[1]), request.signal);
+        return timedJson({ ...result, playlist: withPlaylistTrackVip(result.playlist) });
+      }
+      const playlistTracksPath = /^\/api\/playlists\/([^/]+)\/tracks$/.exec(path);
+      if (playlistTracksPath && ['POST', 'DELETE'].includes(request.method)) {
+        const { trackId } = await body(request);
+        const id = decodeURIComponent(playlistTracksPath[1]);
+        const readTrack = async id => {
+          const source = await knownTrack(env.DB, username, id, time, async trackId => {
+            const candidate = searchedTrack(trackId);
+            if (candidate?.platform !== 'bilibili') return candidate;
+            const cookie = await env.MUSIC_ACCOUNTS?.cookie(session, 'bilibili');
+            return loadBilibiliTrack(candidate.sourceId, { signal: request.signal, cookie });
+          });
+          const track = normalizeTrack(source);
+          if (track?.id !== id || (track.platform === 'bilibili' && !track.duration)) {
+            bad('invalid-provider-response', '没有收到有效的歌曲信息，请重新搜索。', 502);
+          }
+          rememberTrackVip(track.id, track.vip);
+          return withTrackVip(track);
+        };
+        const playlist = await editCustomPlaylist(env.DB, session, id, trackId, { remove: request.method === 'DELETE', readTrack, now });
+        return timedJson({ playlist: withPlaylistTrackVip(playlist) });
+      }
+      const playlistPath = /^\/api\/playlists\/([^/]+)$/.exec(path);
+      if (playlistPath && request.method === 'PATCH') {
+        const { refreshOnOpen } = await body(request);
+        if (typeof refreshOnOpen !== 'boolean') bad('invalid-playlist-refresh', '请选择是否在打开歌单时更新。');
+        const playlist = await setPlaylistRefresh(env.DB, session, decodeURIComponent(playlistPath[1]), refreshOnOpen, now());
+        return timedJson({ playlist: withPlaylistTrackVip(playlist) });
+      }
+      if (playlistPath && request.method === 'DELETE') {
+        await body(request);
+        const id = decodeURIComponent(playlistPath[1]);
         const result = await env.DB.prepare('DELETE FROM user_playlists WHERE id = ? AND username = ?').bind(id, username).run();
         if (!Number(result.meta?.changes ?? result.changes ?? 0)) bad('playlist-not-found', '找不到这个歌单。', 404);
         return timedJson({ ok: true });

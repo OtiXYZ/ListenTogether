@@ -280,7 +280,10 @@ async function importNetEase(id, options) {
   const headers = { Referer: 'https://music.163.com/' };
   const data = await jsonRequest(`https://music.163.com/api/v6/playlist/detail?id=${id}&n=${MAX_IMPORT_TRACKS}&s=0`, { ...options, headers });
   const playlist = data.playlist || data.result;
-  if (data.code !== 200 || !playlist) throw new ProviderError('PLAYLIST_UNAVAILABLE', '网易云歌单不存在、未公开或暂时无法访问。');
+  if (data.code !== 200 || !playlist || (playlist.id != null && String(playlist.id) !== id)
+    || (playlist.privacy != null && Number(playlist.privacy) !== 0)) {
+    throw new ProviderError('PLAYLIST_UNAVAILABLE', '网易云歌单不存在、未公开或暂时无法访问。');
+  }
   const rawTracks = Array.isArray(playlist.tracks) ? playlist.tracks : [];
   const rawTrackIds = Array.isArray(playlist.trackIds) ? playlist.trackIds : [];
   const desired = (rawTrackIds.length ? rawTrackIds : rawTracks).map(track => String(track?.id ?? '')).filter(numericId).slice(0, MAX_IMPORT_TRACKS);
@@ -306,6 +309,8 @@ async function importNetEase(id, options) {
   if (!tracks.length && total > 0) throw new ProviderError('PLAYLIST_TRACKS_UNAVAILABLE', '网易云未返回可导入的歌曲，歌单可能需要平台登录。');
   return {
     platform: 'netease', id, title: safeText(playlist.name) || '网易云歌单',
+    ...(total === 0 && [0, '0'].includes(playlist.trackCount) && !rawTracks.length && !rawTrackIds.length
+      && (Array.isArray(playlist.tracks) || Array.isArray(playlist.trackIds)) ? { emptyConfirmed: true } : {}),
     cover: imageUrl(playlist.coverImgUrl, 'netease'), tracks, total, partial,
     notes: partial ? [`已导入平台可公开读取的 ${tracks.length} / ${total} 首歌曲；单次最多 ${MAX_IMPORT_TRACKS} 首。`] : [],
   };
@@ -364,7 +369,11 @@ async function importQQ(id, options) {
   try {
     const data = await jsonRequest(`https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg?${query}`, { ...options, headers: { Referer: 'https://y.qq.com/' } });
     if (data?.code !== 0 || !data.cdlist?.[0]) throw new ProviderError('PLAYLIST_UNAVAILABLE', 'QQ 音乐歌单不存在、未公开或暂时无法访问。');
-    playlist = data.cdlist[0];
+    const detail = data.cdlist[0];
+    if (detail.disstid != null && String(detail.disstid) !== id) {
+      throw new ProviderError('PLAYLIST_UNAVAILABLE', 'QQ 音乐返回了其他歌单，请稍后再试。');
+    }
+    playlist = detail;
   } catch (error) {
     if (options.signal?.aborted || error.code === 'REQUEST_ABORTED') throw error;
     legacyError = error;
@@ -387,6 +396,8 @@ async function importQQ(id, options) {
   if (partial) notes.push(`已导入 QQ 音乐的 ${tracks.length} / ${total} 首歌曲。${total > MAX_QQ_IMPORT_TRACKS ? `单次最多 ${MAX_QQ_IMPORT_TRACKS} 首。` : '可稍后重新导入未读取的歌曲。'}`);
   return {
     platform: 'qq', id, title: safeText(playlist?.dissname || detail?.title) || 'QQ 音乐歌单',
+    ...(total === 0 && Array.isArray(playlist?.songlist) && !rawTracks.length
+      && [0, '0'].includes(playlist.total_song_num ?? playlist.songnum) ? { emptyConfirmed: true } : {}),
     cover: imageUrl(playlist?.logo || detail?.picurl, 'qq'), tracks, total, partial, notes,
   };
 }

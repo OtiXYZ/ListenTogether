@@ -7,11 +7,15 @@ export const metadata = {
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
-  return <html lang="zh-CN"><head><meta name="theme-color" content="#f6f5f0" /><link rel="stylesheet" href="/styles.css" />
+  return <html lang="zh-CN"><head><meta name="theme-color" content="#f8faf6" />
+  <link rel="stylesheet" href="/themes.css" />
+  <link rel="stylesheet" href="/styles.css" />
   <link rel="stylesheet" href="/desktop-shell.css" />
   <link rel="stylesheet" href="/mobile-shell.css" />
   <link rel="stylesheet" href="/lyrics-page.css" />
   <link rel="stylesheet" href="/vip-badges.css" />
   <link rel="stylesheet" href="/shell-bridge.css" />
-  <link rel="stylesheet" href="/platform-auth.css" /></head><body>{children}</body></html>;
+  <link rel="stylesheet" href="/platform-auth.css" />
+  <link rel="stylesheet" href="/usage-consent.css" />
+  <link rel="stylesheet" href="/bilibili-library.css" /></head><body>{children}</body></html>;
 }

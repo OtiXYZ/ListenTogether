@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
-import { RoomClient } from '../public/room-client.js';
+import { RoomClient, clearSessionVolume } from '../public/room-client.js';
 import { AudioPlayer } from '../public/audio-player.js';
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -214,6 +214,8 @@ async function installAppExpiryHandler(client, player) {
   const noop = () => {};
   const context = vm.createContext({ window: target, returningToLogin: false, cancelSearch: noop,
     platformAuth: null, mobileShell: null, bilibiliLibrary: null, lyricsPage: { close: noop, update: noop },
+    desktopVoteProgress: { destroy: noop },
+    clearSessionVolume,
     document: { body: { classList: { remove: noop } }, querySelectorAll: () => [] },
     unsubscribe: null, audio: player, clearAndroidMediaState: noop, clearWebMediaState: noop,
     store: client, state: client.getState(), androidShell: false, $: () => ({}),

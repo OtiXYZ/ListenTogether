@@ -19,7 +19,7 @@ function fixture(t, search = async () => result()) {
   const sqlite = new DatabaseSync(':memory:');
   t.after(() => sqlite.close());
   sqlite.exec(`CREATE TABLE sessions(sid_hash TEXT PRIMARY KEY, username TEXT NOT NULL, expires_at INTEGER NOT NULL, last_seen INTEGER NOT NULL);
-    CREATE TABLE user_playlists(id TEXT PRIMARY KEY, username TEXT NOT NULL, platform TEXT NOT NULL, source_id TEXT NOT NULL, name TEXT NOT NULL, data_json TEXT NOT NULL, updated_at INTEGER NOT NULL, UNIQUE(username,platform,source_id));
+    CREATE TABLE user_playlists(id TEXT PRIMARY KEY, username TEXT NOT NULL, platform TEXT NOT NULL, source_id TEXT NOT NULL, name TEXT NOT NULL, data_json TEXT NOT NULL, updated_at INTEGER NOT NULL, refresh_on_open INTEGER NOT NULL DEFAULT 0, UNIQUE(username,platform,source_id));
     CREATE TABLE user_library(username TEXT PRIMARY KEY, favorites_json TEXT NOT NULL DEFAULT '[]', history_json TEXT NOT NULL DEFAULT '[]');
     CREATE TABLE user_profiles(username TEXT PRIMARY KEY, avatar_json TEXT NOT NULL, updated_at INTEGER NOT NULL);
     CREATE TABLE user_accounts(username TEXT PRIMARY KEY, created_at INTEGER NOT NULL, last_renamed_at INTEGER NOT NULL DEFAULT 0);
@@ -80,6 +80,57 @@ test('search alone never queues, imports, favorites or records history and sanit
   assert.equal(r.data.searchExpiresAt - r.data.serverTime, 600_000);
   assert.equal(r.data.platforms[1].state, 'error');
   assert.doesNotMatch(JSON.stringify(r.data), /private-error|untrusted/);
+});
+
+test('a custom playlist persists mixed search results across concurrent edits and server restart', async t => {
+  const first = track('901');
+  const second = track('004abc', 'qq');
+  const f = fixture(t, async () => ({ ...result([first, second]),
+    platforms: ['netease', 'qq'].map(platform => ({ platform, state: 'ok', total: 1 })),
+  }));
+  const owner = await f.login();
+  const guest = await f.login('叶原');
+  const sameName = await f.login();
+  const create = (cookie, data) => f.request('/api/playlists', { method: 'POST', cookie, data });
+  const requestId = '0'.repeat(32);
+  assert.equal((await create(undefined, { name: '夜晚', requestId })).status, 401);
+  assert.equal((await create(owner, { name: '  ' })).status, 400);
+  assert.equal((await create(owner, { name: '坏\n名字' })).status, 400);
+  assert.equal((await create(owner, { name: '歌'.repeat(41) })).status, 400);
+  await f.request('/api/bootstrap', { cookie: owner });
+  const before = f.sqlite.prepare('SELECT revision, state_json FROM room').get();
+  const created = await create(owner, { name: '  夜晚  ', requestId });
+  assert.equal(created.status, 201);
+  const { id } = created.data.playlist;
+  assert.equal(created.data.playlist.platform, 'custom');
+  assert.equal(created.data.playlist.name, '夜晚');
+  assert.deepEqual(created.data.playlist.tracks, []);
+  assert.equal((await create(owner, { name: '夜晚', requestId })).data.playlist.id, id);
+  assert.equal((await create(owner, { name: '另一个名字', requestId })).status, 409);
+  const endpoint = `/api/playlists/${id}/tracks`;
+  const edit = (cookie, trackId, method = 'POST') => f.request(endpoint, { method, cookie, data: { trackId, title: '前端伪造' } });
+  await f.request('/api/search?q=歌', { cookie: owner });
+  assert.equal((await edit(guest, first.id)).status, 404);
+  assert.equal((await edit(guest, first.id, 'DELETE')).status, 404);
+  assert.equal((await edit(sameName, first.id)).status, 403);
+  const edited = await Promise.all([edit(owner, first.id), edit(owner, second.id), edit(owner, first.id)]);
+  assert.deepEqual(edited.map(response => response.status), [200, 200, 200]);
+  f.advance(601_000);
+  f.restart();
+  const saved = (await f.request('/api/playlists', { cookie: owner })).data.playlists[0];
+  assert.deepEqual(new Set(saved.tracks.map(item => item.id)), new Set([first.id, second.id]));
+  assert.equal(saved.total, 2);
+  assert.equal(saved.tracks.find(item => item.id === first.id).title, first.title);
+  assert.equal(saved.tracks.find(item => item.id === first.id).requestedBy, undefined);
+  assert.equal((await edit(owner, first.id)).data.playlist.updatedAt, saved.updatedAt, 'retry after restart does not write a duplicate');
+  assert.deepEqual(f.sqlite.prepare('SELECT revision, state_json FROM room').get(), before);
+  assert.deepEqual((await f.request('/api/playlists', { cookie: guest })).data.playlists, []);
+  assert.equal((await f.add(owner, second.id)).status, 200, 'saved search result is usable after the search cache expired');
+  const removed = await edit(owner, first.id, 'DELETE');
+  assert.deepEqual(removed.data.playlist.tracks.map(item => item.id), [second.id]);
+  assert.equal((await edit(owner, first.id, 'DELETE')).data.playlist.updatedAt, removed.data.playlist.updatedAt);
+  assert.equal((await f.request(`/api/playlists/${id}`, { method: 'DELETE', cookie: owner, data: {} })).status, 200);
+  assert.equal((await edit(owner, second.id)).status, 404);
 });
 
 test('only the searching room session can admit a result; queue persists canonical metadata across handler restart', async t => {

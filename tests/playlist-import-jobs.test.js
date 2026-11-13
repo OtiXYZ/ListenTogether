@@ -242,3 +242,25 @@ test('times out an unresponsive provider and continues to the next job', async t
   assert.match(history.find(job => job.id === hung.id).error, /超时/);
   assert.equal(history.find(job => job.id === next.id).status, 'succeeded');
 });
+
+test('a queued import keeps the chosen refresh setting across restart and a legacy reimport', async t => {
+  const { open, make } = await fixture(t);
+  const db = open();
+  const jobs = make(db);
+  const queued = await jobs.enqueue(db, 'Alice', 'qq:18', true);
+  assert.equal((await jobs.enqueue(db, 'Alice', 'qq:18')).id, queued.id);
+  db.close();
+  const reopened = open();
+  const runner = make(reopened);
+  runner.start(reopened);
+  const completed = await until(async () => (await runner.list(reopened, 'Alice')).find(job => job.status === 'succeeded'));
+  assert.equal(completed.id, queued.id);
+  const saved = () => reopened.prepare('SELECT refresh_on_open FROM user_playlists WHERE id = ?').bind(completed.playlistId).first('refresh_on_open');
+  assert.equal(await saved(), 1);
+  const legacy = await runner.enqueue(reopened, 'Alice', 'qq:18');
+  await until(async () => (await runner.list(reopened, 'Alice')).some(job => job.id === legacy.id && job.status === 'succeeded'));
+  assert.equal(await saved(), 1);
+  const disabled = await runner.enqueue(reopened, 'Alice', 'qq:18', false);
+  await until(async () => (await runner.list(reopened, 'Alice')).some(job => job.id === disabled.id && job.status === 'succeeded'));
+  assert.equal(await saved(), 0);
+});

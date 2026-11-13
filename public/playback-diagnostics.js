@@ -158,7 +158,8 @@ export class PlaybackDiagnostics {
     });
     const request = Promise.resolve().then(() => {
       if (!this._active || generation !== this._generation || !this._consent()) return false;
-      return this._fetch(appPath('/api/diagnostics'), {
+      const fetchImpl = this._fetch;
+      return fetchImpl(appPath('/api/diagnostics'), {
         method: 'POST', credentials: 'same-origin', cache: 'no-store',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify(batch), signal: controller.signal,

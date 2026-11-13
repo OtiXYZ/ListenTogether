@@ -1,3 +1,5 @@
+import { dismissDialog, openSlidingDialog } from './dialog-slide.js';
+
 export const USAGE_CONSENT_KEY = 'tongpin-usage-consent';
 export const USAGE_CONSENT_VERSION = 1;
 
@@ -76,28 +78,34 @@ const explanation = `
   </section>
   <section><h3>会保存什么</h3>
     <p>昵称、头像、歌单、收藏和收听记录会随账号保存，方便下次继续使用。</p>
+    <p>总收听时长和与同房在线成员一起听的时长，按账号保存在本机。</p>
     <p>为排查播放问题，会记录歌曲、进度、卡顿和连接情况，并关联你的昵称。每 15 分钟上传一次，诊断日志保留 48 小时后自动清理。</p>
-  </section>
-  <p class="usage-consent-choice">同意后会记住你的选择。你可以随时在「我的」查看或取消同意。</p>`;
+  </section>`;
 
-export function showUsageConsent({ storage, review = false, beforeExit, exit = exitUsage } = {}) {
+export function showUsageConsent({ storage, review = false, slide = false, beforeExit, exit = exitUsage } = {}) {
   if (activeDialog) return activeDialog;
+  const settingsLocation = document.body.classList.contains('compact-music-ui') ? '「我的 → 关于」'
+    : document.querySelector('#usage-revoke') ? '页面底部' : '左下角的账号菜单';
   activeDialog = new Promise(resolve => {
     const dialog = document.createElement('dialog');
     dialog.className = 'usage-consent-dialog';
     dialog.setAttribute('aria-labelledby', 'usage-consent-title');
     dialog.innerHTML = `<header class="usage-consent-header"><h2 id="usage-consent-title">用户协议与数据说明</h2></header>
-      <div class="usage-consent-content" tabindex="0" aria-label="用户协议正文">${explanation}</div>
+      <div class="usage-consent-content" tabindex="0" aria-label="用户协议正文">${explanation}
+        <p class="usage-consent-choice">同意后会记住你的选择。你可以随时在${settingsLocation}查看或取消同意。</p>
+      </div>
       <footer class="usage-consent-footer">${review
         ? '<button type="button" class="button primary" data-usage="accept">知道了</button>'
         : '<button type="button" class="button outline" data-usage="cancel">取消退出</button><button type="button" class="button primary" data-usage="accept">确定进入</button>'}</footer>`;
     document.body.append(dialog);
+    const animate = review && slide;
     let completed = false;
     const finish = async accepted => {
       if (completed) return;
       completed = true;
       if (accepted && !review) acceptUsage(storage);
-      dialog.close();
+      if (animate) await dismissDialog(dialog);
+      else dialog.close();
       dialog.remove();
       try {
         if (!accepted && !review) await revokeUsageConsent({ beforeExit, storage, exit });
@@ -105,7 +113,10 @@ export function showUsageConsent({ storage, review = false, beforeExit, exit = e
     };
     dialog.addEventListener('click', event => {
       const action = event.target.closest('[data-usage]')?.dataset.usage;
-      if (action) void finish(action === 'accept');
+      if (action) { void finish(action === 'accept'); return; }
+      if (!animate || event.target !== dialog) return;
+      const rect = dialog.getBoundingClientRect();
+      if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) void finish(true);
     });
     dialog.addEventListener('cancel', event => {
       event.preventDefault();
@@ -121,7 +132,8 @@ export function showUsageConsent({ storage, review = false, beforeExit, exit = e
       if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
     });
-    dialog.showModal();
+    if (animate) openSlidingDialog(dialog, 'bottom');
+    else dialog.showModal();
     dialog.querySelector('.usage-consent-content').focus();
   }).finally(() => { activeDialog = null; });
   return activeDialog;
