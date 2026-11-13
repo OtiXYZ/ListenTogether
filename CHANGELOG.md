@@ -4,6 +4,8 @@
 
 本次更新包含完整播放器、手机点歌和个人音乐界面的调整。[打开同频网页版](https://otisuki.xyz/music/) · [下载 Android APK](https://music-direct.otisuki.xyz/music/downloads/Tongpin-Android-latest.apk)
 
+Android 重发包的内部版本码为 47，内置网页修订 11。同时发现兼容的网页和安装包更新时，会先提示网页更新。
+
 ### 一起听与点歌
 
 - 手机首页换成更紧凑的播放卡片，顶部显示点歌人的头像和在线人数。歌名过长时会在封面与平台标识之间循环滚动，两侧边缘渐隐。待播列表为空时，提示在列表区域居中。
