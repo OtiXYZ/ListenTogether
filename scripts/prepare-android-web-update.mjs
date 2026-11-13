@@ -20,7 +20,7 @@ const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const [sourceArg, outputArg, revisionArg, versionName, minArg, maxArg, notes = ''] = process.argv.slice(2);
 const positiveCode = value => /^[1-9]\d{0,9}$/.test(value ?? '') && Number(value) <= 2_147_483_647;
 if (!sourceArg || !outputArg || ![revisionArg, minArg, maxArg].every(positiveCode) || Number(minArg) > Number(maxArg)
-    || !/^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(versionName ?? '') || notes.length > 600 || process.argv.length > 9) {
+    || !/^[0-9]{1,5}(?:\.[0-9]{1,5}){2,3}$/.test(versionName ?? '') || notes.length > 600 || process.argv.length > 9) {
   throw new Error('Usage: node scripts/prepare-android-web-update.mjs <tongpin-web assets dir> <output dir> <web revision> <version name> <min APK code> <max APK code> [notes]');
 }
 const source = resolve(sourceArg);

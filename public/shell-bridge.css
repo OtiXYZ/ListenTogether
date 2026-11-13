@@ -123,6 +123,12 @@ dialog[data-dialog-slide]::backdrop {
     -webkit-backdrop-filter var(--dialog-slide-duration) var(--dialog-slide-easing),
     backdrop-filter var(--dialog-slide-duration) var(--dialog-slide-easing);
 }
+/* Fade a fixed blur on the web while the card animates on its own layer. */
+html:not([data-tongpin-android]) dialog[data-dialog-slide]::backdrop {
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  transition: opacity var(--dialog-slide-duration) var(--dialog-slide-easing);
+}
 dialog[data-dialog-slide].dialog-slide-visible::backdrop {
   opacity: 1;
   -webkit-backdrop-filter: blur(8px);

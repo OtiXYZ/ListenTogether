@@ -22,8 +22,8 @@ android {
         applicationId 'xyz.otisuki.tongpin'
         minSdk 28
         targetSdk 36
-        versionCode 47
-        versionName '1.2.5'
+        versionCode 48
+        versionName '1.2.5.1'
         manifestPlaceholders.tongpinSiteHost = siteHost
         buildConfigField 'String', 'SITE_HOST', "\"${siteHost}\""
         buildConfigField 'String', 'SITE_ORIGIN', "\"https://${siteHost}\""

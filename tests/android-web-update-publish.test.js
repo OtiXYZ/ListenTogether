@@ -28,8 +28,8 @@ async function fixture(t) {
   const directory = await mkdtemp(join(tmpdir(), 'tongpin-web-publish-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const root = join(directory, 'published');
-  async function stage(revision, min, max) {
-    const path = join(directory, `stage-${revision}-${min}-${max}`);
+  async function stage(revision, min, max, versionName = '1.2.4') {
+    const path = join(directory, `stage-${revision}-${min}-${max}-${versionName}`);
     await mkdir(path);
     const archivePath = join(path, 'bundle.zip');
     await execute('python3', ['-c', `
@@ -41,7 +41,7 @@ with zipfile.ZipFile(sys.argv[1], "w") as archive:
     const archive = await readFile(archivePath);
     const sha256 = createHash('sha256').update(archive).digest('hex');
     const release = {
-      schema: 1, webRevision: revision, versionName: '1.2.4',
+      schema: 1, webRevision: revision, versionName,
       minAppVersionCode: min, maxAppVersionCode: max,
       size: archive.length, sha256, archive: `Tongpin-Web-${revision}-${sha256.slice(0, 16)}.zip`, notes: 'fixture',
     };
@@ -108,4 +108,17 @@ test('Android web publish requires a meaningful override reason and reports acce
   assert.deepEqual(warning.previousRanges, Object.fromEntries(hosts.map(host => [host, [41, 44]])));
   assert.deepEqual(warning.newRange, [44, 44]);
   assert.match((await release.current()).link, /^releases\/2-/);
+});
+
+test('Android web publish accepts four-component release names', async t => {
+  const release = await fixture(t);
+  await release.publish(await release.stage(11, 41, 47));
+  await release.publish(await release.stage(12, 41, 48, '1.2.5.1'));
+  const current = await release.current();
+  for (const envelope of current.manifests) {
+    const { payload } = JSON.parse(envelope);
+    assert.equal(JSON.parse(Buffer.from(payload, 'base64url')).versionName, '1.2.5.1');
+  }
+  await assert.rejects(release.publish(await release.stage(13, 41, 48, '1.2.5.1.0')), /Invalid signed Android web update manifest/);
+  assert.deepEqual(await release.current(), current);
 });
