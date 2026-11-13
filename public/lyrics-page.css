@@ -182,6 +182,12 @@ html.lyrics-leaving .lyrics-page[open] { pointer-events:none; }
 }
 .playback-effects-float { justify-content: space-between; align-items: center; margin-top: 11px; }
 .playback-effects-float:has(input:disabled) { opacity: .58; cursor: default; }
+.playback-effects-desktop { display: none; }
+@media (min-width: 761px) and (hover: hover) and (pointer: fine) {
+  @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+    html:not([data-tongpin-android]) .playback-effects-desktop { display: flex; }
+  }
+}
 #local-playback-effects {
   width: min(440px, calc(100% - 30px));
   padding: 22px;
@@ -330,6 +336,7 @@ html.lyrics-leaving .lyrics-page[open] { pointer-events:none; }
 .lyrics-page[data-desktop-kinetic] .lp-body {
   --lp-side-width: 25vw;
   --lp-lyric-center: calc(50% + var(--lp-side-width) / 2);
+  --lp-panel-width: min(calc(var(--lp-side-width) - clamp(24px, 3vw, 56px)), 365px);
   max-width: none;
   padding: 0;
   grid-template: minmax(0, 1fr) / var(--lp-side-width) minmax(0, 1fr);
@@ -341,10 +348,10 @@ html.lyrics-leaving .lyrics-page[open] { pointer-events:none; }
   grid-area: 1 / 1;
   display: grid;
   grid-template-rows: minmax(0, 1fr) auto;
-  width: min(calc(100% - clamp(24px, 3vw, 56px)), 365px);
+  width: var(--lp-panel-width);
   margin: 0 auto;
   min-height: 0;
-  z-index: 1;
+  z-index: 2;
   transition: translate var(--lp-view-duration) var(--lp-view-easing);
 }
 .lyrics-page[data-desktop-kinetic][data-mode="cover"] .lp-left {
@@ -363,6 +370,20 @@ html.lyrics-leaving .lyrics-page[open] { pointer-events:none; }
   translate: -4vw 0;
   pointer-events: none;
   transition-delay: 0s, 0s, var(--lp-view-duration);
+}
+.lp-controls-backdrop { display: none; }
+.lyrics-page[data-blur-controls][data-mode="lyrics"] .lp-controls-backdrop {
+  z-index: 1;
+  --lp-controls-edge: calc((var(--lp-side-width) + var(--lp-panel-width)) / 2);
+  display: block;
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: calc(var(--lp-controls-edge) + clamp(64px, 9vw, 152px));
+  pointer-events: none;
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  -webkit-mask-image: linear-gradient(to right, #000 0 var(--lp-controls-edge), transparent 100%);
+  mask-image: linear-gradient(to right, #000 0 var(--lp-controls-edge), transparent 100%);
 }
 
 .lyrics-page[data-effects="kinetic"][data-cover-float="true"] .lp-body {

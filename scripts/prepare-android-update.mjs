@@ -34,7 +34,7 @@ async function inspect(apk, destination) {
   const versionCode = Number(match[2]);
   const versionName = match[3];
   if (!Number.isSafeInteger(versionCode) || versionCode < 1 || versionCode > 2_147_483_647
-      || !/^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(versionName)) throw new Error('Invalid APK version');
+      || !/^[0-9]{1,5}(?:\.[0-9]{1,5}){2,3}$/.test(versionName)) throw new Error('Invalid APK version');
   const verified = tool('apksigner', 'verify', '--verbose', '--print-certs', destination);
   const signer = /^Signer #1 certificate SHA-256 digest: ([a-f0-9]{64})\r?$/m.exec(verified)?.[1];
   if (!signer || !/^Number of signers: 1\r?$/m.test(verified)) throw new Error('Expected one verified APK signer');

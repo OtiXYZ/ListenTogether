@@ -30,6 +30,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.function.BooleanSupplier;
+import java.util.regex.Pattern;
 import javax.net.ssl.HttpsURLConnection;
 import org.json.JSONObject;
 
@@ -42,6 +43,7 @@ final class AppUpdates {
     private static final int INSTALL_PERMISSION_RESULT = 4;
     private static final int MAX_APK_BYTES = 64 * 1024 * 1024;
     private static final long DOWNLOAD_TIMEOUT_MS = 2 * 60_000L;
+    static final Pattern VERSION_NAME = Pattern.compile("[0-9]{1,5}(?:\\.[0-9]{1,5}){2,3}");
 
     record Release(int code, String version, int minSdk, String apk, int bytes,
                            String sha256, String notes) {}
@@ -181,7 +183,7 @@ final class AppUpdates {
                     || !(json.get("versionCode") instanceof Integer code) || code < 1
                     || !(json.get("minSdk") instanceof Integer minSdk) || minSdk < 1 || minSdk > 1_000
                     || !(json.get("size") instanceof Integer bytes) || bytes < 1 || bytes > MAX_APK_BYTES
-                    || !(json.get("versionName") instanceof String version) || !version.matches("[0-9]{1,5}\\.[0-9]{1,5}\\.[0-9]{1,5}")
+                    || !(json.get("versionName") instanceof String version) || !VERSION_NAME.matcher(version).matches()
                     || !(json.get("sha256") instanceof String digest) || !digest.matches("[0-9a-f]{64}")
                     || !(json.get("apk") instanceof String apk) || !apk.equals("Tongpin-Android-" + code + "-" + digest.substring(0, 16) + ".apk")
                     || !(json.get("notes") instanceof String notes) || notes.length() > 600) {

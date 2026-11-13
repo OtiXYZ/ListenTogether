@@ -20,6 +20,9 @@
         android:label="@string/app_name"
         android:theme="@style/AppTheme"
         android:usesCleartextTraffic="false">
+        <property
+            android:name="android.window.PROPERTY_COMPAT_ALLOW_RESTRICTED_RESIZABILITY"
+            android:value="true" />
         <meta-data android:name="xyz.otisuki.tongpin.SITE_HOST" android:value="${tongpinSiteHost}" />
         <provider
             android:name=".UpdateFileProvider"
@@ -40,12 +43,14 @@
         <activity
             android:name=".NetEaseActivity"
             android:exported="false"
-            android:process=":netease" />
+            android:process=":netease"
+            android:screenOrientation="portrait" />
         <activity
             android:name=".MainActivity"
             android:enableOnBackInvokedCallback="true"
             android:configChanges="keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize"
-            android:exported="true">
+            android:exported="true"
+            android:screenOrientation="portrait">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

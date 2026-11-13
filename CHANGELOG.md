@@ -1,5 +1,13 @@
 # 同频更新日志
 
+## 1.2.5.1 · 2026 年 11 月 14 日
+
+- Android 播放器和网易云登录页锁定竖屏。立体运镜歌词的动画速度为 1.30×，漂浮幅度为 3.50×。
+- 桌面网页版在左下角集中显示设置，按外观、播放、房间、账号和关于归组。
+- 桌面立体运镜的色带贯穿两栏。「设置 → 播放动效」可开启封面与控件的背景浅模糊，模糊从控件右缘向歌词区渐退。
+- 网页弹出卡片继续滑入和淡出，背景通过淡入淡出呈现模糊。
+- [打开同频网页版](https://otisuki.xyz/music/) · [下载 Android APK](https://music-direct.otisuki.xyz/music/downloads/Tongpin-Android-latest.apk)
+
 ## 1.2.5 · 2026 年 11 月 14 日
 
 本次更新包含完整播放器、手机点歌和个人音乐界面的调整。[打开同频网页版](https://otisuki.xyz/music/) · [下载 Android APK](https://music-direct.otisuki.xyz/music/downloads/Tongpin-Android-latest.apk)
