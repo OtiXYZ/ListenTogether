@@ -91,29 +91,21 @@
     border-top: 1px solid var(--theme-line);
   }
 
-  .sidebar-account {
-    position: relative;
-  }
-
   .sidebar-account-toggle {
+    position: relative;
+    width: 100%;
     display: flex;
     align-items: center;
+    text-align: left;
     gap: 9px;
     min-height: 52px;
     padding: 7px 9px;
     border: 1px solid var(--theme-line);
     border-radius: 11px;
     background: var(--theme-panel);
-    list-style: none;
-    cursor: pointer;
   }
 
-  .sidebar-account-toggle::-webkit-details-marker {
-    display: none;
-  }
-
-  .sidebar-account-toggle:hover,
-  .sidebar-account[open] > .sidebar-account-toggle {
+  .sidebar-account-toggle:hover {
     border-color: var(--theme-border);
     background: var(--theme-soft);
   }
@@ -153,68 +145,10 @@
     line-height: 1.25;
   }
 
-  .sidebar-account-chevron {
-    width: 13px;
-    height: 13px;
-    color: var(--theme-muted);
-    transform: rotate(-90deg);
-  }
-
-  .sidebar-account[open] .sidebar-account-chevron {
-    transform: rotate(90deg);
-  }
-
-  .sidebar-account-actions {
-    position: absolute;
-    bottom: calc(100% + 8px);
-    left: 0;
-    width: 100%;
-    min-width: 164px;
-    max-height: calc(100dvh - var(--desktop-transport-height) - 110px);
-    overflow-y: auto;
-    padding: 5px;
-    border: 1px solid var(--theme-border);
-    border-radius: 11px;
-    background: var(--theme-panel);
-    box-shadow: 0 8px 24px var(--theme-shadow);
-  }
-
-  .sidebar-account-actions button {
-    display: flex;
-    align-items: center;
-    gap: 9px;
-    width: 100%;
-    min-height: 36px;
-    padding: 6px 10px;
-    border-radius: 6px;
-    color: var(--theme-muted);
-    font-size: 12px;
-    text-align: left;
-  }
-
-  .sidebar-account-actions button:hover {
-    background: var(--theme-soft);
-  }
-
-  .sidebar-account-actions button:focus-visible {
-    outline: 2px solid var(--theme-accent);
-    outline-offset: -2px;
-  }
-
-  .sidebar-account-actions button[data-action="logout"] {
-    margin-top: 4px;
-    border-top: 1px solid var(--theme-line);
-    border-radius: 0 0 6px 6px;
-    color: var(--theme-danger-ink);
-  }
-
-  .sidebar-account-actions button[data-action="logout"]:hover {
-    background: var(--theme-danger-bg);
-  }
-
-  .sidebar-account-actions .icon {
+  .sidebar-settings-icon {
     width: 15px;
     height: 15px;
+    color: var(--theme-muted);
   }
 
   .sidebar-version {
@@ -1093,7 +1027,7 @@
     padding: 7px 4px;
   }
 
-  .sidebar-account-chevron {
+  .sidebar-settings-icon {
     position: absolute;
     right: 3px;
     bottom: 4px;
@@ -1156,6 +1090,39 @@
     width: 62px;
   }
 }
+
+.desktop-settings { display: grid; gap: 15px; }
+.desktop-settings h3 {
+  margin: 0 0 6px 3px;
+  color: var(--theme-muted);
+  font-size: 12px;
+  font-weight: 650;
+}
+.desktop-settings-options {
+  overflow: hidden;
+  padding-inline: 11px;
+  border: 1px solid var(--theme-line);
+  border-radius: 12px;
+  background: var(--theme-panel);
+}
+.desktop-settings-options > button {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  min-height: 40px;
+  margin: 0;
+  padding: 6px 5px;
+  border-bottom: 1px solid var(--theme-line);
+  font-size: 13px;
+  text-align: left;
+}
+.desktop-settings-options > button:last-child { border-bottom: 0; }
+.desktop-settings-options > button:hover { background: var(--theme-soft); }
+.desktop-settings-options > button:focus-visible { outline-offset: -3px; }
+.desktop-settings-options .icon { width: 16px; height: 16px; color: var(--theme-muted); }
+.desktop-settings-options .icon:last-child { margin-left: auto; width: 13px; height: 13px; }
+.desktop-settings-options > :is([data-action="logout"], .usage-revoke-button) { color: var(--theme-danger-ink); }
 
 @media (min-width: 721px) and (max-width: 860px) {
   .session-active .content,

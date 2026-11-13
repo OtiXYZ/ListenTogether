@@ -317,7 +317,9 @@ public final class MainActivity extends Activity {
             String origin = JSONObject.quote(SITE_ORIGIN);
             String androidMode = "if (window.top === window && location.origin === " + origin
                 + " && location.pathname === '/music/') { Object.defineProperty(window, 'TongpinAndroidShell', { value: " + origin
-                + " }); Object.defineProperty(window, 'TongpinAndroidUpdates', { value: true }); }\n";
+                + " }); Object.defineProperty(window, 'TongpinAndroidUpdates', { value: true });"
+                + " Object.defineProperty(window, 'TongpinAndroidVersion', { value: " + JSONObject.quote(BuildConfig.VERSION_NAME)
+                + " }); }\n";
             String script = pageReadiness + "(true," + origin + ");\n" + androidMode + adapter;
             WebViewCompat.addDocumentStartJavaScript(web, script, Collections.singleton(SITE_ORIGIN));
         }

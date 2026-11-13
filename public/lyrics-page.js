@@ -3,7 +3,7 @@ import { extractArtworkPalette } from './artwork-palette.js';
 import { neteaseArtworkPath } from './track-artwork.js';
 import { KineticLyrics } from './kinetic-lyrics.js';
 import { LyricBeat } from './lyric-beat.js';
-import { readPlaybackEffects, watchPlaybackEffects } from './playback-effects.js';
+import { desktopEffectsMedia, readPlaybackEffects, watchPlaybackEffects } from './playback-effects.js';
 
 const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const glyphs = {
@@ -94,7 +94,7 @@ export class LyricsPage {
     this.dialog.innerHTML = `
       <div class="lp-backdrop" aria-hidden="true">${artHaze}<div class="lp-color-cloud"></div><div class="lp-cover-scene"><span></span></div><div class="lp-shade"></div></div>
       <header class="lp-header"><button class="lp-icon lp-back" data-lp="close" aria-label="返回房间" autofocus>${icon('back')}</button><span class="lp-context"></span></header>
-      <div class="lp-body"><section class="lp-left" aria-label="专辑与播放控件">
+      <div class="lp-body"><div class="lp-controls-backdrop" aria-hidden="true"></div><section class="lp-left" aria-label="专辑与播放控件">
         <div class="lp-art-wrap"><div class="lp-art-frame"><img class="lp-art" alt="" width="600" height="600" decoding="async"></div><span class="lp-art-caption">A LITTLE MUSIC, A LITTLE CLOSER.</span></div>
         <div class="lp-details">
           <div class="lp-track"><span class="lp-kicker">NOW PLAYING</span><h1 class="lp-title"></h1><div class="lp-track-meta"><p class="lp-artist"></p></div></div>
@@ -124,7 +124,7 @@ export class LyricsPage {
     this.motionCaption = this.$('.lp-motion-caption');
     this.reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
     this.narrow = matchMedia('(max-width: 760px)');
-    this.wideWeb = android ? null : matchMedia('(min-width: 761px) and (hover: hover) and (pointer: fine)');
+    this.wideWeb = android ? null : desktopEffectsMedia();
     this.applyEffects(readPlaybackEffects());
     watchPlaybackEffects(effects => this.applyEffects(effects));
     const updateMotion = () => { if (this.dialog.open) this.refreshEffects(this.playbackPresentation()); };
@@ -270,6 +270,7 @@ export class LyricsPage {
     const singlePane = this.narrow.matches || (kinetic && !desktopKinetic);
     this.dialog.toggleAttribute('data-single-pane', singlePane);
     this.dialog.toggleAttribute('data-desktop-kinetic', desktopKinetic);
+    this.dialog.toggleAttribute('data-blur-controls', desktopKinetic && this.effects.blurControls === true);
     this.$('.lp-art-wrap').inert = singlePane && this.mode === 'lyrics';
     this.$('.lp-lyric-pane').inert = (singlePane || desktopKinetic) && this.mode === 'cover';
     this.dialog.dataset.classicBeat = String(this.effects.style === 'classic' && this.effects.classicBeat

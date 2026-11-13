@@ -2,7 +2,7 @@ import { BilibiliLibrary } from './bilibili-library.js';
 import { APP_BASE, appPath, appURL } from './app-path.js';
 import { RoomClient, clearSessionVolume, CATALOG, MEMBERS, formatTime, formatRoomActivity, formatRoomActivityTime, apiRequest, playlistImportSummary, libraryPlaylists, canRefreshPlaylist, PLAYLIST_REFRESH_FALLBACK } from './room-client.js';
 import { AudioPlayer, formatAudioQuality, updateAudioQualitySelect, audioQualityExplanation, isPlayingSharedAudio } from './audio-player.js';
-import { MobileShell, TONGPIN_VERSION } from './mobile-shell.js';
+import { ANDROID_DOWNLOAD_URL, MobileShell, TONGPIN_VERSION } from './mobile-shell.js';
 import { clearSlide, dismissDialog, openSlidingDialog } from './dialog-slide.js';
 import { attachRoomSearchSheet } from './room-search-sheet.js';
 import { VoteProgress, voteProgressMarkup } from './vote-progress.js';
@@ -22,6 +22,7 @@ initializeTheme(theme => {
 });
 
 const androidShell = document.documentElement.hasAttribute('data-tongpin-android');
+const legacyAndroidUpdate = androidShell && !window.TongpinAndroidVersion;
 
 const paths = {
   room:'<path d="M4 10a8 8 0 0 1 16 0v7a3 3 0 0 1-3 3h-1v-8h4M4 12h4v8H7a3 3 0 0 1-3-3z"/>',
@@ -157,7 +158,8 @@ function renderLogin({ roomAccessRequired = false } = {}){
       <p class="form-error" id="room-access-error" role="alert"></p>
       <button type="submit" class="button primary wide">继续 ${icon('arrow')}</button>
     </form>` : `<form id="login-form" class="login-form"><span class="room-eyebrow">WELCOME TO OUR LITTLE ROOM</span><h2>好久不见，来听歌吧。</h2><p>输入你的名字，就能回到房间。</p><label class="form-label" for="username">你的名字</label><input class="text-input" id="username" name="username" autocomplete="username" maxlength="24" placeholder="例如：听众" required autofocus/><p class="form-error" id="login-error" role="alert"></p><button type="submit" class="button primary wide">进入房间 ${icon('arrow')}</button><p class="login-note">歌单和收藏跟着你的名字保存。</p></form><div class="login-divider"><span>第一次来？</span></div><form id="register-form" class="register-form"><label class="form-label" for="register-name">注册一个新名字</label><div class="register-row"><input class="text-input" id="register-name" maxlength="16" autocomplete="off" placeholder="想让大家怎么称呼你" required/><button type="submit" class="button outline">注册</button></div><p class="form-error" id="register-error" role="alert"></p><p class="login-note" id="register-note">每台设备每 24 小时可以注册一个名字。</p></form>`;
-  $('#app').innerHTML=`<main class="login-layout"><section class="login-art"><a class="brand" href="${homePath}">${brand}<div><div class="brand-name">同频</div><p class="brand-sub">TOGETHER IN TUNE</p></div></a><div class="login-art-copy"><span class="label">GOOD MUSIC, GOOD COMPANY.</span><h1>把耳机里的世界，<br>分你一半。</h1><p>一个房间，几位朋友。<br>让喜欢的歌，陪我们待一会儿。</p><div class="login-platforms">${badge('netease')}${badge('qq')}</div></div><div class="login-record" aria-hidden="true"><span>同频<br><small>SIDE A · TOGETHER</small></span></div><span class="login-art-footer">A LITTLE MUSIC, A LITTLE CLOSER.</span></section><section class="login-panel">${panel}<span class="login-footer">同频 · 因为音乐，所以靠近。</span></section></main>`;
+  const download = legacyAndroidUpdate ? `<a class="login-apk-download" href="${ANDROID_DOWNLOAD_URL}">下载新版 APK</a>` : '';
+  $('#app').innerHTML=`<main class="login-layout"><section class="login-art"><a class="brand" href="${homePath}">${brand}<div><div class="brand-name">同频</div><p class="brand-sub">TOGETHER IN TUNE</p></div></a><div class="login-art-copy"><span class="label">GOOD MUSIC, GOOD COMPANY.</span><h1>把耳机里的世界，<br>分你一半。</h1><p>一个房间，几位朋友。<br>让喜欢的歌，陪我们待一会儿。</p><div class="login-platforms">${badge('netease')}${badge('qq')}</div></div><div class="login-record" aria-hidden="true"><span>同频<br><small>SIDE A · TOGETHER</small></span></div><span class="login-art-footer">A LITTLE MUSIC, A LITTLE CLOSER.</span></section><section class="login-panel">${panel}${download}<span class="login-footer">同频 · 因为音乐，所以靠近。</span></section></main>`;
 }
 
 async function startupRequest(path, options, timeoutMs) {
@@ -329,28 +331,18 @@ function renderShell(){
   <aside class="sidebar" aria-label="主导航"><button type="button" class="brand" data-action="view" data-view="queue" aria-label="同频首页">${brand}<div><div class="brand-name">同频</div><p class="brand-sub">TOGETHER IN TUNE</p></div></button>
     <nav class="sidebar-nav"><p class="nav-caption">你的音乐空间</p><button class="nav-button active" data-action="view" data-view="queue" title="一起听房间">${icon('room')}<span>一起听房间</span><i class="live-dot"></i></button><p class="nav-caption">我的音乐</p><button class="nav-button" data-action="view" data-view="favorites" title="我的收藏">${icon('heart')}<span>我的收藏</span><span class="nav-count" id="favorite-count">0</span></button><button class="nav-button" data-action="view" data-view="history" title="最近听过">${icon('clock')}<span>最近听过</span></button><div class="playlist-nav-heading"><p class="nav-caption">我的歌单</p><button class="icon-button" data-action="library" aria-haspopup="dialog" aria-label="打开我的歌单" title="打开我的歌单">${icon('list')}</button></div><div id="playlist-nav"></div></nav>
     <footer class="sidebar-footer">
-      <details class="sidebar-account">
-        <summary class="sidebar-account-toggle" aria-labelledby="sidebar-account-name sidebar-account-label">
-          ${avatar(me)}
-          <span class="sidebar-account-copy">
-            <strong id="sidebar-account-name" title="${esc(state.user.username)}">${esc(state.user.username)}</strong>
-            <span id="sidebar-account-label">账号设置</span>
-          </span>
-          ${icon('chevron', 'sidebar-account-chevron')}
-        </summary>
-        <div class="sidebar-account-actions" role="group" aria-label="账号操作">
-          <button type="button" data-action="edit-avatar">${icon('user')}设置头像</button>
-          <button type="button" data-action="rename">${icon('edit')}修改名字</button>
-          <button type="button" data-action="music-accounts">${icon('music')}音乐账号</button>
-          <button type="button" data-action="usage">${icon('info')}用户协议与数据说明</button>
-          <button type="button" class="usage-revoke-button" data-action="revoke-usage">取消同意用户协议</button>
-          <button type="button" data-action="logout">${icon('logout')}退出登录</button>
-        </div>
-      </details>
+      <button type="button" class="sidebar-account-toggle" data-action="desktop-settings" aria-haspopup="dialog" aria-label="设置" title="设置">
+        ${avatar(me)}
+        <span class="sidebar-account-copy">
+          <strong id="sidebar-account-name" title="${esc(state.user.username)}">${esc(state.user.username)}</strong>
+          <span>设置</span>
+        </span>
+        ${icon('settings', 'sidebar-settings-icon')}
+      </button>
       <small class="sidebar-version">v${TONGPIN_VERSION}</small>
     </footer>
   </aside>
-  <div class="workspace"><header class="topbar"><div class="breadcrumb"><span>我的空间</span>${icon('chevron','sm')}<span>一起听房间</span></div><div class="mobile-brand">${brand}同频</div><div class="top-actions"><span class="date-label">A LITTLE MUSIC, A LITTLE CLOSER.</span><button type="button" class="preview-pill" data-action="theme" aria-haspopup="dialog">${icon('palette')}外观</button><button type="button" class="preview-pill" data-action="playback-effects" aria-haspopup="dialog">${icon('sparkles')}播放动效</button><button class="preview-pill" data-action="music-accounts">${icon('user')}音乐账号</button><button class="preview-pill" data-action="info">${icon('info')}播放说明</button></div></header>
+  <div class="workspace"><header class="topbar"><div class="breadcrumb"><span>我的空间</span>${icon('chevron','sm')}<span>一起听房间</span></div><div class="mobile-brand">${brand}同频</div><div class="top-actions"><span class="date-label">A LITTLE MUSIC, A LITTLE CLOSER.</span></div></header>
   <main class="content"><section class="room-heading" aria-label="房间信息"><div><div class="room-eyebrow">YOUR LITTLE LISTENING ROOM</div><h1 id="room-title"></h1><p>把喜欢的歌，放给同频的人听。</p></div><div class="heading-actions"><button class="button outline" data-action="settings" aria-label="房间设置">${icon('settings')}<span class="settings-label">房间设置</span></button></div></section>
   <div class="room-layout"><div class="main-column"><section class="player-card" aria-label="音乐播放器"><div class="card-header"><div class="playing-label">${wave}<span id="playback-status">等待一首好歌</span></div><div class="desktop-hero-actions"><span class="audio-label" id="audio-label">CLIENT AUDIO</span><button class="desktop-player-open button outline" data-action="open-player">${icon('music')}打开播放器</button></div></div><div class="album-stage"><div class="album-art-wrap" id="album-stage-art"></div><div class="track-details"><span class="track-category" id="track-category">✦ &nbsp; 音乐，让彼此靠近</span><div class="track-vip-title"><h2 class="track-title" id="track-title"></h2><span class="current-track-vip" id="track-vip" hidden></span></div><p class="track-artist" id="track-artist"></p><p class="track-album" id="track-album"></p><p class="track-quote">把耳机里的世界，<br>分你一半。</p><div class="requested-by" id="requested-by"></div><button class="track-like" id="current-like" data-action="like-current"></button><a class="source-link" id="source-link" target="_blank" rel="noopener noreferrer" hidden>在原平台打开 ${icon('arrow')}</a></div></div>
   <div class="player-controls"><div class="desktop-now-playing"><button class="desktop-cover" data-action="open-player" aria-label="打开当前歌曲播放器"><img id="desktop-cover-art" src="${appPath('assets/favicon.svg')}" alt="" referrerpolicy="no-referrer"/></button><button class="desktop-song-copy" data-action="open-player"><span class="track-vip-title"><strong class="desktop-track-name track-vip-name" id="desktop-track-name">等待一首好歌</strong><span class="current-track-vip" id="desktop-track-vip" hidden></span></span><span class="desktop-track-subline"><span class="desktop-track-artist" id="desktop-track-artist"></span><span class="audio-quality-badge desktop-audio-quality" id="desktop-audio-quality" hidden></span></span></button><button class="desktop-footer-like icon-button" data-action="like-current" aria-label="收藏当前歌曲">${icon('heart')}</button></div><label class="sr-only" for="progress">播放进度</label><input class="progress" id="progress" type="range" min="0" max="1" value="0" step="1"/><div class="time-row"><span id="elapsed">0:00</span><span id="duration">0:00</span></div><div class="playback-row"><span class="playback-hint" id="playback-hint">${icon('music')}浏览器直接播放</span><div class="playback-buttons"><button class="icon-button" data-action="restart" id="restart-button" aria-label="从头播放" title="从头播放">${icon('previous')}</button><button class="play-toggle" id="play-toggle" data-action="play" aria-label="播放">${icon('play')}</button><button class="icon-button" id="next-button" data-action="vote" aria-label="投票切换下一首" title="投票切换下一首">${icon('next')}</button></div><div class="volume-control"><button class="audio-quality-trigger" id="desktop-quality-trigger" data-action="quality" aria-label="设置本机播放音质">音质</button><button class="icon-button" id="mute-button" data-action="mute" aria-label="静音"></button><label class="sr-only" for="volume">音量</label><input class="volume-slider" id="volume" type="range" min="0" max="100" value="65"/></div></div></div><div id="audio-notice" class="audio-notice" role="status" hidden></div><div class="vote-bar"><button type="button" class="vote-button vote-progress" id="vote-button" data-action="vote">${voteProgressMarkup()}</button></div></section>
@@ -537,6 +529,7 @@ function mountMobileShell() {
     onCheckUpdate: androidShell && window.TongpinAndroidUpdates === true
       ? () => window.TongpinNative?.postMessage(JSON.stringify({ type: 'TONGPIN_APP_UPDATE_CHECK', version: 1 }))
       : undefined,
+    legacyAndroidUpdate,
     onInfo:openInfo,
     onUsage:()=>showUsageConsent({ review: true, slide: true }),
     onRevokeUsage:()=>revokeUsageConsent({beforeExit:stopForUsageExit}),
@@ -662,7 +655,7 @@ function renderMembers(){
   if(key===lastMembersKey)return;
   lastMembersKey=key;
   const own=MEMBERS.find(member=>member.id===state.user.username)||{id:state.user.username,name:state.user.username};
-  $('.sidebar-account .avatar').outerHTML=avatar(own);
+  $('.sidebar-account-toggle .avatar').outerHTML=avatar(own);
   const accountName=$('#sidebar-account-name');
   accountName.textContent=state.user.username;
   accountName.title=state.user.username;
@@ -1008,6 +1001,52 @@ function openThemePicker() {
   picker.addEventListener('change', event => setTheme(event.target.value));
   picker.querySelector('input:checked')?.focus({ preventScroll: true });
 }
+function openDesktopSettings() {
+  const option = (action, label, glyph) => `<button type="button" data-action="${action}" aria-haspopup="dialog">${icon(glyph)}<span>${label}</span>${icon('chevron')}</button>`;
+  openDialog('personal-settings', `${dialogHeader('personal-settings', '设置')}
+    <div class="dialog-body desktop-settings">
+      <section aria-labelledby="desktop-appearance-title">
+        <h3 id="desktop-appearance-title">外观</h3>
+        <div class="desktop-settings-options">
+          ${option('theme', '主题', 'palette')}
+          ${option('playback-effects', '播放动效', 'sparkles')}
+        </div>
+      </section>
+      <section aria-labelledby="desktop-playback-title">
+        <h3 id="desktop-playback-title">播放</h3>
+        <div class="desktop-settings-options">
+          ${option('quality', '本机播放音质', 'music')}
+          ${option('info', '播放与音源说明', 'info')}
+        </div>
+      </section>
+      <section aria-labelledby="desktop-room-title">
+        <h3 id="desktop-room-title">房间</h3>
+        <div class="desktop-settings-options">
+          ${option('settings', '房间设置', 'room')}
+        </div>
+      </section>
+      <section aria-labelledby="desktop-account-title">
+        <h3 id="desktop-account-title">账号</h3>
+        <div class="desktop-settings-options">
+          ${option('edit-avatar', '设置头像', 'user')}
+          ${option('rename', '修改名字', 'edit')}
+          ${option('music-accounts', '音乐账号', 'music')}
+          ${option('logout', '退出登录', 'logout')}
+        </div>
+      </section>
+      <section aria-labelledby="desktop-about-title">
+        <h3 id="desktop-about-title">关于</h3>
+        <div class="desktop-settings-options">
+          <button type="button" data-action="usage" aria-haspopup="dialog">
+            ${icon('info')}<span>用户协议与数据说明</span>${icon('chevron')}
+          </button>
+          <button type="button" class="usage-revoke-button" data-action="revoke-usage" aria-haspopup="dialog">
+            ${icon('close')}<span>取消同意用户协议</span>${icon('chevron')}
+          </button>
+        </div>
+      </section>
+    </div>`, { slide: 'up' });
+}
 function openPlaybackEffects() {
   const dialog = openDialog('info', `${dialogHeader('info', '播放动效')}
     <div class="dialog-body playback-effects-picker">${playbackEffectsOptions}</div>`, { slide: 'up' });
@@ -1132,13 +1171,8 @@ if (androidShell) {
 }
 
 document.addEventListener('click',async event=>{
-  const account=$('.sidebar-account[open]');
-  if(account&&!account.contains(event.target))account.open=false;
   const button=event.target.closest('button[data-action]');if(!button||button.disabled||!store)return;const{action,id,view}=button.dataset;const key=`${action}:${id||''}`;if(busy.has(key))return;
-  if(account?.contains(button)){
-    account.open=false;
-    account.querySelector('summary').focus({preventScroll:true});
-  }
+  if(action==='desktop-settings'){openDesktopSettings();return;}
   if(action==='usage'){closeDialogs();await showUsageConsent({review:true});return;}
   if(action==='revoke-usage'){await revokeUsageConsent({beforeExit:stopForUsageExit});return;}
   if(action==='open-player'){openPlayer({ fromMini: Boolean(button.closest('.desktop-now-playing')) });return;}
@@ -1210,14 +1244,6 @@ document.addEventListener('click',async event=>{
     else if(action==='delete-playlist'){await store.deletePlaylist(id);closeDialogs();store.setView('queue');notify('已从我的歌单移除。');}
     else if(action==='confirm-logout')await logoutSession(button.closest('dialog'));
   }catch(error){report(error);}finally{busy.delete(key);button.removeAttribute('aria-busy');}
-});
-document.addEventListener('keydown',event=>{
-  if(event.key!=='Escape'||event.defaultPrevented)return;
-  const account=$('.sidebar-account[open]');
-  if(!account)return;
-  const restoreFocus=account.contains(document.activeElement);
-  account.open=false;
-  if(restoreFocus)account.querySelector('summary').focus({preventScroll:true});
 });
 let seekTimer;
 document.addEventListener('click',event=>{const color=event.target.closest('[data-avatar-color]');if(color){color.closest('.avatar-color-list').querySelectorAll('[data-avatar-color]').forEach(item=>{item.setAttribute('aria-pressed',String(item===color));item.classList.toggle('selected',item===color);});const preview=$('#avatar-preview');if(preview){delete preview.dataset.image;preview.style.background=color.dataset.avatarColor;preview.innerHTML=esc($('#avatar-text')?.value||[...state.user.username][0]);}return;}const mode=event.target.closest('[data-avatar-mode]');if(mode){const upload=mode.dataset.avatarMode==='upload';document.querySelectorAll('[data-avatar-panel]').forEach(panel=>panel.hidden=(panel.dataset.avatarPanel==='upload')!==upload);if(!upload){const preview=$('#avatar-preview');if(preview){delete preview.dataset.image;preview.style.background=document.querySelector('[data-avatar-color][aria-pressed="true"]')?.dataset.avatarColor||'#d17952';preview.textContent=[...($('#avatar-text')?.value||'')].slice(0,2).join('')||[...state.user.username][0];}}return;}});

@@ -47,7 +47,7 @@ def publish(stage, root, previous_apk, manifest_sha256, previous_sha256):
             or type(code) is not int or not 1 <= code <= 2_147_483_647
             or type(size) is not int or not 1 <= size <= MAX_APK
             or type(min_sdk) is not int or not 28 <= min_sdk <= 1000
-            or not re.fullmatch(r"[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}", str(manifest.get("versionName")))
+            or not re.fullmatch(r"[0-9]{1,5}(?:\.[0-9]{1,5}){2,3}", str(manifest.get("versionName")))
             or not isinstance(manifest.get("notes"), str) or len(manifest["notes"].encode("utf-16-le")) > 1200
             or not isinstance(sha, str) or not HASH.fullmatch(sha)
             or filename != f"Tongpin-Android-{code}-{sha[:16]}.apk"):
