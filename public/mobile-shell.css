@@ -413,10 +413,12 @@
 .mobile-shell .ms-profile-listening b { font-weight: inherit; }
 .mobile-shell .ms-profile-listening small { margin-inline-start: 3px; color: var(--theme-subtle); font-size: 10px; }
 .mobile-shell .ms-profile-options { display: flex; flex-direction: column; margin-top: 19px; }
-.mobile-shell .ms-profile-options > button { display: flex; align-items: center; gap: 11px; width: 100%; min-height: 57px; padding: 0; text-align: left; border-bottom: 1px solid var(--theme-line); font-size: 13px; }
+.mobile-shell .ms-profile-options > :is(button, .ms-update-download) { display: flex; align-items: center; gap: 11px; width: 100%; min-height: 57px; padding: 0; text-align: left; border-bottom: 1px solid var(--theme-line); font-size: 13px; }
+.mobile-shell .ms-update-download { text-decoration: none; }
+.login-apk-download { align-self: center; padding: 10px 0; font-size: 13px; color: var(--theme-accent); }
 .mobile-shell .ms-option-icon { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; color: var(--theme-subtle); }
 .mobile-shell .ms-option-icon .ms-icon { width: 19px; height: 19px; }
-.mobile-shell .ms-profile-options > button > .ms-icon:last-child { margin-left: auto; color: var(--theme-border); width: 14px; height: 14px; }
+.mobile-shell .ms-profile-options > :is(button, .ms-update-download) > .ms-icon:last-child { margin-left: auto; color: var(--theme-border); width: 14px; height: 14px; }
 .mobile-shell .ms-profile-dialog {
   position: fixed;
   inset: 0;
@@ -449,7 +451,7 @@
   border-radius: 14px;
   background: var(--theme-panel);
 }
-.mobile-shell .ms-settings-card > button { min-height: 48px; }
+.mobile-shell .ms-settings-card > :is(button, .ms-update-download) { min-height: 48px; }
 .mobile-shell .ms-settings-card > :last-child { border-bottom: 0; }
 .mobile-shell .ms-settings-card .ms-option-icon { width: 21px; flex-shrink: 0; }
 .mobile-shell .ms-settings-card .ms-option-icon .ms-icon { width: 16px; height: 16px; }

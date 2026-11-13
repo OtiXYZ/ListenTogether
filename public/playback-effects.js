@@ -1,6 +1,6 @@
 const storageKey = 'tongpin-playback-effects-v1';
 const changeEvent = 'tongpin-playback-effects-change';
-const defaultEffects = { style: 'classic', floatCover: false, classicBeat: false };
+const defaultEffects = { style: 'classic', floatCover: false, classicBeat: false, blurControls: false };
 let currentEffects;
 
 function normalizeEffects(value) {
@@ -8,6 +8,7 @@ function normalizeEffects(value) {
     style: value?.style === 'kinetic' ? 'kinetic' : 'classic',
     floatCover: value?.floatCover === true,
     classicBeat: value?.classicBeat === true,
+    blurControls: value?.blurControls === true,
   };
 }
 
@@ -27,6 +28,10 @@ export function watchPlaybackEffects(listener) {
   });
 }
 
+export function desktopEffectsMedia() {
+  return matchMedia('(min-width: 761px) and (hover: hover) and (pointer: fine)');
+}
+
 export const playbackEffectsOptions = `
   <fieldset class="playback-effects-options">
     <legend class="lp-sr">播放动效样式</legend>
@@ -44,12 +49,17 @@ export const playbackEffectsOptions = `
   <label class="playback-effects-float">
     <span><strong>背景随鼓点律动</strong><small id="playback-beat-description">实验性 · 适用于 AM 风格歌词</small></span>
     <input type="checkbox" role="switch" name="classic-beat" aria-label="背景随鼓点律动" aria-describedby="playback-beat-description">
+  </label>
+  <label class="playback-effects-float playback-effects-desktop">
+    <span><strong>封面与控件背景模糊</strong><small id="playback-blur-description">立体运镜歌词页 · 向右渐退</small></span>
+    <input type="checkbox" role="switch" name="blur-controls" aria-label="封面与控件背景模糊" aria-describedby="playback-blur-description">
   </label>`;
 
 export function bindPlaybackEffectsPicker(container) {
   const radios = container.querySelectorAll('[name="playback-effects"]');
   const floatCover = container.querySelector('[name="float-cover"]');
   const classicBeat = container.querySelector('[name="classic-beat"]');
+  const blurControls = container.querySelector('[name="blur-controls"]');
   let settings = readPlaybackEffects();
   function update() {
     for (const radio of radios) radio.checked = radio.value === settings.style;
@@ -57,13 +67,16 @@ export function bindPlaybackEffectsPicker(container) {
     floatCover.disabled = settings.style !== 'kinetic';
     classicBeat.checked = settings.classicBeat;
     classicBeat.disabled = settings.style !== 'classic';
+    blurControls.checked = settings.blurControls;
+    blurControls.disabled = settings.style !== 'kinetic';
   }
   container.onchange = event => {
-    if (![floatCover, classicBeat].includes(event.target) && event.target.name !== 'playback-effects') return;
+    if (![floatCover, classicBeat, blurControls].includes(event.target) && event.target.name !== 'playback-effects') return;
     settings = normalizeEffects({
       style: container.querySelector('[name="playback-effects"]:checked')?.value,
       floatCover: floatCover.checked,
       classicBeat: classicBeat.checked,
+      blurControls: blurControls.checked,
     });
     currentEffects = settings;
     try { localStorage.setItem(storageKey, JSON.stringify(settings)); }

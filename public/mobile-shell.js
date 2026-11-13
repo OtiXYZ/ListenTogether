@@ -7,7 +7,8 @@ import { formatRoomActivity, libraryPlaylists, canRefreshPlaylist, PLAYLIST_REFR
 import { dismissDialog, openSlidingDialog } from './dialog-slide.js';
 import { VoteProgress, voteProgressMarkup } from './vote-progress.js';
 
-export const TONGPIN_VERSION = '1.2.5';
+export const TONGPIN_VERSION = '1.2.5.1';
+export const ANDROID_DOWNLOAD_URL = 'https://music-direct.otisuki.xyz/music/downloads/Tongpin-Android-latest.apk';
 
 const GLYPHS = {
   room: '<path d="M4 11a8 8 0 0 1 16 0v6a3 3 0 0 1-3 3h-1v-8h4M4 12h4v8H7a3 3 0 0 1-3-3z"/>',
@@ -39,8 +40,11 @@ const GLYPHS = {
 const icon = name => `<svg class="ms-icon" viewBox="0 0 24 24" aria-hidden="true">${GLYPHS[name] || GLYPHS.music}</svg>`;
 function profileOption(action, label, glyph, { dialog = true } = {}) {
   return `<button type="button" data-ms-action="${action}"${dialog ? ' aria-haspopup="dialog"' : ''}>
-    <span class="ms-option-icon">${icon(glyph)}</span><span>${label}</span>${icon('arrow')}
+    ${profileOptionContent(label, glyph)}
   </button>`;
+}
+function profileOptionContent(label, glyph) {
+  return `<span class="ms-option-icon">${icon(glyph)}</span><span>${label}</span>${icon('arrow')}`;
 }
 function settingsSwitch(id, label, checked) {
   return `<label class="ms-settings-switch">
@@ -533,19 +537,21 @@ export class MobileShell {
   }
 
   renderAbout() {
-    const update = this.callbacks.onCheckUpdate ? profileOption('check-update', '检查更新', 'import', { dialog: false }) : '';
+    const { onCheckUpdate, legacyAndroidUpdate } = this.callbacks;
+    const update = onCheckUpdate ? profileOption('check-update', '检查更新', 'import', { dialog: false }) : '';
     return `<main class="ms-main ms-about-page">
       <div class="ms-about-brand">
         <img src="${appPath('assets/favicon.svg')}" width="56" height="56" alt="">
         <h2>同频</h2>
       </div>
       <dl class="ms-about-details">
-        <div><dt>当前版本</dt><dd>v${TONGPIN_VERSION}</dd></div>
+        <div><dt>${legacyAndroidUpdate ? '网页版本' : '当前版本'}</dt><dd>v${TONGPIN_VERSION}</dd></div>
         <div><dt>项目所有者 · Owner</dt><dd><a href="https://github.com/OtiXYZ" target="_blank" rel="noopener noreferrer">@OtiXYZ</a></dd></div>
         <div><dt>协作者 · Collaborator</dt><dd><a href="https://github.com/TheSatchel" target="_blank" rel="noopener noreferrer">@TheSatchel</a></dd></div>
       </dl>
       <div class="ms-profile-options ms-settings-card">
         ${update}
+        ${legacyAndroidUpdate ? `<a class="ms-update-download" href="${ANDROID_DOWNLOAD_URL}">${profileOptionContent('下载新版 APK', 'import')}</a>` : ''}
         ${profileOption('usage', '用户协议与数据说明', 'info')}
       </div>
       <div class="ms-about-consent">

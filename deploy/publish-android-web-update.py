@@ -61,7 +61,7 @@ def read_manifest(path, host, verification):
     sha = value.get("sha256")
     if (type(value.get("schema")) is not int or value["schema"] != 1 or value.get("siteHost") != host or value["size"] > MAX_ARCHIVE
             or value["minAppVersionCode"] > value["maxAppVersionCode"]
-            or not re.fullmatch(r"[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}", str(value.get("versionName")))
+            or not re.fullmatch(r"[0-9]{1,5}(?:\.[0-9]{1,5}){2,3}", str(value.get("versionName")))
             or not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha)
             or value.get("archive") != f"Tongpin-Web-{value['webRevision']}-{sha[:16]}.zip"
             or not isinstance(value.get("notes"), str) or len(value["notes"].encode("utf-16-le")) > 1200):

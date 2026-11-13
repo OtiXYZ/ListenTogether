@@ -268,7 +268,7 @@ final class WebAssetUpdates {
                 || !(manifest.get("minAppVersionCode") instanceof Integer minimum) || minimum < 1 || minimum > BuildConfig.VERSION_CODE
                 || !(manifest.get("maxAppVersionCode") instanceof Integer maximum) || maximum < BuildConfig.VERSION_CODE
                 || !(manifest.get("size") instanceof Integer bytes) || bytes < 1 || bytes > MAX_ARCHIVE
-                || !(manifest.get("versionName") instanceof String version) || !version.matches("[0-9]{1,5}\\.[0-9]{1,5}\\.[0-9]{1,5}")
+                || !(manifest.get("versionName") instanceof String version) || !AppUpdates.VERSION_NAME.matcher(version).matches()
                 || !(manifest.get("sha256") instanceof String digest) || !digest.matches("[0-9a-f]{64}")
                 || !(manifest.get("archive") instanceof String archive) || !archive.equals("Tongpin-Web-" + revision + "-" + digest.substring(0, 16) + ".zip")
                 || !(manifest.get("notes") instanceof String notes) || notes.length() > 600) {
