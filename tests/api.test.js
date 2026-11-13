@@ -21,7 +21,7 @@ class LocalD1 {
     this.database = new DatabaseSync(':memory:');
     this.database.exec(`
       CREATE TABLE sessions(sid_hash TEXT PRIMARY KEY, username TEXT NOT NULL, expires_at INTEGER NOT NULL, last_seen INTEGER NOT NULL);
-      CREATE TABLE user_playlists(id TEXT PRIMARY KEY, username TEXT NOT NULL, platform TEXT NOT NULL, source_id TEXT NOT NULL, name TEXT NOT NULL, data_json TEXT NOT NULL, updated_at INTEGER NOT NULL, UNIQUE(username, platform, source_id));
+      CREATE TABLE user_playlists(id TEXT PRIMARY KEY, username TEXT NOT NULL, platform TEXT NOT NULL, source_id TEXT NOT NULL, name TEXT NOT NULL, data_json TEXT NOT NULL, updated_at INTEGER NOT NULL, refresh_on_open INTEGER NOT NULL DEFAULT 0, UNIQUE(username, platform, source_id));
       CREATE TABLE user_library(username TEXT PRIMARY KEY, favorites_json TEXT NOT NULL DEFAULT '[]', history_json TEXT NOT NULL DEFAULT '[]');
       CREATE TABLE user_profiles(username TEXT PRIMARY KEY, avatar_json TEXT NOT NULL, updated_at INTEGER NOT NULL);
     CREATE TABLE user_accounts(username TEXT PRIMARY KEY, created_at INTEGER NOT NULL, last_renamed_at INTEGER NOT NULL DEFAULT 0);
@@ -93,6 +93,95 @@ test('platform authorization stays server-side and is selected only for the matc
   for (const data of [net.data, qq.data, (await f.request('/api/bootstrap', { cookie })).data, (await f.request('/api/session', { cookie })).data]) {
     assert.doesNotMatch(JSON.stringify(data), /net-private|qq-private|MUSIC_U|qqmusic_key/);
   }
+});
+
+test('imported playlists update by saved source ID and preserve their last complete copy when the source fails', async () => {
+  const inputs = [];
+  const f = fixture({}, { importPlaylist: async (input, options) => {
+    inputs.push([input, options]);
+    if (failure) throw Object.assign(new Error('Private provider error'), { name: 'ProviderError', status: 422 });
+    return { platform: 'netease', id: '123', title: '公开歌单', tracks, total, partial, emptyConfirmed };
+  } });
+  let tracks = [sampleTrack(1), sampleTrack(2)];
+  let total = 2;
+  let partial = false;
+  let failure = false;
+  let emptyConfirmed = false;
+  const cookie = await f.login('柠七');
+  const guest = await f.login('叶舟');
+  const playlist = await f.importOwn(cookie, 'https://163cn.tv/example');
+  assert.equal(playlist.refreshOnOpen, false);
+  const url = `/api/playlists/${playlist.id}`;
+  const refresh = (as = cookie) => f.request(`${url}/refresh`, { method: 'POST', cookie: as });
+  assert.equal((await refresh()).data.playlist.id, playlist.id);
+  assert.equal(inputs.length, 1);
+  assert.equal((await refresh(guest)).status, 404);
+  assert.equal((await f.request(url, { method: 'PATCH', cookie: guest, data: { refreshOnOpen: true } })).status, 404);
+  assert.equal((await f.request(url, { method: 'PATCH', cookie, origin: 'https://elsewhere.test', data: { refreshOnOpen: true } })).status, 403);
+  assert.equal((await f.request(url, { method: 'PATCH', cookie, data: { refreshOnOpen: true } })).data.playlist.refreshOnOpen, true);
+  assert.equal((await f.importOwn(cookie)).refreshOnOpen, true, 'an older client reimport preserves the preference');
+  assert.equal((await f.request(`${url}/tracks`, { method: 'POST', cookie, data: { trackId: 'netease:1' } })).data.error.code, 'playlist-read-only');
+  assert.equal((await f.request(`${url}/tracks`, { method: 'DELETE', cookie, data: { trackId: 'netease:1' } })).data.error.code, 'playlist-read-only');
+  await f.action(cookie, { action: 'enqueue', trackId: 'netease:1' });
+  tracks = [sampleTrack(3), sampleTrack(2)];
+  const updated = await refresh();
+  assert.equal(updated.status, 200);
+  assert.equal(updated.data.playlist.id, playlist.id);
+  assert.deepEqual(updated.data.playlist.tracks.map(t => t.id), ['netease:3', 'netease:2']);
+  assert.equal(inputs.at(-1)[0], 'netease:123');
+  assert.deepEqual(Object.keys(inputs.at(-1)[1]), ['signal']);
+  assert.equal((await f.request('/api/room', { cookie })).data.room.current.id, 'netease:1', 'refresh does not change the room');
+  partial = true;
+  tracks = [sampleTrack(4), sampleTrack(5)];
+  total = 4;
+  const incomplete = await refresh();
+  assert.equal(incomplete.data.refreshFailed, true);
+  assert.deepEqual(incomplete.data.playlist, updated.data.playlist);
+  failure = true;
+  const inaccessible = await refresh();
+  assert.equal(inaccessible.data.refreshFailed, true);
+  assert.deepEqual(inaccessible.data.playlist, updated.data.playlist);
+  assert.doesNotMatch(JSON.stringify(inaccessible.data), /Private provider error/);
+  failure = false;
+  partial = false;
+  tracks = [];
+  total = 0;
+  assert.equal((await refresh()).data.refreshFailed, true, 'an unexplained empty response does not erase the saved list');
+  emptyConfirmed = true;
+  const empty = await refresh();
+  assert.equal(empty.data.refreshFailed, undefined);
+  assert.deepEqual(empty.data.playlist.tracks, []);
+});
+
+test('a refresh in flight respects disabling and deleting the imported playlist', async () => {
+  let startRead;
+  let finishRead;
+  const f = fixture({}, { importPlaylist: async (_input, options) => {
+    if (options.signal === undefined) assert.fail('Expected a request signal');
+    if (startRead) await new Promise(resolve => { finishRead = resolve; startRead(); });
+    return { platform: 'qq', id: '123', title: 'QQ 歌单', tracks: [sampleTrack('00abc123', 'qq')], total: 1 };
+  } });
+  const cookie = await f.login('柠七');
+  const add = () => f.request('/api/playlists/import', { method: 'POST', cookie, data: { url: 'qq:123', refreshOnOpen: true } });
+  const imported = (await add()).data.playlist;
+  assert.equal(imported.refreshOnOpen, true);
+  let path = `/api/playlists/${imported.id}`;
+  let started = new Promise(resolve => { startRead = resolve; });
+  const slow = f.request(`${path}/refresh`, { method: 'POST', cookie });
+  await started;
+  const disabled = await f.request(path, { method: 'PATCH', cookie, data: { refreshOnOpen: false } });
+  finishRead();
+  assert.deepEqual((await slow).data.playlist, disabled.data.playlist);
+
+  startRead = null;
+  await add();
+  started = new Promise(resolve => { startRead = resolve; });
+  const deleting = f.request(`${path}/refresh`, { method: 'POST', cookie });
+  await started;
+  assert.equal((await f.request(path, { method: 'DELETE', cookie })).status, 200);
+  finishRead();
+  assert.equal((await deleting).status, 404);
+  assert.deepEqual((await f.request('/api/playlists', { cookie })).data.playlists, []);
 });
 
 test('music login API enforces CSRF and private session ownership, uses account cookies only server-side, and clears on logout', async t => {
@@ -303,6 +392,9 @@ test('single shared room deduplicates usernames, uses strict majority, and rejec
   assert.equal(passed.data.skipped, true);
   assert.equal(passed.data.room.current.id, 'netease:2');
   assert.deepEqual(passed.data.room.votes, []);
+  const completion = { revision: passed.data.room.revision, fromTrackId: 'netease:1', toTrackId: 'netease:2', threshold: 2 };
+  assert.deepEqual(passed.data.room.lastVoteSkip, completion);
+  assert.deepEqual((await f.request('/api/room', { cookie: alice })).data.room.lastVoteSkip, completion);
   const recorded = await f.request('/api/history', { method: 'POST', cookie: bob, data: { trackId: 'netease:1' } });
   assert.equal(recorded.status, 200, 'room recent allows listener to record an advanced track');
 });
@@ -354,6 +446,7 @@ test('offline presence expires, votes are pruned, and lowered majority can advan
   assert.equal(room.threshold, 1);
   assert.equal(room.current.id, 'netease:2');
   assert.deepEqual(room.votes, []);
+  assert.deepEqual(room.lastVoteSkip, { revision: room.revision, fromTrackId: 'netease:1', toTrackId: 'netease:2', threshold: 1 });
   assert.equal((await f.request('/api/session', { cookie: bob })).data.user.username, '叶舟', 'offline identity remains a valid session');
 });
 

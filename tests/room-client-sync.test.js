@@ -50,6 +50,73 @@ test('background playlist import keeps its receipt through an older poll and ref
   } finally { client.disconnect(); }
 });
 
+test('an in-flight library refresh cannot overwrite a newer custom playlist edit or lose an imported list', async () => {
+  const original = { id: 'custom-playlist', platform: 'custom', name: '收藏', tracks: [], updatedAt: 10 };
+  const edited = { ...original, tracks: [track], updatedAt: 11 };
+  const imported = { id: 'imported-playlist', platform: 'netease', name: '导入测试', tracks: [track], updatedAt: 12 };
+  let finishOldRead;
+  let reads = 0;
+  const client = new RoomClient({ ...clientOptions, fetchImpl: async (path, options) => {
+    if (path === '/api/bootstrap') return json(envelope({ playlists: [original] }));
+    if (path === '/api/playlists') {
+      reads++;
+      if (reads === 1) return new Promise(resolve => { finishOldRead = resolve; });
+      return json({ playlists: [imported, edited] });
+    }
+    assert.equal(path, '/api/playlists/custom-playlist/tracks');
+    assert.equal(options.method, 'POST');
+    return json({ playlist: edited });
+  } });
+  try {
+    await client.connect();
+    const oldRead = client.refreshLibrary();
+    await client.addPlaylistTrack(original.id, track.id);
+    finishOldRead(json({ playlists: [imported, original] }));
+    await oldRead;
+    assert.equal(reads, 2);
+    assert.deepEqual(client.getState().playlists, [imported, edited]);
+  } finally { client.disconnect(); }
+});
+
+test('opening an opted-in playlist waits for the latest read and ignores a response after navigating away', async () => {
+  const saved = { id: 'imported', platform: 'netease', name: '云歌单', tracks: [track], updatedAt: 1, refreshOnOpen: true };
+  const snapshot = { ...saved, id: 'snapshot', refreshOnOpen: false };
+  const clientRequests = [];
+  const client = new RoomClient({ ...clientOptions, fetchImpl: async (path, options) => {
+    if (path === '/api/bootstrap') return json(envelope({ playlists: [saved, snapshot] }));
+    assert.equal(path, '/api/playlists/imported/refresh');
+    return new Promise(resolve => clientRequests.push({ resolve, signal: options.signal }));
+  } });
+  try {
+    await client.connect();
+    client.setView('playlist:snapshot', { openPlaylist: true });
+    assert.equal(client.getState().playlistOpening, false);
+    assert.equal(clientRequests.length, 0);
+    client.setView('playlist:imported', { openPlaylist: true });
+    assert.equal(client.getState().playlistOpening, true);
+    client.setView('playlist:imported', { openPlaylist: true });
+    assert.equal(clientRequests.length, 1);
+    client.setView('playlist:snapshot', { openPlaylist: true });
+    assert.equal(clientRequests[0].signal.aborted, true);
+    clientRequests[0].resolve(json({ playlist: { ...saved, updatedAt: 2, tracks: [] } }));
+    await flush();
+    assert.equal(client.getState().view, 'playlist:snapshot');
+    assert.equal(client.getState().playlists[0].tracks.length, 1);
+    client.setView('playlist:imported', { openPlaylist: true });
+    assert.equal(clientRequests.length, 2);
+    clientRequests[1].resolve(json({ playlist: saved, refreshFailed: true }));
+    await flush();
+    assert.equal(client.getState().playlistOpening, false);
+    assert.equal(client.getState().playlistOpenFailed, true);
+    client.setView('playlist:imported', { openPlaylist: true });
+    assert.equal(client.getState().playlistOpenFailed, false);
+    clientRequests[2].resolve(json({ playlist: { ...saved, updatedAt: 3, tracks: [] } }));
+    await flush();
+    assert.equal(client.getState().playlistOpening, false);
+    assert.equal(client.getState().playlists[0].tracks.length, 0);
+  } finally { client.disconnect(); }
+});
+
 test('initial room connection retries a network error without a competing bootstrap', async () => {
   const eventTarget = new EventTarget();
   const calls = [];

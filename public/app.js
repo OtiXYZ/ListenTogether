@@ -1,15 +1,25 @@
 import { BilibiliLibrary } from './bilibili-library.js';
 import { APP_BASE, appPath, appURL } from './app-path.js';
-import { RoomClient, CATALOG, MEMBERS, formatTime, formatRoomActivity, voteThreshold, apiRequest, playlistImportSummary, libraryPlaylists } from './room-client.js';
+import { RoomClient, clearSessionVolume, CATALOG, MEMBERS, formatTime, formatRoomActivity, formatRoomActivityTime, apiRequest, playlistImportSummary, libraryPlaylists, canRefreshPlaylist, PLAYLIST_REFRESH_FALLBACK } from './room-client.js';
 import { AudioPlayer, formatAudioQuality, updateAudioQualitySelect, audioQualityExplanation, isPlayingSharedAudio } from './audio-player.js';
-import { MobileShell } from './mobile-shell.js';
+import { MobileShell, TONGPIN_VERSION } from './mobile-shell.js';
+import { clearSlide, dismissDialog, openSlidingDialog } from './dialog-slide.js';
+import { attachRoomSearchSheet } from './room-search-sheet.js';
+import { VoteProgress, voteProgressMarkup } from './vote-progress.js';
 import { LyricsPage } from './lyrics-page.js';
+import { bindPlaybackEffectsPicker, playbackEffectsOptions } from './playback-effects.js';
 import { PlatformAuth } from './platform-auth.js';
 import { roomPreparationLabel, toggleRoomPlayback } from './playback-actions.js';
 import { WebMediaSession } from './media-session.js';
 import { neteaseArtworkPath } from './track-artwork.js';
 import { memberVipBadges, renderTrackVip, trackVipBadge } from './vip-badges.js';
 import { ensureUsageConsent, hasAcceptedUsage, showUsageConsent, revokeUsageConsent, watchUsageConsent } from './usage-consent.js';
+import { initializeTheme, setTheme, themes } from './theme.js';
+
+initializeTheme(theme => {
+  const selected = document.querySelector(`#info-dialog[open] .theme-picker input[value="${theme}"]`);
+  if (selected) selected.checked = true;
+});
 
 const androidShell = document.documentElement.hasAttribute('data-tongpin-android');
 
@@ -26,6 +36,7 @@ const paths = {
   sparkles:'<path d="m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5zM20 2v4m-2-2h4"/>',info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10h.01"/>',
   import:'<path d="M12 3v12m-4-4 4 4 4-4M4 15v5h16v-5"/>',logout:'<path d="M9 4H4v16h5M10 12h11m-4-4 4 4-4 4"/>',link:'<path d="m9 15 6-6M8 16l-1 1a4 4 0 0 1-6-6l5-5a4 4 0 0 1 6 0m0 2 1-1a4 4 0 0 1 6 6l-5 5a4 4 0 0 1-6 0" transform="translate(1)"/>',trash:'<path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/>',
   user:'<circle cx="12" cy="8" r="3.5"/><path d="M5 20v-1a7 7 0 0 1 14 0v1"/>',
+  palette:'<path d="M12 3a9 9 0 1 0 0 18h1.5a1.5 1.5 0 0 0 1.1-2.5 1.5 1.5 0 0 1 1.1-2.5H17a4 4 0 0 0 4-4c0-5-4-9-9-9Z"/><path d="M7.5 12h.01M10 7.5h.01M15 7.5h.01M17.5 11.5h.01" stroke-width="2.5"/>',
   edit:'<path d="m14.5 5.5 4 4M5 19l4.5-1 10-10a2.8 2.8 0 0 0-4-4l-10 10L5 19z"/>',
 };
 const icon=(name,cls='')=>`<svg class="icon ${cls}" viewBox="0 0 24 24" aria-hidden="true">${paths[name]||paths.music}</svg>`;
@@ -45,6 +56,7 @@ const homePath=location.pathname.endsWith('/music.html')?appPath('music.html'):A
 let store=null,audio=null,state=null,unsubscribe=null,lastTrack=undefined,lastListKey='',lastNavKey='',lastMembersKey='',toastTimer;
 let audioStatus={state:'idle',kind:null},lastActivitiesKey='',lastError='',lastErrorAt=0;
 const busy=new Set();
+const desktopVoteProgress = new VoteProgress(icon);
 const sourceSharingPlatforms = [['netease', '网易云'], ['qq', 'QQ 音乐'], ['bilibili', 'B 站']];
 let mobileShell=null,platformAuth=null,bilibiliLibrary=null;
 let returningToLogin=false;
@@ -53,6 +65,7 @@ let searchSession=null;
 let androidMediaState=null;
 let androidMediaCommandPending=false;
 const lyricsPage=new LyricsPage({
+  getAudio:()=>audio?.audio,
   onPlay:()=>playRoom().catch(report),
   onUnlock:()=>audio?.unlock().catch(report),
   onSeek:position=>store?.seek(position).catch(report),
@@ -71,31 +84,39 @@ function openAvatarEditor(){
   const current=readAvatarProfile();
   const selected=current?.color||MEMBERS.find(member=>member.id===state.user.username)?.color||'#d17952';
   const colors=[...new Set([selected,'#d17952','#728c78','#65839a','#bd7d85','#8a79a8','#c29a50','#4e8b87','#68706b'])];
-  openDialog('info',`${dialogHeader('info','设置头像')}<div class="dialog-body avatar-editor"><div class="avatar-editor-preview" id="avatar-preview" style="background:${selected}">${current?.image?`<img src="${current.image}" alt="头像预览">`:esc(current?.text||[...state.user.username][0])}</div><div class="avatar-editor-tabs"><button type="button" class="button outline" data-avatar-mode="color">纯色文字</button><button type="button" class="button outline" data-avatar-mode="upload">上传图片</button></div><section data-avatar-panel="color"><label class="form-label" for="avatar-text">头像文字</label><input class="text-input" id="avatar-text" maxlength="2" value="${esc(current?.text||[...state.user.username].slice(0,2).join(''))}" placeholder="最多两个字"><div class="avatar-color-list">${colors.map(color=>`<button type="button" class="avatar-color${selected===color?' selected':''}" style="--avatar-swatch:${color}" data-avatar-color="${color}" aria-label="选择颜色 ${color}" aria-pressed="${selected===color}"></button>`).join('')}</div></section><section data-avatar-panel="upload" hidden><label class="form-label" for="avatar-file">选择图片</label><input class="text-input" id="avatar-file" type="file" accept="image/*"><p class="avatar-hint">选择 5 MB 以内图片，压缩后上传</p></section><p class="form-error" id="avatar-error" role="alert"></p><div class="settings-actions"><button type="button" class="button outline" data-action="reset-avatar">恢复默认</button><button type="button" class="button primary" data-action="save-avatar">保存头像</button></div></div>`);
+  openDialog('info',`${dialogHeader('info','设置头像')}<div class="dialog-body avatar-editor"><div class="avatar-editor-preview" id="avatar-preview" style="background:${selected}">${current?.image?`<img src="${current.image}" alt="头像预览">`:esc(current?.text||[...state.user.username][0])}</div><div class="avatar-editor-tabs"><button type="button" class="button outline" data-avatar-mode="color">纯色文字</button><button type="button" class="button outline" data-avatar-mode="upload">上传图片</button></div><section data-avatar-panel="color"><label class="form-label" for="avatar-text">头像文字</label><input class="text-input" id="avatar-text" maxlength="2" value="${esc(current?.text||[...state.user.username].slice(0,2).join(''))}" placeholder="最多两个字"><div class="avatar-color-list">${colors.map(color=>`<button type="button" class="avatar-color${selected===color?' selected':''}" style="--avatar-swatch:${color}" data-avatar-color="${color}" aria-label="选择颜色 ${color}" aria-pressed="${selected===color}"></button>`).join('')}</div></section><section data-avatar-panel="upload" hidden><label class="form-label" for="avatar-file">选择图片</label><input class="text-input" id="avatar-file" type="file" accept="image/*"><p class="avatar-hint">选择 5 MB 以内图片，压缩后上传</p></section><p class="form-error" id="avatar-error" role="alert"></p><div class="settings-actions"><button type="button" class="button outline" data-action="reset-avatar">恢复默认</button><button type="button" class="button primary" data-action="save-avatar">保存头像</button></div></div>`, { slide: 'up' });
   if(current?.image)$('#avatar-preview').dataset.image=current.image;
 }
 function notify(message){clearTimeout(toastTimer);$('#toast').textContent=message;$('#toast').classList.add('visible');toastTimer=setTimeout(()=>$('#toast').classList.remove('visible'),3800);}
-function openRenameDialog(){openDialog('info',`${dialogHeader('info','修改名字')}<form class="dialog-body" id="rename-form"><p>新名字会成为你下次登录的名字。歌单、收藏和头像都会一起带过去。</p><label class="form-label" for="rename-name">新名字</label><input class="text-input" id="rename-name" maxlength="16" value="${esc(state.user.username)}" required/><p class="form-hint">每个账号 24 小时只能修改一次名字。</p><p class="form-error" id="rename-error" role="alert"></p><div class="settings-actions"><button type="button" class="button outline" data-action="close-dialog">取消</button><button type="submit" class="button primary">保存新名字</button></div></form>`);const input=$('#rename-name');input?.focus();input?.select();}
+function openRenameDialog(){openDialog('info',`${dialogHeader('info','修改名字')}<form class="dialog-body" id="rename-form"><p>新名字会成为你下次登录的名字。歌单、收藏和头像都会一起带过去。</p><label class="form-label" for="rename-name">新名字</label><input class="text-input" id="rename-name" maxlength="16" value="${esc(state.user.username)}" required/><p class="form-hint">每个账号 24 小时只能修改一次名字。</p><p class="form-error" id="rename-error" role="alert"></p><div class="settings-actions"><button type="button" class="button outline" data-action="close-dialog">取消</button><button type="submit" class="button primary">保存新名字</button></div></form>`, { slide: 'up' });const input=$('#rename-name');input?.focus();input?.select();}
 function report(error){if(error?.status===401){returnToLogin();return;}const message=error?.message||'暂时没有连接上，请稍后重试。';if(message!==lastError||Date.now()-lastErrorAt>12000){notify(message);lastError=message;lastErrorAt=Date.now();}}
 function renderActivities(membersChanged) {
   const list = $('#activities');
   const key = JSON.stringify(state.activities);
   if (!list || (!membersChanged && key === lastActivitiesKey)) return;
   lastActivitiesKey = key;
-  const entries = state.activities.map(formatRoomActivity).filter(Boolean);
+  const entries = state.activities.map(entry => formatRoomActivity(entry, state.serverNow)).filter(Boolean);
   list.innerHTML = entries.map(entry => {
     const member = MEMBERS.find(member => member.id === entry.memberId) || { name: entry.memberId || '♪' };
     return `<div class="activity-item">${avatar(member)}<div><div class="activity-copy"><b>${esc(entry.actor)}</b> ${esc(entry.description)}</div><time class="activity-time" datetime="${entry.dateTime}">${esc(entry.time)}</time></div></div>`;
   }).join('') || '<p class="quiet-copy">还没有新动态。<br>从一首喜欢的歌开始吧。</p>';
 }
 
+function refreshActivityTimes() {
+  for (const time of document.querySelectorAll('#activities time, .ms-room-activity-list time')) {
+    const label = formatRoomActivityTime(Date.parse(time.dateTime), state.serverNow);
+    if (time.textContent !== label) time.textContent = label;
+  }
+}
+
 function sourceSharingPanel(location) {
   return `<section class="room-source-sharing" aria-labelledby="${location}-sharing-title">
     <h3 id="${location}-sharing-title" class="room-source-sharing-title">会员增益</h3>
-    <div class="room-source-sharing-grid">${sourceSharingPlatforms.map(([id, name]) => `
-      <div class="room-source-sharing-card" data-sharing-platform="${id}">
-        <strong>${name}</strong>
-        <span class="room-source-sharing-status" role="status" aria-label="${name}共享状态"></span>
+    <div class="room-source-sharing-row">${sourceSharingPlatforms.map(([id, name]) => `
+      <div class="room-source-sharing-platform" data-sharing-platform="${id}">
+        <span>${name}</span>
+        <span class="room-source-sharing-indicator" aria-hidden="true"></span>
+        <span class="room-source-sharing-status sr-only" role="status" aria-label="${name}共享状态"></span>
       </div>`).join('')}</div>
   </section>`;
 }
@@ -106,11 +127,14 @@ function updateSourceSharingPanel(panel) {
   for (const [id] of sourceSharingPlatforms) {
     const platform = sharing?.[id];
     const active = platform?.active === true;
-    const card = panel.querySelector(`[data-sharing-platform="${id}"]`);
-    const status = card.querySelector('.room-source-sharing-status');
+    const item = panel.querySelector(`[data-sharing-platform="${id}"]`);
+    const status = item.querySelector('.room-source-sharing-status');
     const message = !online ? '正在重连' : !platform ? '状态不可用' : active ? '已开启' : '暂无在线会员';
-    if (status.textContent !== message) status.textContent = message;
-    card.toggleAttribute('data-active', online && active);
+    if (status.textContent !== message) {
+      status.textContent = message;
+      item.title = message;
+    }
+    item.toggleAttribute('data-active', online && active);
   }
 }
 
@@ -119,6 +143,7 @@ function refreshSourceSharing() {
 }
 
 function renderLogin({ roomAccessRequired = false } = {}){
+  clearSessionVolume();
   clearAndroidMediaState();
   clearWebMediaState();
   document.body.classList.remove('is-playing','session-active');
@@ -234,6 +259,7 @@ async function openAndroidRoom() {
 async function returnToLogin() {
   if (returningToLogin) return;
   returningToLogin = true;
+  clearSessionVolume();
   cancelSearch();
   bilibiliLibrary?.destroy();
   bilibiliLibrary = null;
@@ -241,6 +267,7 @@ async function returnToLogin() {
   platformAuth=null;
   mobileShell?.destroy();
   mobileShell=null;
+  desktopVoteProgress.destroy();
   lyricsPage.close();
   lyricsPage.update({track:null,connected:false});
   document.body.classList.remove('session-active');
@@ -300,7 +327,7 @@ function renderShell(){
   const me=MEMBERS.find(m=>m.id===state.user.username)||{name:state.user.username,initials:[...state.user.username][0],color:'#d17952'};
   $('#app').innerHTML=`
   <aside class="sidebar" aria-label="主导航"><button type="button" class="brand" data-action="view" data-view="queue" aria-label="同频首页">${brand}<div><div class="brand-name">同频</div><p class="brand-sub">TOGETHER IN TUNE</p></div></button>
-    <nav class="sidebar-nav"><p class="nav-caption">你的音乐空间</p><button class="nav-button active" data-action="view" data-view="queue" title="一起听房间">${icon('room')}<span>一起听房间</span><i class="live-dot"></i></button><p class="nav-caption">我的音乐</p><button class="nav-button" data-action="view" data-view="favorites" title="我的收藏">${icon('heart')}<span>我的收藏</span><span class="nav-count" id="favorite-count">0</span></button><button class="nav-button" data-action="view" data-view="history" title="最近听过">${icon('clock')}<span>最近听过</span></button><div class="playlist-nav-heading"><p class="nav-caption">我的歌单</p><button class="icon-button" data-action="import" aria-label="导入歌单" title="导入歌单">${icon('plus')}</button></div><div id="playlist-nav"></div></nav>
+    <nav class="sidebar-nav"><p class="nav-caption">你的音乐空间</p><button class="nav-button active" data-action="view" data-view="queue" title="一起听房间">${icon('room')}<span>一起听房间</span><i class="live-dot"></i></button><p class="nav-caption">我的音乐</p><button class="nav-button" data-action="view" data-view="favorites" title="我的收藏">${icon('heart')}<span>我的收藏</span><span class="nav-count" id="favorite-count">0</span></button><button class="nav-button" data-action="view" data-view="history" title="最近听过">${icon('clock')}<span>最近听过</span></button><div class="playlist-nav-heading"><p class="nav-caption">我的歌单</p><button class="icon-button" data-action="library" aria-haspopup="dialog" aria-label="打开我的歌单" title="打开我的歌单">${icon('list')}</button></div><div id="playlist-nav"></div></nav>
     <footer class="sidebar-footer">
       <details class="sidebar-account">
         <summary class="sidebar-account-toggle" aria-labelledby="sidebar-account-name sidebar-account-label">
@@ -320,14 +347,14 @@ function renderShell(){
           <button type="button" data-action="logout">${icon('logout')}退出登录</button>
         </div>
       </details>
-      <small class="sidebar-version">v1.2.0</small>
+      <small class="sidebar-version">v${TONGPIN_VERSION}</small>
     </footer>
   </aside>
-  <div class="workspace"><header class="topbar"><div class="breadcrumb"><span>我的空间</span>${icon('chevron','sm')}<span>一起听房间</span></div><div class="mobile-brand">${brand}同频</div><div class="top-actions"><span class="date-label">A LITTLE MUSIC, A LITTLE CLOSER.</span><button class="preview-pill" data-action="music-accounts">${icon('user')}音乐账号</button><button class="preview-pill" data-action="info">${icon('info')}播放说明</button></div></header>
+  <div class="workspace"><header class="topbar"><div class="breadcrumb"><span>我的空间</span>${icon('chevron','sm')}<span>一起听房间</span></div><div class="mobile-brand">${brand}同频</div><div class="top-actions"><span class="date-label">A LITTLE MUSIC, A LITTLE CLOSER.</span><button type="button" class="preview-pill" data-action="theme" aria-haspopup="dialog">${icon('palette')}外观</button><button type="button" class="preview-pill" data-action="playback-effects" aria-haspopup="dialog">${icon('sparkles')}播放动效</button><button class="preview-pill" data-action="music-accounts">${icon('user')}音乐账号</button><button class="preview-pill" data-action="info">${icon('info')}播放说明</button></div></header>
   <main class="content"><section class="room-heading" aria-label="房间信息"><div><div class="room-eyebrow">YOUR LITTLE LISTENING ROOM</div><h1 id="room-title"></h1><p>把喜欢的歌，放给同频的人听。</p></div><div class="heading-actions"><button class="button outline" data-action="settings" aria-label="房间设置">${icon('settings')}<span class="settings-label">房间设置</span></button></div></section>
   <div class="room-layout"><div class="main-column"><section class="player-card" aria-label="音乐播放器"><div class="card-header"><div class="playing-label">${wave}<span id="playback-status">等待一首好歌</span></div><div class="desktop-hero-actions"><span class="audio-label" id="audio-label">CLIENT AUDIO</span><button class="desktop-player-open button outline" data-action="open-player">${icon('music')}打开播放器</button></div></div><div class="album-stage"><div class="album-art-wrap" id="album-stage-art"></div><div class="track-details"><span class="track-category" id="track-category">✦ &nbsp; 音乐，让彼此靠近</span><div class="track-vip-title"><h2 class="track-title" id="track-title"></h2><span class="current-track-vip" id="track-vip" hidden></span></div><p class="track-artist" id="track-artist"></p><p class="track-album" id="track-album"></p><p class="track-quote">把耳机里的世界，<br>分你一半。</p><div class="requested-by" id="requested-by"></div><button class="track-like" id="current-like" data-action="like-current"></button><a class="source-link" id="source-link" target="_blank" rel="noopener noreferrer" hidden>在原平台打开 ${icon('arrow')}</a></div></div>
-  <div class="player-controls"><div class="desktop-now-playing"><button class="desktop-cover" data-action="open-player" aria-label="打开当前歌曲播放器"><img id="desktop-cover-art" src="${appPath('assets/favicon.svg')}" alt="" referrerpolicy="no-referrer"/></button><button class="desktop-song-copy" data-action="open-player"><span class="track-vip-title"><strong class="desktop-track-name track-vip-name" id="desktop-track-name">等待一首好歌</strong><span class="current-track-vip" id="desktop-track-vip" hidden></span></span><span class="desktop-track-subline"><span class="desktop-track-artist" id="desktop-track-artist">从你的歌单开始</span><span class="audio-quality-badge desktop-audio-quality" id="desktop-audio-quality" hidden></span></span></button><button class="desktop-footer-like icon-button" data-action="like-current" aria-label="收藏当前歌曲">${icon('heart')}</button></div><label class="sr-only" for="progress">播放进度</label><input class="progress" id="progress" type="range" min="0" max="1" value="0" step="1"/><div class="time-row"><span id="elapsed">0:00</span><span id="duration">0:00</span></div><div class="playback-row"><span class="playback-hint" id="playback-hint">${icon('music')}浏览器直接播放</span><div class="playback-buttons"><button class="icon-button" data-action="restart" id="restart-button" aria-label="从头播放" title="从头播放">${icon('previous')}</button><button class="play-toggle" id="play-toggle" data-action="play" aria-label="播放">${icon('play')}</button><button class="icon-button" id="next-button" data-action="vote" aria-label="投票切换下一首" title="投票切换下一首">${icon('next')}</button></div><div class="volume-control"><button class="audio-quality-trigger" id="desktop-quality-trigger" data-action="quality" aria-label="设置本机播放音质">音质</button><button class="icon-button" id="mute-button" data-action="mute" aria-label="静音"></button><label class="sr-only" for="volume">音量</label><input class="volume-slider" id="volume" type="range" min="0" max="100" value="65"/></div></div></div><div id="audio-notice" class="audio-notice" role="status" hidden></div><div class="vote-bar"><button class="vote-button" id="vote-button" data-action="vote"></button></div></section>
-  <section aria-labelledby="queue-title"><div class="section-heading"><div class="section-title"><h2 id="queue-title">接下来播放</h2><span class="counter" id="queue-count">0</span></div><div class="section-actions"><button class="queue-mode" id="manage-playlist" data-action="manage-playlist" hidden>${icon('trash')}移除歌单</button><button class="add-song" data-action="import" data-song-list-action>${icon('import')}导入歌单</button><button class="add-song" data-action="search" data-song-list-action>${icon('plus')}点歌</button><button class="add-song" data-action="bilibili-link" data-bili-list-action hidden>${icon('link')}添加链接</button><button class="add-song" data-action="bilibili-search" data-bili-list-action hidden>${icon('search')}搜索 B 站视频</button></div></div><div id="desktop-playlist-imports" class="playlist-import-status" role="status" hidden></div><div id="playlist-notice" class="playlist-notice" hidden></div><div id="track-list"></div><div class="queue-footer" id="queue-footer">让好音乐继续</div></section></div>
+  <div class="player-controls"><div class="desktop-now-playing"><button class="desktop-cover" data-action="open-player" aria-label="打开当前歌曲播放器"><img id="desktop-cover-art" src="${appPath('assets/favicon.svg')}" alt="" referrerpolicy="no-referrer"/></button><button class="desktop-song-copy" data-action="open-player"><span class="track-vip-title"><strong class="desktop-track-name track-vip-name" id="desktop-track-name">等待一首好歌</strong><span class="current-track-vip" id="desktop-track-vip" hidden></span></span><span class="desktop-track-subline"><span class="desktop-track-artist" id="desktop-track-artist"></span><span class="audio-quality-badge desktop-audio-quality" id="desktop-audio-quality" hidden></span></span></button><button class="desktop-footer-like icon-button" data-action="like-current" aria-label="收藏当前歌曲">${icon('heart')}</button></div><label class="sr-only" for="progress">播放进度</label><input class="progress" id="progress" type="range" min="0" max="1" value="0" step="1"/><div class="time-row"><span id="elapsed">0:00</span><span id="duration">0:00</span></div><div class="playback-row"><span class="playback-hint" id="playback-hint">${icon('music')}浏览器直接播放</span><div class="playback-buttons"><button class="icon-button" data-action="restart" id="restart-button" aria-label="从头播放" title="从头播放">${icon('previous')}</button><button class="play-toggle" id="play-toggle" data-action="play" aria-label="播放">${icon('play')}</button><button class="icon-button" id="next-button" data-action="vote" aria-label="投票切换下一首" title="投票切换下一首">${icon('next')}</button></div><div class="volume-control"><button class="audio-quality-trigger" id="desktop-quality-trigger" data-action="quality" aria-label="设置本机播放音质">音质</button><button class="icon-button" id="mute-button" data-action="mute" aria-label="静音"></button><label class="sr-only" for="volume">音量</label><input class="volume-slider" id="volume" type="range" min="0" max="100" value="65"/></div></div></div><div id="audio-notice" class="audio-notice" role="status" hidden></div><div class="vote-bar"><button type="button" class="vote-button vote-progress" id="vote-button" data-action="vote">${voteProgressMarkup()}</button></div></section>
+  <section aria-labelledby="queue-title"><div class="section-heading"><div class="section-title"><h2 id="queue-title">接下来播放</h2><span class="counter" id="queue-count">0</span></div><div class="section-actions"><div id="playlist-refresh-option" hidden><button type="button" class="playlist-refresh-toggle" data-action="playlist-refresh-option" aria-pressed="false">打开时更新</button></div><button class="queue-mode" id="manage-playlist" data-action="manage-playlist" hidden>${icon('trash')}移除歌单</button><button class="add-song" id="playlist-add-tracks" data-action="playlist-search" hidden>${icon('plus')}添加歌曲</button><button class="add-song" data-action="search" data-song-list-action>${icon('plus')}点歌</button><button class="add-song" data-action="bilibili-link" data-bili-list-action hidden>${icon('link')}添加链接</button><button class="add-song" data-action="bilibili-search" data-bili-list-action hidden>${icon('search')}搜索 B 站视频</button></div></div><div id="playlist-notice" class="playlist-notice" role="status" hidden></div><div id="track-list"></div><div class="queue-footer" id="queue-footer">让好音乐继续</div></section></div>
   <aside class="right-column" aria-label="一起听的伙伴"><section class="listeners-card"><div class="listeners-header"><h2>${icon('users')}一起听的人</h2><span class="online-tag" id="online-count"></span></div>${sourceSharingPanel('desktop')}<div id="listeners"></div></section><section class="lyric-teaser" aria-label="歌词播放器"><div class="label">A MOMENT IN THE MUSIC</div><div class="quote-mark" aria-hidden="true">“</div><p>让旋律流动，<br>让此刻停留。</p><div class="coming-soon">${icon('sparkles')}点开歌曲，进入沉浸歌词</div></section><section class="activity"><div class="activity-header"><h2>最近动态</h2>${icon('clock')}</div><div id="activities"></div></section></aside></div><footer class="page-footer"><span class="footer-brand">${icon('room')}同频 · 因为音乐，所以靠近。</span><span>MAKE YOURSELF AT HOME. ♪</span></footer></main></div>
   <nav class="mobile-nav" aria-label="音乐导航"><button data-action="view" data-view="queue" class="active">${icon('room')}一起听</button><button data-action="library">${icon('list')}我的歌单</button><button data-action="view" data-view="favorites">${icon('heart')}我的收藏</button><button data-action="search">${icon('search')}点歌</button></nav>`;
 }
@@ -339,7 +366,7 @@ function updateDesktopContext() {
   document.body.dataset.desktopView=inRoom?'room':'library';
   $('#room-title').textContent=inRoom?state.roomName:playlist?.name||({favorites:'我喜欢的音乐',history:'最近播放'}[state.view]||'我的音乐');
   $('.room-heading .room-eyebrow').textContent=inRoom?'一起听 · 我们的音乐房间':'我的音乐';
-  $('.room-heading p').textContent=inRoom?'好音乐，值得和你一起听。':playlist?`${platformName(playlist.platform)} · ${playlist.tracks.length} ${playlist.platform==='bilibili'?'条视频':'首歌曲'}`:'把喜欢的旋律，留在这里。';
+  $('.room-heading p').textContent=inRoom?'好音乐，值得和你一起听。':playlist?`${playlist.platform === 'custom' ? '自建歌单' : platformName(playlist.platform)}${canRefreshPlaylist(playlist)?' · 只读':''}${state.playlistOpening?'':` · ${playlist.tracks.length} ${playlist.platform==='bilibili'?'条视频':'首歌曲'}`}`:'把喜欢的旋律，留在这里。';
   $('.breadcrumb span:last-child').textContent=inRoom?'一起听':playlist?.name||({favorites:'我喜欢',history:'最近播放'}[state.view]||'我的音乐');
   const action=$('.heading-actions button');const targetAction=inRoom?'settings':'view';
   if(action.dataset.action!==targetAction){action.dataset.action=targetAction;action.dataset.view='queue';action.setAttribute('aria-label',inRoom?'房间设置':'回到房间');action.innerHTML=`${icon(inRoom?'settings':'room')}<span class="settings-label">${inRoom?'房间设置':'回到房间'}</span>`;}
@@ -358,6 +385,7 @@ function refreshLyricsPage() {
     playing:state.playing,
     preparationLabel:roomPreparationLabel(state),
     volume:state.muted?0:state.volume,
+    showVolumeSlider:state.showVolumeSlider,
     connected:state.connected,
     canSkip:state.queue.length>0&&!state.votes.includes(state.user.username),
     members:state.members.length,
@@ -478,6 +506,12 @@ async function addTrackToRoom(id) {
   return result;
 }
 
+async function removeTrackFromPlaylist(trackId, playlistId) {
+  const client = store;
+  await client.removePlaylistTrack(playlistId, trackId);
+  if (client === store) notify('已从歌单移除。');
+}
+
 function confirmDeletePlaylist(id) {
   const playlist=state.playlists.find(item=>item.id===id);
   if(!playlist)return;
@@ -490,9 +524,11 @@ function mountMobileShell() {
     getTrack:trackById,
     getCatalog:()=>CATALOG,
     getMembers:()=>MEMBERS,
-    onView:view=>store.setView(view),
+    onView:(view, options)=>store.setView(view, options),
     onSearch:openSearch,
     onImport:openImport,
+    onCreatePlaylist:openCreatePlaylist,
+    onRemovePlaylistTrack:removeTrackFromPlaylist,
     onBilibiliTool:openBilibiliTool,
     onPreviewBilibili:id=>openBilibiliTool('preview',id),
     onPlaylistImportRender:renderPlaylistImports,
@@ -502,13 +538,18 @@ function mountMobileShell() {
       ? () => window.TongpinNative?.postMessage(JSON.stringify({ type: 'TONGPIN_APP_UPDATE_CHECK', version: 1 }))
       : undefined,
     onInfo:openInfo,
-    onUsage:()=>showUsageConsent({review:true}),
+    onUsage:()=>showUsageConsent({ review: true, slide: true }),
     onRevokeUsage:()=>revokeUsageConsent({beforeExit:stopForUsageExit}),
     onAccounts:openMusicAccounts,
     onRename:openRenameDialog,
     sourceSharingPanel: () => sourceSharingPanel('mobile'),
     onSourceSharingRender: updateSourceSharingPanel,
     onQuality:openQuality,
+    onTheme:openThemePicker,
+    onPlaybackEffects:openPlaybackEffects,
+    onDefaultVolume:value=>store.setDefaultVolume(value),
+    onShowVolumeSlider:visible=>store.setVolumeSliderVisible(visible),
+    onShowDockGradient:visible=>store.setDockGradientVisible(visible),
     onPlay:playRoom,
     onSeek:position=>store.seek(position),
     onMute:()=>store.toggleMute(),
@@ -518,32 +559,66 @@ function mountMobileShell() {
     onAdd:addTrackToRoom,
     onRemove:async id=>{await store.removeTrack(id);notify('已从待播列表移除。');},
     onDeletePlaylist:confirmDeletePlaylist,
-    onLogout:logoutSession,
+    onPlaylistRefresh:(id)=>changePlaylistRefresh(id),
+    onLogout:confirmLogout,
     onOpenPlayer:openPlayer,
     onError:report,
   });
   mobileShell.mount($('#app'));
 }
+async function changePlaylistRefresh(id) {
+  const playlist = state.playlists.find(item => item.id === id);
+  if (!canRefreshPlaylist(playlist)) return;
+  await store.setPlaylistRefresh(id, !playlist.refreshOnOpen);
+}
 function renderList(){
   const focused=document.activeElement?.closest('#track-list button');const focusId=focused?.dataset.id,focusAction=focused?.dataset.action;
   const playlist=currentPlaylist();
   const bilibili=playlist?.platform==='bilibili';
+  const custom=playlist?.platform==='custom';
   const inQueue=state.view==='queue';
+  const opening=state.playlistOpening;
   const ids=playlist?playlist.tracks.map(t=>t.id):state.view==='favorites'?state.liked:state.view==='history'?state.history:state.queue;
-  $('#queue-title').textContent=inQueue?'接下来播放':bilibili?'视频列表':'歌曲列表';$('#queue-count').textContent=ids.length;
+  $('#queue-title').textContent=inQueue?'接下来播放':bilibili?'视频列表':'歌曲列表';
+  $('#queue-count').textContent=ids.length;$('#queue-count').hidden=opening;
   $('#manage-playlist').hidden=!playlist||bilibili;
   document.querySelectorAll('[data-bili-list-action]').forEach(button=>{button.hidden=!bilibili;});
-  document.querySelectorAll('[data-song-list-action]').forEach(button=>{button.hidden=bilibili;});
+  document.querySelectorAll('[data-song-list-action]').forEach(button=>{button.hidden=bilibili||opening;});
+  const refresh=$('#playlist-refresh-option');
+  refresh.hidden=!canRefreshPlaylist(playlist);
+  if(!refresh.hidden){
+    const button=refresh.querySelector('button');
+    button.dataset.id=playlist.id;
+    button.setAttribute('aria-pressed',String(playlist.refreshOnOpen===true));
+    button.disabled=state.connected===false;
+  }
+  const addButton=$('#playlist-add-tracks');
+  addButton.hidden=!custom;
+  addButton.disabled=state.connected===false;
+  $('#track-list').classList.toggle('custom-track-list', custom);
   $('#queue-footer').textContent=playlist?'好歌，慢慢听':state.view==='favorites'?'收藏每一次心动':state.view==='history'?'每一首，都是此刻的回忆':'让好音乐继续';
-  const notes=playlist?.partial?`已导入 ${playlist.tracks.length} / ${playlist.total} 首。${(playlist.notes||[]).join(' ')}`:Array.isArray(playlist?.notes)?playlist.notes.join(' '):playlist?.notes||'';
+  const detail=playlist?.partial?`已保存 ${playlist.tracks.length} / ${playlist.total} 首，部分曲目未能读取。`:'';
+  const notes=opening?'':state.playlistOpenFailed?PLAYLIST_REFRESH_FALLBACK:detail;
   $('#playlist-notice').hidden=!notes;$('#playlist-notice').textContent=notes;
   $('#track-list').classList.toggle('bilibili-track-list',bilibili);
+  $('#track-list').setAttribute('aria-busy',String(opening));
+  if(opening){
+    $('#track-list').innerHTML='<div class="playlist-opening" role="status"><span class="playlist-spinner" aria-hidden="true"></span>正在更新歌单…</div>';
+    return;
+  }
   if(bilibili&&!ids.length){
     $('#track-list').innerHTML=`<div class="empty-state">${icon('music')}<div>这里还没有收藏的 B 站视频。</div><button class="button outline" data-action="bilibili-search" style="margin-top:15px">搜索 B 站视频</button></div>`;
     if(focusAction)$('#track-list button').focus({preventScroll:true});
     return;
   }
-  if(!ids.length){$('#track-list').innerHTML=`<div class="empty-state">${icon(state.view==='favorites'?'heart':'music')}<div>${state.view==='favorites'?'遇到喜欢的歌，点亮那颗小爱心。':state.view==='history'?'播放过的歌曲，会在这里留下记录。':state.playlists.length?'从自己的歌单里，点一首喜欢的歌。':'先导入一个网易云或 QQ 歌单，把音乐带进来。'}</div><button class="button outline" data-action="${state.playlists.length?'search':'import'}" style="margin-top:15px">${state.playlists.length?'从歌单点歌':'导入第一个歌单'}</button></div>`;return;}
+  if(!ids.length){
+    const canPickFromPlaylist=!custom&&state.playlists.length>0;
+    const description=state.view==='favorites'?'遇到喜欢的歌，点亮那颗小爱心。':state.view==='history'?'播放过的歌曲，会在这里留下记录。':playlist?'这张歌单还没有歌曲。':canPickFromPlaylist?'从自己的歌单里，点一首喜欢的歌。':'暂无待播歌曲';
+    const pickButton=canPickFromPlaylist?'<button class="button outline" data-action="search" style="margin-top:15px">从歌单点歌</button>':'';
+    $('#track-list').innerHTML=`<div class="empty-state">${icon(state.view==='favorites'?'heart':'music')}<div>${description}</div>${pickButton}</div>`;
+    if(focusAction)(custom?addButton:$('#track-list button')||$('.section-actions [data-action="search"]'))?.focus({preventScroll:true});
+    return;
+  }
   const rows=ids.map((id,index)=>{
     const t=trackById(id);if(!t)return '';
     const liked=state.liked.includes(id),queued=state.queue.includes(id)||state.currentId===id;
@@ -555,8 +630,9 @@ function renderList(){
       <span class="queued-by">${esc(inQueue?requester:platformShortName(t.platform))}</span>
       <span class="track-duration">${formatTime(t.duration)}</span>
       <div class="track-actions">
-        ${bilibili?`<button class="icon-button" data-action="bilibili-preview" data-id="${trackId}" aria-label="试听${title}" title="试听">${icon('play')}</button>`:''}
-        <button class="icon-button ${liked?'liked':''}" data-action="like" data-id="${trackId}" aria-label="${liked?'取消收藏':'收藏'}${title}" aria-pressed="${liked}">${icon('heart')}</button>
+        ${(bilibili || custom) && t.platform === 'bilibili' ? `<button class="icon-button" data-action="bilibili-preview" data-id="${trackId}" aria-label="试听${title}" title="试听">${icon('play')}</button>` : ''}
+        ${custom ? `<button class="icon-button" data-action="playlist-remove-track" data-playlist-id="${esc(playlist.id)}" data-id="${trackId}" aria-label="从歌单移除：${title}" title="从歌单移除" ${state.connected === false ? 'disabled' : ''}>${icon('trash')}</button>`
+          : `<button class="icon-button ${liked?'liked':''}" data-action="like" data-id="${trackId}" aria-label="${liked?'取消收藏':'收藏'}${title}" aria-pressed="${liked}">${icon('heart')}</button>`}
         ${inQueue?`<button class="icon-button" data-action="remove" data-id="${trackId}" aria-label="从列表移除${title}">${icon('close')}</button>`:`<button class="icon-button" data-action="add" data-id="${trackId}" aria-label="将${title}加入房间" ${queued?'disabled':''}>${icon(queued?'check':'plus')}</button>`}
       </div></div>`;
   }).join('');
@@ -564,17 +640,18 @@ function renderList(){
   if(focusAction){const replacement=[...document.querySelectorAll('#track-list button')].find(b=>b.dataset.id===focusId&&b.dataset.action===focusAction)||$('#track-list button')||$('.add-song');replacement?.focus({preventScroll:true});}
 }
 function renderPlaylistImports(panel){
+  if(!panel)return;
   const summary=playlistImportSummary(state?.playlistImports);
   panel.hidden=!summary;
   if(panel.textContent!==summary)panel.textContent=summary;
 }
 function renderNav(){
-  renderPlaylistImports($('#desktop-playlist-imports'));
   const playlists=libraryPlaylists(state);
-  const key=JSON.stringify(playlists.map(p=>[p.id,p.name,p.tracks.length]));
+  const key=JSON.stringify(playlists.map(p=>[p.id,p.name,p.platform,p.cover||p.tracks[0]?.cover,p.tracks.length]));
+  renderLibraryDialog(playlists,key);
   if(key!==lastNavKey){
     const items=playlists.map(p=>`<button class="nav-button playlist-nav-button" data-action="view" data-view="playlist:${esc(p.id)}" title="${esc(p.name)}"><span class="mini-platform ${esc(p.platform)}" aria-hidden="true">${platformMark(p.platform)}</span><span class="nav-playlist-name">${esc(p.name)}</span><span class="nav-count">${p.tracks.length}</span></button>`).join('');
-    $('#playlist-nav').innerHTML=items+(state.playlists.length?'':`<button class="nav-button" data-action="import" title="导入我的歌单">${icon('import')}<span>导入我的歌单</span></button>`);
+    $('#playlist-nav').innerHTML=items;
     lastNavKey=key;
   }
   document.querySelectorAll('[data-action="view"]').forEach(b=>{const active=b.dataset.view===state.view;b.classList.toggle('active',active);if(active)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});
@@ -608,7 +685,7 @@ function renderPlayback(){
   $('#elapsed').textContent=formatTime(state.elapsed);$('#progress').value=state.elapsed;$('#progress').max=track?.duration||1;$('#progress').disabled=!track||!state.connected||Boolean(preparationLabel);$('#progress').style.setProperty('--progress',`${track?.duration?Math.min(100,state.elapsed/track.duration*100):0}%`);$('#progress').setAttribute('aria-valuetext',`${formatTime(state.elapsed)}，共${formatTime(track?.duration)}`);
   renderTrackVip($('#track-vip'), track);
   renderTrackVip($('#desktop-track-vip'), track);
-  const desktopArtist=$('#desktop-track-artist');if(desktopArtist)desktopArtist.textContent=preparationLabel||(audioStatus.state==='error'?'暂时无法播放 · 点开查看':audioStatus.state==='blocked'?'点击播放，开始收听':track?.artist||'从你的歌单开始');
+  const desktopArtist=$('#desktop-track-artist');if(desktopArtist)desktopArtist.textContent=preparationLabel||(audioStatus.state==='error'?'暂时无法播放 · 点开查看':audioStatus.state==='blocked'?'点击播放，开始收听':track?.artist||'');
   refreshCompanionViews();
   updateAndroidMediaState();
   updateWebMediaState();
@@ -618,21 +695,60 @@ function render(nextState){
   state=nextState;if(!$('#room-title'))return;const track=trackById(state.currentId);updateDesktopContext();document.title=`同频 · ${state.roomName}`;
   if(lastTrack!==state.currentId){
     $('#album-stage-art').innerHTML=track?`<img class="album-art" id="album-art" data-artwork-track="${esc(track.id)}" src="${safeImage(track.cover || neteaseArtworkPath(track.id))}" alt="${esc(track.album||track.title)}专辑封面" width="600" height="600" referrerpolicy="no-referrer"/>`:'<div class="empty-album"><div class="empty-vinyl"><span>同频<small>TOGETHER IN TUNE</small></span></div><p>下一首心动<br>就从这里开始</p></div>';
-    $('#track-title').textContent=track?.title||'把喜欢的歌放在一起';$('#track-artist').textContent=track?.artist||'从网易云和 QQ，带来你的私藏。';$('#track-album').textContent=track?`专辑 · ${track.album||'单曲'}`:'一个房间，几位朋友，一起听。';$('#track-category').innerHTML=track?badge(track.platform):'✦ &nbsp; 音乐，让彼此靠近';
-    const requester=track?.requestedBy;const member=MEMBERS.find(m=>m.id===requester)||{name:requester||state.user.username};$('#requested-by').innerHTML=track?`${avatar(member)}<b>${esc(requester===state.user.username?'你':requester||'朋友')}</b> 点的歌`:'<button class="add-song" data-action="import">'+icon('import')+'导入我的歌单</button>';
-    $('#duration').textContent=formatTime(track?.duration);$('#desktop-cover-art').dataset.artworkTrack=track?.id||'';$('#desktop-cover-art').src=safeImage(track?.cover||neteaseArtworkPath(track?.id));$('#desktop-track-name').textContent=track?.title||'等待一首好歌';$('#desktop-track-artist').textContent=track?.artist||'从你的歌单开始';document.querySelectorAll('.desktop-now-playing [data-action="open-player"]').forEach(b=>b.disabled=!track);$('#source-link').hidden=!track;if(track)$('#source-link').href=track.sourceUrl;
+    $('#track-title').textContent=track?.title||'把喜欢的歌放在一起';$('#track-artist').textContent=track?.artist||'';$('#track-artist').hidden=!track;$('#track-album').textContent=track?`专辑 · ${track.album||'单曲'}`:'一个房间，几位朋友，一起听。';$('#track-category').innerHTML=track?badge(track.platform):'✦ &nbsp; 音乐，让彼此靠近';
+    const requester=track?.requestedBy;const member=MEMBERS.find(m=>m.id===requester)||{name:requester||state.user.username};
+    const requestedBy=$('#requested-by');requestedBy.hidden=!track;
+    requestedBy.innerHTML=track?`${avatar(member)}<b>${esc(requester===state.user.username?'你':requester||'朋友')}</b> 点的歌`:'';
+    $('#duration').textContent=formatTime(track?.duration);$('#desktop-cover-art').dataset.artworkTrack=track?.id||'';$('#desktop-cover-art').src=safeImage(track?.cover||neteaseArtworkPath(track?.id));$('#desktop-track-name').textContent=track?.title||'等待一首好歌';$('#desktop-track-artist').textContent=track?.artist||'';document.querySelectorAll('.desktop-now-playing [data-action="open-player"]').forEach(b=>b.disabled=!track);$('#source-link').hidden=!track;if(track)$('#source-link').href=track.sourceUrl;
     lastTrack=state.currentId;
   }
   const liked=state.liked.includes(state.currentId);$('#current-like').disabled=!track;$('#current-like').hidden=!track;$('#current-like').classList.toggle('liked',liked);$('#current-like').innerHTML=`${icon('heart')}<span>${liked?'已收藏':'收藏这首歌'}</span>`;$('#current-like').setAttribute('aria-label',liked?'取消收藏当前歌曲':'收藏当前歌曲');$('#current-like').setAttribute('aria-pressed',String(liked));$('#favorite-count').textContent=state.liked.length;
-  $('#restart-button').disabled=!track||!state.connected||Boolean(roomPreparationLabel(state));const isMuted=state.muted||state.volume===0;$('#mute-button').innerHTML=icon(isMuted?'mute':'volume');$('#mute-button').setAttribute('aria-label',isMuted?'取消静音':'静音');$('#mute-button').setAttribute('aria-pressed',String(isMuted));$('#volume').value=state.muted?0:Math.round(state.volume*100);
-  const voted=state.votes.includes(state.user.username),threshold=state.threshold||voteThreshold();$('#vote-button').innerHTML=`${icon(voted?'check':'next')}${voted?'已投票':'投票切歌'}<span>${state.votes.length} / ${threshold}</span>`;$('#vote-button').classList.toggle('voted',voted);$('#vote-button').setAttribute('aria-pressed',String(voted));$('#vote-button').setAttribute('aria-label',`${voted?'已投票，等待其他听众':'投票切歌'}，${state.votes.length}票，共需${threshold}票`);$('#vote-button').disabled=!state.queue.length||!state.connected;$('#next-button').disabled=!state.queue.length||!state.connected;
+  $('#restart-button').disabled=!track||!state.connected||Boolean(roomPreparationLabel(state));const isMuted=state.muted||state.volume===0;$('#mute-button').innerHTML=icon(isMuted?'mute':'volume');$('#mute-button').setAttribute('aria-label',isMuted?'取消静音':'静音');$('#mute-button').setAttribute('aria-pressed',String(isMuted));
+  const volume=$('#volume');
+  volume.hidden=!state.showVolumeSlider;
+  volume.labels[0].hidden=volume.hidden;
+  volume.value=state.muted?0:Math.round(state.volume*100);
+  desktopVoteProgress.update($('#vote-button'), state);
+  $('#next-button').disabled=!state.queue.length||!state.connected;
   fullscreenLike.disabled=!track||!state.connected;fullscreenLike.classList.toggle('liked',liked);fullscreenLike.setAttribute('aria-pressed',String(liked));fullscreenLike.setAttribute('aria-label',liked?'取消收藏当前歌曲':'收藏当前歌曲');
   const footerLike=$('.desktop-footer-like');footerLike.disabled=!track;footerLike.classList.toggle('liked',liked);footerLike.setAttribute('aria-pressed',String(liked));footerLike.setAttribute('aria-label',liked?'取消收藏当前歌曲':'收藏当前歌曲');
-  renderNav();renderActivities(renderMembers());renderPlayback();refreshSourceSharing();const key=JSON.stringify([state.view,state.queue,state.queueVip,state.liked,state.history,state.currentId,track?.vip,state.playlists.map(p=>[p.id,p.updatedAt,p.tracks.length])]);if(key!==lastListKey){renderList();lastListKey=key;}if(searchSession)renderSearchResults();
+  renderNav();renderActivities(renderMembers());renderPlayback();refreshActivityTimes();refreshSourceSharing();const key=JSON.stringify([state.view,state.queue,state.queueVip,state.liked,state.history,state.currentId,track?.vip,state.connected,state.playlistOpening,state.playlistOpenFailed,state.playlists.map(p=>[p.id,p.updatedAt,p.tracks.length,p.refreshOnOpen])]);if(key!==lastListKey){renderList();lastListKey=key;}if(searchSession)renderSearchResults();
 }
-function openDialog(id,content){const d=$(`#${id}-dialog`);if(id==='search'){cancelSearch();d.classList.remove('song-search-dialog');}d.innerHTML=content;if(!d.open)d.showModal();return d;}
+function openDialog(id, content, { slide = false, prepare } = {}) {
+  const dialog = $(`#${id}-dialog`);
+  if (id === 'search') {
+    cancelSearch();
+    dialog.classList.remove('song-search-dialog');
+  }
+  dialog.innerHTML = content;
+  prepare?.(dialog);
+  if (!dialog.open) {
+    const direction = slide && document.body.classList.contains('compact-music-ui') ? 'bottom'
+      : typeof slide === 'string' ? slide : null;
+    if (direction) openSlidingDialog(dialog, direction);
+    else {
+      clearSlide(dialog);
+      dialog.showModal();
+    }
+  }
+  return dialog;
+}
 const dialogHeader=(id,title)=>`<div class="dialog-header"><h2 id="${id}-title">${title}</h2><button class="icon-button" data-action="close-dialog" aria-label="关闭">${icon('close')}</button></div>`;
-function openImport(){openDialog('import',`${dialogHeader('import','把你的歌单带过来')}<form class="dialog-body" id="import-form"><p>粘贴网易云或 QQ 音乐的公开歌单链接。提交后可以关闭页面，导入结果会保存在「我的歌单」。</p><div class="import-platforms">${badge('netease')}${badge('qq')}</div><label class="form-label" for="playlist-url">歌单链接</label><input class="text-input" id="playlist-url" name="url" type="text" inputmode="url" placeholder="粘贴歌单链接或分享文字…" maxlength="3000" required/><p class="form-error" id="import-error" role="alert"></p><button type="submit" class="button primary wide" id="import-submit">${icon('import')}导入我的歌单</button><p class="dialog-note">QQ 音乐每单最多导入 2,000 首，网易云最多 500 首。</p></form>`);$('#playlist-url').focus();}
+function openImport(){openDialog('import',`${dialogHeader('import','把你的歌单带过来')}<form class="dialog-body" id="import-form"><p>粘贴网易云或 QQ 音乐的公开歌单链接。提交后可以关闭页面，导入结果会保存在「我的歌单」。</p><div class="import-platforms">${badge('netease')}${badge('qq')}</div><label class="form-label" for="playlist-url">歌单链接</label><input class="text-input" id="playlist-url" name="url" type="text" inputmode="url" placeholder="粘贴歌单链接或分享文字…" maxlength="3000" required/>
+  <label class="playlist-import-option"><input type="checkbox" name="refreshOnOpen" aria-describedby="import-refresh-help"> <span>打开时更新</span></label>
+  <p class="playlist-import-help" id="import-refresh-help">每次打开时读取原歌单。导入的歌单在同频为只读。</p>
+  <p class="form-error" id="import-error" role="alert"></p><button type="submit" class="button primary wide" id="import-submit">${icon('import')}导入我的歌单</button><p class="dialog-note">QQ 音乐每单最多导入 2,000 首，网易云最多 500 首。</p></form>`, { slide: 'up' });$('#playlist-url').focus();}
+function openCreatePlaylist() {
+  closeDialogs();
+  const dialog = openDialog('info', `${dialogHeader('info', '新建歌单')}
+    <form class="dialog-body" id="create-playlist-form">
+      <label class="form-label" for="new-playlist-name">歌单名称</label>
+      <input class="text-input" id="new-playlist-name" name="playlistName" type="text" maxlength="80" autocomplete="off" required>
+      <p class="form-error" id="create-playlist-error" role="alert"></p>
+      <button type="submit" class="button primary wide">创建歌单</button>
+    </form>`, { slide: 'up' });
+  dialog.querySelector('#new-playlist-name').focus();
+}
 function cancelSongSearchRequest(session) {
   clearTimeout(session.timer);
   session.timer = null;
@@ -646,15 +762,16 @@ function cancelSearch() {
   if (!session) return;
   cancelSongSearchRequest(session);
   session.bilibili?.destroy();
+  session.cleanupSheet?.();
 }
 function activeSearch(session){return searchSession===session&&store===session.store&&state?.user?.username===session.username&&$('#search-dialog')?.open&&Boolean($('#song-search'));}
 function localSearchTracks(session){
-  if(session.playlistId)return libraryPlaylists(state).find(p=>p.id===session.playlistId)?.tracks||[];
+  if(session.playlistId&&!session.addToPlaylist)return libraryPlaylists(state).find(p=>p.id===session.playlistId)?.tracks||[];
   // External search results share CATALOG for queueing; they are not personal music.
   const own=[...state.playlists.flatMap(p=>p.tracks||[]),...state.liked.map(trackById),...state.history.map(trackById)].filter(Boolean);
   return [...new Map(own.map(track=>[track.id,track])).values()];
 }
-function searchScopeName(session){return session.playlistId?`歌单《${libraryPlaylists(state).find(p=>p.id===session.playlistId)?.name||session.playlistName}》`:'我的音乐';}
+function searchScopeName(session){return session.playlistId&&!session.addToPlaylist?`歌单《${session.playlistName}》`:'我的音乐';}
 function renderSearchControls(){
   const session=searchSession;if(!session||!activeSearch(session))return;
   for(const button of document.querySelectorAll('.search-scope-tabs [data-action="search-scope"]')){const active=button.dataset.scope===session.scope;button.setAttribute('aria-selected',String(active));button.tabIndex=active?0:-1;button.classList.toggle('active',active);}
@@ -665,35 +782,54 @@ function renderSearchControls(){
   for(const button of document.querySelectorAll('[data-action="search-platform"]')){const active=button.dataset.platform===session.platform;button.setAttribute('aria-pressed',String(active));button.classList.toggle('active',active);}
   const global=session.scope==='global';
   $('#search-platforms').hidden=!global;
-  $('#song-search').placeholder=global?'搜索网易云、QQ 的歌曲或歌手…':session.playlistId?'搜索这张歌单里的歌曲…':'搜索我的歌单、收藏和最近播放…';
-  $('#song-search').setAttribute('aria-label',global?'全平台搜索歌曲':session.playlistId?'搜索当前歌单':'搜索我的音乐');
-  $('#search-scope-description').textContent=global?'搜索网易云音乐和 QQ 音乐的歌曲。':session.playlistId?`仅搜索${searchScopeName(session)}，不会查询平台曲库。`:'仅搜索已导入歌单、收藏和最近播放。';
+  const searchInPlaylist=session.playlistId&&!session.addToPlaylist;
+  $('#song-search').placeholder=global?'搜索网易云、QQ 的歌曲或歌手…':searchInPlaylist?'搜索这张歌单里的歌曲…':'搜索我的歌单、收藏和最近播放…';
+  $('#song-search').setAttribute('aria-label',global?'全平台搜索歌曲':searchInPlaylist?'搜索当前歌单':'搜索我的音乐');
+  $('#search-scope-description').textContent=session.addToPlaylist
+    ? global ? `从网易云和 QQ 音乐搜索，加入《${session.playlistName}》。` : '从我的音乐中选择歌曲加入这张歌单。'
+    : global?'搜索网易云音乐和 QQ 音乐的歌曲。':session.playlistId?`仅搜索${searchScopeName(session)}，不会查询平台曲库。`:'仅搜索已导入歌单、收藏和最近播放。';
   $('#search-panel').setAttribute('aria-labelledby',global?'search-scope-global':'search-scope-local');
 }
 function renderSearchResults(){
-  const session=searchSession;if(!session||!activeSearch(session)||session.scope==='bilibili')return;
+  const session=searchSession;if(!session||!activeSearch(session))return;
+  if(session.scope==='bilibili'){session.bilibili?.refreshPlaylist();return;}
   let results=session.results,localTotal=0;
   if(session.scope==='local'){const words=session.query.trim().toLocaleLowerCase();const matches=localSearchTracks(session).filter(t=>`${t.title} ${t.artist} ${t.album}`.toLocaleLowerCase().includes(words));localTotal=matches.length;results=matches.slice(0,80);}
-  const signature=JSON.stringify([session.scope,session.query,session.platform,session.phase,session.error,session.platforms,results,state.currentId,state.queue,state.connected,localTotal]);
+  const playlistTrackIds=session.addToPlaylist ? state.playlists.find(playlist=>playlist.id===session.playlistId)?.tracks.map(t=>t.id) : undefined;
+  const alreadyAdded=new Set(playlistTrackIds);
+  const signature=JSON.stringify([session.scope,session.query,session.platform,session.phase,session.error,session.platforms,results,playlistTrackIds,session.playlistFeedback,session.queueError,state.currentId,state.queue,state.connected,localTotal]);
   if(signature===session.renderKey)return;session.renderKey=signature;
   const focusId=document.activeElement?.closest('#search-results button')?.dataset.id;
   const global=session.scope==='global',loading=global&&['waiting','loading'].includes(session.phase);
-  $('#search-results').setAttribute('aria-busy',String(loading));
+  const resultList = $('#search-results');
+  resultList.setAttribute('aria-busy',String(loading));
   $('#search-results-label').textContent=global?`${session.platform==='all'?'全平台':platformName(session.platform)} · ${results.length} 首结果`:`${searchScopeName(session)} · ${localTotal} 首${localTotal>80?'，显示前 80 首':''}`;
   const failures=session.platforms.filter(p=>p.state==='error');
-  $('#search-feedback').textContent=loading?'正在搜索歌曲…':session.error?session.error:global&&failures.length?`${failures.map(p=>platformName(p.platform)).join('、')}暂时无法搜索${results.length?'，以下显示已返回的结果。':'，请稍后重试。'}`:global&&session.phase==='ready'?`已找到 ${results.length} 首歌曲，完整播放与音质以平台权限为准。`:'';
+  const feedback = session.queueError || session.playlistFeedback || session.error;
+  const searchFeedback = loading ? '正在搜索歌曲…'
+    : global && failures.length ? `${failures.map(p => platformName(p.platform)).join('、')}暂时无法搜索${results.length ? '，以下显示已返回的结果。' : '，请稍后重试。'}`
+    : global && session.phase === 'ready' && !session.roomSheet ? `已找到 ${results.length} 首歌曲${session.addToPlaylist ? '。' : '，完整播放与音质以平台权限为准。'}` : '';
+  $('#search-feedback').textContent = feedback || searchFeedback;
   let empty='';
   if(loading)empty='<div class="empty-state search-loading">正在查询平台曲库…</div>';
   else if(global&&session.error)empty='<div class="empty-state">这次搜索没有完成。<button class="button outline" data-action="search-retry">重新搜索</button></div>';
   else if(global&&session.phase==='idle')empty='<div class="empty-state">输入歌名或歌手，搜索网易云和 QQ 音乐。<br>也可以按 Enter 立即搜索。</div>';
-  else if(!results.length)empty=`<div class="empty-state">${global?'没有找到匹配的歌曲，试试歌名或歌手。':session.query?`${session.playlistId?'这张歌单':'我的音乐'}里没有匹配的歌曲。`:'这里还没有歌曲。'}${!global?'<button class="button outline" data-action="search-scope" data-scope="global">去全平台搜索</button>':''}</div>`;
-  $('#search-results').innerHTML=empty||results.map(t=>{const current=state.currentId===t.id,queued=state.queue.includes(t.id);return `<div class="search-result"><div class="queue-track"><img class="queue-cover" data-artwork-track="${esc(t.id)}" src="${safeImage(t.cover || neteaseArtworkPath(t.id))}" alt="" width="40" height="40" loading="lazy" referrerpolicy="no-referrer"/><div class="queue-track-info"><strong><span class="song-name">${esc(t.title)}</span>${badge(t.platform)}${trackVipBadge(global ? t : trackById(t.id) || t)}</strong><small>${esc(t.artist)} · ${formatTime(t.duration)}</small>${t.album?`<span class="search-result-album">${esc(t.album)}</span>`:''}</div></div><button class="button outline" data-action="add" data-id="${esc(t.id)}" aria-label="将${esc(t.title)}（${platformName(t.platform)}）加入房间" ${current||queued||state.connected===false?'disabled':''}>${icon(current||queued?'check':'plus')}${current?'当前歌曲':queued?'已在房间':'点这首'}</button></div>`;}).join('');
-  if(focusId){const replacement=[...document.querySelectorAll('#search-results button')].find(b=>b.dataset.id===focusId&&!b.disabled);(replacement||$('#song-search')).focus({preventScroll:true});}
+  else if(!results.length)empty=`<div class="empty-state">${global?'没有找到匹配的歌曲，试试歌名或歌手。':session.query?'没有匹配的歌曲。':'这里还没有歌曲。'}${!global?'<button class="button outline" data-action="search-scope" data-scope="global">去全平台搜索</button>':''}</div>`;
+  resultList.innerHTML=empty||results.map(t=>{
+    const current=state.currentId===t.id,queued=state.queue.includes(t.id);
+    const added = session.addToPlaylist ? alreadyAdded.has(t.id) : current || queued;
+    const label = session.addToPlaylist ? (added ? '已加入' : '加入歌单') : current ? '当前歌曲' : queued ? '已在房间' : '点这首';
+    const destination = session.addToPlaylist ? '歌单' : '房间';
+    const disabled = added || state.connected === false || (session.addToPlaylist && !playlistTrackIds);
+    return `<div class="search-result"><div class="queue-track"><img class="queue-cover" data-artwork-track="${esc(t.id)}" src="${safeImage(t.cover || neteaseArtworkPath(t.id))}" alt="" width="40" height="40" loading="lazy" referrerpolicy="no-referrer"/><div class="queue-track-info"><strong><span class="song-name">${esc(t.title)}</span>${badge(t.platform)}${trackVipBadge(global ? t : trackById(t.id) || t)}</strong><small>${esc(t.artist)} · ${formatTime(t.duration)}</small>${t.album?`<span class="search-result-album">${esc(t.album)}</span>`:''}</div></div><button class="button outline" data-action="${session.addToPlaylist?'playlist-add-track':'add'}" data-id="${esc(t.id)}" aria-label="将${esc(t.title)}（${platformName(t.platform)}）加入${destination}" ${disabled?'disabled':''}>${icon(added?'check':'plus')}${label}</button></div>`;
+  }).join('');
+  if(focusId){const replacement=[...resultList.querySelectorAll('button')].find(b=>b.dataset.id===focusId&&!b.disabled);(replacement||(session.roomSheet ? $('#search-dialog [data-action="close-dialog"]') : $('#song-search'))).focus({preventScroll:true});}
 }
 function queueSongSearch(immediate=false){
   const session=searchSession;if(!session||!activeSearch(session)||session.scope==='bilibili'||session.composing)return;
   const version=cancelSongSearchRequest(session);
-  session.query=$('#song-search').value;session.error='';session.platforms=[];session.results=[];
+  if (session.roomSheet) $('#search-results').scrollTop = 0;
+  session.query=$('#song-search').value;session.error='';session.queueError='';session.playlistFeedback='';session.platforms=[];session.results=[];
   if(session.scope==='local'){session.phase='ready';renderSearchResults();return;}
   const query=session.query.trim();
   if(!query){session.phase='idle';renderSearchResults();return;}
@@ -724,18 +860,30 @@ function changeSearchScope(scope) {
   if (scope === 'bilibili') {
     cancelSongSearchRequest(session);
     session.composing = false;
-    session.bilibili = new BilibiliLibrary(session.store, { container: $('#bilibili-search-panel') });
+    session.bilibili = new BilibiliLibrary(session.store, {
+      container: $('#bilibili-search-panel'),
+      playlistId: session.addToPlaylist ? session.playlistId : null,
+      onQueued: session.roomSheet ? track => { void finishRoomSearch(session, track.title); } : undefined,
+    });
   } else queueSongSearch(true);
 }
 function openSearch(context){
   const explicit=context&&typeof context==='object';
   const playlist=explicit?libraryPlaylists(state).find(p=>p.id===context.playlistId):currentPlaylist();
   const scope=explicit&&context.scope?context.scope:playlist?'local':'global';
-  const dialog = openDialog('search', `${dialogHeader('search', '搜索歌曲')}
+  const addToPlaylist = context?.addToPlaylist === true && playlist?.platform === 'custom';
+  if (context?.addToPlaylist && !addToPlaylist) return;
+  const roomSheet = context?.roomSheet === true && document.body.classList.contains('compact-music-ui');
+  const header = roomSheet ? `<div class="dialog-header"><h2 id="search-title">点歌</h2>
+    <button type="button" class="room-search-grip" aria-expanded="false" aria-label="展开搜索面板"></button>
+    <button type="button" class="icon-button" data-action="close-dialog" aria-label="关闭" autofocus>${icon('close')}</button></div>`
+    : dialogHeader('search', addToPlaylist ? '添加歌曲' : '搜索歌曲');
+  let cleanupSheet;
+  openDialog('search', `${header}
     <div class="dialog-body song-search-body">
       <div class="search-scope-tabs" role="tablist" aria-label="搜索范围">
         <button id="search-scope-global" type="button" role="tab" aria-controls="search-panel" data-action="search-scope" data-scope="global">全平台</button>
-        <button id="search-scope-local" type="button" role="tab" aria-controls="search-panel" data-action="search-scope" data-scope="local">${playlist ? '歌单内' : '我的音乐'}</button>
+        <button id="search-scope-local" type="button" role="tab" aria-controls="search-panel" data-action="search-scope" data-scope="local">${playlist && !addToPlaylist ? '歌单内' : '我的音乐'}</button>
         <button id="search-scope-bilibili" type="button" role="tab" aria-controls="bilibili-search-panel" data-action="search-scope" data-scope="bilibili">B 站搜索</button>
       </div>
       <section id="search-panel" class="song-search-panel" role="tabpanel">
@@ -753,10 +901,35 @@ function openSearch(context){
         <div id="search-results" class="search-results" aria-busy="false"></div>
       </section>
       <section id="bilibili-search-panel" class="song-search-panel" role="tabpanel" aria-labelledby="search-scope-bilibili" hidden></section>
-    </div>`);
-  dialog.classList.add('song-search-dialog');
-  searchSession={store,username:state.user.username,playlistId:playlist?.id||null,playlistName:playlist?.name||'',scope:scope==='local'?'local':'global',platform:'all',query:'',phase:scope==='local'?'ready':'idle',results:[],platforms:[],error:'',version:0,controller:null,timer:null,renderKey:null,composing:false};
-  renderSearchControls();renderSearchResults();$('#song-search').focus();
+    </div>`, {
+    slide: roomSheet,
+    prepare(dialog) {
+      dialog.classList.add('song-search-dialog');
+      if (roomSheet) {
+        dialog.classList.add('room-search-sheet');
+        cleanupSheet = attachRoomSearchSheet(dialog);
+      }
+    },
+  });
+  searchSession={store,username:state.user.username,playlistId:playlist?.id||null,playlistName:playlist?.name||'',addToPlaylist,roomSheet,cleanupSheet,playlistFeedback:'',queueError:'',scope:scope==='local'?'local':'global',platform:'all',query:'',phase:scope==='local'?'ready':'idle',results:[],platforms:[],error:'',version:0,controller:null,timer:null,renderKey:null,composing:false};
+  renderSearchControls();renderSearchResults();
+  if (!roomSheet) $('#song-search').focus();
+}
+async function finishRoomSearch(session, title) {
+  if (activeSearch(session)) await dismissDialog($('#search-dialog'));
+  if (store === session.store) notify(`《${title}》已点给房间`);
+}
+async function addSearchResultToPlaylist(id) {
+  const session = searchSession;
+  if (!session?.addToPlaylist || !activeSearch(session)) return;
+  try {
+    const playlist = await session.store.addPlaylistTrack(session.playlistId, id);
+    if (activeSearch(session)) session.playlistFeedback = `已加入《${playlist.name}》。`;
+  } catch (error) {
+    if (error.status === 401) { report(error); return; }
+    if (activeSearch(session)) session.playlistFeedback = error.message || '暂时无法加入歌单，请重试。';
+  }
+  if (activeSearch(session)) renderSearchResults();
 }
 function openBilibiliTool(mode, id) {
   if (!store?.getState().user) return;
@@ -766,46 +939,94 @@ function openBilibiliTool(mode, id) {
   bilibiliLibrary?.destroy();
   bilibiliLibrary = new BilibiliLibrary(store, { mode, track });
 }
-function openLibrary(){
-  const cards=libraryPlaylists(state).map(p=>`<button class="library-card" data-action="select-playlist" data-id="${esc(p.id)}"><img src="${safeImage(p.cover||p.tracks[0]?.cover)}" alt="" referrerpolicy="no-referrer"/><span><strong>${esc(p.name)}</strong><small>${badge(p.platform)} ${p.tracks.length} ${p.platform==='bilibili'?'条':'首'}</small></span>${icon('chevron')}</button>`).join('');
-  openDialog('search',`${dialogHeader('search','我的歌单')}<div class="dialog-body"><p>你的音乐私藏，只为这一刻。</p><div class="mobile-playlists">${cards}</div><button class="button primary wide" data-action="import">${icon('import')}导入网易云 / QQ 歌单</button><button class="text-button wide" style="margin-top:10px" data-action="history">查看最近听过</button></div>`);
+function renderLibraryDialog(playlists,key){
+  const dialog=$('#search-dialog[open]');
+  const list=dialog?.querySelector('.mobile-playlists');
+  if(!list)return;
+  const create=dialog.querySelector('[data-action="create-playlist"]');
+  if(create)create.disabled=state.connected===false;
+  renderPlaylistImports(dialog.querySelector('.playlist-import-status'));
+  if(list.dataset.playlists===key)return;
+  const focusedId=list.contains(document.activeElement)?document.activeElement.dataset.id:null;
+  list.innerHTML=playlists.map(playlist=>{
+    const cover=playlist.cover||playlist.tracks[0]?.cover;
+    const artwork=!cover&&playlist.platform==='custom' ? `<span class="library-card-art">${icon('music')}</span>`
+      : `<img src="${safeImage(cover)}" alt="" referrerpolicy="no-referrer"/>`;
+    const label=playlist.platform==='custom'?'自建歌单':badge(playlist.platform);
+    return `<button class="library-card" data-action="select-playlist" data-id="${esc(playlist.id)}">${artwork}<span><strong>${esc(playlist.name)}</strong><small>${label} ${playlist.tracks.length} ${playlist.platform==='bilibili'?'条':'首'}</small></span>${icon('chevron')}</button>`;
+  }).join('');
+  list.dataset.playlists=key;
+  if(focusedId)[...list.children].find(card=>card.dataset.id===focusedId)?.focus({preventScroll:true});
 }
-function openSettings(){openDialog('settings',`${dialogHeader('settings','给房间一点个性')}<form class="dialog-body" id="room-form"><p>好听的房间，也该有一个好听的名字。</p><label class="form-label" for="room-name">房间名称</label><input class="text-input" id="room-name" name="roomName" value="${esc(state.roomName)}" maxlength="24" required/><p class="form-error" id="settings-error" role="alert"></p><div class="settings-actions"><button type="button" class="text-button" data-action="logout">${esc(state.user.username)} · 退出登录</button><button type="submit" class="button primary">保存设置 ${icon('check')}</button></div></form>`);}
-function openInfo(){openDialog('info',`${dialogHeader('info','音乐在你这里播放')}<div class="dialog-body"><p>网易云和 QQ 音乐由浏览器直接播放，B 站音轨通过同频的登录会话转送。</p><div class="info-list"><div class="info-line">${icon('check')}你的歌单与收藏，按用户名保存</div><div class="info-line">${icon('check')}共享一个房间与待播列表</div><div class="info-line">${icon('check')}超过在线人数一半，即可切歌</div><div class="info-line">${icon('sparkles')}点开封面，切换沉浸歌词</div></div><p class="dialog-note">公开音源可能受平台权限、版权或地区影响。可在音乐账号中扫码连接；实际音质以平台返回为准。</p><button class="button outline wide" style="margin-top:18px" data-action="music-accounts">音乐账号</button><button class="button primary wide" style="margin-top:22px" data-action="close-dialog">回到音乐里 ${icon('arrow')}</button></div>`);}
-function openMusicAccounts(){if(!state?.user||!platformAuth)return;document.querySelectorAll('dialog[open]:not(.platform-auth-dialog)').forEach(d=>d.close());platformAuth.open();}
-function refreshQualityDialog() {
-  const select = $('#device-quality-select');
+function openLibrary(){
+  openDialog('search',`${dialogHeader('search','我的歌单')}<div class="dialog-body"><div class="library-dialog-actions"><button type="button" class="button outline" data-action="create-playlist">${icon('plus')}新建歌单</button><button type="button" class="button outline" data-action="import">${icon('import')}导入歌单</button></div><div class="playlist-import-status" role="status" hidden></div><div class="mobile-playlists"></div><button class="text-button wide" style="margin-top:10px" data-action="history">查看最近听过</button></div>`);
+  renderNav();
+}
+function openSettings() {
+  openDialog('settings', `${dialogHeader('settings', '房间设置')}<form class="dialog-body" id="room-form">
+    <label class="form-label" for="room-name">房间名称</label><input class="text-input" id="room-name" name="roomName" value="${esc(state.roomName)}" maxlength="24" required/>
+    <p class="form-error" id="settings-error" role="alert"></p><div class="settings-actions"><button type="submit" class="button primary">保存设置 ${icon('check')}</button></div>
+  </form>`, { slide: true });
+}
+function openInfo(){openDialog('info',`${dialogHeader('info','播放与音源说明')}<div class="dialog-body"><p>网易云和 QQ 音乐由浏览器直接播放，B 站音轨通过同频的登录会话转送。</p><div class="info-list"><div class="info-line">${icon('check')}你的歌单与收藏，按用户名保存</div><div class="info-line">${icon('check')}共享一个房间与待播列表</div><div class="info-line">${icon('check')}超过在线人数一半，即可切歌</div><div class="info-line">${icon('sparkles')}点开封面，切换沉浸歌词</div></div><p class="dialog-note">公开音源可能受平台权限、版权或地区影响。可在音乐账号中扫码连接；实际音质以平台返回为准。</p><button class="button outline wide" style="margin-top:18px" data-action="music-accounts">音乐账号</button><button class="button primary wide" style="margin-top:22px" data-action="close-dialog">回到音乐里 ${icon('arrow')}</button></div>`, { slide: true });}
+async function openMusicAccounts() {
+  if (!state?.user || !platformAuth) return;
+  const auth = platformAuth;
+  await Promise.all([...document.querySelectorAll('dialog[open]:not(.platform-auth-dialog):not(.ms-profile-dialog)')].map(dismissDialog));
+  if (auth === platformAuth) auth.open();
+}
+function refreshQualityDialog(dialog = $('#info-dialog[open]')) {
+  const select = dialog?.querySelector('#device-quality-select');
   if (!select) return;
   updateAudioQualitySelect(select, audioStatus);
   const loading = audioStatus.state === 'loading';
-  const current = $('#device-quality-current');
-  if (!current) {
-    $('#device-quality-detail').textContent = audioQualityExplanation(audioStatus)
-      || (loading ? '正在获取所选档位的完整音源…' : '播放后显示实际音质。');
-    return;
-  }
+  const current = dialog.querySelector('#device-quality-current');
   const actual = formatAudioQuality(audioStatus) || (loading ? '正在获取音源…' : '播放后显示');
-  const reason = $('#device-quality-reason');
+  const reason = dialog.querySelector('#device-quality-reason');
   const explanation = audioQualityExplanation(audioStatus, { includeActual: false });
   if (current.textContent !== actual) current.textContent = actual;
   if (reason.textContent !== explanation) reason.textContent = explanation;
   reason.hidden = !explanation;
 }
+function openThemePicker() {
+  const current = document.documentElement.dataset.theme;
+  const options = themes.map(({ id, name }) => `<label class="theme-option" data-theme-swatch="${id}">
+    <input type="radio" name="tongpin-theme" value="${id}" ${current === id ? 'checked' : ''}>
+    <span class="theme-option-preview" aria-hidden="true">
+      <span class="theme-option-preview-nav"></span>
+      <span class="theme-option-preview-card"></span>
+      <span class="theme-option-preview-dot"></span>
+    </span>
+    <span class="theme-option-name">${name}</span>
+  </label>`).join('');
+  const dialog = openDialog('info', `${dialogHeader('info', '外观主题')}
+    <div class="dialog-body"><fieldset class="theme-picker">
+      <legend class="sr-only">配色</legend>
+      ${options}
+    </fieldset></div>`, { slide: 'up' });
+  const picker = dialog.querySelector('.theme-picker');
+  picker.addEventListener('change', event => setTheme(event.target.value));
+  picker.querySelector('input:checked')?.focus({ preventScroll: true });
+}
+function openPlaybackEffects() {
+  const dialog = openDialog('info', `${dialogHeader('info', '播放动效')}
+    <div class="dialog-body playback-effects-picker">${playbackEffectsOptions}</div>`, { slide: 'up' });
+  bindPlaybackEffectsPicker(dialog.querySelector('.playback-effects-picker'));
+}
 function openQuality() {
-  const select = `<label class="form-label" for="device-quality-select">${androidShell ? '音质偏好' : '优先播放'}</label>
-    <select class="audio-quality-select" id="device-quality-select" aria-describedby="device-quality-detail device-quality-note"></select>`;
-  const body = androidShell ? `<div class="dialog-body device-quality-body">
-    <div>${select}</div>
-    <div class="device-quality-status" id="device-quality-detail" role="status" aria-atomic="true">
-      <span>实际音质</span><strong id="device-quality-current"></strong><span id="device-quality-reason" hidden></span>
-    </div>
-    <p id="device-quality-note">设置仅在此设备生效。所选音质不可用时，会使用可用的完整音源。</p>
-  </div>` : `<div class="dialog-body">${select}
-    <p class="device-quality-detail" id="device-quality-detail" role="status"></p>
-    <p class="dialog-note" id="device-quality-note">只保存在这台设备。受曲目、账号权益或浏览器支持限制时，会回退至可用的完整音源。Hi-Res 以实际位深、采样率及解码结果为准。</p>
-  </div>`;
-  openDialog('info', `${dialogHeader('info', '本机播放音质')}${body}`);
-  refreshQualityDialog();
+  openDialog('info', `${dialogHeader('info', '本机播放音质')}
+    <div class="dialog-body device-quality-body">
+      <div>
+        <label class="form-label" for="device-quality-select">优先播放</label>
+        <select class="audio-quality-select" id="device-quality-select" aria-describedby="device-quality-note"></select>
+      </div>
+      <div class="device-quality-status" id="device-quality-detail" role="status" aria-atomic="true">
+        <span>实际音质</span>
+        <strong id="device-quality-current"></strong>
+        <span id="device-quality-reason" hidden></span>
+      </div>
+      <p id="device-quality-note">设置仅在此设备生效。所选档位不可用时，会使用可用的完整音源。</p>
+    </div>`, { slide: 'up', prepare: refreshQualityDialog });
 }
 async function changeAudioQuality(value){try{await audio?.setQualityPreference(value);}catch(error){report(error);}finally{refreshQualityDialog();}}
 async function musicAccountChanged(platform, connected) {
@@ -813,10 +1034,41 @@ async function musicAccountChanged(platform, connected) {
   if (state?.sourceSharing) void store?.refresh();
   if (state?.current?.platform === platform) await audio?.reloadSource?.();
 }
-async function logoutSession(){const oldPlatformAuth=platformAuth;platformAuth=null;await oldPlatformAuth?.destroy();await apiRequest('/api/logout',{method:'POST',body:{}});await returnToLogin();}
+function openLogoutConfirmation(error = '') {
+  openDialog('info', `${dialogHeader('info', '退出登录？')}
+    <div class="dialog-body">
+      <p>退出后，本机会停止播放，并断开本次连接的音乐账号。</p>
+      ${error ? `<p class="form-error" role="alert">${esc(error)}</p>` : ''}
+      <div class="settings-actions">
+        <button type="button" class="button outline" data-action="close-dialog" autofocus>取消</button>
+        <button type="button" class="button primary" data-action="confirm-logout">确认退出</button>
+      </div>
+    </div>`, { slide: 'up' });
+}
+
+function confirmLogout() {
+  if (!busy.has('confirm-logout:') && !$('#info-dialog').open) openLogoutConfirmation();
+}
+
+async function logoutSession(dialog) {
+  const client = store;
+  await dismissDialog(dialog);
+  if (client !== store) return;
+  try {
+    await apiRequest('/api/logout', { method: 'POST', body: {} });
+  } catch (error) {
+    if (error.status !== 401) {
+      if (client === store) openLogoutConfirmation(error.message || '暂时无法退出，请重试。');
+      return;
+    }
+  }
+  if (client === store) await returnToLogin();
+}
 function closeDialogs(){cancelSearch();document.querySelectorAll('dialog[open]').forEach(d=>d.close());}
 function stopForUsageExit(){
   usageExiting = true;
+  clearSessionVolume();
+  desktopVoteProgress.destroy();
   cancelSearch();
   bilibiliLibrary?.destroy();
   bilibiliLibrary = null;
@@ -874,7 +1126,7 @@ if (androidShell) {
     if (dialog) {
       event.preventDefault();
       if (dialog === lyricsPage.dialog) lyricsPage.dismiss();
-      else dialog.close();
+      else void dismissDialog(dialog);
     } else if (mobileShell?.goBack()) event.preventDefault();
   });
 }
@@ -891,27 +1143,72 @@ document.addEventListener('click',async event=>{
   if(action==='revoke-usage'){await revokeUsageConsent({beforeExit:stopForUsageExit});return;}
   if(action==='open-player'){openPlayer({ fromMini: Boolean(button.closest('.desktop-now-playing')) });return;}
   if(action==='edit-avatar'){openAvatarEditor();return;}
-  if(action==='save-avatar'){const dialog=button.closest('dialog');const image=$('#avatar-preview')?.dataset.image;const text=[...($('#avatar-text')?.value||'').trim()].slice(0,2).join('');const selected=dialog.querySelector('[data-avatar-color][aria-pressed="true"]')?.dataset.avatarColor||'#d17952';if(!image&&!text){$('#avatar-error').textContent='请输入一到两个字。';return;}button.disabled=true;store.setAvatar(image?{image}:{text,color:selected}).then(()=>{dialog.close();notify('头像已同步到房间。');}).catch(error=>{$('#avatar-error').textContent=error.message;}).finally(()=>{button.disabled=false;});return;}
-  if(action==='reset-avatar'){button.disabled=true;store.setAvatar(null).then(()=>{button.closest('dialog').close();notify('已恢复默认头像并同步到房间。');}).catch(error=>{$('#avatar-error').textContent=error.message;}).finally(()=>{button.disabled=false;});return;}
-  if(action==='view'){store.setView(view);return;}
+  if(action==='save-avatar'||action==='reset-avatar'){
+    const dialog=button.closest('dialog');
+    const editor=button.closest('.avatar-editor');
+    const image=editor.querySelector('#avatar-preview').dataset.image;
+    const text=[...editor.querySelector('#avatar-text').value.trim()].slice(0,2).join('');
+    const color=editor.querySelector('[data-avatar-color][aria-pressed="true"]')?.dataset.avatarColor||'#d17952';
+    const reset=action==='reset-avatar';
+    if(!reset&&!image&&!text){editor.querySelector('#avatar-error').textContent='请输入一到两个字。';return;}
+    const client=store;
+    button.disabled=true;
+    try {
+      await client.setAvatar(reset ? null : image ? { image } : { text, color });
+      if(client!==store)return;
+      if(editor.isConnected)await dismissDialog(dialog);
+      if(client===store)notify(reset?'已恢复默认头像并同步到房间。':'头像已同步到房间。');
+    } catch(error) {
+      editor.querySelector('#avatar-error').textContent=error.message;
+    } finally { button.disabled=false; }
+    return;
+  }
+  if(action==='view'){store.setView(view,{openPlaylist:true});return;}
   if(action==='bilibili-search'){openBilibiliTool('search');return;}
   if(action==='bilibili-link'){openBilibiliTool('link');return;}
   if(action==='bilibili-preview'){openBilibiliTool('preview',id);return;}
   if(action==='search-scope'){changeSearchScope(button.dataset.scope);return;}
   if(action==='search-platform'){if(searchSession&&['all','netease','qq'].includes(button.dataset.platform)&&searchSession.platform!==button.dataset.platform){searchSession.platform=button.dataset.platform;renderSearchControls();queueSongSearch(true);}return;}
   if(action==='search-retry'){queueSongSearch(true);return;}
-  if(action==='search'){openSearch();return;}if(action==='library'){openLibrary();return;}if(action==='import'){closeDialogs();openImport();return;}if(action==='settings'){openSettings();return;}if(action==='music-accounts'){openMusicAccounts();return;}if(action==='rename'){openRenameDialog();return;}if(action==='quality'){openQuality();return;}if(action==='info'){openInfo();return;}if(action==='close-dialog'){button.closest('dialog').close();return;}if(action==='select-playlist'){store.setView(`playlist:${id}`);closeDialogs();$('#queue-title').scrollIntoView({block:'start'});return;}if(action==='history'){store.setView('history');closeDialogs();$('#queue-title').scrollIntoView({block:'start'});return;}if(action==='mute'){store.toggleMute();return;}
-  if(action==='manage-playlist'){const p=currentPlaylist();if(p)openDialog('info',`${dialogHeader('info','移除这张歌单？')}<div class="dialog-body"><p>从你的音乐里移除《${esc(p.name)}》。房间里已经点好的歌曲会继续保留。</p><div class="settings-actions"><button class="button outline" data-action="close-dialog">再想想</button><button class="button primary" data-action="delete-playlist" data-id="${esc(p.id)}">确认移除</button></div></div>`);return;}
+  if(action==='theme'){openThemePicker();return;}
+  if(action==='playback-effects'){openPlaybackEffects();return;}
+  if(action==='create-playlist'){openCreatePlaylist();return;}
+  if(action==='playlist-search'){
+    openSearch({ scope: 'global', playlistId: currentPlaylist()?.id, addToPlaylist: true });
+    return;
+  }
+  if(action==='close-dialog'){void dismissDialog(button.closest('dialog'));return;}
+  if(action==='search'){openSearch();return;}if(action==='library'){openLibrary();return;}if(action==='import'){openImport();return;}if(action==='settings'){openSettings();return;}if(action==='music-accounts'){void openMusicAccounts();return;}if(action==='rename'){openRenameDialog();return;}if(action==='quality'){openQuality();return;}if(action==='info'){openInfo();return;}if(action==='select-playlist'){store.setView(`playlist:${id}`,{openPlaylist:true});closeDialogs();$('#queue-title').scrollIntoView({block:'start'});return;}if(action==='history'){store.setView('history');closeDialogs();$('#queue-title').scrollIntoView({block:'start'});return;}if(action==='mute'){store.toggleMute();return;}
+  if(action==='manage-playlist'){const p=currentPlaylist();if(p)confirmDeletePlaylist(p.id);return;}
+  if(action==='logout'){confirmLogout();return;}
   busy.add(key);button.setAttribute('aria-busy','true');
   try{
     if(action==='play')await playRoom();
     else if(action==='restart'){await store.seek(0);notify('已回到歌曲开头。');}
     else if(action==='vote')await voteRoom();
     else if(action==='like-current')await store.toggleLike();else if(action==='like')await store.toggleLike(id);
-    else if(action==='add'){await store.addTrack(id);notify(`《${trackById(id)?.title||'歌曲'}》已点给房间`);if($('#search-dialog').open&&$('#song-search'))renderSearchResults($('#song-search').value);}
+    else if(action==='add'){
+      const session = button.closest('#search-dialog') && searchSession;
+      try { await store.addTrack(id); }
+      catch (error) {
+        if (!session?.roomSheet || !activeSearch(session) || error.status === 401) throw error;
+        session.queueError = error.message || '暂时无法点歌，请重试。';
+        renderSearchResults();
+        return;
+      }
+      const title = trackById(id)?.title || '歌曲';
+      if (session?.roomSheet) await finishRoomSearch(session, title);
+      else {
+        notify(`《${title}》已点给房间`);
+        if (session && activeSearch(session)) renderSearchResults();
+      }
+    }
     else if(action==='remove'){await store.removeTrack(id);notify('已从待播列表移除。');}
+    else if(action==='playlist-add-track')await addSearchResultToPlaylist(id);
+    else if(action==='playlist-remove-track')await removeTrackFromPlaylist(id,button.dataset.playlistId);
+    else if(action==='playlist-refresh-option')await changePlaylistRefresh(id);
     else if(action==='delete-playlist'){await store.deletePlaylist(id);closeDialogs();store.setView('queue');notify('已从我的歌单移除。');}
-    else if(action==='logout')await logoutSession();
+    else if(action==='confirm-logout')await logoutSession(button.closest('dialog'));
   }catch(error){report(error);}finally{busy.delete(key);button.removeAttribute('aria-busy');}
 });
 document.addEventListener('keydown',event=>{
@@ -930,14 +1227,21 @@ document.addEventListener('compositionstart',event=>{if(event.target.id==='song-
 document.addEventListener('compositionend',event=>{if(event.target.id==='song-search'&&searchSession){searchSession.composing=false;queueSongSearch();}});
 document.addEventListener('change',event=>{if(event.target.id==='device-quality-select')changeAudioQuality(event.target.value);if(event.target.id==='progress'&&store){const position=Number(event.target.value);clearTimeout(seekTimer);seekTimer=setTimeout(()=>store?.seek(position).catch(report),100);}});
 document.addEventListener('submit',async event=>{
-  if(event.target.id==='song-search-form'){event.preventDefault();if(!searchSession?.composing)queueSongSearch(true);return;}
+  if(event.target.id==='song-search-form'){
+    event.preventDefault();
+    if (searchSession?.composing) return;
+    if (searchSession?.roomSheet) $('#song-search').blur();
+    queueSongSearch(true);
+    return;
+  }
   if(event.target.matches('#login-form[data-room-access]')){event.preventDefault();await submitRoomAccess(event.target);return;}
-  const form=event.target;if(!['login-form','register-form','rename-form','import-form','room-form'].includes(form.id))return;event.preventDefault();const button=form.querySelector('[type="submit"]');if(button.disabled)return;button.disabled=true;const original=button.innerHTML;
+  const form=event.target;if(!['login-form','register-form','rename-form','import-form','create-playlist-form','room-form'].includes(form.id))return;event.preventDefault();const button=form.querySelector('[type="submit"]');if(button.disabled)return;button.disabled=true;const original=button.innerHTML;
   try{
     if(form.id==='login-form'){
       $('#login-error').textContent='';
       button.textContent='正在进入…';
       await startupRequest('/api/login', { method: 'POST', body: { username: $('#username').value.trim() } }, 10000);
+      clearSessionVolume();
       if (androidShell) await openAndroidRoom(); else await openBrowserRoom();
     }
     else if(form.id==='register-form'){
@@ -954,18 +1258,25 @@ document.addEventListener('submit',async event=>{
       $('#rename-error').textContent='';
       const name=$('#rename-name').value.trim();
       button.textContent='正在保存…';
-      await store.renameUser(name);
-      closeDialogs();
-      notify(`名字已改为「${name}」，下次请用新名字登录。`);
-      mobileShell?.update(store.getState());
+      const client=store;
+      const settings=$('.ms-profile-dialog[open]');
+      await client.renameUser(name);
+      if(client!==store)return;
+      const dialog=form.closest('dialog[open]');
+      if(dialog){
+        await dismissDialog(dialog);
+        if(client===store)await dismissDialog(settings);
+      }
+      if(client===store)notify(`名字已改为「${name}」，下次请用新名字登录。`);
     }
     else if(form.id==='import-form'){
       form.querySelector('#import-error').textContent='';
       button.textContent='正在提交…';
       const client=store;
-      const {job,playlist}=await client.submitPlaylistImport(form.elements.url.value.trim());
+      const {job,playlist}=await client.submitPlaylistImport(form.elements.url.value.trim(), { refreshOnOpen: form.elements.refreshOnOpen.checked });
       if(client!==store)return;
-      form.closest('dialog')?.close();
+      if(form.isConnected)await dismissDialog(form.closest('dialog'));
+      if(client!==store)return;
       if(playlist){
         notify(`已导入《${playlist.name}》 · ${playlist.tracks.length} 首${playlist.partial?'，部分曲目未能读取':''}`);
       }else if(job.status==='queued'||job.status==='running'){
@@ -974,15 +1285,42 @@ document.addEventListener('submit',async event=>{
         notify(playlistImportSummary([job]));
       }
     }
-    else {const name=$('#room-name').value.trim();if(!name)throw new Error('给房间起一个名字吧。');await store.setRoomName(name);closeDialogs();notify('房间名称已更新。');}
-  }catch(error){if(error?.status===401){await returnToLogin();return;}const output=$({ 'login-form':'#login-error','register-form':'#register-error','rename-form':'#rename-error','import-form':'#import-error','room-form':'#settings-error'}[form.id]);if(output)output.textContent=error.message||'操作失败，请重试。';else report(error);}finally{button.disabled=false;button.innerHTML=original;}
+    else if(form.id==='create-playlist-form'){
+      const client=store;
+      if(!client)return;
+      form.querySelector('#create-playlist-error').textContent='';
+      const name=form.elements.playlistName.value.trim();
+      if(!name)throw new Error('请输入歌单名称。');
+      // Keep the request ID on retries of the same form submission.
+      if(form.dataset.submittedName!==name){
+        form.dataset.submittedName=name;
+        form.dataset.requestId=Array.from(crypto.getRandomValues(new Uint8Array(16)), value=>value.toString(16).padStart(2,'0')).join('');
+      }
+      button.textContent='正在创建…';
+      const playlist=await client.createPlaylist(name,form.dataset.requestId);
+      if(client!==store||!form.isConnected||!form.closest('dialog')?.open)return;
+      await dismissDialog(form.closest('dialog'));
+      if(client!==store||!form.isConnected)return;
+      client.setView(`playlist:${playlist.id}`);
+      const addButton=$('.mobile-shell [data-ms-add-to-playlist]');
+      (addButton?.getClientRects().length ? addButton : $('#playlist-add-tracks'))?.focus({preventScroll:true});
+      notify(`已创建《${playlist.name}》。`);
+    }
+    else {
+      const name = form.elements.roomName.value.trim();
+      if (!name) throw new Error('请输入房间名称。');
+      await store.setRoomName(name);
+      if (form.isConnected) await dismissDialog(form.closest('dialog'));
+      notify('房间名称已更新。');
+    }
+  }catch(error){if(error?.status===401){await returnToLogin();return;}const output=form.querySelector({ 'login-form':'#login-error','register-form':'#register-error','rename-form':'#rename-error','import-form':'#import-error','create-playlist-form':'#create-playlist-error','room-form':'#settings-error'}[form.id]);if(output)output.textContent=error.message||'操作失败，请重试。';else report(error);}finally{button.disabled=false;button.innerHTML=original;}
 });
 document.querySelectorAll('dialog').forEach(dialog=>dialog.addEventListener('click',event=>{
   if(event.target!==dialog)return;
   const r=dialog.getBoundingClientRect();
   if(event.clientX>=r.left&&event.clientX<=r.right&&event.clientY>=r.top&&event.clientY<=r.bottom)return;
   if(dialog===lyricsPage.dialog)lyricsPage.dismiss();
-  else dialog.close();
+  else void dismissDialog(dialog);
 }));
 $('#search-dialog')?.addEventListener('close',()=>{if(!$('#search-dialog').open)cancelSearch();});
 document.addEventListener('keydown', event => {
@@ -999,6 +1337,10 @@ document.addEventListener('keydown', event => {
 document.addEventListener('error', event => {
   const image = event.target;
   if (!(image instanceof HTMLImageElement) || image.matches('.lp-art') || image.closest('.platform-auth-dialog') || image.src === appURL('assets/favicon.svg')) return;
+  if (image.parentElement?.classList.contains('ms-bilibili-art')) {
+    image.hidden = true;
+    return;
+  }
   const fallback = neteaseArtworkPath(image.dataset.artworkTrack);
   image.src = fallback && image.src !== appURL(fallback) ? fallback : appPath('assets/favicon.svg');
 }, true);

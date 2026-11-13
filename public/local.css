@@ -85,6 +85,14 @@ input[type=range]{padding:0;border:0;background:transparent;accent-color:#647b55
 .member .dot{margin-left:auto;width:5px;height:5px}
 .fine-print{font-size:10px;line-height:1.9;color:#989e90;margin:13px 0 0}
 .playlist-import-status{margin:10px 0 0;padding:9px 12px;border-radius:8px;background:#edf1e6;color:#526347;font-size:12px;line-height:1.7;white-space:pre-line;overflow-wrap:anywhere}
+.playlist-import-option{display:flex;align-items:center;gap:6px;margin-top:8px;width:fit-content}
+.playlist-import-option input{width:14px;height:14px;margin:0;padding:0}
+.playlist-refresh-toggle{min-height:34px;padding:0 10px;border:1px solid var(--line);border-radius:17px;background:transparent;color:var(--muted);font-size:11px}
+.playlist-refresh-toggle[aria-pressed=true]{background:#edf1e6;color:#36523b}
+.playlist-opening{display:flex;justify-content:center;align-items:center;gap:8px;min-height:90px;color:var(--muted);font-size:12px}
+.playlist-spinner{width:14px;height:14px;border:2px solid var(--line);border-top-color:currentColor;border-radius:50%;animation:playlist-spin .8s linear infinite}
+@keyframes playlist-spin{to{transform:rotate(1turn)}}
+@media(prefers-reduced-motion:reduce){.playlist-spinner{animation:none}}
 .queue-list{list-style:none;margin:0;padding:0;max-height:430px;overflow-y:auto}
 .queued-song{display:flex;align-items:center;gap:10px;padding:14px 0;border-bottom:1px solid #eeeee6;min-width:0}
 .queued-song:last-child{border-bottom:0}

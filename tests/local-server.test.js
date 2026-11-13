@@ -455,6 +455,7 @@ test('recent room activities agree across accounts, replace cleanly on reconnect
   assert.equal(nextTrack.skipped, true);
   assert.equal(nextTrack.room.current.id, 'netease:2');
   const feeds = await Promise.all([streamA, reconnect].map(stream => stream.next(event => event.data.room?.current?.id === 'netease:2')));
+  assert.deepEqual(feeds.map(event => event.data.room.lastVoteSkip), [nextTrack.room.lastVoteSkip, nextTrack.room.lastVoteSkip]);
   assert.ok(feeds.every(event => event.data.room.activities.length === 5));
   assert.deepEqual(feeds[0].data.room.activities, feeds[1].data.room.activities);
   assert.deepEqual((await getRoom(bob)).activities, feeds[0].data.room.activities);

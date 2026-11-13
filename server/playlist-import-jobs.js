@@ -37,14 +37,16 @@ function saveResult(db, job, playlist, time) {
     SELECT 1 FROM user_playlists WHERE ${sameSource}
       AND CASE WHEN json_valid(data_json) THEN json_array_length(data_json, '$.tracks') END > ${count}
   ))`;
-  const save = db.prepare(`INSERT INTO user_playlists (id, username, platform, source_id, name, data_json, updated_at)
-    SELECT ?3, username, ?1, ?2, ?4, ?5, ?6 FROM playlist_import_jobs
+  const save = db.prepare(`INSERT INTO user_playlists (id, username, platform, source_id, name, data_json, updated_at, refresh_on_open)
+    SELECT ?3, username, ?1, ?2, ?4, ?5, ?6, COALESCE(refresh_on_open, 0) FROM playlist_import_jobs
     WHERE id = ?7 AND status = 'running' AND lease_token = ?8 AND lease_until > ?6
       AND (${findPlaylist} IS NOT NULL OR
         (SELECT COUNT(*) FROM user_playlists WHERE username = playlist_import_jobs.username) < ?9)
       AND NOT ${preserveLonger('?10', '?11')}
     ON CONFLICT(username, platform, source_id) DO UPDATE SET
-      name = excluded.name, data_json = excluded.data_json, updated_at = excluded.updated_at
+      name = excluded.name, data_json = excluded.data_json,
+      updated_at = MAX(user_playlists.updated_at + 1, excluded.updated_at),
+      refresh_on_open = COALESCE((SELECT refresh_on_open FROM playlist_import_jobs WHERE id = ?7), user_playlists.refresh_on_open)
   `).bind(playlist.platform, playlist.sourceId, crypto.randomUUID(), playlist.name,
     JSON.stringify({ ...playlist, updatedAt: time }), time, job.id, job.lease_token,
     MAX_SAVED_PLAYLISTS, Number(playlist.partial), playlist.tracks.length);
@@ -176,17 +178,19 @@ export function createPlaylistImportJobs({
   }
 
   return {
-    async enqueue(db, username, input) {
+    async enqueue(db, username, input, refreshOnOpen = null) {
       const time = now();
-      const row = await db.prepare(`INSERT INTO playlist_import_jobs (id, username, input, status, created_at, updated_at)
-        SELECT ?1, ?2, ?3, 'queued', ?4, ?4
+      const row = await db.prepare(`INSERT INTO playlist_import_jobs (id, username, input, status, created_at, updated_at, refresh_on_open)
+        SELECT ?1, ?2, ?3, 'queued', ?4, ?4, ?7
         WHERE NOT EXISTS (SELECT 1 FROM retired_names WHERE username = ?2)
           AND (EXISTS (SELECT 1 FROM playlist_import_jobs WHERE username = ?2 AND input = ?3 AND ${PENDING})
             OR ((SELECT COUNT(*) FROM playlist_import_jobs WHERE username = ?2 AND ${PENDING}) < ?5
               AND (SELECT COUNT(*) FROM playlist_import_jobs WHERE ${PENDING}) < ?6))
-        ON CONFLICT(username, input) WHERE ${PENDING} DO UPDATE SET input = excluded.input
+        ON CONFLICT(username, input) WHERE ${PENDING} DO UPDATE SET
+          refresh_on_open = COALESCE(excluded.refresh_on_open, playlist_import_jobs.refresh_on_open)
         RETURNING *
-      `).bind(crypto.randomUUID(), username, input, time, MAX_OWNER_PENDING, MAX_PENDING).first();
+      `).bind(crypto.randomUUID(), username, input, time, MAX_OWNER_PENDING, MAX_PENDING,
+        refreshOnOpen === null ? null : Number(refreshOnOpen)).first();
       if (row) wake(db, workers.get(db));
       return row ? publicJob(row) : null;
     },
