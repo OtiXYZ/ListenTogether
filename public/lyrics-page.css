@@ -328,9 +328,11 @@ html.lyrics-leaving .lyrics-page[open] { pointer-events:none; }
 .lyrics-page:is([data-single-pane], [data-desktop-kinetic]) .lp-switch { display: inline-grid; }
 
 .lyrics-page[data-desktop-kinetic] .lp-body {
+  --lp-side-width: 25vw;
+  --lp-lyric-center: calc(50% + var(--lp-side-width) / 2);
   max-width: none;
   padding: 0;
-  grid-template: minmax(0, 1fr) / minmax(0, 1fr) minmax(0, 3fr);
+  grid-template: minmax(0, 1fr) / var(--lp-side-width) minmax(0, 1fr);
   gap: 0;
   align-items: stretch;
   isolation: isolate;
@@ -345,7 +347,9 @@ html.lyrics-leaving .lyrics-page[open] { pointer-events:none; }
   z-index: 1;
   transition: translate var(--lp-view-duration) var(--lp-view-easing);
 }
-.lyrics-page[data-desktop-kinetic][data-mode="cover"] .lp-left { translate: 37.5vw 0; }
+.lyrics-page[data-desktop-kinetic][data-mode="cover"] .lp-left {
+  translate: calc((100vw - var(--lp-side-width)) / 2) 0;
+}
 .lyrics-page[data-desktop-kinetic] .lp-details { min-width: 0; }
 .lyrics-page[data-desktop-kinetic] .lp-lyric-pane {
   grid-area: 1 / 2;
@@ -384,6 +388,14 @@ html.lyrics-leaving .lyrics-page[open] { pointer-events:none; }
 .lp-motion-face, .lp-motion-graphics { position: absolute; inset: 0; pointer-events: none; }
 .lp-motion-decor { z-index: 0; }
 .lp-motion-words { z-index: 1; }
+/* Give scenery the full width while keeping lyrics in the right column. */
+.lyrics-page[data-desktop-kinetic][data-motion-lyrics="true"] .lp-motion-stage {
+  overflow: visible clip;
+}
+.lyrics-page[data-desktop-kinetic] .lp-motion-decor {
+  inset-inline-start: calc(-1 * var(--lp-side-width));
+}
+.lyrics-page[data-desktop-kinetic] .lp-motion-words { overflow: clip; }
 .lp-motion-shot {
   --lp-motion-pan: clamp(1px, 1.15cqw, 7px);
   --lp-motion-depth: clamp(28px, 17cqw, 138px);
@@ -395,6 +407,13 @@ html.lyrics-leaving .lyrics-page[open] { pointer-events:none; }
   --stripes-x: 17%;
   perspective: clamp(260px, 88cqw, 1080px);
   perspective-origin: 50% 49%;
+}
+/* Both layers turn around the center of the lyrics column. */
+.lyrics-page[data-desktop-kinetic] .lp-motion-decor .lp-motion-shot {
+  perspective-origin: var(--lp-lyric-center) 49%;
+}
+.lyrics-page[data-desktop-kinetic] .lp-motion-decor :is(.lp-motion-camera, .lp-motion-plane) {
+  transform-origin: var(--lp-lyric-center) 50%;
 }
 .lp-motion-shot[data-layout="steps"] {
   --angle: 5deg;

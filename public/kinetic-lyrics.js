@@ -4,6 +4,8 @@ const layouts = [
   { name: 'slash', focus: [0, -.7, -2.2, -.3], arc: [-7, 5.2, .15, 8.2, -3.1], old: [-17, -35, -3.25, -15, 6], fresh: [18, 23, -1.9, 21, -5.6], sweep: [-39, 17], before: .59, after: 1.04, flare: .48 },
   { name: 'up',    focus: [-1, -3.2, 1.4, -.4], arc: [1, -9.1, .06, 3, -1.8], old: [1, -40, -2.25, 2, -2], fresh: [-4, 32, -1.76, -6, 2], sweep: [4, -34], before: .74, after: 1.07, flare: .20 },
 ];
+const animationSpeed = 1.3;
+const driftAmplitude = 3.5;
 const clamp = (value, min = 0, max = 1) => Math.min(max, Math.max(min, value));
 const lerp = (from, to, amount) => from + (to - from) * amount;
 const smooth = value => {
@@ -89,8 +91,8 @@ function transitionAt(lines, time, index, duration) {
     const previousGap = line.time - lines[to - 1].time;
     if (previousGap <= 0) continue;
     const nextGap = (lines[to + 1]?.time ?? Math.max(duration, line.time + layout.after)) - line.time;
-    const before = Math.min(layout.before, previousGap * .40);
-    const after = Math.min(layout.after, nextGap * .53);
+    const before = Math.min(layout.before / animationSpeed, previousGap * .40);
+    const after = Math.min(layout.after / animationSpeed, nextGap * .53);
     const age = time - line.time;
     if (age < -before || age >= after) continue;
     const pre = clamp((age + before) / before);
@@ -183,9 +185,10 @@ export class KineticLyrics {
     const toTime = this.lines[toIndex].time;
     const travel = motion?.travel ?? 1;
     const turn = Math.sin(travel * Math.PI) ** 2;
-    const drift = (frequency, phase = 0) => lerp(
-      Math.sin((time - fromTime) * frequency + phase),
-      Math.sin((time - toTime) * frequency + phase), travel);
+    const fromAge = (time - fromTime) * animationSpeed;
+    const toAge = (time - toTime) * animationSpeed;
+    const drift = (frequency, phase = 0) => driftAmplitude * lerp(
+      Math.sin(fromAge * frequency + phase), Math.sin(toAge * frequency + phase), travel);
     const swing = still ? 0 : drift(1.14);
     const { arc, focus, flare } = to.layout;
     const camera = still ? 'none' : pose([
