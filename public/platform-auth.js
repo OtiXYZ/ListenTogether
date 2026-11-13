@@ -1,6 +1,7 @@
 import { apiRequest } from './room-client.js';
 import { appPath } from './app-path.js';
 import { getNetEaseDeviceToken, runNetEaseChallenge, isDeviceToken, isCaptchaValidate } from './netease-login-sdk.js';
+import { clearSlide, dismissDialog, openSlidingDialog } from './dialog-slide.js';
 
 const PLATFORMS = ['netease', 'qq', 'bilibili'];
 const NAMES = { netease: '网易云音乐', qq: 'QQ 音乐', bilibili: 'B 站' };
@@ -620,7 +621,10 @@ export class PlatformAuth {
   async open() {
     if (this.destroyed) return;
     this.onPageAvailability();
-    if (!this.dialog.open) this.dialog.showModal();
+    if (!this.dialog.open) {
+      const mobile = this.dialog.ownerDocument.body.classList.contains('compact-music-ui');
+      openSlidingDialog(this.dialog, mobile ? 'bottom' : 'up');
+    }
     await this.manager.open();
   }
 
@@ -707,13 +711,18 @@ export class PlatformAuth {
   handleClick(event) {
     const button = event.target.closest('[data-pa-action]');
     if (!button) {
-      if (event.target === this.dialog) { const rect = this.dialog.getBoundingClientRect(); if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) this.dialog.close(); }
+      if (event.target === this.dialog) {
+        const rect = this.dialog.getBoundingClientRect();
+        if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) {
+          void dismissDialog(this.dialog);
+        }
+      }
       return;
     }
     event.stopPropagation();
     if (button.disabled) return;
     const { paAction: action, paPlatform: platform } = button.dataset;
-    if (action === 'close') this.dialog.close();
+    if (action === 'close') void dismissDialog(this.dialog);
     else if (action === 'refresh') this.manager.open();
     else if (action === 'start') this.manager.start(platform);
     else if (action === 'reconnect') this.manager.start(platform, { reconnect: true });
@@ -744,12 +753,13 @@ export class PlatformAuth {
   prepareChallengePresentation() {
     if (this.destroyed || this.challengePresentation || !this.dialog.open) return;
     const app = this.dialog.ownerDocument?.querySelector('#app');
-    this.challengePresentation = { app, inert: app?.inert, style: this.dialog.getAttribute('style') };
+    this.challengePresentation = { app, inert: app?.inert, style: this.dialog.getAttribute('style'), slide: this.dialog.dataset?.dialogSlide };
     if (app) app.inert = true;
     // Official popup portals can attach to body. Release native top-layer modality,
     // rather than trying to force SDK DOM through it with z-index overrides.
     ++this.ignoreCloseEvents;
     this.dialog.close();
+    if (this.dialog.dataset?.dialogSlide) clearSlide(this.dialog);
     Object.assign(this.dialog.style, { position: 'fixed', inset: '0', margin: 'auto', zIndex: '80' });
     this.dialog.show();
   }
@@ -761,7 +771,13 @@ export class PlatformAuth {
     if (this.dialog.open) { ++this.ignoreCloseEvents; this.dialog.close(); }
     if (previous.style === null) this.dialog.removeAttribute('style'); else this.dialog.setAttribute('style', previous.style);
     if (previous.app) previous.app.inert = previous.inert;
-    if (reopen && !this.destroyed && this.manager.active) this.dialog.showModal();
+    if (reopen && !this.destroyed && this.manager.active) {
+      this.dialog.showModal();
+      if (previous.slide) {
+        this.dialog.dataset.dialogSlide = previous.slide;
+        this.dialog.classList.add('dialog-slide-visible');
+      }
+    }
   }
 
   async destroy() {

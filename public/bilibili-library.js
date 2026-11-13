@@ -14,13 +14,15 @@ function videoCover(cover) {
 }
 
 export class BilibiliLibrary {
-  constructor(client, { mode = 'search', track, container } = {}) {
+  constructor(client, { mode = 'search', track, container, playlistId = null, onQueued } = {}) {
     this.client = client;
     this.results = [];
     this.qualities = new Map();
     this.qualityNodes = new Map();
     this.visibleRows = new Set();
     this.pending = new Set();
+    this.playlistId = playlistId;
+    this.onQueued = onQueued;
 
     const search = mode === 'search';
     const form = search
@@ -74,11 +76,29 @@ export class BilibiliLibrary {
     if (track) void this.previewTrack(track);
   }
 
+  playlistResultState(state) {
+    const playlist = state.playlists?.find(item => item.id === this.playlistId);
+    return { ids: new Set(playlist?.tracks.map(track => track.id)), disabled: !playlist || state.connected === false };
+  }
+
+  refreshPlaylist() {
+    if (!this.playlistId || !this.results.length) return;
+    const { ids, disabled } = this.playlistResultState(this.client.getState());
+    for (const button of this.resultsPane.querySelectorAll('[data-bili-action="playlist-add"]')) {
+      const added = ids.has(button.dataset.id);
+      const unavailable = added || disabled || this.pending.has(button.dataset.id);
+      const label = added ? '已加入' : '加入歌单';
+      if (button.disabled !== unavailable) button.disabled = unavailable;
+      if (button.textContent !== label) button.textContent = label;
+    }
+  }
+
   renderResults(emptyMessage) {
     if (this.closed) return;
     const state = this.client.getState();
     const savedIds = new Set((state.bilibiliVideos || []).map(track => track.id));
     const queuedIds = new Set([state.currentId, ...(state.queue || [])]);
+    const playlist = this.playlistId ? this.playlistResultState(state) : null;
     const focused = this.resultsPane.contains(document.activeElement)
       ? document.activeElement.closest('button[data-bili-action][data-id]') : null;
     this.qualityObserver?.disconnect();
@@ -98,8 +118,9 @@ export class BilibiliLibrary {
         </div></div>
         <div class="bilibili-actions">
           <button type="button" class="button outline" data-bili-action="preview" data-id="${id}" aria-label="试听 ${title}">试听</button>
-          <button type="button" class="button outline" data-bili-action="save" data-id="${id}" aria-label="收藏 ${title}" ${saved || pending ? 'disabled' : ''}>${saved ? '已收藏' : '收藏'}</button>
-          <button type="button" class="button outline" data-bili-action="queue" data-id="${id}" aria-label="将 ${title} 加入房间" ${queued || pending ? 'disabled' : ''}>${queued ? '已点歌' : '点歌'}</button>
+          ${playlist ? `<button type="button" class="button outline" data-bili-action="playlist-add" data-id="${id}" aria-label="将 ${title} 加入歌单" ${playlist.ids.has(track.id) || playlist.disabled || pending ? 'disabled' : ''}>${playlist.ids.has(track.id) ? '已加入' : '加入歌单'}</button>`
+          : `<button type="button" class="button outline" data-bili-action="save" data-id="${id}" aria-label="收藏 ${title}" ${saved || pending ? 'disabled' : ''}>${saved ? '已收藏' : '收藏'}</button>
+          <button type="button" class="button outline" data-bili-action="queue" data-id="${id}" aria-label="将 ${title} 加入房间" ${queued || pending ? 'disabled' : ''}>${queued ? '已点歌' : '点歌'}</button>`}
         </div>
       </div>`;
     }).join('') || `<p class="empty-state">${escape(emptyMessage || '没有找到匹配的视频。')}</p>`;
@@ -210,8 +231,10 @@ export class BilibiliLibrary {
       this.stopPreview();
       const request = new AbortController();
       this.searchRequest = request;
+      if (this.onQueued) input.blur();
       this.results = [];
       this.qualities.clear();
+      this.resultsPane.scrollTop = 0;
       this.status.textContent = '正在搜索 B 站视频…';
       this.renderResults('正在查询 B 站…');
       const response = await this.client.searchTracks(value, { platform: 'bilibili', signal: request.signal });
@@ -243,12 +266,18 @@ export class BilibiliLibrary {
     this.pending.add(id);
     button.disabled = true;
     try {
+      if (biliAction === 'playlist-add') {
+        const playlist = await this.client.addPlaylistTrack(this.playlistId, id);
+        if (!this.closed) this.status.textContent = `已加入《${playlist.name}》。`;
+        return;
+      }
       const saved = this.client.getState().bilibiliVideos?.find(video => video.id === id);
       const selected = saved || await this.client.saveBilibiliVideo({ trackId: id });
       if (biliAction === 'queue') {
         this.stopPreview();
         await this.client.addTrack(selected.id);
         this.status.textContent = `《${selected.title}》已加入房间。`;
+        if (!this.closed) this.onQueued?.(selected);
       } else this.status.textContent = `已收藏《${selected.title}》。`;
     } catch (error) {
       if (!this.closed) this.status.textContent = error.message || '操作失败，请重试。';

@@ -16,6 +16,7 @@ export const userPlaylists = sqliteTable("user_playlists", {
   name: text("name").notNull(),
   dataJson: text("data_json").notNull(),
   updatedAt: integer("updated_at").notNull(),
+  refreshOnOpen: integer("refresh_on_open", { mode: "boolean" }).notNull().default(false),
 }, (table) => [uniqueIndex("user_playlists_owner_source_idx").on(table.username, table.platform, table.sourceId)]);
 
 export const playlistImportJobs = sqliteTable("playlist_import_jobs", {
@@ -32,6 +33,7 @@ export const playlistImportJobs = sqliteTable("playlist_import_jobs", {
   importedCount: integer("imported_count"),
   total: integer("total"),
   partial: integer("partial"),
+  refreshOnOpen: integer("refresh_on_open", { mode: "boolean" }),
   error: text("error"),
 }, (table) => [
   check("playlist_import_jobs_status_check", sql`${table.status} IN ('queued', 'running', 'succeeded', 'failed')`),
