@@ -530,6 +530,7 @@ function mountMobileShell() {
       ? () => window.TongpinNative?.postMessage(JSON.stringify({ type: 'TONGPIN_APP_UPDATE_CHECK', version: 1 }))
       : undefined,
     legacyAndroidUpdate,
+    androidVersion: androidShell ? window.TongpinAndroidVersion : undefined,
     onInfo:openInfo,
     onUsage:()=>showUsageConsent({ review: true, slide: true }),
     onRevokeUsage:()=>revokeUsageConsent({beforeExit:stopForUsageExit}),

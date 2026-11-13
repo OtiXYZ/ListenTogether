@@ -7,7 +7,7 @@ import { formatRoomActivity, libraryPlaylists, canRefreshPlaylist, PLAYLIST_REFR
 import { dismissDialog, openSlidingDialog } from './dialog-slide.js';
 import { VoteProgress, voteProgressMarkup } from './vote-progress.js';
 
-export const TONGPIN_VERSION = '1.2.5.1';
+export const TONGPIN_VERSION = '1.2.5.2';
 export const ANDROID_DOWNLOAD_URL = 'https://music-direct.otisuki.xyz/music/downloads/Tongpin-Android-latest.apk';
 
 const GLYPHS = {
@@ -545,7 +545,7 @@ export class MobileShell {
         <h2>同频</h2>
       </div>
       <dl class="ms-about-details">
-        <div><dt>${legacyAndroidUpdate ? '网页版本' : '当前版本'}</dt><dd>v${TONGPIN_VERSION}</dd></div>
+        <div><dt>${legacyAndroidUpdate ? '网页版本' : '当前版本'}</dt><dd>v${this.callbacks.androidVersion || TONGPIN_VERSION}</dd></div>
         <div><dt>项目所有者 · Owner</dt><dd><a href="https://github.com/OtiXYZ" target="_blank" rel="noopener noreferrer">@OtiXYZ</a></dd></div>
         <div><dt>协作者 · Collaborator</dt><dd><a href="https://github.com/TheSatchel" target="_blank" rel="noopener noreferrer">@TheSatchel</a></dd></div>
       </dl>
