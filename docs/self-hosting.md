@@ -137,10 +137,18 @@ Android 1.2.0 起可独立发布整套网页资源。发布包从 Gradle 同步�
 (cd mobile/android && ./gradlew :app:syncDebugLocalWebAssets)
 node scripts/prepare-android-web-update.mjs \
   mobile/android/app/build/generated/assets/syncDebugLocalWebAssets/tongpin-web \
-  output/mobile/web-update-3 3 1.2.1 41 41 '网页更新说明'
+  output/mobile/web-update-8 8 1.2.4 41 45 '网页更新说明'
 ```
 
 签名私钥默认从本机 `.local/android-web-update-signing.pem` 读取，也可用 `TONGPIN_WEB_UPDATE_SIGNING_KEY` 指定。APK 固定对应公钥。将脚本生成的两个域名清单、ZIP、公钥和 `deploy/publish-android-web-update.py` 上传到服务器私有发布目录，然后运行发布脚本并传入 `--stage`。脚本验签、核对 ZIP 并原子切换 `/opt/listentogether/android-web-updates/current`，保留上一次分发的 ZIP。
+
+准备清单时先核对线上 `webRevision` 和目标 APK 构建时的 `tongpinWebBaselineRevision`，新修订号应高于两者的最大值。仅比线上清单加一，可能与 APK 已内置的修订号相同，设备会显示“当前已是最新版本”。例如已发行 APK 1.2.4 的版本码为 45、内置网页修订号为 7，下一次网页更新使用 8。
+
+准备清单时先核对当前线上兼容范围，在受支持的旧 APK 和最新 APK 上验证资源加载、原生桥接及本次修改涉及的功能；上例的 `41 45` 表示验证覆盖 APK 版本码 41 至 45，不应仅因最新 APK 是 45 就把最小值也填成 45。网页更新仍通过客户端提示并由用户点击确认安装，不做静默替换。
+
+包含新版更新协调逻辑的 APK 在同时发现 APK 更新和兼容网页更新时，先提示并下载网页更新。启动时更新会校验并打开新版网页，运行中更新仍在下次打开时生效；后续检查跳过已下载的网页修订后，仍可提示 APK 更新。该优先级属于原生壳逻辑，网页包无法修改已安装旧壳的行为。旧壳若仍优先显示 APK 更新，本次发布需单独安排网页更新的过渡窗口，并验证旧 APK 实际能够收到、确认并应用网页包。
+
+发布脚本默认拒绝相对当前清单提高最小 APK 版本码或降低最大 APK 版本码。以后确有原生接口变动、确认旧 APK 不兼容时，才在发布命令中明确附加 `--allow-compatibility-narrowing '原生接口变动及验证结果说明'`；空白理由无效，脚本会在标准错误输出中列出前后范围和理由。
 
 首次部署把 `deploy/nginx-android-web-updates.conf` 安装到 `/etc/listentogether/nginx-android-updates.d/web-updates.conf`。通过 `nginx -t` 后平滑 reload，核对两个域名的 `/music/android-web-updates/manifest.json` 和清单对应的 ZIP。
 

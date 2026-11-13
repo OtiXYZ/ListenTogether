@@ -41,6 +41,24 @@ test('each session waits its own full fifteen minutes, including visibility rest
   } finally { first.reporter.stop(); second.reporter.stop(); }
 });
 
+test('diagnostics invoke browser fetch without the reporter as its receiver', async () => {
+  let requests = 0;
+  const f = fixture({
+    fetchImpl: function () {
+      if (this !== undefined && this !== globalThis) throw new TypeError('Illegal invocation');
+      requests++;
+      return Promise.resolve({ ok: true });
+    },
+  });
+  f.reporter.start();
+  try {
+    f.advance(DIAGNOSTICS_INTERVAL);
+    assert.equal(await f.reporter.flush(), true);
+    assert.equal(requests, 1);
+    assert.equal(f.reporter._batch, null);
+  } finally { f.reporter.stop(); }
+});
+
 test('only whitelisted finite fields leave memory and batches remain bounded', async () => {
   const f = fixture();
   f.reporter.start();
