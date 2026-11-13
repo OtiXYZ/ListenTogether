@@ -13,27 +13,59 @@ export function formatTime(seconds) {
   return `${Math.floor(value / 60)}:${String(value % 60).padStart(2, '0')}`;
 }
 
-const activityClock = new Intl.DateTimeFormat('zh-CN', {
-  month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Shanghai',
-});
+const activityDate = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'long', timeZone: 'Asia/Shanghai' });
 
-export function formatRoomActivity(entry) {
+export function formatRoomActivityTime(timestamp, now = Date.now()) {
+  const elapsed = now - timestamp;
+  if (elapsed <= 30_000) return '现在';
+  const elapsedMinutes = elapsed / 60_000;
+  if (elapsedMinutes >= 24 * 60) return activityDate.format(timestamp);
+  if (elapsedMinutes < 60) return `${Math.min(59, Math.round(elapsedMinutes))}分钟前`;
+
+  const hours = Math.floor(elapsedMinutes / 60);
+  const minutes = Math.floor(elapsedMinutes) % 60;
+  return minutes ? `${hours}小时${minutes}分钟前` : `${hours}小时前`;
+}
+
+export function formatRoomActivity(entry, now = Date.now()) {
   const date = new Date(entry?.time);
-  if (!Number.isFinite(date.getTime())) return null;
+  const timestamp = date.getTime();
+  if (entry?.time == null || !Number.isFinite(timestamp)) return null;
   const memberId = entry.type === 'skip' ? null : entry.memberId;
   let description;
   if (entry.type === 'request') description = `点了《${entry.trackTitle || '歌曲'}》`;
   else if (entry.type === 'join') description = '加入了房间';
   else if (entry.type === 'skip') description = '发起了切歌投票';
   else return null;
-  return { memberId, actor: memberId || '有人', description, time: activityClock.format(date), dateTime: date.toISOString() };
+  return { memberId, actor: memberId || '有人', description, time: formatRoomActivityTime(timestamp, now), dateTime: date.toISOString() };
 }
 
 const clone = value => JSON.parse(JSON.stringify(value));
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const PREF_KEY = 'tongpin-player-preferences-v1';
-const browserStorage = () => { try { return globalThis.localStorage ?? null; } catch { return null; } };
+const SESSION_VOLUME_KEY = 'tongpin-session-volume-v1';
+const LISTENING_STATS_KEY = 'tongpin-listening-stats-v1:';
+const LEGACY_LISTENING_TIME_KEY = 'tongpin-listened-seconds:';
+const listeningSeconds = value => Number.isFinite(value) && value >= 0 ? value : 0;
+const DEFAULT_VOLUME = .65;
+const PLAYLIST_OPEN_TIMEOUT = 14_000;
+const browserStorage = (name = 'localStorage') => { try { return globalThis[name] ?? null; } catch { return null; } };
+const browserSessionStorage = () => typeof window === 'undefined' ? null : browserStorage('sessionStorage');
+const storedVolume = value => Number.isFinite(value) ? clamp(value, 0, 1) : null;
 const pendingPlaylistImport = job => job.status === 'queued' || job.status === 'running';
+
+function readPlayerPreferences(storage, key = PREF_KEY) {
+  try {
+    const value = JSON.parse(storage?.getItem(key) || 'null');
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+  } catch { /* A denied or damaged browser store must not prevent listening. */ }
+  return {};
+}
+
+export function clearSessionVolume(storage = browserSessionStorage()) {
+  try { storage?.removeItem(SESSION_VOLUME_KEY); }
+  catch { /* Optional playback session storage. */ }
+}
 
 export function playlistImportSummary(jobs = []) {
   const pending = jobs.filter(pendingPlaylistImport);
@@ -59,6 +91,12 @@ export function playlistImportSummary(jobs = []) {
 }
 
 export const BILIBILI_PLAYLIST_ID = 'bilibili-favorites';
+
+export function canRefreshPlaylist(playlist) {
+  return playlist?.platform === 'netease' || playlist?.platform === 'qq';
+}
+
+export const PLAYLIST_REFRESH_FALLBACK = '暂时无法更新，显示上次保存的歌单。';
 
 export function libraryPlaylists(state) {
   return [
@@ -113,7 +151,8 @@ export async function apiRequest(path, { method = 'GET', body, signal, fetchImpl
 
 export class RoomClient {
   constructor({
-    onError, fetchImpl = globalThis.fetch, storage = browserStorage(), clock = Date.now,
+    onError, fetchImpl = globalThis.fetch, storage = browserStorage(),
+    sessionStorage = browserSessionStorage(), clock = Date.now,
     monotonicClock, pollInterval = 2000, heartbeatInterval = 15_000, requestTimeout = 10_000,
     eventSourceFactory = typeof globalThis.EventSource === 'function' ? url => new EventSource(url) : null,
     eventTarget = typeof window !== 'undefined' ? window : null,
@@ -123,6 +162,7 @@ export class RoomClient {
     this._diagnostics = diagnostics === undefined ? new PlaybackDiagnostics({ fetchImpl, storage, clock, monotonicClock, eventTarget, visibilityTarget }) : diagnostics;
     this._fetch = fetchImpl;
     this._storage = storage;
+    this._sessionStorage = sessionStorage;
     this._clock = clock;
     this._monotonicClock = monotonicClock || (clock === Date.now && globalThis.performance ? () => performance.now() : clock);
     this._serverClock = new ServerClock({ wallNow: clock, monotonicNow: this._monotonicClock });
@@ -137,7 +177,13 @@ export class RoomClient {
     this._listeners = new Set();
     this._room = { revision: -1, roomName: '把日子慢慢听', current: null, queue: [], playing: false, position: 0, updatedAt: this._clock(), votes: [], members: [], threshold: 1 };
     this._library = { playlists: [], favorites: [], history: [] };
+    this._playlistVersion = 0;
+    this._playlistRefreshSequence = 0;
     this._user = null;
+    this._listeningUsername = null;
+    this._savedListeningSeconds = 0;
+    this._pendingListeningSeconds = 0;
+    this._pendingListeningWith = new Map();
     this._view = 'queue';
     this._avatar = null;
     this._roomServerTime = -Infinity;
@@ -154,6 +200,8 @@ export class RoomClient {
     this._searchController = null;
     this._searchSequence = 0;
     this._playlistImportWatch = null;
+    this._playlistOpening = null;
+    this._playlistOpenFailed = false;
     this._stream = null;
     this._streamOpen = false;
     this._nextStreamAttemptAt = 0;
@@ -164,20 +212,23 @@ export class RoomClient {
       this.refresh();
       void this._pollPlaylistImports();
     };
+    this._saveListeningOnHide = () => {
+      if (this._visibilityTarget?.hidden) this._saveListeningTime();
+    };
     this._offline = () => {
       if (!this._active) return;
       this._closeStream();
       this._connected = false;
       this._emit();
     };
-    this._volume = .65;
-    this._muted = false;
-    try {
-      const preferences = JSON.parse(storage?.getItem(PREF_KEY) || 'null');
-      if (Number.isFinite(preferences?.volume)) this._volume = clamp(preferences.volume, 0, 1);
-      if (typeof preferences?.muted === 'boolean') this._muted = preferences.muted;
-    } catch { /* A denied/full browser store must not prevent listening. */ }
-    this._lastAudibleVolume = this._volume > 0 ? this._volume : .65;
+    const preferences = readPlayerPreferences(storage);
+    const session = readPlayerPreferences(sessionStorage, SESSION_VOLUME_KEY);
+    this._defaultVolume = storedVolume(preferences.volume) ?? DEFAULT_VOLUME;
+    this._volume = storedVolume(session.volume) ?? this._defaultVolume;
+    this._muted = preferences.muted === true;
+    this._showVolumeSlider = preferences.showVolumeSlider !== false;
+    this._showDockGradient = preferences.showDockGradient !== false;
+    this._lastAudibleVolume = this._volume || storedVolume(session.lastAudibleVolume) || DEFAULT_VOLUME;
   }
 
   subscribe(listener) {
@@ -191,7 +242,21 @@ export class RoomClient {
   }
 
   _emit() { for (const listener of this._listeners) listener(this.getState()); }
-  _persistPreferences() { try { this._storage?.setItem(PREF_KEY, JSON.stringify({ volume: this._volume, muted: this._muted })); } catch { /* Optional device-local preferences. */ } }
+  _persistPreferences(changes) {
+    try {
+      const saved = readPlayerPreferences(this._storage);
+      this._storage?.setItem(PREF_KEY, JSON.stringify({ volume: DEFAULT_VOLUME, muted: false, ...saved, ...changes }));
+    } catch { /* Optional device-local preferences. */ }
+  }
+
+  _persistSessionVolume() {
+    try {
+      this._sessionStorage?.setItem(SESSION_VOLUME_KEY, JSON.stringify({
+        volume: this._volume,
+        lastAudibleVolume: this._lastAudibleVolume,
+      }));
+    } catch { /* Keep the current slider value in memory when storage is unavailable. */ }
+  }
 
   getExpectedPosition() {
     const room = this._room;
@@ -202,8 +267,9 @@ export class RoomClient {
 
   getState() {
     const room = this._room;
+    const serverNow = this._serverClock.now();
     const startAt = Number.isFinite(room.startAt) ? room.startAt : null;
-    const startInMs = startAt === null ? 0 : Math.max(0, startAt - this._serverClock.now());
+    const startInMs = startAt === null ? 0 : Math.max(0, startAt - serverNow);
     const expectedPosition = this.getExpectedPosition();
     const sample = this._audioPosition;
     const elapsed = !room.transition && !startInMs && sample && room.current?.id && sample.trackId === room.current.id && sample.active
@@ -221,7 +287,12 @@ export class RoomClient {
       expectedPosition,
       volume: this._volume,
       muted: this._muted,
+      defaultVolume: this._defaultVolume,
+      showVolumeSlider: this._showVolumeSlider,
+      showDockGradient: this._showDockGradient,
+      listenedSeconds: this._savedListeningSeconds + this._pendingListeningSeconds,
       votes: room.votes || [],
+      lastVoteSkip: room.lastVoteSkip || null,
       liked: this._library.favorites.map(track => track.id),
       bilibiliVideos: this._library.favorites.filter(track => track.platform === 'bilibili'),
       history: this._library.history.map(track => track.id),
@@ -232,11 +303,14 @@ export class RoomClient {
       user: this._user ? { ...this._user, avatar: this._avatar } : null,
       playlists: this._library.playlists,
       playlistImports: this._playlistImportWatch?.jobs || [],
+      playlistOpening: Boolean(this._playlistOpening),
+      playlistOpenFailed: this._playlistOpenFailed,
       revision: room.revision,
       playbackVersion: Number.isFinite(room.playbackVersion) ? room.playbackVersion : null,
       threshold: room.threshold || voteThreshold(room.members?.length),
       members: room.members || [],
       activities: Array.isArray(room.activities) ? room.activities : [],
+      serverNow,
       sourceSharing: room.sourceSharing || null,
       connected: this._connected,
     });
@@ -246,6 +320,59 @@ export class RoomClient {
   setAudioPosition(seconds, { trackId, active = true } = {}) {
     if (trackId !== this._room.current?.id || !Number.isFinite(seconds)) return;
     this._audioPosition = { trackId, seconds: Math.max(0, seconds), active };
+  }
+
+  _setListeningUser(username) {
+    if (username === this._listeningUsername) return;
+    this._saveListeningTime();
+    this._listeningUsername = username;
+    this._savedListeningSeconds = username ? this._readListeningStats().totalSeconds : 0;
+    this._pendingListeningSeconds = 0;
+    this._pendingListeningWith.clear();
+  }
+
+  _readListeningStats() {
+    try {
+      const username = this._listeningUsername;
+      const stats = JSON.parse(this._storage?.getItem(LISTENING_STATS_KEY + username) || 'null');
+      const total = stats?.totalSeconds ?? Number(this._storage?.getItem(LEGACY_LISTENING_TIME_KEY + username));
+      const members = stats?.withMembers;
+      return {
+        totalSeconds: listeningSeconds(total),
+        withMembers: new Map(Object.entries(members && typeof members === 'object' && !Array.isArray(members) ? members : {})
+          .filter(([, seconds]) => listeningSeconds(seconds) > 0)),
+      };
+    } catch { return { totalSeconds: 0, withMembers: new Map() }; }
+  }
+
+  _saveListeningTime() {
+    if (!this._storage || !this._listeningUsername || this._pendingListeningSeconds <= 0) return false;
+    const stats = this._readListeningStats();
+    stats.totalSeconds += this._pendingListeningSeconds;
+    for (const [member, seconds] of this._pendingListeningWith) {
+      stats.withMembers.set(member, (stats.withMembers.get(member) || 0) + seconds);
+    }
+    try {
+      this._storage.setItem(LISTENING_STATS_KEY + this._listeningUsername, JSON.stringify({
+        totalSeconds: stats.totalSeconds,
+        withMembers: Object.fromEntries(stats.withMembers),
+      }));
+      this._savedListeningSeconds = stats.totalSeconds;
+      this._pendingListeningSeconds = 0;
+      this._pendingListeningWith.clear();
+      return true;
+    } catch { return false; }
+  }
+
+  addListeningTime(seconds, members = []) {
+    if (!this._active || !this._listeningUsername || !Number.isFinite(seconds) || seconds <= 0) return;
+    this._pendingListeningSeconds += seconds;
+    for (const member of members) {
+      if (member && member !== this._listeningUsername) {
+        this._pendingListeningWith.set(member, (this._pendingListeningWith.get(member) || 0) + seconds);
+      }
+    }
+    if (this._pendingListeningSeconds >= 15) this._saveListeningTime();
   }
 
   _rebuildCatalog() {
@@ -290,7 +417,7 @@ export class RoomClient {
     return true;
   }
 
-  async _request(path, options) {
+  async _request(path, options, timeout = this._requestTimeout) {
     const generation = this._generation;
     const sequence = ++this._requestSequence;
     const sent = this._serverClock.begin();
@@ -301,7 +428,7 @@ export class RoomClient {
     callerSignal?.addEventListener('abort', abort, { once: true });
     this._requests.add(controller);
     let timedOut = false;
-    const timer = this._requestTimeout > 0 ? setTimeout(() => { timedOut = true; controller.abort(); }, this._requestTimeout) : null;
+    const timer = timeout > 0 ? setTimeout(() => { timedOut = true; controller.abort(); }, timeout) : null;
     timer?.unref?.();
     try {
       const data = await apiRequest(path, { ...options, signal: controller.signal, fetchImpl: this._fetch });
@@ -361,6 +488,7 @@ export class RoomClient {
         this._eventTarget?.addEventListener('pageshow', this._resume);
         this._eventTarget?.addEventListener('offline', this._offline);
         this._visibilityTarget?.addEventListener('visibilitychange', this._resume);
+        this._visibilityTarget?.addEventListener('visibilitychange', this._saveListeningOnHide);
         if (this._pollInterval > 0) {
           this._timer = setInterval(() => this._poll(), this._pollInterval);
           this._timer?.unref?.();
@@ -371,6 +499,7 @@ export class RoomClient {
 
   _applyBootstrap(data) {
     if (!data?.user?.username || !Number.isFinite(data?.room?.revision)) throw new ApiError('服务器没有返回可用的房间状态。', { code: 'INVALID_RESPONSE' });
+    this._setListeningUser(data.user.username);
     this._user = data.user;
     this._avatar = data.user.avatar || null;
     this._library = { playlists: data.playlists || [], favorites: data.favorites || [], history: data.history || [] };
@@ -381,6 +510,7 @@ export class RoomClient {
   }
 
   disconnect() {
+    this._saveListeningTime();
     try { this._diagnostics?.stop(); } catch { /* Session teardown still owns the room and media lifecycle. */ }
     ++this._generation;
     this._active = false;
@@ -395,6 +525,7 @@ export class RoomClient {
     this._searchTracks.clear();
     clearTimeout(this._playlistImportWatch?.timer);
     this._playlistImportWatch = null;
+    this._cancelPlaylistOpen();
     this._rebuildCatalog();
     this._polling = null;
     this._connected = false;
@@ -402,6 +533,7 @@ export class RoomClient {
     this._eventTarget?.removeEventListener('pageshow', this._resume);
     this._eventTarget?.removeEventListener('offline', this._offline);
     this._visibilityTarget?.removeEventListener('visibilitychange', this._resume);
+    this._visibilityTarget?.removeEventListener('visibilitychange', this._saveListeningOnHide);
   }
 
   _closeStream() {
@@ -430,7 +562,7 @@ export class RoomClient {
       if (!current()) return;
       let data;
       try { data = JSON.parse(event.data); } catch { return; }
-      if (data.user?.username && this._user && data.user.username !== this._user.username) this._user = { ...this._user, username: data.user.username };
+      if (data.user?.username && this._user && data.user.username !== this._user.username) this._renameLocalUser(data.user.username);
       // SSE has no client-send timestamp: only HTTP responses calibrate the clock.
       if (!this._applyRoom(data.room || data, data.serverTime)) return;
       this._streamOpen = true;
@@ -469,6 +601,7 @@ export class RoomClient {
 
   _expireSession() {
     this.disconnect();
+    this._setListeningUser(null);
     this._user = null;
     // The auth event/error handler owns teardown; do not broadcast a half-cleared authenticated view.
     if (typeof globalThis.dispatchEvent === 'function' && typeof CustomEvent === 'function') globalThis.dispatchEvent(new CustomEvent('tongpin:session-expired'));
@@ -501,7 +634,7 @@ export class RoomClient {
         if (!Number.isFinite(data?.room?.revision)) throw new ApiError('服务器没有返回可用的房间状态。', { code: 'INVALID_RESPONSE' });
         if (bootstrap) this._applyBootstrap(data);
         else {
-          if (data.user?.username && this._user && data.user.username !== this._user.username) this._user = { ...this._user, username: data.user.username };
+          if (data.user?.username && this._user && data.user.username !== this._user.username) this._renameLocalUser(data.user.username);
           this._applyRoom(data.room, data.serverTime);
           this._connected = true;
           this._lastPollError = '';
@@ -537,12 +670,32 @@ export class RoomClient {
     const data = await this._request('/api/profile/name', { method: 'POST', body: { username } });
     const next = typeof data?.user?.username === 'string' ? data.user.username : '';
     if (!next) throw new ApiError('服务器没有返回新名字，请重试。', { code: 'INVALID_RESPONSE' });
-    this._user = { ...this._user, username: next };
+    this._renameLocalUser(next);
     this._room.members = (this._room.members || []).map(member => member.id === previous
       ? { ...member, id: next, name: next, initials: [...next][0] } : member);
     this._rebuildCatalog();
     this._emit();
     return next;
+  }
+
+  _renameLocalUser(username) {
+    const previous = this._listeningUsername;
+    if (previous && previous !== username) {
+      const stats = this._readListeningStats();
+      this._listeningUsername = username;
+      this._savedListeningSeconds = this._readListeningStats().totalSeconds;
+      this._pendingListeningSeconds += stats.totalSeconds;
+      for (const [member, seconds] of stats.withMembers) {
+        this._pendingListeningWith.set(member, (this._pendingListeningWith.get(member) || 0) + seconds);
+      }
+      try {
+        if (this._saveListeningTime()) {
+          this._storage?.removeItem(LISTENING_STATS_KEY + previous);
+          this._storage?.removeItem(LEGACY_LISTENING_TIME_KEY + previous);
+        }
+      } catch { /* A failed storage cleanup must not prevent updating the nickname. */ }
+    }
+    this._user = { ...this._user, username };
   }
 
   async _roomAction(action) {
@@ -638,20 +791,68 @@ export class RoomClient {
     return { ok: true, ...data };
   }
   async refreshLibrary() {
+    // Discard stale reads when background imports and playlist edits overlap.
+    const sequence = ++this._playlistRefreshSequence;
+    const version = this._playlistVersion;
     const data = await this._request('/api/playlists');
+    if (sequence !== this._playlistRefreshSequence) return { ok: true, playlists: this._library.playlists };
+    if (version !== this._playlistVersion) return this.refreshLibrary();
     this._library.playlists = data.playlists || [];
-    if (this._view.startsWith('playlist:') && !this._library.playlists.some(playlist => `playlist:${playlist.id}` === this._view)) this._view = 'queue';
+    if (this._view.startsWith('playlist:') && this._view !== `playlist:${BILIBILI_PLAYLIST_ID}`
+      && !this._library.playlists.some(playlist => `playlist:${playlist.id}` === this._view)) {
+      this._cancelPlaylistOpen();
+      this._view = 'queue';
+    }
     this._rebuildCatalog();
     this._emit();
     return { ok: true, ...data };
   }
-  async importPlaylist(url) {
-    const data = await this._request('/api/playlists/import', { method: 'POST', body: { url } });
+  async _requestPlaylist(path, method, body) {
+    const { playlist } = await this._request(path, { method, body });
+    return this._applySavedPlaylist(playlist, { mustExist: path !== '/api/playlists' });
+  }
+  _applySavedPlaylist(playlist, { mustExist, emit = true } = {}) {
+    if (typeof playlist?.id !== 'string' || !Array.isArray(playlist.tracks) || !Number.isSafeInteger(playlist.updatedAt)) {
+      throw new ApiError('没有收到完整的歌单信息，请重试。', { code: 'INVALID_RESPONSE' });
+    }
+    const playlists = this._library.playlists;
+    const existing = playlists.find(item => item.id === playlist.id);
+    // A request acknowledged after this tab deleted the list must not resurrect it.
+    if (mustExist && !existing) {
+      throw new ApiError('找不到这个歌单。', { code: 'playlist-not-found', status: 404 });
+    }
+    if (existing?.updatedAt >= playlist.updatedAt) return existing;
+    this._playlistVersion++;
+    this._library.playlists = [playlist, ...playlists.filter(item => item.id !== playlist.id)]
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+    this._rebuildCatalog();
+    if (emit) this._emit();
+    return playlist;
+  }
+  createPlaylist(name, requestId) {
+    return this._requestPlaylist('/api/playlists', 'POST', { name, requestId });
+  }
+  addPlaylistTrack(playlistId, trackId) {
+    return this._requestPlaylist(`/api/playlists/${encodeURIComponent(playlistId)}/tracks`, 'POST', { trackId });
+  }
+  removePlaylistTrack(playlistId, trackId) {
+    return this._requestPlaylist(`/api/playlists/${encodeURIComponent(playlistId)}/tracks`, 'DELETE', { trackId });
+  }
+  async setPlaylistRefresh(id, refreshOnOpen) {
+    const playlist = await this._requestPlaylist(`/api/playlists/${encodeURIComponent(id)}`, 'PATCH', { refreshOnOpen });
+    if (this._view === `playlist:${id}` && !playlist.refreshOnOpen) {
+      this._cancelPlaylistOpen();
+      this._emit();
+    }
+    return playlist;
+  }
+  async importPlaylist(url, { refreshOnOpen } = {}) {
+    const data = await this._request('/api/playlists/import', { method: 'POST', body: { url, refreshOnOpen } });
     await this.refreshLibrary();
     return { ok: true, ...data };
   }
-  async submitPlaylistImport(url) {
-    const data = await this._request('/api/playlists/import', { method: 'POST', body: { url, background: true } });
+  async submitPlaylistImport(url, { refreshOnOpen } = {}) {
+    const data = await this._request('/api/playlists/import', { method: 'POST', body: { url, refreshOnOpen, background: true } });
     if (data?.playlist) {
       await this.refreshLibrary();
     } else if (data?.job?.id) {
@@ -714,7 +915,15 @@ export class RoomClient {
     }
   }
   async deletePlaylist(id) {
-    const data = await this._request(`/api/playlists/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    const data = await this._request(`/api/playlists/${encodeURIComponent(id)}`, { method: 'DELETE', body: {} });
+    this._playlistVersion++;
+    this._library.playlists = this._library.playlists.filter(item => item.id !== id);
+    if (this._view === `playlist:${id}`) {
+      this._cancelPlaylistOpen();
+      this._view = 'queue';
+    }
+    this._rebuildCatalog();
+    this._emit();
     await this.refreshLibrary();
     return { ok: true, ...data };
   }
@@ -772,24 +981,94 @@ export class RoomClient {
   setVolume(volume) {
     if (!Number.isFinite(volume)) return { ok: false, reason: 'invalid-volume' };
     this._volume = clamp(volume, 0, 1);
-    if (this._volume > 0) { this._lastAudibleVolume = this._volume; this._muted = false; }
-    this._persistPreferences();
+    if (this._volume > 0) {
+      this._lastAudibleVolume = this._volume;
+      if (this._muted) {
+        this._muted = false;
+        this._persistPreferences({ muted: false });
+      }
+    }
+    this._persistSessionVolume();
     this._emit();
     return { ok: true };
   }
+
+  setDefaultVolume(volume) {
+    if (!Number.isFinite(volume)) return { ok: false, reason: 'invalid-volume' };
+    this._defaultVolume = clamp(volume, 0, 1);
+    this._volume = this._defaultVolume;
+    if (this._volume > 0) this._lastAudibleVolume = this._volume;
+    this._persistPreferences({ volume: this._defaultVolume });
+    this._persistSessionVolume();
+    this._emit();
+    return { ok: true };
+  }
+
+  setVolumeSliderVisible(visible) {
+    this._showVolumeSlider = visible === true;
+    this._persistPreferences({ showVolumeSlider: this._showVolumeSlider });
+    this._emit();
+  }
+
+  setDockGradientVisible(visible) {
+    this._showDockGradient = visible === true;
+    this._persistPreferences({ showDockGradient: this._showDockGradient });
+    this._emit();
+  }
+
   toggleMute() {
     if (this._muted || this._volume === 0) {
       this._muted = false;
-      if (this._volume === 0) this._volume = this._lastAudibleVolume || .65;
+      if (this._volume === 0) {
+        this._volume = this._lastAudibleVolume;
+        this._persistSessionVolume();
+      }
     } else this._muted = true;
-    this._persistPreferences();
+    this._persistPreferences({ muted: this._muted });
     this._emit();
     return { ok: true };
   }
-  setView(view) {
+  _cancelPlaylistOpen() {
+    this._playlistOpening?.abort();
+    this._playlistOpening = null;
+    this._playlistOpenFailed = false;
+  }
+
+  async _refreshOpenPlaylist(id, controller) {
+    try {
+      const data = await this._request(`/api/playlists/${encodeURIComponent(id)}/refresh`, {
+        method: 'POST', signal: controller.signal,
+      }, PLAYLIST_OPEN_TIMEOUT);
+      if (this._playlistOpening !== controller) return;
+      if (data?.playlist?.id !== id) throw new ApiError('没有收到可用的歌单信息。', { code: 'INVALID_RESPONSE' });
+      this._applySavedPlaylist(data.playlist, { mustExist: true, emit: false });
+      this._playlistOpenFailed = data.refreshFailed === true;
+    } catch (error) {
+      if (this._playlistOpening !== controller) return;
+      if (error.status === 401) this._handleFailure(error);
+      else this._playlistOpenFailed = true;
+    } finally {
+      if (this._playlistOpening === controller) {
+        this._playlistOpening = null;
+        this._emit();
+      }
+    }
+  }
+
+  setView(view, { openPlaylist = false } = {}) {
+    const playlist = this._library.playlists.find(item => `playlist:${item.id}` === view);
     if (!['queue', 'favorites', 'history', `playlist:${BILIBILI_PLAYLIST_ID}`].includes(view)
-      && !this._library.playlists.some(playlist => `playlist:${playlist.id}` === view)) return { ok: false, reason: 'unknown-view' };
+      && !playlist) return { ok: false, reason: 'unknown-view' };
+    if (view === this._view && this._playlistOpening && openPlaylist) return { ok: true };
+    this._cancelPlaylistOpen();
     this._view = view;
+    if (openPlaylist && playlist?.refreshOnOpen === true) {
+      if (this._connected) {
+        const controller = new AbortController();
+        this._playlistOpening = controller;
+        void this._refreshOpenPlaylist(playlist.id, controller);
+      } else this._playlistOpenFailed = true;
+    }
     this._emit();
     return { ok: true };
   }

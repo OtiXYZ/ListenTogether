@@ -1,8 +1,9 @@
 import { BilibiliLibrary } from './bilibili-library.js';
 import { appPath, appURL } from './app-path.js';
-import { RoomClient, CATALOG, apiRequest, formatTime, playlistImportSummary, libraryPlaylists } from './room-client.js';
+import { RoomClient, clearSessionVolume, CATALOG, apiRequest, formatTime, playlistImportSummary, libraryPlaylists, canRefreshPlaylist, PLAYLIST_REFRESH_FALLBACK } from './room-client.js';
 import { AudioPlayer } from './audio-player.js';
 import { LyricsPage } from './lyrics-page.js';
+import { bindPlaybackEffectsPicker, playbackEffectsOptions } from './playback-effects.js';
 import { memberVipBadges, renderTrackVip, trackVipBadge } from './vip-badges.js';
 import { roomPreparationLabel, toggleRoomPlayback } from './playback-actions.js';
 import { ensureUsageConsent, hasAcceptedUsage, showUsageConsent, revokeUsageConsent, watchUsageConsent } from './usage-consent.js';
@@ -25,6 +26,7 @@ let entering = false;
 let sessionVersion = 0;
 let usageExiting = false;
 const lyricsPage = new LyricsPage({
+  getAudio: () => player?.audio,
   onPlay: () => $('#play-pause').click(),
   onUnlock: () => $('#unlock').click(),
   onSeek: position => client && run(null, () => client.seek(position)),
@@ -37,6 +39,7 @@ function updateLyrics() {
   lyricsPage.update({
     track: state.current || trackById(state.currentId), elapsed: state.elapsed,
     playing: state.playing, volume: state.muted ? 0 : state.volume,
+    showVolumeSlider: state.showVolumeSlider,
     preparationLabel: roomPreparationLabel(state),
     connected: state.connected, canSkip: Boolean(state.queue.length) && !state.votes?.includes(state.user?.username),
     members: state.members.length, status: audioStatus,
@@ -135,7 +138,9 @@ function render(next) {
     $('#elapsed').textContent = formatTime(state.expectedPosition);
   }
   $('#duration').textContent = formatTime(track?.duration);
-  if (document.activeElement !== $('#volume')) $('#volume').value = Math.round(state.volume * 100);
+  const volume = $('#volume');
+  volume.labels[0].hidden = !state.showVolumeSlider;
+  if (document.activeElement !== volume) volume.value = Math.round(state.volume * 100);
   $('#progress').setAttribute('aria-valuetext', `${formatTime($('#progress').value)}，共 ${formatTime(track?.duration)}`);
   const actual = player?.currentTime;
   $('#drift').textContent = audioStatus.state === 'playing' && Number.isFinite(actual) ? `本机偏差 ${Math.round((actual - (state.expectedPosition || 0)) * 1000)} ms` : '';
@@ -163,13 +168,30 @@ function render(next) {
 }
 function renderLibrary() {
   if (!state) return;
-  const playlists = libraryPlaylists(state).filter(playlist => ['netease', 'qq', 'bilibili'].includes(playlist.platform));
+  const playlists = libraryPlaylists(state);
   const selected = $('#playlist-select').value;
   const optionKey = JSON.stringify(playlists.map(playlist => [playlist.id, playlist.name, playlist.platform]));
   if ($('#playlist-select').dataset.signature !== optionKey) {
     $('#playlist-select').dataset.signature = optionKey;
-    $('#playlist-select').innerHTML = '<option value="">全部平台 / 歌单</option>' + playlists.map(playlist => `<option value="${esc(playlist.id)}">${esc(platformName(playlist.platform))} · ${esc(playlist.name)}</option>`).join('');
+    $('#playlist-select').innerHTML = '<option value="">全部平台 / 歌单</option>' + playlists.map(playlist => `<option value="${esc(playlist.id)}">${playlist.platform === 'custom' ? '自建歌单' : esc(platformName(playlist.platform))} · ${esc(playlist.name)}</option>`).join('');
     if (playlists.some(playlist => playlist.id === selected)) $('#playlist-select').value = selected;
+  }
+  const activePlaylist = playlists.find(playlist => playlist.id === $('#playlist-select').value);
+  const toggle = $('#playlist-refresh-option');
+  toggle.hidden = !canRefreshPlaylist(activePlaylist);
+  toggle.disabled = !state.connected;
+  toggle.setAttribute('aria-pressed', String(activePlaylist?.refreshOnOpen === true));
+  const opening = Boolean(activePlaylist && state.view === `playlist:${activePlaylist.id}` && state.playlistOpening);
+  const notice = $('#playlist-refresh-notice');
+  const message = activePlaylist && state.view === `playlist:${activePlaylist.id}` && state.playlistOpenFailed ? PLAYLIST_REFRESH_FALLBACK : '';
+  notice.textContent = message;
+  notice.hidden = !message;
+  $('#library-count').hidden = opening;
+  $('#library-list').setAttribute('aria-busy', String(opening));
+  if (opening) {
+    if (librarySignature !== 'opening') $('#library-list').innerHTML = '<div class="playlist-opening" role="status"><span class="playlist-spinner" aria-hidden="true"></span>正在更新歌单…</div>';
+    librarySignature = 'opening';
+    return;
   }
   const query = $('#song-search').value.trim().toLocaleLowerCase();
   const tracks = [...new Map(playlists.filter(playlist => !$('#playlist-select').value || playlist.id === $('#playlist-select').value).flatMap(playlist => playlist.tracks || []).map(track => [track.id, track])).values()].filter(track => `${track.title} ${track.artist} ${track.album}`.toLocaleLowerCase().includes(query));
@@ -247,6 +269,7 @@ function fillIdentities(names = []) {
 }
 async function showIdentities() {
   if (usageExiting) return;
+  clearSessionVolume();
   ++sessionVersion;
   leaveRoom();
   $('#identity-panel').hidden = false;
@@ -264,6 +287,7 @@ $('#identity-form').addEventListener('submit', event => {
   run($('#identity-form button'), async () => {
     $('#boot-message').textContent = '';
     await apiRequest('/api/login', { method: 'POST', body: { username: $('#identity').value } });
+    clearSessionVolume();
     await enterRoom();
   });
 });
@@ -310,7 +334,14 @@ $('#library-list').addEventListener('click', event => {
   if (unlike) run(button, () => client.toggleLike(unlike));
   if (preview) openBilibiliTool('preview', trackById(preview));
 });
-$('#playlist-select').addEventListener('change', renderLibrary);
+$('#playlist-select').addEventListener('change', event => {
+  const id = event.currentTarget.value;
+  client?.setView(id ? `playlist:${id}` : 'queue', { openPlaylist: true });
+});
+$('#playlist-refresh-option').addEventListener('click', () => {
+  const playlist = state?.playlists.find(item => item.id === $('#playlist-select').value);
+  if (canRefreshPlaylist(playlist)) run($('#playlist-refresh-option'), () => client.setPlaylistRefresh(playlist.id, !playlist.refreshOnOpen));
+});
 function openBilibiliTool(mode, track) {
   if (!client?.getState().user) return;
   bilibiliLibrary?.destroy();
@@ -335,7 +366,7 @@ $('#import-form').addEventListener('submit', event => {
   run($('#import-button'), async () => {
     $('#import-button').textContent = '正在提交…';
     try {
-      const { job, playlist } = await currentClient.submitPlaylistImport(url);
+      const { job, playlist } = await currentClient.submitPlaylistImport(url, { refreshOnOpen: event.target.elements.refreshOnOpen.checked });
       if (currentClient !== client) return;
       $('#playlist-url').value = '';
       if (playlist) toast(`已导入 ${playlist.tracks.length} 首歌曲${playlist.partial ? '，部分曲目未能读取' : ''}。`);
@@ -349,6 +380,12 @@ $('#import-form').addEventListener('submit', event => {
 });
 $('#cover').addEventListener('error', () => { $('#cover').hidden = true; $('#empty-cover').hidden = false; });
 $('#open-lyrics').addEventListener('click', () => lyricsPage.open());
+$('#open-playback-effects').addEventListener('click', () => {
+  const dialog = $('#local-playback-effects');
+  dialog.querySelector('.playback-effects-picker').innerHTML = playbackEffectsOptions;
+  dialog.showModal();
+  bindPlaybackEffectsPicker(dialog.querySelector('.playback-effects-picker'));
+});
 addEventListener('tongpin:session-expired', showIdentities);
 setInterval(() => client?.tick(), 500);
 async function boot() {
@@ -356,7 +393,10 @@ async function boot() {
     const session = await apiRequest('/api/session');
     fillIdentities(session.whitelist);
     if (session.user) await enterRoom();
-    else setConnection(false, '请选择身份');
+    else {
+      clearSessionVolume();
+      setConnection(false, '请选择身份');
+    }
   } catch (error) {
     setConnection(false, '服务暂时不可用');
     $('#boot-message').textContent = `${error.message} 请确认本地房间服务仍在运行，然后刷新页面。`;
@@ -365,6 +405,7 @@ async function boot() {
 }
 function stopForUsageExit() {
   usageExiting = true;
+  clearSessionVolume();
   ++sessionVersion;
   leaveRoom();
 }

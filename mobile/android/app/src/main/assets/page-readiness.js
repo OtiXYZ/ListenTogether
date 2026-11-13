@@ -40,15 +40,16 @@
 
   function watchAppearance() {
     var root = document.documentElement;
-    var immersive = false;
-    new MutationObserver(update).observe(root, { attributes: true, attributeFilter: ['class'] });
+    var lightIcons = false;
+    new MutationObserver(update).observe(root, { attributes: true, attributeFilter: ['class', 'data-theme'] });
     update();
 
     function update() {
-      var next = root.classList.contains('lyrics-open') && !root.classList.contains('lyrics-entering') && !root.classList.contains('lyrics-leaving');
-      if (next === immersive) return;
-      immersive = next;
-      bridge.postMessage(JSON.stringify({ type: 'TONGPIN_SYSTEM_BARS', version: 1, immersive: immersive }));
+      var lyricsVisible = root.classList.contains('lyrics-open') && !root.classList.contains('lyrics-entering') && !root.classList.contains('lyrics-leaving');
+      var next = root.getAttribute('data-theme') === 'night' || lyricsVisible;
+      if (next === lightIcons) return;
+      lightIcons = next;
+      bridge.postMessage(JSON.stringify({ type: 'TONGPIN_SYSTEM_BARS', version: 1, immersive: lightIcons }));
     }
   }
 })

@@ -185,10 +185,12 @@ export class AudioPlayer {
     };
     this._stallSample = null;
     this._stallReported = false;
+    this._listeningSample = null;
     this._handlers = {
       loadedmetadata: () => this._metadataReady(true),
       canplay: () => this._canPlay(),
       timeupdate: () => this._observeTime(),
+      seeking: () => { this._listeningSample = null; },
       seeked: () => { if (this._needsAlignment) this._sync(this.client.getState()); },
       playing: () => {
         if (this._kind !== 'full' || ['error', 'blocked'].includes(this._status.state)) { this._pause('playback-guard'); return; }
@@ -200,6 +202,7 @@ export class AudioPlayer {
         }
       },
       waiting: () => {
+        this._listeningSample = null;
         this._buffering = true;
         this._releasePreload(this._next);
         if (this.client.getState().playing && !this._ending && !['blocked', 'error'].includes(this._status.state)) this._setStatus('loading');
@@ -249,6 +252,7 @@ export class AudioPlayer {
 
   _pause(reason) {
     if (!this.audio.paused) this._reportDiagnostic('media-pause', { action: reason });
+    this._listeningSample = null;
     this.audio.pause();
   }
 
@@ -363,9 +367,29 @@ export class AudioPlayer {
 
   _observeTime() {
     if (!this._currentId) return;
+    const state = this.client.getState();
     const active = this._kind === 'full' && this.audio.readyState >= 1 && Boolean(this._url)
-      && this.client.getState().connected !== false && ['playing', 'paused', 'ready'].includes(this._status.state);
+      && state.connected !== false && ['playing', 'paused', 'ready'].includes(this._status.state);
     this.client.setAudioPosition?.(this.currentTime, { trackId: this._currentId, active });
+    if (!this.client.addListeningTime) return;
+    const previous = this._listeningSample;
+    const audible = !this._destroyed && active && state.currentId === this._currentId && state.playing
+      && !state.transition && !state.startInMs && this._status.state === 'playing' && !this._buffering
+      && !this.audio.paused && !this.audio.seeking && !state.muted && state.volume > 0;
+    this._listeningSample = audible ? {
+      position: this.currentTime,
+      observedAt: performance.now(),
+      members: new Set(state.members?.map(member => member.id)),
+    } : null;
+    if (audible && previous) {
+      const elapsed = (this._listeningSample.observedAt - previous.observedAt) / 1000;
+      const progress = (this._listeningSample.position - previous.position) / (this.audio.playbackRate || 1);
+      // A seek or a clock jump must never become listening time.
+      if (progress > 0 && progress <= elapsed + .25) {
+        const members = [...previous.members].filter(member => this._listeningSample.members.has(member));
+        this.client.addListeningTime(Math.min(progress, elapsed), members);
+      }
+    }
   }
 
   _reportReady(state) {
@@ -707,6 +731,7 @@ export class AudioPlayer {
     }
     this._setRate(correction.playbackRate);
     if (correction.seek !== null) {
+      this._listeningSample = null;
       try { this.audio.currentTime = correction.seek; }
       catch { return; } // Keep pending alignment if the browser defers seeking.
     }

@@ -131,19 +131,32 @@ test('review preserves the accepted timestamp and keyboard focus wraps within th
   assert.equal(c.storage.getItem(c.USAGE_CONSENT_KEY), accepted);
 });
 
-test('entry points await consent before startup and mobile profile exposes both actions', async () => {
-  const [app, local, mobile, native] = await Promise.all([
-    'public/app.js', 'public/local-app.js', 'public/mobile-shell.js',
+test('entry points await consent before startup', async () => {
+  const [app, local, native] = await Promise.all([
+    'public/app.js', 'public/local-app.js',
     'mobile/android/app/src/main/java/xyz/otisuki/tongpin/MainActivity.java',
   ].map(path => readFile(new URL(`../${path}`, import.meta.url), 'utf8')));
   assert.match(app, /if \(await ensureUsageConsent\([\s\S]*await openAndroidRoom\(\);[\s\S]*await openBrowserRoom\(\)/);
   assert.match(local, /if \(await ensureUsageConsent\([\s\S]*await boot\(\)/);
-  assert.match(mobile, /data-ms-action="usage"/);
-  assert.match(mobile, /data-ms-action="revoke-usage">取消同意用户协议/);
   assert.match(app, /data-action="usage"/);
   assert.match(app, /data-action="revoke-usage"/);
   assert.ok(native.indexOf('source != web || !mainFrame') < native.indexOf('"TONGPIN_EXIT"'));
   assert.match(native, /"TONGPIN_EXIT"[\s\S]*json.length\(\) == 2 && Integer.valueOf\(1\).equals\(json.opt\("version"\)\)\) finish\(\)/);
+});
+
+test('mobile About exposes consent review and places withdrawal after the other options', async t => {
+  const c = await fixture(t);
+  const { MobileShell } = await import('../public/mobile-shell.js');
+  const shell = Object.create(MobileShell.prototype);
+  shell.callbacks = {};
+  shell.state = { user: { username: '听众' }, playlists: [], liked: [], history: [] };
+  const page = c.window.document.createElement('div');
+  page.innerHTML = shell.renderMe();
+  assert.ok(page.querySelector('[data-ms-action="about"]'));
+  assert.equal(page.querySelector('[data-ms-action="revoke-usage"]'), null);
+  page.innerHTML = shell.renderAbout();
+  assert.ok(page.querySelector('[data-ms-action="usage"]'));
+  assert.equal([...page.querySelectorAll('button')].at(-1).dataset.msAction, 'revoke-usage');
 });
 
 test('the installed Android readiness script can reveal consent before any room request', async t => {

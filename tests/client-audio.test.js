@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { RoomClient, CATALOG, MEMBERS, ApiError, apiRequest } from '../public/room-client.js';
+import { RoomClient, CATALOG, MEMBERS, ApiError, apiRequest, clearSessionVolume } from '../public/room-client.js';
 import { AudioPlayer, formatAudioQuality, audioQualityExplanation, updateAudioQualitySelect, AUDIO_QUALITY_STORAGE_KEY } from '../public/audio-player.js';
 
 const track = { id: 'netease:1', platform: 'netease', sourceId: '1', title: 'Test', artist: 'Artist', duration: 100 };
@@ -67,6 +67,54 @@ test('client keeps server state separate from device preferences and observed me
   const preferences = JSON.parse([...saved.values()][0]);
   assert.deepEqual(Object.keys(preferences).sort(), ['muted', 'volume']);
   client.disconnect();
+});
+
+test('player settings preserve legacy defaults and restore temporary volume for the same session only', () => {
+  let saved = JSON.stringify({ volume: .42, muted: true });
+  const storage = { getItem: () => saved, setItem: (_key, value) => { saved = value; } };
+  const values = new Map();
+  const sessionStorage = {
+    getItem: key => values.get(key),
+    setItem: (key, value) => values.set(key, value),
+    removeItem: key => values.delete(key),
+  };
+  const makeClient = () => new RoomClient({ storage, sessionStorage, diagnostics: null });
+  const client = makeClient();
+  assert.equal(client.getState().defaultVolume, .42);
+  assert.equal(client.getState().volume, .42);
+  assert.equal(client.getState().muted, true);
+  assert.equal(client.getState().showVolumeSlider, true);
+
+  client.setVolumeSliderVisible(false);
+  client.setDefaultVolume(.3);
+  assert.equal(client.getState().volume, .3);
+  assert.equal(client.getState().muted, true);
+  client.setVolume(.75);
+  assert.equal(client.getState().volume, .75);
+  assert.equal(client.getState().defaultVolume, .3);
+
+  const refreshed = makeClient();
+  assert.equal(refreshed.getState().volume, .75);
+  assert.equal(refreshed.getState().defaultVolume, .3);
+  refreshed.setVolume(0);
+  const silent = makeClient();
+  assert.equal(silent.getState().volume, 0);
+  silent.toggleMute();
+  assert.equal(silent.getState().volume, .75);
+  assert.equal(makeClient().getState().volume, .75);
+
+  clearSessionVolume(sessionStorage);
+  const reopened = makeClient();
+  assert.equal(reopened.getState().volume, .3);
+  assert.equal(reopened.getState().muted, false);
+  assert.equal(reopened.getState().showVolumeSlider, false);
+  reopened.setDefaultVolume(0);
+  reopened.setVolumeSliderVisible(true);
+  const quiet = makeClient();
+  assert.equal(quiet.getState().volume, 0);
+  assert.equal(quiet.getState().showVolumeSlider, true);
+  assert.equal(quiet.setDefaultVolume(NaN).ok, false);
+  assert.equal(quiet.getState().defaultVolume, 0);
 });
 
 test('stale room responses cannot undo a newer revision and mutation errors do not change state', async () => {

@@ -17,8 +17,13 @@
 <body>
   <header class="topbar">
     <a class="brand" href="./" aria-label="同频首页"><span class="brand-wave" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>同频<small>LISTEN TOGETHER</small></span></a>
-    <div class="top-status"><span id="connection" class="connection" role="status">正在连接…</span><button id="sign-out" class="text-button" hidden>切换身份</button></div>
+    <div class="top-status"><span id="connection" class="connection" role="status">正在连接…</span><button id="open-playback-effects" class="text-button" aria-haspopup="dialog">播放动效</button><button id="sign-out" class="text-button" hidden>切换身份</button></div>
   </header>
+  <dialog id="local-playback-effects" aria-labelledby="local-playback-effects-title">
+    <h2 id="local-playback-effects-title">播放动效</h2>
+    <div class="playback-effects-picker"></div>
+    <form method="dialog"><button type="submit" class="button outline">关闭</button></form>
+  </dialog>
   <main>
     <section id="identity-panel" class="identity-panel" aria-labelledby="identity-title">
       <span class="eyebrow">ONE ROOM, ONE RHYTHM</span>
@@ -46,11 +51,15 @@
           </section>
           <section class="music-library card" aria-labelledby="library-title">
             <div class="section-heading"><div><span class="eyebrow">MAKE IT OUR PLAYLIST</span><h2 id="library-title">你的歌单，大家一起听</h2></div><span id="library-count" class="count">0 首</span></div>
-            <form id="import-form"><label for="playlist-url">网易云 / QQ 音乐公开歌单链接或平台 ID</label><div class="form-row"><input id="playlist-url" name="url" placeholder="粘贴歌单分享链接，或 netease:3778678 / qq:歌单ID" maxlength="3000" required autocomplete="off"><button id="import-button" class="button primary" type="submit">导入歌单</button></div></form>
+            <form id="import-form"><label for="playlist-url">网易云 / QQ 音乐公开歌单链接或平台 ID</label><div class="form-row"><input id="playlist-url" name="url" placeholder="粘贴歌单分享链接，或 netease:3778678 / qq:歌单ID" maxlength="3000" required autocomplete="off"><button id="import-button" class="button primary" type="submit">导入歌单</button></div>
+              <label class="playlist-import-option"><input type="checkbox" name="refreshOnOpen"> 打开时更新</label>
+            </form>
             <p class="fine-print">支持公开歌单分享链接；歌单 ID 请注明 netease: 或 qq:。提交后可以关闭页面，歌单会保存在当前身份下。</p>
             <div class="local-bilibili-tools"><button type="button" class="button outline" data-bili-tool="search">搜索 B 站视频</button><button type="button" class="button outline" data-bili-tool="link">添加 B 站链接</button></div>
             <div id="playlist-import-status" class="playlist-import-status" role="status" hidden></div>
             <div class="library-filter"><label class="sr-only" for="playlist-select">选择歌单</label><select id="playlist-select"><option value="">全部歌单</option></select><label class="sr-only" for="song-search">搜索歌单歌曲</label><input id="song-search" type="search" placeholder="搜索歌名或歌手" autocomplete="off"></div>
+            <button type="button" class="playlist-refresh-toggle" id="playlist-refresh-option" aria-pressed="false" hidden>打开时更新</button>
+            <p id="playlist-refresh-notice" class="fine-print" role="status" hidden></p>
             <div id="library-list" class="song-list"><p class="empty-state">先导入一个公开歌单，再把喜欢的歌加入房间。</p></div>
           </section>
         </div>
