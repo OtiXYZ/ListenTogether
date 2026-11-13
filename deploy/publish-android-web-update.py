@@ -10,6 +10,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import zipfile
 from pathlib import Path
@@ -81,7 +82,11 @@ def validate_archive(path, release):
             raise ValueError("Invalid Android web archive contents")
 
 
-def publish(stage, root):
+def publish(stage, root, compatibility_narrowing_reason=None):
+    if compatibility_narrowing_reason is not None:
+        if not isinstance(compatibility_narrowing_reason, str) or not compatibility_narrowing_reason.strip():
+            raise ValueError("Compatibility narrowing requires a non-empty reason")
+        compatibility_narrowing_reason = compatibility_narrowing_reason.strip()
     public_key = stage / "public-key.txt"
     regular(public_key, 4096)
     releases = root / "releases"
@@ -110,6 +115,18 @@ def publish(stage, root):
                 return release
             if any(value["webRevision"] >= release["webRevision"] for _, value in previous.values()):
                 raise ValueError("Android web revisions must increase")
+            narrowed = {host: [value["minAppVersionCode"], value["maxAppVersionCode"]]
+                        for host, (_, value) in previous.items()
+                        if release["minAppVersionCode"] > value["minAppVersionCode"]
+                        or release["maxAppVersionCode"] < value["maxAppVersionCode"]}
+            if narrowed:
+                if compatibility_narrowing_reason is None:
+                    raise ValueError("Android web update narrows APK compatibility; validate the affected APKs "
+                                     "or explicitly use --allow-compatibility-narrowing REASON")
+                print(json.dumps({"warning": "Narrowing Android web update APK compatibility",
+                                  "previousRanges": narrowed,
+                                  "newRange": [release["minAppVersionCode"], release["maxAppVersionCode"]],
+                                  "reason": compatibility_narrowing_reason}, ensure_ascii=False), file=sys.stderr)
         destination = releases / f"{release['webRevision']}-{release['sha256'][:16]}"
         if not destination.exists():
             with tempfile.TemporaryDirectory(prefix=".web-stage-", dir=releases) as temp:
@@ -141,9 +158,12 @@ def publish(stage, root):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage", type=Path, required=True)
+    parser.add_argument("--allow-compatibility-narrowing", metavar="REASON",
+                        help="Explicitly allow dropping previously supported APK versions, with a reason")
     arguments = parser.parse_args()
     stage = arguments.stage.resolve(strict=True)
     if not stage.is_relative_to(Path("/root/listentogether-deploy")):
         parser.error("Use a private stage in /root/listentogether-deploy")
     os.umask(0o022)
-    print(json.dumps(publish(stage, Path("/opt/listentogether/android-web-updates")), ensure_ascii=False))
+    print(json.dumps(publish(stage, Path("/opt/listentogether/android-web-updates"),
+                             arguments.allow_compatibility_narrowing), ensure_ascii=False))
