@@ -89,8 +89,8 @@ export class LyricsPage {
     this.dialog = document.createElement('dialog');
     this.dialog.className = 'lyrics-page';
     this.dialog.setAttribute('aria-label', '沉浸歌词播放器');
-    const artHaze = document.documentElement.hasAttribute('data-tongpin-android')
-      ? '' : '<img class="lp-art-haze" alt="" decoding="async">';
+    const android = document.documentElement.hasAttribute('data-tongpin-android');
+    const artHaze = android ? '' : '<img class="lp-art-haze" alt="" decoding="async">';
     this.dialog.innerHTML = `
       <div class="lp-backdrop" aria-hidden="true">${artHaze}<div class="lp-color-cloud"></div><div class="lp-cover-scene"><span></span></div><div class="lp-shade"></div></div>
       <header class="lp-header"><button class="lp-icon lp-back" data-lp="close" aria-label="返回房间" autofocus>${icon('back')}</button><span class="lp-context"></span></header>
@@ -124,11 +124,14 @@ export class LyricsPage {
     this.motionCaption = this.$('.lp-motion-caption');
     this.reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
     this.narrow = matchMedia('(max-width: 760px)');
+    this.wideWeb = android ? null : matchMedia('(min-width: 761px) and (hover: hover) and (pointer: fine)');
     this.applyEffects(readPlaybackEffects());
     watchPlaybackEffects(effects => this.applyEffects(effects));
     const updateMotion = () => { if (this.dialog.open) this.refreshEffects(this.playbackPresentation()); };
+    const updateLayout = () => { this.syncPanes(); updateMotion(); };
     this.reducedMotion.addEventListener('change', updateMotion);
-    this.narrow.addEventListener('change', () => { this.syncPanes(); updateMotion(); });
+    this.narrow.addEventListener('change', updateLayout);
+    this.wideWeb?.addEventListener('change', updateLayout);
     document.addEventListener('visibilitychange', updateMotion);
     this.dialog.addEventListener('click', event => {
       this.beat.resume();
@@ -262,10 +265,13 @@ export class LyricsPage {
   }
 
   syncPanes() {
-    const singlePane = this.narrow.matches || this.effects.style === 'kinetic';
+    const kinetic = this.effects.style === 'kinetic';
+    const desktopKinetic = kinetic && this.wideWeb?.matches === true;
+    const singlePane = this.narrow.matches || (kinetic && !desktopKinetic);
     this.dialog.toggleAttribute('data-single-pane', singlePane);
+    this.dialog.toggleAttribute('data-desktop-kinetic', desktopKinetic);
     this.$('.lp-art-wrap').inert = singlePane && this.mode === 'lyrics';
-    this.$('.lp-lyric-pane').inert = singlePane && this.mode === 'cover';
+    this.$('.lp-lyric-pane').inert = (singlePane || desktopKinetic) && this.mode === 'cover';
     this.dialog.dataset.classicBeat = String(this.effects.style === 'classic' && this.effects.classicBeat
       && (this.mode === 'lyrics' || !singlePane));
   }
