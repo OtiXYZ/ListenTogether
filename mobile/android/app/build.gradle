@@ -10,7 +10,7 @@ def siteHost = providers.gradleProperty('tongpinDirect').getOrElse('false') == '
     'music-direct.otisuki.xyz' : 'otisuki.xyz'
 def webUpdateKey = rootProject.file('web-update-public-key.txt')
 if (!webUpdateKey.isFile()) throw new GradleException('Missing web update public key')
-def webBaseline = providers.gradleProperty('tongpinWebBaselineRevision').getOrElse('12')
+def webBaseline = providers.gradleProperty('tongpinWebBaselineRevision').getOrElse('13')
 if (!(webBaseline ==~ /[1-9][0-9]{0,8}/)) throw new GradleException('Invalid bundled web revision')
 
 android {
@@ -22,8 +22,9 @@ android {
         applicationId 'xyz.otisuki.tongpin'
         minSdk 28
         targetSdk 36
-        versionCode 48
-        versionName '1.2.5.1'
+        versionCode 49
+        // The 1.2.x updater requires at least three components in the APK version name.
+        versionName '1.3.0'
         manifestPlaceholders.tongpinSiteHost = siteHost
         buildConfigField 'String', 'SITE_HOST', "\"${siteHost}\""
         buildConfigField 'String', 'SITE_ORIGIN', "\"https://${siteHost}\""
@@ -44,13 +45,26 @@ android {
     }
 }
 
+def webProject = rootProject.file('../..')
+def buildFoliaWeb = tasks.register('buildFoliaWeb', Exec) {
+    workingDir webProject
+    commandLine providers.gradleProperty('tongpinNode').getOrElse('node'), 'scripts/build-folia.mjs'
+}
+
 androidComponents.onVariants(androidComponents.selector().all()) { variant ->
     def localWebAssets = tasks.register("sync${variant.name.capitalize()}LocalWebAssets", SyncLocalWebAssets) {
+        dependsOn buildFoliaWeb
         into assetsDirectory
         from(webUpdateKey)
         from(rootProject.file('../../public')) {
             into 'tongpin-web'
-            include 'music.html', '*.js', '*.css', 'assets/*.svg', 'vendor/qrcode.js', 'vendor/qrcode.LICENSE.txt'
+            include 'music.html', 'open-source.html', 'AGPL-3.0.txt', '*.js', '*.css', 'assets/*.svg',
+                'playback-previews/*.webp',
+                'vendor/qrcode.js', 'vendor/qrcode.LICENSE.txt', 'folia/index.html',
+                'folia/*.js', 'folia/*.css', 'folia/*.json', 'folia/*.txt',
+                'folia/assets/*.js', 'folia/assets/*.css', 'folia/assets/*.json', 'folia/assets/*.txt',
+                'folia/assets/*.svg', 'folia/assets/*.png', 'folia/assets/*.jpg', 'folia/assets/*.jpeg',
+                'folia/assets/*.webp', 'folia/assets/*.woff', 'folia/assets/*.woff2', 'folia/assets/*.wasm'
             exclude 'local-app.js', 'local.css'
             filteringCharset = 'UTF-8'
             filesMatching('music.html') {

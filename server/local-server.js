@@ -16,7 +16,7 @@ import { songUrlV1 } from './netease-enhanced-protocol.js';
 import { MemoryPresence } from './memory-presence.js';
 import { SessionCache } from './session-cache.js';
 import { createDiagnosticLog } from './diagnostic-log.js';
-import { MAX_BATCH_BYTES } from './client-diagnostics.js';
+import { MAX_BATCH_BYTES, PLAYBACK_FEEDBACK_PATH } from './client-diagnostics.js';
 
 const WEB_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const PRIVATE_CONFIG_KEYS = ['ALLOWED_USERNAMES', 'NETEASE_MUSIC_COOKIE', 'QQ_MUSIC_COOKIE', 'NETEASE_LOGIN_TRANSPORT', 'PUBLIC_ORIGIN', 'PUBLIC_DIRECT_ORIGIN', 'COOKIE_PATH', 'SESSION_COOKIE_NAME', 'HOMEPAGE', 'ROOM_ENTRY_CODE', 'ROOM_ACCESS_SIGNING_KEY', 'LISTEN_TOGETHER_XENO_TOKEN'];
@@ -40,7 +40,8 @@ const TYPES = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp', '.ico': 'image/x-icon', '.woff2': 'font/woff2',
+  '.webp': 'image/webp', '.ico': 'image/x-icon', '.woff': 'font/woff', '.woff2': 'font/woff2',
+  '.txt': 'text/plain; charset=utf-8', '.wasm': 'application/wasm', '.gz': 'application/gzip',
   '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4',
   '.zip': 'application/zip',
 };
@@ -288,7 +289,8 @@ export function createLocalServer({
             if (Array.isArray(value)) headers.set(name, value.join(', '));
             else if (value !== undefined) headers.set(name, value);
           }
-          const bodyLimit = xenoBridge ? 1024 : pathname === '/api/diagnostics' ? MAX_BATCH_BYTES : pathname === '/api/profile/avatar' ? 25_000 : BODY_LIMIT;
+          const diagnosticRequest = pathname === '/api/diagnostics' || pathname === PLAYBACK_FEEDBACK_PATH;
+          const bodyLimit = xenoBridge ? 1024 : diagnosticRequest ? MAX_BATCH_BYTES : pathname === '/api/profile/avatar' ? 25_000 : BODY_LIMIT;
           const payload = ['GET', 'HEAD'].includes(incoming.method) ? undefined : await readBody(incoming, bodyLimit);
           const request = new Request(url, { method: incoming.method, headers, signal: controller.signal, ...(payload === undefined ? {} : { body: payload }) });
           const result = await handler(request, env, { directXenoBridge: xenoBridge });

@@ -1,0 +1,302 @@
+--- a/src/components/visualizer/partita/VisualizerPartita.tsx
++++ b/src/components/visualizer/partita/VisualizerPartita.tsx
+@@ -13,13 +13,15 @@
+     EMPTY_PARTITA_LAYOUT,
+     PARTITA_PREHEAT_WINDOW,
+     type PartitaSequentialLayout,
++    type WordLayoutConfig,
+     getOrBuildPartitaLayout,
+     resolvePartitaTuning,
+ } from './partitaLayout';
+ import { PartitaChunk } from './PartitaChunk';
+ import { OVERLAP_FIT_LINE_ATTRIBUTE, useOverlapFit } from '../useOverlapFit';
+-import { measureGlowWordWidth } from '../glowWordOverlap';
++import { getGlowWordReach, measureGlowWordWidth } from '../glowWordOverlap';
+ import { resolveThemeFontStack, resolveThemeFontWeight } from '../../../utils/fontStacks';
++import { useFontsEpoch } from '../../../hooks/useFontsEpoch';
+ import { resolveLyricTextDirection } from '../../../utils/lyrics/textDirection';
+ import { buildPartitaWordConfigs } from './partitaLayout';
+ import { getPartitaOverlapSpacing, type PartitaRowSpacing } from './partitaOverlap';
+@@ -41,6 +43,8 @@
+ 
+ /** How the shown line leaves when the text is hidden, rather than replaced by the next line. */
+ const TEXT_HIDDEN_EXIT = { opacity: 0, transition: { duration: 0.2, ease: 'easeOut' as const } };
++// Reserve room for the word springs and the outgoing line's 1.10x zoom.
++const EDGE_FIT_SLACK = 0.81;
+ 
+ const VisualizerPartita: React.FC<VisualizerPartitaProps> = (props) => {
+     const {
+@@ -63,13 +67,17 @@
+         subtitleOverlayLayout,
+     } = props;
+     const { t } = useTranslation();
+-    const [windowHeight, setWindowHeight] = useState(800);
++    const [{ width: windowWidth, height: windowHeight }, setViewport] = useState(() => ({
++        width: window.innerWidth,
++        height: window.innerHeight,
++    }));
++    const fontsEpoch = useFontsEpoch();
+     const resolvedPartitaTuning = useMemo(() => resolvePartitaTuning(partitaTuning), [partitaTuning]);
+     const layoutCacheRef = useRef<Map<string, PartitaSequentialLayout>>(new Map());
+ 
+     useEffect(() => {
+-        setWindowHeight(window.innerHeight);
+-        const handleResize = () => setWindowHeight(window.innerHeight);
++        const handleResize = () => setViewport({ width: window.innerWidth, height: window.innerHeight });
++        handleResize();
+         window.addEventListener('resize', handleResize);
+         return () => window.removeEventListener('resize', handleResize);
+     }, []);
+@@ -93,8 +101,8 @@
+             return EMPTY_PARTITA_LAYOUT;
+         }
+ 
+-        return getOrBuildPartitaLayout(layoutCacheRef.current, activeLine, theme, windowHeight, resolvedPartitaTuning);
+-    }, [activeLine, theme, windowHeight, resolvedPartitaTuning]);
++        return getOrBuildPartitaLayout(layoutCacheRef.current, activeLine, theme, windowHeight, resolvedPartitaTuning, windowWidth);
++    }, [activeLine, theme, windowHeight, resolvedPartitaTuning, windowWidth]);
+ 
+     const nextLineRef = useRef<Line | null>(upcomingLine);
+     useEffect(() => {
+@@ -111,7 +119,7 @@
+             return;
+         }
+ 
+-        getOrBuildPartitaLayout(layoutCacheRef.current, nextLine, theme, windowHeight, resolvedPartitaTuning);
++        getOrBuildPartitaLayout(layoutCacheRef.current, nextLine, theme, windowHeight, resolvedPartitaTuning, windowWidth);
+     });
+ 
+     // avoidOverlap: every chunk's gaps, worked out once per line from its words measured in em.
+@@ -132,7 +140,7 @@
+             });
+         });
+         return spacing;
+-    }, [resolvedPartitaTuning.avoidOverlap, sequentialLayout, theme]);
++    }, [resolvedPartitaTuning.avoidOverlap, sequentialLayout, theme, fontsEpoch]);
+ 
+     // With avoidOverlap the spaced-out line may outgrow the lyric area; it then shrinks to fit.
+     const lyricAreaRef = useRef<HTMLDivElement>(null);
+@@ -143,7 +151,37 @@
+         [sequentialLayout, lyricsFontScale, windowHeight, theme],
+     );
+     const densityScale = (sequentialLayout.totalGraphemes > 40 ? 0.8 : 1) * overlapFit;
+-    const mainFontSize = `clamp(${(2.5 * densityScale * lyricsFontScale).toFixed(3)}rem, ${(5.5 * densityScale * lyricsFontScale).toFixed(3)}vw, ${(4.5 * densityScale * lyricsFontScale).toFixed(3)}rem)`;
++    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
++    const mainFontSize = Math.min(4.5 * rem, Math.max(2.5 * rem, windowWidth * 0.055)) * densityScale * lyricsFontScale;
++    const rowFits = useMemo(() => {
++        const fontStack = resolveThemeFontStack(theme);
++        const weight = resolveThemeFontWeight(theme, 700);
++        const maxStagger = Math.min(100, windowWidth * 0.11);
++        const staggerScale = Math.min(1, maxStagger / Math.max(resolvedPartitaTuning.staggerMax, 1));
++        const inset = Math.max(14, windowWidth * 0.06);
++        const availableWidth = Math.max(0, windowWidth - 2 * inset);
++        const fits = new Map<string, { factor: number; config: WordLayoutConfig }>();
++        for (const column of sequentialLayout.columns) {
++            for (const { displayWords, config } of column.words) {
++                const shifts = buildPartitaWordConfigs(displayWords, config, theme.animationIntensity);
++                const widths = displayWords.map(word => measureGlowWordWidth(word.text, mainFontSize, fontStack, weight));
++                const rowWidth = widths.reduce((sum, width) => sum + width + rem * 0.8, rem);
++                const extraReach = Math.max(0, ...shifts.map((word, index) => {
++                    const { halfWidth, halfHeight } = getGlowWordReach(widths[index], mainFontSize, word);
++                    return Math.max(0, halfWidth - widths[index] / 2) + Math.abs(word.x)
++                        + halfHeight * Math.abs(Math.sin(config.rotate * Math.PI / 180));
++                }));
++                const stagger = config.x * staggerScale;
++                // Prefer the original offset and glyph sizing when there is room; shrink only the long rows.
++                const overlapReserve = overlapSpacing ? extraReach * displayWords.length : 0;
++                const widthAtPeak = rowWidth + 2 * extraReach + overlapReserve;
++                const widthWithStagger = availableWidth - 2 * Math.abs(stagger);
++                const factor = Math.min(1, Math.max(1, widthWithStagger) * EDGE_FIT_SLACK / Math.max(1, widthAtPeak));
++                fits.set(config.id, { factor, config: { ...config, x: stagger } });
++            }
++        }
++        return fits;
++    }, [sequentialLayout, theme, windowWidth, resolvedPartitaTuning.staggerMax, mainFontSize, rem, overlapSpacing, fontsEpoch]);
+     const emptyFontSize = `clamp(${(1.2 * lyricsFontScale).toFixed(3)}rem, ${(2.8 * lyricsFontScale).toFixed(3)}vw, ${(1.9 * lyricsFontScale).toFixed(3)}rem)`;
+     const translationFontSize = `clamp(${(1.05 * lyricsFontScale).toFixed(3)}rem, ${(2.2 * lyricsFontScale).toFixed(3)}vw, ${(1.2 * lyricsFontScale).toFixed(3)}rem)`;
+     const upcomingFontSize = `clamp(${(0.875 * lyricsFontScale).toFixed(3)}rem, ${(1.8 * lyricsFontScale).toFixed(3)}vw, ${(1 * lyricsFontScale).toFixed(3)}rem)`;
+@@ -182,7 +220,7 @@
+         >
+             <motion.div
+                 ref={lyricAreaRef}
+-                className="relative z-10 w-full h-[70vh] flex items-center justify-center p-8 pointer-events-none will-change-transform"
++                className="relative z-10 w-full h-full flex items-center justify-center pointer-events-none will-change-transform"
+                 animate={lyricContainerFloat.animate}
+                 transition={lyricContainerFloat.transition}
+             >
+@@ -202,36 +240,38 @@
+                             style={{
+                                 perspective: `${sequentialLayout.lineConfig.perspective}px`,
+                                 gap: sequentialLayout.lineConfig.columnGap,
+-                                // The fit measures the content: the line is centred either way.
+-                                minHeight: overlapSpacing ? undefined : '320px',
+                             }}
+                         >
+                             {sequentialLayout.columns.map((column) => {
+                                 return (
+                                     <div
+                                         key={column.id}
+-                                        className={`relative flex ${overlapSpacing ? '' : 'min-h-[24rem] '}min-w-[3.8rem] items-center justify-center px-3`}
++                                        className="relative flex min-w-[3.8rem] items-center justify-center"
+                                     >
+                                         <div className="relative z-10 flex flex-col items-center justify-start">
+-                                            {column.words.map(({ chunkWords, displayWords, config, order, rowIndex }) => (
+-                                                <PartitaChunk
+-                                                    key={`${config.id}`}
+-                                                    chunkWords={chunkWords}
+-                                                    displayWords={displayWords}
+-                                                    config={config}
+-                                                    guideIndex={rowIndex}
+-                                                    currentTime={currentTime}
+-                                                    theme={theme}
+-                                                    layoutVariants={layoutVariants}
+-                                                    bodyVariants={bodyVariants}
+-                                                    baseColor={theme.primaryColor}
+-                                                    renderProfile={activeLineRenderProfile}
+-                                                    isChorus={activeLine.isChorus}
+-                                                    showGuideLines={resolvedPartitaTuning.showGuideLines}
+-                                                    overlapSpacing={overlapSpacing?.get(config.id)}
+-                                                    fontSize={mainFontSize}
+-                                                />
+-                                            ))}
++                                            {column.words.map(({ chunkWords, displayWords, config, rowIndex }) => {
++                                                const fit = rowFits.get(config.id);
++                                                return (
++                                                    <PartitaChunk
++                                                        key={config.id}
++                                                        chunkWords={chunkWords}
++                                                        displayWords={displayWords}
++                                                        config={fit?.config ?? config}
++                                                        guideIndex={rowIndex}
++                                                        currentTime={currentTime}
++                                                        theme={theme}
++                                                        layoutVariants={layoutVariants}
++                                                        bodyVariants={bodyVariants}
++                                                        baseColor={theme.primaryColor}
++                                                        renderProfile={activeLineRenderProfile}
++                                                        isChorus={activeLine.isChorus}
++                                                        showGuideLines={resolvedPartitaTuning.showGuideLines}
++                                                        overlapSpacing={overlapSpacing?.get(config.id)}
++                                                        fontSize={`${mainFontSize * (fit?.factor ?? 1)}px`}
++                                                        fitScale={fit?.factor ?? 1}
++                                                    />
++                                                );
++                                            })}
+                                         </div>
+                                     </div>
+                                 );
+--- a/src/components/visualizer/partita/PartitaChunk.tsx
++++ b/src/components/visualizer/partita/PartitaChunk.tsx
+@@ -31,7 +31,8 @@
+     /** With avoidOverlap: the gaps this row's words and the row itself keep (partitaOverlap.ts). */
+     overlapSpacing?: PartitaRowSpacing;
+     fontSize: string;
+-}> = ({ chunkWords, displayWords, config, guideIndex, currentTime, theme, layoutVariants, bodyVariants, baseColor, renderProfile, isChorus, showGuideLines, overlapSpacing, fontSize }) => {
++    fitScale: number;
++}> = ({ chunkWords, displayWords, config, guideIndex, currentTime, theme, layoutVariants, bodyVariants, baseColor, renderProfile, isChorus, showGuideLines, overlapSpacing, fontSize, fitScale }) => {
+     const [chunkStatus, setChunkStatus] = useState<'waiting' | 'active' | 'passed'>('waiting');
+ 
+     const chunkStartTime = chunkWords[0].startTime;
+@@ -53,9 +54,11 @@
+ 
+     // Per-word random offset only (chunk position is on the container).
+     const wordConfigs = useMemo(
+-        () => buildPartitaWordConfigs(displayWords, config, theme.animationIntensity),
+-        [displayWords, config, theme.animationIntensity],
++        () => buildPartitaWordConfigs(displayWords, config, theme.animationIntensity)
++            .map(word => ({ ...word, x: word.x * fitScale, y: word.y * fitScale })),
++        [displayWords, config, theme.animationIntensity, fitScale],
+     );
++    const wordLayoutStyle = fitScale === 1 ? PARTITA_WORD_LAYOUT_STYLE : { marginInlineEnd: `${0.8 * fitScale}rem` };
+ 
+     return (
+         <motion.div
+@@ -77,7 +80,7 @@
+                 opacity: chunkStatus === 'waiting' ? 0 : 1,
+                 scale: chunkStatus === 'waiting' ? 0.85 : 1,
+                 x: chunkStatus === 'waiting'
+-                    ? config.x + (guidePosition === 'left' ? -40 : 40)
++                    ? config.x + (guidePosition === 'left' ? -40 : 40) * fitScale
+                     : config.x,
+                 y: config.y,
+                 rotate: config.rotate,
+@@ -198,7 +201,7 @@
+                         renderProfile={renderProfile}
+                         isChorus={isChorus}
+                         fontSize={fontSize}
+-                        layoutStyle={overlapSpacing?.words[idx] ?? PARTITA_WORD_LAYOUT_STYLE}
++                        layoutStyle={overlapSpacing?.words[idx] ?? wordLayoutStyle}
+                     />
+                 );
+             })}
+--- a/src/components/visualizer/partita/partitaLayout.ts
++++ b/src/components/visualizer/partita/partitaLayout.ts
+@@ -136,7 +136,9 @@
+     return 5;
+ };
+ 
+-const buildSequentialColumns = (line: Line, theme: Theme, windowHeight: number, tuning: PartitaTuning): PartitaSequentialLayout => {
++const buildSequentialColumns = (
++    line: Line, theme: Theme, windowHeight: number, tuning: PartitaTuning, windowWidth: number,
++): PartitaSequentialLayout => {
+     // Partita wants the line to feel "composed", not scattered.
+     // So instead of throwing each word around independently, first decide how many chunks/rows the line should have.
+     const intensity = theme.animationIntensity;
+@@ -153,7 +155,14 @@
+ 
+     const baseRowHeight = 100;
+     const availableHeight = windowHeight * 0.65;
+-    const targetRowCount = Math.max(1, Math.floor(availableHeight / baseRowHeight));
++    const rowsByHeight = Math.max(1, Math.floor(availableHeight / baseRowHeight));
++    // A tall narrow pane can keep more of the semantic groups on separate rows.
++    const roughGraphemesPerRow = Math.max(3, Math.floor(windowWidth / 55));
++    const rowsByWidth = Math.min(
++        Math.max(1, Math.floor(availableHeight / 55)),
++        Math.ceil(totalGraphemes / roughGraphemesPerRow),
++    );
++    const targetRowCount = Math.max(rowsByHeight, rowsByWidth);
+     const actualRowCount = Math.min(layoutUnits.length, targetRowCount);
+ 
+     let seed = line.startTime;
+@@ -251,9 +260,9 @@
+     line: Line,
+     theme: Theme,
+     windowHeight: number,
+-    tuning: PartitaTuning
++    tuning: PartitaTuning,
++    windowWidth = 1280,
+ ) => {
+-    const windowHeightBucket = Math.round(windowHeight / 24);
+     return [
+         'semantic-layout-v1',
+         line.startTime,
+@@ -266,7 +275,8 @@
+         getWordSegmentationKey(line),
+         theme.animationIntensity,
+         theme.fontWeight ?? 'auto',
+-        windowHeightBucket,
++        windowHeight,
++        windowWidth,
+         tuning.staggerMin,
+         tuning.staggerMax,
+         tuning.showGuideLines ? 1 : 0,
+@@ -279,15 +289,16 @@
+     line: Line,
+     theme: Theme,
+     windowHeight: number,
+-    tuning: PartitaTuning
++    tuning: PartitaTuning,
++    windowWidth = 1280,
+ ): PartitaSequentialLayout => {
+-    const cacheKey = buildPartitaLayoutCacheKey(line, theme, windowHeight, tuning);
++    const cacheKey = buildPartitaLayoutCacheKey(line, theme, windowHeight, tuning, windowWidth);
+     const cached = cache.get(cacheKey);
+     if (cached) {
+         // Layout cache matters here because rebuilding columns on every frame would be pointless and expensive.
+         return cached;
+     }
+ 
+-    const layout = buildSequentialColumns(line, theme, windowHeight, tuning);
++    const layout = buildSequentialColumns(line, theme, windowHeight, tuning, windowWidth);
+     return rememberBounded(cache, cacheKey, layout, PARTITA_LAYOUT_CACHE_LIMIT);
+ };

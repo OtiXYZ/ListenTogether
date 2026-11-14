@@ -1,0 +1,116 @@
+diff --git a/src/components/visualizer/definition.ts b/src/components/visualizer/definition.ts
+--- a/src/components/visualizer/definition.ts
++++ b/src/components/visualizer/definition.ts
+@@ -91,6 +91,7 @@
+     backgroundStaticMode?: boolean;
+     visualizerOpacity?: number;
+     background?: VisualizerBackgroundConfig;
++    embeddedLyrics?: boolean;
+     lyricsFontScale?: number;
+     subtitleFontScale?: number;
+     subtitleOverlayOpacity?: number;
+diff --git a/src/components/visualizer/monet/VisualizerMonet.tsx b/src/components/visualizer/monet/VisualizerMonet.tsx
+--- a/src/components/visualizer/monet/VisualizerMonet.tsx
++++ b/src/components/visualizer/monet/VisualizerMonet.tsx
+@@ -38,6 +38,7 @@
+ 
+ const VisualizerMonet: React.FC<VisualizerMonetProps> = (props) => {
+     const {
++        embeddedLyrics = false,
+         subtitleFontScale = 1,
+         audioPower,
+         audioBands,
+@@ -101,7 +102,7 @@
+     // 歌词左右镜像（#1124）：肖像在左、文字靠右，整幅画面左右对称。`side` 把原版里朝右的量翻过来。
+     const mirrored = monetTuning.mirrorLayout === true;
+     const side = mirrored ? -1 : 1;
+-    const showPortrait = monetTuning.portraitSource !== 'none';
++    const showPortrait = !embeddedLyrics && monetTuning.portraitSource !== 'none';
+     // 歌曲描述和拖动按钮：自动隐藏（鼠标移上去才出现）、常显、隐藏。
+     const descriptionVisibility = resolveMonetChromeVisibility(monetTuning.descriptionVisibility, monetTuning.showDescription);
+     const hangerVisibility = resolveMonetChromeVisibility(monetTuning.portraitHangerVisibility, monetTuning.showPortraitDragHanger);
+@@ -253,10 +254,12 @@
+                 >
+                     {showText && (
+                         <div
+-                            className={`flex min-h-0 min-w-0 flex-1 flex-col justify-center px-5 py-5 sm:px-8 sm:py-6 lg:px-14 lg:py-8 2xl:px-20 ${mirrored ? 'items-end text-right' : ''}`}
++                            className={`flex min-h-0 min-w-0 flex-1 flex-col sm:px-8 lg:px-14 2xl:px-20 ${embeddedLyrics
++                                ? 'h-full px-2 pt-1 pb-10'
++                                : 'justify-center px-5 py-5 sm:py-6 lg:py-8'} ${mirrored ? 'items-end text-right' : ''}`}
+                             data-monet-mirrored={mirrored ? '' : undefined}
+                         >
+-                            <div className={`mb-3 space-y-1.5 ${mirrored ? 'flex w-full flex-col items-end' : ''}`} style={{ maxWidth: headerMaxWidth }}>
++                            {!embeddedLyrics && <div className={`mb-3 space-y-1.5 ${mirrored ? 'flex w-full flex-col items-end' : ''}`} style={{ maxWidth: headerMaxWidth }}>
+                                 <motion.div
+                                     key={`artist-${introKey}`}
+                                     initial={{ opacity: 0, x: -30 * side, y: -10 }}
+@@ -286,9 +289,9 @@
+                                         background: `linear-gradient(180deg, ${colorWithAlpha(theme.primaryColor, 0.72)}, transparent)` 
+                                     }}
+                                 />
+-                            </div>
++                            </div>}
+ 
+-                            <motion.div
++                            {!embeddedLyrics && <motion.div
+                                 key={`title-${introKey}`}
+                                 initial={{ opacity: 0, x: -40 * side }}
+                                 animate={{ opacity: 1, x: 0 }}
+@@ -326,14 +329,14 @@
+                                         {secondaryMetaLabel}
+                                     </div>
+                                 </div>
+-                            </motion.div>
++                            </motion.div>}
+ 
+                             <motion.div
+                                 key={`rail-${introKey}`}
+                                 initial={{ opacity: 0, y: 20 }}
+                                 animate={{ opacity: 1, y: 0 }}
+                                 transition={{ duration: 1.2, ease: [0.25, 1, 0.5, 1], delay: 0.65 }}
+-                                className={mirrored ? 'w-full' : undefined}
++                                className={embeddedLyrics ? 'min-h-0 w-full flex-1' : mirrored ? 'w-full' : undefined}
+                             >
+                                 <MonetLyricsRail
+                                     entries={visibleLineEntries}
+@@ -356,10 +359,11 @@
+                                     seekDisabled={isPreviewMode}
+                                     layoutScale={largeScreenScale}
+                                     alignEnd={mirrored}
++                                    fillAvailableHeight={embeddedLyrics}
+                                 />
+                             </motion.div>
+ 
+-                            {descriptionVisibility !== 'hidden' && (
++                            {!embeddedLyrics && descriptionVisibility !== 'hidden' && (
+                                 <motion.div
+                                     key={`desc-${introKey}`}
+                                     initial={{ opacity: 0, scale: 0.9, y: 10 }}
+diff --git a/src/components/visualizer/monet/MonetLyricsRail.tsx b/src/components/visualizer/monet/MonetLyricsRail.tsx
+--- a/src/components/visualizer/monet/MonetLyricsRail.tsx
++++ b/src/components/visualizer/monet/MonetLyricsRail.tsx
+@@ -37,6 +37,7 @@
+     layoutScale?: number;
+     /** Mirrored layout (#1124): the rail sits at the column's right edge and its lines are set flush right. */
+     alignEnd?: boolean;
++    fillAvailableHeight?: boolean;
+ }
+ 
+ const MonetLyricsRail: React.FC<MonetLyricsRailProps> = ({
+@@ -60,6 +61,7 @@
+     seekDisabled = false,
+     layoutScale = 1,
+     alignEnd = false,
++    fillAvailableHeight = false,
+ }) => {
+     const railRef = useRef<HTMLDivElement | null>(null);
+     const layoutCacheRef = useRef<MonetLayoutCache>(new Map());
+@@ -281,7 +283,7 @@
+             ref={railRef}
+             className="relative select-none overflow-hidden"
+             style={{
+-                height: `clamp(280px, 52vh, ${railMaxHeightPx}px)`,
++                height: fillAvailableHeight ? '100%' : `clamp(280px, 52vh, ${railMaxHeightPx}px)`,
+                 maxWidth: `${railMaxWidthPx}px`,
+                 // Flush right, the rail keeps its text edge on the column's right edge whatever its width.
+                 marginLeft: alignEnd ? 'auto' : `-${glowBufferPx}px`,

@@ -206,11 +206,14 @@
 .mobile-shell .ms-room-member p, .mobile-shell .ms-room-activity-item time { margin: 4px 0 0; color: var(--theme-muted); font-size: 12px; }
 .mobile-shell .ms-room-activity { margin-top: 15px; padding-top: 19px; border-top: 1px solid var(--theme-line); }
 .mobile-shell .ms-room-activity-item { align-items: flex-start; }
+.mobile-shell .ms-room-activity-item .room-skip-icon { width: 30px; height: 30px; }
+.mobile-shell .ms-room-activity-item .room-skip-icon > .ms-icon { width: 18px; height: 18px; }
 .mobile-shell .ms-room-activity-item .ms-avatar { width: 30px; height: 30px; font-size: 11px; }
 .mobile-shell .ms-room-activity-item p { margin: 0; color: var(--theme-muted); font-size: 14px; line-height: 1.5; }
 .mobile-shell .ms-room-activity-item time { display: block; }
 .mobile-shell .ms-room-info-empty { padding: 12px 0; color: var(--theme-muted); font-size: 13px; }
 .mobile-shell .ms-room-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-block-start: 5px; }
+.mobile-shell .ms-playback-feedback { grid-column: 1 / -1; justify-self: start; }
 .mobile-shell .ms-primary, .ms-sheet .ms-primary { min-height: 44px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; border-radius: 25px; padding: 0 15px; background: var(--theme-accent); color: var(--theme-on-accent); font-size: 12px; font-weight: 550; }
 .mobile-shell .ms-primary .ms-icon, .ms-sheet .ms-primary .ms-icon { width: 16px; height: 16px; }
 .mobile-shell .ms-vote { min-height: 44px; border-radius: 25px; background: var(--theme-panel); color: var(--theme-muted); display: inline-flex; gap: 5px; align-items: center; justify-content: center; font-size: 11px; }
@@ -419,6 +422,11 @@
 .mobile-shell .ms-option-icon { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; color: var(--theme-subtle); }
 .mobile-shell .ms-option-icon .ms-icon { width: 19px; height: 19px; }
 .mobile-shell .ms-profile-options > :is(button, .ms-update-download) > .ms-icon:last-child { margin-left: auto; color: var(--theme-border); width: 14px; height: 14px; }
+.mobile-shell .ms-profile-options [data-ms-action="bug-feedback"] small {
+  margin-inline-start: auto;
+  color: var(--theme-muted);
+  font-size: 11px;
+}
 .mobile-shell .ms-profile-dialog {
   position: fixed;
   inset: 0;
@@ -492,10 +500,13 @@
 .ms-settings-switch > input:checked + .ms-switch-track::before { margin-inline-start: auto; background: var(--theme-on-accent); }
 .ms-settings-switch > input:focus-visible + .ms-switch-track { outline: 2px solid var(--theme-accent); outline-offset: 3px; }
 .ms-default-volume { padding: 12px 0 10px; border-bottom: 1px solid var(--theme-line); }
-#ms-default-volume-value { color: var(--theme-muted); font-variant-numeric: tabular-nums; }
-#ms-default-volume { display: block; width: 100%; height: 28px; margin: 5px 0 0; accent-color: var(--theme-accent); }
-#ms-default-volume-hint { margin: 2px 0 0; color: var(--theme-subtle); font-size: 11px; }
+.ms-default-volume output { color: var(--theme-muted); font-variant-numeric: tabular-nums; }
+.ms-default-volume input { display: block; width: 100%; height: 28px; margin: 5px 0 0; accent-color: var(--theme-accent); }
+.ms-default-volume p { margin: 2px 0 0; color: var(--theme-subtle); font-size: 11px; }
 .ms-sheet {
+  --ms-sheet-footer-overlap: 36px;
+  --ms-sheet-footer-fade: 34px;
+  --ms-sheet-list-fade: calc(var(--ms-sheet-footer-overlap) + var(--ms-sheet-footer-fade));
   position: fixed;
   inset: auto 0 0;
   margin: 0;
@@ -525,8 +536,68 @@
 .ms-sheet .ms-queue-current > .ms-icon { width: 18px; height: 18px; color: var(--theme-subtle); }
 .ms-sheet .ms-sheet-list { min-height: 120px; max-height: 50dvh; overflow: auto; overscroll-behavior: contain; padding: 0 20px 10px; }
 .ms-sheet .ms-sheet-empty { max-height: none; padding-bottom: calc(10px + var(--tp-safe-bottom, env(safe-area-inset-bottom, 0px))); }
-.ms-sheet .ms-sheet-footer { display: flex; padding: 12px 21px calc(14px + env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--theme-line); flex-shrink: 0; }
-.ms-sheet .ms-sheet-footer .ms-primary { width: 100%; min-height: 44px; }
+/* The visual copy scrolls under a fixed mask, which blends it into the clear list. */
+.ms-sheet .ms-sheet-queue {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  margin-bottom: calc(-1 * var(--ms-sheet-footer-overlap));
+}
+.ms-sheet .ms-sheet-queue > .ms-sheet-list {
+  min-height: 0;
+  max-height: calc(50dvh + var(--ms-sheet-footer-overlap));
+  overflow-x: hidden;
+  padding-bottom: var(--ms-sheet-list-fade);
+  scroll-padding-bottom: var(--ms-sheet-list-fade);
+}
+.ms-sheet .ms-sheet-queue > .ms-sheet-list,
+.ms-sheet .ms-sheet-queue-blur > div {
+  scrollbar-gutter: stable;
+}
+.ms-sheet .ms-sheet-queue-blur {
+  --ms-sheet-blur-mask: linear-gradient(
+    to top,
+    #000 0,
+    rgb(0 0 0 / .85) calc(var(--ms-sheet-list-fade) / 4),
+    rgb(0 0 0 / .50) calc(var(--ms-sheet-list-fade) / 2),
+    rgb(0 0 0 / .15) calc(var(--ms-sheet-list-fade) * 3 / 4),
+    transparent var(--ms-sheet-list-fade)
+  );
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: var(--theme-panel);
+  -webkit-mask-image: var(--ms-sheet-blur-mask);
+  mask-image: var(--ms-sheet-blur-mask);
+}
+.ms-sheet .ms-sheet-queue-blur > div {
+  height: 100%;
+  overflow: hidden scroll;
+  padding: 0 20px var(--ms-sheet-list-fade);
+  filter: blur(7px);
+}
+.ms-sheet .ms-sheet-footer {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  padding: 12px 21px calc(14px + env(safe-area-inset-bottom, 0px));
+  flex-shrink: 0;
+}
+.ms-sheet .ms-sheet-queue + .ms-sheet-footer::before {
+  content: '';
+  position: absolute;
+  inset: calc(-1 * var(--ms-sheet-footer-fade)) 0 0;
+  background: linear-gradient(
+    to bottom,
+    transparent 10px,
+    color-mix(in srgb, var(--theme-panel) 15%, transparent) 32px,
+    color-mix(in srgb, var(--theme-panel) 60%, transparent) 52px,
+    var(--theme-panel) var(--ms-sheet-list-fade)
+  );
+  pointer-events: none;
+}
+.ms-sheet .ms-sheet-footer .ms-primary { position: relative; z-index: 1; width: 100%; min-height: 44px; }
 @media (max-width: 720px) {
   .mobile-shell { display: block; }
 }

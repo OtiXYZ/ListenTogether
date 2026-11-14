@@ -23,7 +23,8 @@ if (major < 22 || (major === 22 && minor < 13)) throw new Error('Node.js >=22.13
 const inventory = [];
 const sensitive = value => value.split('/').some(part => part.startsWith('.') || /^(?:node_modules|credentials?|secrets?|music-accounts)$/i.test(part))
   || /\.(?:env|sqlite(?:-wal|-shm)?|db|pem|key|enc|log|map)$/i.test(value);
-const publicExtensions = new Set(['.html', '.js', '.css', '.svg', '.png', '.jpg', '.jpeg', '.webp', '.ico', '.woff2', '.json', '.txt', '.apk']);
+const publicExtensions = new Set(['.html', '.js', '.css', '.svg', '.png', '.jpg', '.jpeg', '.webp', '.ico', '.woff', '.woff2', '.json', '.txt', '.wasm', '.apk']);
+const publicArchives = new Set(['public/netease-browser-bridge.zip', 'public/listentogether-source.tar.gz']);
 const stage = await mkdtemp(join(tmpdir(), 'listentogether-package-'));
 const packageRoot = join(stage, name);
 
@@ -79,7 +80,7 @@ async function publicFiles(directory = 'public', frontend) {
     if (sensitive(path)) continue;
     if (entry.isSymbolicLink()) throw new Error(`Refusing public symlink: ${path}`);
     if (entry.isDirectory()) await publicFiles(path, frontend);
-    else if (entry.isFile() && (publicExtensions.has(extname(entry.name).toLowerCase()) || path === 'public/netease-browser-bridge.zip')) {
+    else if (entry.isFile() && (publicExtensions.has(extname(entry.name).toLowerCase()) || publicArchives.has(path))) {
       if (path === 'public/music.html') {
         const source = (await regularFile(path)).toString('utf8');
         let replacements = 0;
@@ -144,8 +145,11 @@ async function serverModule(path) {
 
 try {
   await mkdir(packageRoot, { mode: 0o755 });
+  await import('./build-folia.mjs');
+  await import('./package-source.mjs');
   const frontend = await browserBundle();
   await publicFiles('public', frontend);
+  await add('LICENSE');
   await serverModule('server/local-server.js');
   for (const entry of await readdir(join(root, 'drizzle'), { withFileTypes: true })) {
     if (entry.name.endsWith('.sql')) await add(`drizzle/${entry.name}`);

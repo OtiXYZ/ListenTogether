@@ -52,6 +52,9 @@ yarn-error.log*
 /public/downloads/*.apk
 /public/netease-browser-bridge.zip
 /public/.netease-browser-bridge.zip.next
+/public/folia/
+/public/listentogether-source.tar.gz
+/public/listentogether-source.tar.gz.*.next
 
 # OS metadata
 .DS_Store
@@ -64,3 +67,6 @@ yarn-error.log*
 *.keystore
 *.p12
 *.pfx
+
+# Python bytecode
+__pycache__/

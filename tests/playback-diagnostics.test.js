@@ -161,6 +161,92 @@ test('stopping settles an upload even when the transport ignores abort', async (
   assert.equal(await upload, false);
 });
 
+test('manual feedback carries the original failure after a periodic upload and track change', async () => {
+  const calls = [];
+  const f = fixture({ fetchImpl: async (path, init) => {
+    calls.push({ path, body: JSON.parse(init.body), credentials: init.credentials });
+    return Response.json({ accepted: true, retryAfter: 120 });
+  } });
+  f.reporter.start();
+  try {
+    f.advance(DIAGNOSTICS_INTERVAL - 1);
+    f.reporter.record('source-load', { trackId: 'qq:42', sourceHost: 'cdn.example', url: 'https://cdn.example/audio?token=secret' });
+    f.reporter.record('media-error', { trackId: 'qq:42', code: 'MEDIA_UNAVAILABLE', message: 'secret', currentTime: 41 });
+    f.advance(1);
+    await f.reporter.flush();
+    assert.equal(calls.length, 1);
+    for (let index = 0; index < 80; index++) f.reporter.record('room-state', { trackId: 'netease:12', revision: index });
+    const pending = f.reporter.submitFeedback({ surface: 'ignored', trackId: 'netease:12', cookie: 'secret' });
+    assert.equal(f.reporter.submitFeedback(), pending);
+    assert.deepEqual(await pending, { accepted: true, retryAfter: 120 });
+    const request = calls[1];
+    assert.equal(request.path, '/api/client-diagnostics/feedback');
+    assert.equal(request.credentials, 'same-origin');
+    assert.deepEqual(request.body.context, { trackId: 'netease:12', surface: 'web' });
+    assert.deepEqual(request.body.failure, {
+      action: 'media-error', trackId: 'qq:42', code: 'MEDIA_UNAVAILABLE', currentTime: 41, time: 1_000_000 + DIAGNOSTICS_INTERVAL - 1,
+    });
+    assert.equal(request.body.events.length, 64);
+    assert.deepEqual(request.body.events.find(event => event.type === 'source-load').data, { trackId: 'qq:42', sourceHost: 'cdn.example' });
+    assert.ok(!JSON.stringify(request.body).includes('secret'));
+    await f.reporter.flush();
+    assert.equal(calls.length, 2);
+  } finally { f.reporter.stop(); }
+});
+
+test('the recent failure survives reload for the same user and is cleared on owner change', async () => {
+  const stored = new Map();
+  const storage = { getItem: key => stored.get(key), setItem: (key, value) => stored.set(key, value), removeItem: key => stored.delete(key) };
+  const calls = [];
+  const options = { sessionStorage: storage, fetchImpl: async (_, init) => {
+    calls.push(JSON.parse(init.body));
+    return Response.json({ error: 'feedback_rate_limited', retryAfter: 8 }, { status: 429 });
+  } };
+  const first = fixture(options);
+  first.reporter.start();
+  first.reporter.setFeedbackOwner('same user');
+  first.reporter.record('media-error', { trackId: 'bilibili:BV1234567890', mediaErrorCode: 3 });
+  first.reporter.stop();
+  const reopened = fixture(options);
+  reopened.reporter.start();
+  try {
+    reopened.reporter.setFeedbackOwner('same user');
+    assert.deepEqual(await reopened.reporter.submitFeedback(), { accepted: false, retryAfter: 8 });
+    assert.equal(calls[0].failure.mediaErrorCode, 3);
+    assert.ok(calls[0].events.some(event => event.type === 'media-error'));
+    reopened.advance(DIAGNOSTICS_INTERVAL + 1);
+    await reopened.reporter.submitFeedback();
+    assert.equal(calls[1].failure, undefined);
+    reopened.reporter.captureFeedbackFailure({ trackId: 'netease:4', code: 'FULL_AUDIO_REQUIRED' });
+    assert.equal(stored.size, 1);
+    reopened.reporter.setFeedbackOwner('different user');
+    await reopened.reporter.submitFeedback();
+    assert.equal(calls[2].failure, undefined);
+    assert.deepEqual(calls[2].events, []);
+    assert.equal(stored.size, 0);
+  } finally { reopened.reporter.stop(); }
+});
+
+test('manual feedback rejects unavailable uploads and cancellation releases it', async () => {
+  let signal;
+  let canRespond = false;
+  const f = fixture({ fetchImpl: (_, init) => {
+    signal = init.signal;
+    return canRespond ? Promise.resolve(Response.json({ error: 'diagnostics_unavailable' }, { status: 503 })) : new Promise(() => {});
+  } });
+  f.reporter.start();
+  try {
+    const pending = f.reporter.submitFeedback();
+    await Promise.resolve();
+    f.reporter.clearFeedback();
+    await assert.rejects(pending, /canceled/);
+    assert.equal(signal.aborted, true);
+    canRespond = true;
+    await assert.rejects(f.reporter.submitFeedback(), /could not be saved/);
+  } finally { f.reporter.stop(); }
+  await assert.rejects(f.reporter.submitFeedback(), /unavailable/);
+});
+
 test('local HTTP browsers can generate an identifier without randomUUID', () => {
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
   Object.defineProperty(globalThis, 'crypto', { configurable: true, value: {

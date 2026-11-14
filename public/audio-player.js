@@ -2,6 +2,7 @@ import { isBilibiliMediaURL } from './app-path.js';
 import { driftCorrection } from './playback-sync.js';
 
 export const AUDIO_QUALITY_STORAGE_KEY = 'tongpin.audio-quality.v1';
+export const WEAK_NETWORK_STORAGE_KEY = 'tongpin.weak-network.v1';
 export const AUDIO_QUALITY_PREFERENCES = Object.freeze([
   Object.freeze({ value: 'auto', label: '自动 · 最高可用' }),
   Object.freeze({ value: 'standard', label: '标准' }),
@@ -115,8 +116,36 @@ export function formatAudioQuality(status, { compact = false } = {}) {
 const NEXT_PRELOAD_WINDOW = 25;
 const NEXT_PRELOAD_TIMEOUT = 6_000;
 const NEXT_SOURCE_MAX_AGE = 40_000;
+const STANDARD_RESERVE = 6;
+const LOSSLESS_RESERVE = 8;
+const RECOVERY_RESERVE = 3;
+const ALTERNATE_TIMEOUT = 20_000;
+const ALTERNATE_RETRY = 15_000;
+const HANDOFF_TOLERANCE = .12;
+const PRELOAD_SEEK_LEAD = 1.5;
+const AUDIO_HANDOFF_MS = 75;
+const HANDOFF_CATCHUP_MS = 1800;
+const ALTERNATE_EVENTS = ['progress', 'canplay', 'seeked', 'playing'];
 
-/** Audible playback keeps one element so the browser can reuse its playback permission. */
+function resolvedMediaURL(value) {
+  const url = new URL(value);
+  if ((url.protocol !== 'https:' && !isBilibiliMediaURL(url)) || url.username || url.password) {
+    throw new Error('平台没有返回安全的音频地址。');
+  }
+  return url;
+}
+
+function bufferedAhead(media, position = media.currentTime) {
+  try {
+    for (let index = 0; index < media.buffered.length; index++) {
+      const end = media.buffered.end(index);
+      if (media.buffered.start(index) <= position + .05 && end >= position) return end - position;
+    }
+  } catch { /* Detached media can invalidate a buffered range. */ }
+  return 0;
+}
+
+/** Keep one active media element for the shared timeline and its playback events. */
 export class AudioPlayer {
   constructor(client, {
     onStatus, onError, onBlocked, onTrackEnded, audio = null, syncInterval = 250,
@@ -130,9 +159,11 @@ export class AudioPlayer {
     this.audio.preload = 'metadata';
     this._storage = storage;
     this._qualityPreference = 'auto';
+    this._weakNetwork = false;
     try {
       const saved = storage?.getItem(AUDIO_QUALITY_STORAGE_KEY);
       if (isQualityPreference(saved)) this._qualityPreference = saved;
+      this._weakNetwork = storage?.getItem(WEAK_NETWORK_STORAGE_KEY) === '1';
     } catch { /* A disabled storage area must not prevent playback. */ }
     this._flacSupported = null;
     try {
@@ -147,7 +178,7 @@ export class AudioPlayer {
     this._onError = onError;
     this._onBlocked = onBlocked;
     this._onTrackEnded = onTrackEnded;
-    this._status = { state: 'idle', kind: null, currentId: null, quality: null, requestedQuality: null, qualityLimited: false, qualityPreference: this._qualityPreference, effectiveQuality: this._effectiveQuality(), fallbackReason: this._browserFallbackReason() || null };
+    this._status = { state: 'idle', kind: null, currentId: null, quality: null, requestedQuality: null, qualityLimited: false, qualityPreference: this._qualityPreference, effectiveQuality: this._effectiveQuality(), weakNetwork: this._weakNetwork, fallbackReason: this._browserFallbackReason() || null };
     this._currentId = null;
     this._generation = 0;
     this._abort = null;
@@ -157,6 +188,13 @@ export class AudioPlayer {
     this._readyReport = null;
     this._scheduledStart = null;
     this._next = null;
+    this._alternate = null;
+    this._alternateRetryAt = 0;
+    this._standardRetryAt = 0;
+    this._alternateAudio = null;
+    this._audioFade = null;
+    this._upgradedThisTrack = false;
+    this._bufferingSince = null;
     this._createPreloadAudio = createPreloadAudio;
     this._roomStart = null;
     this._startTimeout = Math.min(10_000, Math.max(1, Number(startTimeout) || 10_000));
@@ -180,7 +218,8 @@ export class AudioPlayer {
     this._eventTarget = eventTarget;
     this._visibilityTarget = visibilityTarget;
     this._resume = () => {
-      if (this._visibilityTarget?.hidden || this._destroyed) return;
+      if (this._destroyed) return;
+      if (this._visibilityTarget?.hidden) { this._discardAlternate(); return; }
       this._sync(this.client.getState());
     };
     this._stallSample = null;
@@ -195,6 +234,7 @@ export class AudioPlayer {
       playing: () => {
         if (this._kind !== 'full' || ['error', 'blocked'].includes(this._status.state)) { this._pause('playback-guard'); return; }
         this._buffering = false;
+        this._bufferingSince = null;
         if (this.client.getState().playing && this.client.getState().connected !== false && !this._ending) {
           this._playbackActivated = true;
           this._correctDrift();
@@ -203,7 +243,10 @@ export class AudioPlayer {
       },
       waiting: () => {
         this._listeningSample = null;
+        this._finishAudioFade();
         this._buffering = true;
+        this._bufferingSince ??= Date.now();
+        if (this._alternate?.tier === 'lossless') this._discardAlternate(ALTERNATE_RETRY);
         this._releasePreload(this._next);
         if (this.client.getState().playing && !this._ending && !['blocked', 'error'].includes(this._status.state)) this._setStatus('loading');
       },
@@ -231,18 +274,9 @@ export class AudioPlayer {
   _reportDiagnostic(type, data = {}) {
     if (this._destroyed) return;
     const state = this.client.getState();
-    let bufferedAhead = 0;
-    try {
-      for (let index = 0; index < this.audio.buffered.length; index++) {
-        if (this.audio.buffered.start(index) <= this.currentTime && this.audio.buffered.end(index) >= this.currentTime) {
-          bufferedAhead = this.audio.buffered.end(index) - this.currentTime;
-          break;
-        }
-      }
-    } catch { /* Detached media can invalidate a buffered range. */ }
     this.client.reportDiagnostic?.(type, {
       trackId: this._currentId, currentTime: this.currentTime,
-      expectedPosition: this.client.getExpectedPosition(), bufferedAhead,
+      expectedPosition: this.client.getExpectedPosition(), bufferedAhead: bufferedAhead(this.audio),
       readyState: this.audio.readyState, networkState: this.audio.networkState,
       playbackRate: this.audio.playbackRate, paused: Boolean(this.audio.paused),
       playing: Boolean(state.playing), connected: state.connected !== false,
@@ -332,6 +366,38 @@ export class AudioPlayer {
   _effectiveQuality(codecFallback = this._codecFallback) {
     return (codecFallback || this._flacSupported === false) && ['auto', 'lossless', 'hires'].includes(this._qualityPreference) ? 'high' : this._qualityPreference;
   }
+
+  usesWeakNetwork() {
+    return this._weakNetwork && ['auto', 'lossless', 'hires'].includes(this._qualityPreference);
+  }
+
+  _startingQuality(trackId = this._currentId, codecFallback = false) {
+    const useStandard = this.usesWeakNetwork() && /^(netease|qq):/.test(trackId || '');
+    return useStandard ? 'standard' : this._effectiveQuality(codecFallback);
+  }
+
+  setWeakNetwork(enabled) {
+    if (this._destroyed || Boolean(enabled) === this._weakNetwork) return;
+    this._weakNetwork = Boolean(enabled);
+    try { this._storage?.setItem(WEAK_NETWORK_STORAGE_KEY, enabled ? '1' : '0'); }
+    catch { /* The preference remains usable for this page. */ }
+    this._discardNext();
+    this._discardAlternate();
+    this._alternateRetryAt = 0;
+    this._standardRetryAt = 0;
+    const state = this.client.getState();
+    const beforePlayback = this._currentId && !this._publicOuter && state.connected !== false
+      && !state.transition && !state.startInMs && (!this._url || this.audio.paused && !state.playing);
+    const preferred = this._startingQuality();
+    if (beforePlayback && preferred !== this._sourceRequestQuality
+      && (this.usesWeakNetwork() || this._sourceRequestQuality === 'standard')) {
+      void this.reloadSource();
+      return;
+    }
+    const { message, code, previewEnded } = this._status;
+    this._setStatus(this._status.state, { message, code, previewEnded });
+    this._sync(state);
+  }
   _browserFallbackReason() {
     if (!['auto', 'lossless', 'hires'].includes(this._qualityPreference)) return '';
     if (this._codecFallback) return '浏览器未能解码此无损音源，已改为请求高品质音源。';
@@ -351,13 +417,16 @@ export class AudioPlayer {
   }
 
   _setStatus(state, extra = {}) {
+    const weakNetworkReason = this._sourceRequestQuality === 'standard' && this.usesWeakNetwork()
+      ? '弱网优化正在播放标准音质。' : '';
     const next = {
       state, kind: this._kind, source: this._source, currentId: this._currentId,
       ...(this._shared ? { shared: true } : {}),
       quality: this._quality ? { ...this._quality } : null,
       requestedQuality: this._requestedQuality, qualityLimited: this._qualityLimited || Boolean(this._browserFallbackReason()),
       qualityPreference: this._qualityPreference, effectiveQuality: this._effectiveQuality(),
-      fallbackReason: combineReasons(this._browserFallbackReason(), this._serverFallbackReason) || null,
+      weakNetwork: this._weakNetwork,
+      fallbackReason: combineReasons(weakNetworkReason, this._browserFallbackReason(), this._serverFallbackReason) || null,
       ...extra,
     };
     if (JSON.stringify(next) === JSON.stringify(this._status)) return;
@@ -447,7 +516,7 @@ export class AudioPlayer {
     const next = this._next;
     const now = Date.now();
     const expiresAt = next?.resolved?.expiresAt;
-    const resolved = next && next.trackId === trackId && next.quality === this._effectiveQuality(false)
+    const resolved = next && next.trackId === trackId && next.quality === this._startingQuality(trackId)
       && now - next.resolvedAt <= NEXT_SOURCE_MAX_AGE && (expiresAt == null || expiresAt > now + 3_000)
       ? next.resolved : null;
     this._discardNext();
@@ -456,11 +525,11 @@ export class AudioPlayer {
 
   _preloadNext(state) {
     const trackId = state.queue?.[0];
-    const quality = this._effectiveQuality(false);
+    const quality = this._startingQuality(trackId);
     if (this._next && (this._next.trackId !== trackId || this._next.quality !== quality)) this._discardNext();
     // Bilibili checks room membership when the video becomes current. Avoid
     // preloading a proxy stream that would be superseded by a member source.
-    if (this._next || !trackId || (typeof trackId === 'string' && trackId.startsWith('bilibili:')) || trackId === state.currentId || !this._playbackActivated
+    if (this._next || this._alternate || !trackId || (typeof trackId === 'string' && trackId.startsWith('bilibili:')) || trackId === state.currentId || !this._playbackActivated
       || this._status.state !== 'playing' || this._buffering || this.audio.readyState < 3 || globalThis.navigator?.connection?.saveData) return;
     const remaining = (Number(this.audio.duration) || Number(state.current?.duration)) - this.currentTime;
     if (!(remaining > 0 && remaining <= NEXT_PRELOAD_WINDOW)) return;
@@ -472,7 +541,7 @@ export class AudioPlayer {
       if ((url.protocol !== 'https:' && !isBilibiliMediaURL(url)) || url.username || url.password || (url.hostname === 'music.163.com' && url.pathname === '/song/media/outer/url')) return;
       next.resolved = resolved;
       next.resolvedAt = Date.now();
-      if (this._buffering || !this.client.getState().playing) return;
+      if (this._buffering || !this.client.getState().playing || this.usesWeakNetwork()) return;
       const media = this._createPreloadAudio();
       if (!media) return;
       next.media = media;
@@ -484,15 +553,283 @@ export class AudioPlayer {
     }).catch(() => this._releasePreload(next));
   }
 
+  _discardAlternate(retryDelay = 0) {
+    const alternate = this._alternate;
+    if (!alternate) return;
+    this._alternate = null;
+    alternate.controller.abort();
+    clearTimeout(alternate.timer);
+    clearTimeout(alternate.handoffTimer);
+    const media = alternate.media;
+    if (media) {
+      for (const event of ALTERNATE_EVENTS) media.removeEventListener(event, alternate.check);
+      media.removeEventListener('error', alternate.onError);
+      media.pause();
+      media.removeAttribute('src');
+      media.load();
+      this._alternateAudio = media;
+    }
+    if (alternate.tier === 'standard') this._standardRetryAt = Date.now() + retryDelay;
+    else this._alternateRetryAt = Date.now() + retryDelay;
+  }
+
+  _syncAlternate(state) {
+    if (!/^(netease|qq):/.test(this._currentId || '') || this._kind !== 'full' || this._publicOuter
+      || !this._quality || this._ending
+      || !this._playbackActivated || state.transition || state.startInMs
+      || !state.playing || this._visibilityTarget?.hidden || ['blocked', 'error'].includes(this._status.state)) return;
+    const expected = this.client.getExpectedPosition();
+    const duration = this.audio.duration;
+    if (!Number.isFinite(expected) || !(duration - expected > 12)) { this._discardAlternate(); return; }
+    const ahead = bufferedAhead(this.audio);
+    if (this._alternate) {
+      if (this._alternate.tier === 'lossless' && (this._buffering || ahead < RECOVERY_RESERVE)) {
+        this._discardAlternate(ALTERNATE_RETRY);
+      } else if (this._alternate.tier === 'standard' && !this._buffering && ahead >= RECOVERY_RESERVE) {
+        this._discardAlternate(3_000);
+      } else this._advanceAlternate(this._alternate, state);
+      return;
+    }
+    const waiting = this._bufferingSince !== null && Date.now() - this._bufferingSince >= 1500;
+    if (this.usesWeakNetwork() && this._quality.lossless && waiting && Date.now() >= this._standardRetryAt) {
+      this._prepareAlternate('standard', this._playbackKey);
+    } else if (this.usesWeakNetwork() && this._sourceRequestQuality === 'standard' && !this._quality.lossless
+      && this._flacSupported !== false && !this._codecFallback && Date.now() >= this._alternateRetryAt
+      && !this._upgradedThisTrack && !this.audio.paused && !this.audio.seeking
+      && this._status.state === 'playing' && !this._buffering && ahead >= STANDARD_RESERVE) {
+      this._prepareAlternate('lossless', this._playbackKey);
+    }
+  }
+
+  _prepareAlternate(tier, playbackKey) {
+    const trackId = this._currentId;
+    const alternate = { tier, playbackKey, trackId, controller: new AbortController(), media: null };
+    this._alternate = alternate;
+    if (this._next?.media) this._releasePreload(this._next);
+    alternate.timer = setTimeout(() => {
+      if (this._alternate === alternate) this._discardAlternate(ALTERNATE_RETRY);
+    }, ALTERNATE_TIMEOUT);
+    alternate.timer.unref?.();
+    const quality = tier === 'lossless' ? this._effectiveQuality(false) : 'standard';
+    void this.client.resolveTrack(trackId, { signal: alternate.controller.signal, quality }).then(resolved => {
+      if (this._alternate !== alternate || this._currentId !== trackId) return;
+      const metadata = qualitySnapshot(resolved.quality);
+      const matches = tier === 'lossless' ? metadata?.lossless && metadata.format === 'flac'
+        : metadata && !metadata.lossless && metadata.bitrate > 0 && metadata.bitrate <= 160_000;
+      if (!matches || resolved.kind !== 'full' || resolved.source === PUBLIC_OUTER_SOURCE) {
+        this._discardAlternate(Infinity);
+        return;
+      }
+      const url = resolvedMediaURL(resolved.url);
+      if (url.href === this._url || url.hostname === 'music.163.com' && url.pathname === '/song/media/outer/url') {
+        this._discardAlternate(Infinity);
+        return;
+      }
+      const state = this.client.getState();
+      if (state.connected === false || !state.playing || this._visibilityTarget?.hidden) {
+        this._discardAlternate();
+        return;
+      }
+      if (tier === 'lossless' && (this._buffering || bufferedAhead(this.audio) < RECOVERY_RESERVE)) {
+        this._discardAlternate(ALTERNATE_RETRY);
+        return;
+      }
+      const media = this._alternateAudio || this._createPreloadAudio();
+      if (!media) { this._discardAlternate(Infinity); return; }
+      this._alternateAudio = null;
+      Object.assign(alternate, { media, url: url.href, resolved, quality });
+      if (this.audio.parentNode && !media.parentNode) {
+        media.hidden = true;
+        media.setAttribute?.('aria-hidden', 'true');
+        this.audio.parentNode.appendChild(media);
+      }
+      alternate.onError = () => {
+        if (this._alternate === alternate) this._discardAlternate(Infinity);
+      };
+      alternate.check = () => {
+        if (this._alternate !== alternate) return;
+        const current = this.client.getState();
+        if (current.playing && current.connected !== false && !current.transition && !current.startInMs) {
+          this._advanceAlternate(alternate, current);
+        }
+      };
+      for (const event of ALTERNATE_EVENTS) media.addEventListener(event, alternate.check);
+      media.addEventListener('error', alternate.onError);
+      media.preload = 'auto';
+      media.muted = true;
+      // Zero gain also keeps the second element silent on engines that
+      // honor volume when it is about to be promoted and unmuted.
+      media.volume = 0;
+      media.src = alternate.url;
+      media.load();
+      this._reportDiagnostic('alternate-source-load', { action: tier, sourceHost: url.hostname });
+    }).catch(() => {
+      if (this._alternate === alternate) this._discardAlternate(ALTERNATE_RETRY);
+    });
+  }
+
+  _advanceAlternate(alternate, state) {
+    const media = alternate.media;
+    const upgrade = alternate.tier === 'lossless';
+    if (!media || media.readyState < 1 || media.seeking || media.error
+      || upgrade && this.audio.seeking || this.isRoomStartPending(this._roomStart)) return;
+    const roomDuration = Number(state.current?.duration);
+    const activeDuration = this.audio.duration;
+    if (!Number.isFinite(media.duration) || !Number.isFinite(activeDuration) || Math.abs(media.duration - activeDuration) > .35
+      || (roomDuration > 0 && media.duration + 3 < roomDuration)) {
+      this._discardAlternate(Infinity);
+      return;
+    }
+    if (upgrade && (this._buffering || bufferedAhead(this.audio) < RECOVERY_RESERVE)) {
+      this._discardAlternate(ALTERNATE_RETRY);
+      return;
+    }
+    const target = upgrade ? this.currentTime : this.client.getExpectedPosition();
+    const required = upgrade ? LOSSLESS_RESERVE : RECOVERY_RESERVE;
+    if (!Number.isFinite(target) || target < 0 || media.duration - target <= required) return;
+    const aligned = Math.abs(media.currentTime - target) <= HANDOFF_TOLERANCE;
+    const enough = bufferedAhead(media, target) >= required;
+    if (alternate.playing) return;
+    if (alternate.started && !media.paused) {
+      if (aligned && bufferedAhead(media, target) >= required - 1 && media.readyState >= 3) this._switchAudio(alternate, state);
+      else if (Date.now() - alternate.started > HANDOFF_CATCHUP_MS) this._discardAlternate(ALTERNATE_RETRY);
+      else media.playbackRate = Math.abs(media.currentTime - target) <= HANDOFF_TOLERANCE
+        ? this.audio.playbackRate : media.currentTime < target ? 1.5 : .75;
+      return;
+    }
+    // Ask the CDN for data near a later room position when joining mid-song.
+    // Give the resulting range time to catch up before requesting another seek.
+    if (!enough && !alternate.lastSeek && target > bufferedAhead(media, 0) + 1) {
+      media.currentTime = Math.min(media.duration - required, target + PRELOAD_SEEK_LEAD);
+      alternate.lastSeek = Date.now();
+      return;
+    }
+    if (media.readyState < 3 || bufferedAhead(media, target + .3) < required) return;
+    this._startAlternate(alternate, target + .12);
+  }
+
+  _startAlternate(alternate, target) {
+    const media = alternate.media;
+    media.playbackRate = this.audio.playbackRate;
+    if (Math.abs(media.currentTime - target) > HANDOFF_TOLERANCE * 2) media.currentTime = target;
+    alternate.playing = true;
+    Promise.resolve().then(() => {
+      if (this._alternate === alternate) return media.play();
+    }).then(() => {
+      if (this._alternate !== alternate) return;
+      alternate.playing = false;
+      alternate.started = Date.now();
+      alternate.check();
+    }).catch(() => {
+      if (this._alternate === alternate) this._discardAlternate(Infinity);
+    });
+  }
+
+  _switchAudio(alternate, state) {
+    const key = `${state.currentId}:${Number.isFinite(state.playbackVersion) ? state.playbackVersion : state.revision}`;
+    if (this._alternate !== alternate || alternate.playbackKey !== this._playbackKey
+      || alternate.playbackKey !== key || alternate.trackId !== state.currentId || this._loading) return;
+    const previous = this.audio;
+    const next = alternate.media;
+    // Keep the previous source audible until play() resolves on the timed, buffered replacement.
+    const level = previous.volume;
+    const canFade = !previous.muted && level > 0 && !previous.paused && previous.readyState >= 3 && next.volume === 0;
+    if (!previous.muted && next.volume !== 0) {
+      this._discardAlternate(Infinity);
+      return;
+    }
+    next.volume = 0;
+    next.muted = previous.muted;
+    const accept = () => {
+      const current = this.client.getState();
+      if (this._alternate !== alternate || next.paused || next.error || next.ended
+        || current.connected === false || !current.playing || current.currentId !== state.currentId
+        || (current.playbackVersion ?? current.revision) !== (state.playbackVersion ?? state.revision)
+        || current.transition || current.startInMs || next.readyState < 3 || next.seeking) {
+        if (this._alternate === alternate) this._discardAlternate(Infinity);
+        return;
+      }
+      next.muted = previous.muted;
+      next.playbackRate = previous.playbackRate;
+      this._commitAudio(alternate, previous, next, previous.volume, canFade && !previous.muted);
+    };
+    if (next.paused || next.error || next.ended) { this._discardAlternate(Infinity); return; }
+    // Let a per-element autoplay policy settle after unmuting before dropping the active source.
+    if (!previous.muted) {
+      alternate.playing = true;
+      alternate.handoffTimer = setTimeout(accept, 0);
+    } else accept();
+  }
+
+  _commitAudio(alternate, previous, next, level, canFade) {
+    for (const [event, handler] of Object.entries(this._handlers)) {
+      previous.removeEventListener(event, handler);
+      next.addEventListener(event, handler);
+    }
+    next.removeEventListener('error', alternate.onError);
+    for (const event of ALTERNATE_EVENTS) next.removeEventListener(event, alternate.check);
+    this.audio = next;
+    if (previous.id) {
+      next.id = previous.id;
+      previous.removeAttribute('id');
+    }
+    this._alternate = null;
+    clearTimeout(alternate.timer);
+    clearTimeout(alternate.handoffTimer);
+    this._upgradedThisTrack ||= alternate.tier === 'lossless';
+    this._alternateAudio = previous;
+    this._audioFade = { previous, level };
+    if (canFade && next.volume === 0) this._fadeAudio();
+    else this._finishAudioFade();
+    this._url = alternate.url;
+    this._setSourceQuality(alternate.resolved, alternate.quality);
+    this._buffering = false;
+    this._bufferingSince = null;
+    this._listeningSample = null;
+    this._retryCount = 0;
+    this._setStatus('playing');
+    this._observeTime();
+    this._reportDiagnostic('quality-handoff', { action: alternate.tier });
+  }
+
+  _fadeAudio() {
+    const fade = this._audioFade;
+    const began = performance.now();
+    fade.timer = setInterval(() => {
+      const mix = Math.min(1, (performance.now() - began) / AUDIO_HANDOFF_MS);
+      this.audio.volume = fade.level * mix;
+      fade.previous.volume = fade.level * (1 - mix);
+      if (mix === 1) this._finishAudioFade();
+    }, 12);
+  }
+
+  _finishAudioFade() {
+    const fade = this._audioFade;
+    if (!fade) return;
+    this._audioFade = null;
+    clearInterval(fade.timer);
+    const { previous, level } = fade;
+    previous.pause();
+    previous.muted = true;
+    previous.removeAttribute('src');
+    previous.load();
+    this.audio.volume = level;
+  }
+
   _sync(state) {
     if (this._destroyed) return;
     const starting = this.isRoomStartPending(this._roomStart);
-    this.audio.volume = Math.max(0, Math.min(1, Number(state.volume) || 0));
+    const volume = Math.max(0, Math.min(1, Number(state.volume) || 0));
+    if (this._audioFade && (!state.playing || state.connected === false || state.muted
+      || state.currentId !== this._currentId || this.audio.paused)) this._finishAudioFade();
+    if (this._audioFade) this._audioFade.level = volume;
+    else this.audio.volume = volume;
     this.audio.muted = Boolean(state.muted);
     const connected = state.connected !== false;
     if (!connected) {
       this._clearScheduledStart();
       this._discardNext();
+      this._discardAlternate();
       this._pause('disconnected');
       this._setRate(1);
       this._wasConnected = false;
@@ -511,6 +848,8 @@ export class AudioPlayer {
     this._playbackKey = key;
     if (playbackChanged || reconnected) this._needsAlignment = true;
     if (playbackChanged) { this._ending = false; this._endedKey = null; }
+    if (this._alternate && (this._alternate.playbackKey !== key || !state.playing
+      || this._visibilityTarget?.hidden || sharingChanged)) this._discardAlternate();
     if (state.currentId !== this._currentId) {
       const nextSource = this._takeNext(state.currentId);
       this._currentId = state.currentId;
@@ -518,6 +857,11 @@ export class AudioPlayer {
       this._ending = false;
       this._endedKey = null;
       this._buffering = false;
+      this._bufferingSince = null;
+      this._alternateRetryAt = 0;
+      this._standardRetryAt = 0;
+      this._upgradedThisTrack = false;
+      this._sourceRequestQuality = null;
       this._kind = null;
       this._source = null;
       this._shared = false;
@@ -575,17 +919,31 @@ export class AudioPlayer {
       if (this._url && !['error', 'blocked'].includes(this._status.state)) this._setStatus('paused');
       this._correctDrift(true);
     } else if (!['blocked', 'error'].includes(this._status.state)) {
-      if (this._buffering && (this.audio.readyState < 3 || this.audio.seeking)) return;
+      if (this._buffering && (this.audio.readyState < 3 || this.audio.seeking)) {
+        this._syncAlternate(state);
+        return;
+      }
       // A background WebView may recover media readiness without delivering canplay.
       this._buffering = false;
+      this._bufferingSince = null;
       this._correctDrift();
       this._tryPlay();
+      this._syncAlternate(state);
       this._preloadNext(state);
     }
     this._observeTime();
   }
 
-  async _loadTrack(trackId, nextSource = null) {
+  _setSourceQuality(resolved, requestQuality) {
+    this._sourceRequestQuality = requestQuality;
+    this._shared = resolved.shared === true;
+    this._quality = this._publicOuter ? null : qualitySnapshot(resolved.quality);
+    this._requestedQuality = typeof resolved.requestedQuality === 'string' ? resolved.requestedQuality : null;
+    this._qualityLimited = this._publicOuter || resolved.qualityLimited === true;
+    this._serverFallbackReason = this._publicOuter ? '正在验证网易云公开外链的完整时长，音质参数未提供。' : publicReason(resolved.fallbackReason) || null;
+  }
+
+  async _loadTrack(trackId, nextSource = null, quality = this._startingQuality(trackId, this._codecFallback)) {
     const generation = this._generation;
     this._abort?.abort();
     this._abort = new AbortController();
@@ -598,14 +956,17 @@ export class AudioPlayer {
     this._shared = false;
     this._publicOuter = false;
     this._setStatus('loading');
+    const preferred = this._effectiveQuality();
+    const fallback = this.usesWeakNetwork() && quality === 'standard' && preferred !== quality;
     const operation = nextSource ? Promise.resolve(nextSource)
-      : this.client.resolveTrack(trackId, { signal: this._abort.signal, quality: this._effectiveQuality() });
+      : this.client.resolveTrack(trackId, { signal: this._abort.signal, quality });
     this._loading = operation;
     try {
       const resolved = await operation;
       if (this._destroyed || generation !== this._generation || trackId !== this._currentId) return;
+      if (fallback && resolved.kind !== 'full') return this._loadTrack(trackId, null, preferred);
       if (resolved.kind === 'client-check') {
-        if (this._effectiveQuality() === 'standard' || !verifiedPublicOuterCandidate(resolved, this.client.getState(), trackId)) throw Object.assign(new Error('平台没有返回可验证的公开音源。'), { code: 'PUBLIC_AUDIO_CANDIDATE_INVALID' });
+        if (quality === 'standard' || !verifiedPublicOuterCandidate(resolved, this.client.getState(), trackId)) throw Object.assign(new Error('平台没有返回可验证的公开音源。'), { code: 'PUBLIC_AUDIO_CANDIDATE_INVALID' });
         this._kind = 'client-check';
         this._source = PUBLIC_OUTER_SOURCE;
         this._publicOuter = true;
@@ -619,17 +980,12 @@ export class AudioPlayer {
         this._fail(error, { previewEnded: this._kind === 'preview' });
         return;
       }
-      const url = new URL(resolved.url);
-      if ((url.protocol !== 'https:' && !isBilibiliMediaURL(url)) || url.username || url.password) throw new Error('平台没有返回安全的音频地址。');
+      const url = resolvedMediaURL(resolved.url);
       if (!this._publicOuter && (resolved.source === PUBLIC_OUTER_SOURCE || url.hostname === 'music.163.com' && url.pathname === '/song/media/outer/url')) throw Object.assign(new Error('公开外链必须先验证完整时长。'), { code: 'PUBLIC_AUDIO_CANDIDATE_INVALID' });
-      this._shared = resolved.shared === true;
-      this._quality = this._publicOuter ? null : qualitySnapshot(resolved.quality);
-      this._requestedQuality = typeof resolved.requestedQuality === 'string' ? resolved.requestedQuality : null;
-      this._qualityLimited = this._publicOuter || resolved.qualityLimited === true;
-      this._serverFallbackReason = this._publicOuter ? '正在验证网易云公开外链的完整时长，音质参数未提供。' : publicReason(resolved.fallbackReason) || null;
+      this._setSourceQuality(resolved, quality);
       this._url = url.href;
       this._reportDiagnostic('source-load', { sourceHost: url.hostname });
-      this.audio.preload = this.client.getState().transition ? 'auto' : 'metadata';
+      this.audio.preload = this.client.getState().transition || (fallback && !this._publicOuter) ? 'auto' : 'metadata';
       this.audio.src = this._url;
       if (this._publicOuter) {
         // Metadata loading must never briefly play a trial or publish its
@@ -652,6 +1008,7 @@ export class AudioPlayer {
       }
     } catch (error) {
       if (error?.name === 'AbortError' || this._destroyed || generation !== this._generation) return;
+      if (fallback && ['AUDIO_UNAVAILABLE', 'FULL_AUDIO_REQUIRED'].includes(error?.code)) return this._loadTrack(trackId, null, preferred);
       this._fail(error);
     } finally {
       if (this._loading === operation) this._loading = null;
@@ -700,6 +1057,7 @@ export class AudioPlayer {
     if (this._destroyed || this._ending || ['error', 'blocked'].includes(this._status.state)) return;
     if (this._kind !== 'full') { this._pause('playback-guard'); return; }
     this._buffering = false;
+    this._bufferingSince = null;
     if (this.isRoomStartPending(this._roomStart)) { this._observeTime(); return; }
     this._correctDrift();
     const state = this.client.getState();
@@ -778,6 +1136,13 @@ export class AudioPlayer {
   reloadSource() {
     if (this._destroyed || !this._currentId) return Promise.resolve(false);
     this._discardNext();
+    this._finishAudioFade();
+    this._discardAlternate();
+    this._alternateRetryAt = 0;
+    this._standardRetryAt = 0;
+    this._upgradedThisTrack = false;
+    this._buffering = false;
+    this._bufferingSince = null;
     this.finishRoomStart(this._roomStart);
     ++this._generation;
     this._abort?.abort();
@@ -868,6 +1233,7 @@ export class AudioPlayer {
       return;
     }
     this._ending = true;
+    this._discardAlternate();
     this._endedKey = key;
     this._setRate(1);
     this._observeTime();
@@ -908,7 +1274,8 @@ export class AudioPlayer {
       ++this._generation;
       this._url = null;
       this._playPromise = null;
-      this._loadTrack(this._currentId);
+      this._discardAlternate();
+      this._loadTrack(this._currentId, null, this._sourceRequestQuality || undefined);
       return;
     }
     const error = new Error('这首歌暂时无法在浏览器播放，可以换一首或到原平台查看。');
@@ -919,6 +1286,8 @@ export class AudioPlayer {
   _fail(error, extra = {}) {
     this._reportDiagnostic('media-error', { code: error?.code, mediaErrorCode: this.audio.error?.code });
     this.finishRoomStart(this._roomStart);
+    this._discardAlternate();
+    this._finishAudioFade();
     this._pause('playback-guard');
     this._setRate(1);
     this._quality = null;
@@ -934,6 +1303,10 @@ export class AudioPlayer {
     this._destroyed = true;
     this._clearScheduledStart();
     this._discardNext();
+    this._finishAudioFade();
+    this._discardAlternate();
+    this._alternateAudio?.remove?.();
+    this._alternateAudio = null;
     this.finishRoomStart(this._roomStart);
     ++this._generation;
     this._abort?.abort();

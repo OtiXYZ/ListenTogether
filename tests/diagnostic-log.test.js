@@ -29,6 +29,41 @@ test('diagnostic log serializes concurrent JSONL writes with private permissions
   await assert.rejects(sink.write({ id: 21 }), error => error.code === 'DIAGNOSTICS_CLOSED');
 });
 
+test('feedback cooldown survives restart across midnight and expires at the exact two-minute boundary', async t => {
+  const directory = await temporary(t);
+  let clock = Date.parse(`${date}T23:59:30.000Z`);
+  const options = { directory, now: () => clock };
+  let sink = createDiagnosticLog(options);
+  const entry = { context: { surface: 'web' }, events: [] };
+  assert.equal(await sink.writeFeedback('听众', entry), 0);
+  await sink.close();
+  clock += 119_999;
+  sink = createDiagnosticLog(options);
+  try {
+    assert.equal(await sink.writeFeedback('听众', entry), 1);
+    clock++;
+    assert.equal(await sink.writeFeedback('听众', entry), 0);
+    assert.equal(await sink.writeFeedback('听众', entry), 120);
+  } finally { await sink.close(); }
+  assert.equal((await readdir(directory)).length, 2);
+});
+
+test('an unsuccessful private write leaves the account eligible to submit feedback again', async t => {
+  const directory = await temporary(t);
+  const destination = join(directory, filename(date));
+  const blocking = 'y'.repeat(190);
+  const sink = createDiagnosticLog({ directory, now, maxFileBytes: 200 });
+  try {
+    await writeFile(destination, blocking);
+    const entry = { context: { surface: 'web' }, events: [] };
+    await assert.rejects(sink.writeFeedback('听众', entry), { code: 'DIAGNOSTICS_FILE_FULL' });
+    await writeFile(destination, '');
+    assert.equal(await sink.writeFeedback('听众', entry), 0);
+    assert.equal(await sink.writeFeedback('听众', entry), 120);
+    assert.equal((await readFile(destination, 'utf8')).trim().split('\n').length, 1);
+  } finally { await sink.close(); }
+});
+
 test('startup removes abandoned compaction files while preserving unrelated temporary files', async t => {
   const directory = await temporary(t);
   const abandoned = `${filename('2026-11-06')}.00000000-0000-4000-8000-000000000001.tmp`;

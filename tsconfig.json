@@ -47,7 +47,10 @@
     ".vinext",
     ".wrangler",
     ".sites-runtime",
+    "output",
     "outputs",
+    "mobile/harmony/entry/build",
+    "vendor/folia",
     "work"
   ]
 }

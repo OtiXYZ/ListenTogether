@@ -1,14 +1,33 @@
 const storageKey = 'tongpin-playback-effects-v1';
 const changeEvent = 'tongpin-playback-effects-change';
-const defaultEffects = { style: 'classic', floatCover: false, classicBeat: false, blurControls: false };
+export const foliaModes = [
+  ['classic', '流光'], ['cadenza', '心象'], ['partita', '云阶'], ['fume', '浮名'],
+  ['monet', '莫奈'], ['cappella', '群唱'], ['tilt', '倾诉'], ['claddagh', '回环'],
+  ['diorama', '镜台'], ['pendolo', '时计'], ['sonnet', '商籁'], ['tempera', '凝彩'],
+  ['lumiere', '绘光'], ['hanabi', '花火'], ['machi', '町景'], ['nebbia', '雾笺'], ['still', '静止'],
+];
+const defaultEffects = {
+  style: 'folia', foliaMode: 'tempera', showTranslation: false,
+  floatCover: false, classicBeat: false, blurControls: false,
+  pendoloSmooth: true, pendoloDensity: 50,
+  cappellaStickers: false,
+};
 let currentEffects;
 
 function normalizeEffects(value) {
+  const pendoloDensity = value?.pendoloDensity;
   return {
-    style: value?.style === 'kinetic' ? 'kinetic' : 'classic',
+    style: ['classic', 'kinetic', 'folia'].includes(value?.style) ? value.style : defaultEffects.style,
+    foliaMode: foliaModes.some(([mode]) => mode === value?.foliaMode) ? value.foliaMode : defaultEffects.foliaMode,
+    showTranslation: value?.showTranslation === true,
     floatCover: value?.floatCover === true,
     classicBeat: value?.classicBeat === true,
     blurControls: value?.blurControls === true,
+    pendoloSmooth: value?.pendoloSmooth !== false,
+    pendoloDensity: Number.isFinite(pendoloDensity)
+      ? Math.min(100, Math.max(0, Math.round(pendoloDensity)))
+      : defaultEffects.pendoloDensity,
+    cappellaStickers: value?.cappellaStickers === true,
   };
 }
 
@@ -32,58 +51,233 @@ export function desktopEffectsMedia() {
   return matchMedia('(min-width: 761px) and (hover: hover) and (pointer: fine)');
 }
 
+function savePlaybackEffects(effects) {
+  currentEffects = normalizeEffects(effects);
+  try { localStorage.setItem(storageKey, JSON.stringify(currentEffects)); }
+  catch { /* Apply the selection for this page when device storage is unavailable. */ }
+  window.dispatchEvent(new CustomEvent(changeEvent, { detail: currentEffects }));
+}
+
+const effectChoices = [
+  ['classic', '经典 · AM 风格', 'classic'],
+  ['kinetic', '立体运镜', 'kinetic'],
+  ...foliaModes.map(([mode, label]) => [`folia:${mode}`, label, `folia-${mode}`]),
+];
+
 export const playbackEffectsOptions = `
   <fieldset class="playback-effects-options">
     <legend class="lp-sr">播放动效样式</legend>
-    <label><input type="radio" name="playback-effects" value="classic">
-      <span><strong>经典 · AM 风格</strong><small>封面取色与滚动歌词</small></span>
-    </label>
-    <label><input type="radio" name="playback-effects" value="kinetic">
-      <span><strong>立体运镜</strong><small>整句歌词运镜与节拍背景</small></span>
-    </label>
-  </fieldset>
-  <label class="playback-effects-float">
-    <span><strong>封面与控件漂浮</strong><small id="playback-float-description">实验性 · 适用于立体运镜的封面页</small></span>
-    <input type="checkbox" role="switch" name="float-cover" aria-label="封面与控件漂浮" aria-describedby="playback-float-description">
-  </label>
-  <label class="playback-effects-float">
-    <span><strong>背景随鼓点律动</strong><small id="playback-beat-description">实验性 · 适用于 AM 风格歌词</small></span>
-    <input type="checkbox" role="switch" name="classic-beat" aria-label="背景随鼓点律动" aria-describedby="playback-beat-description">
-  </label>
-  <label class="playback-effects-float playback-effects-desktop">
-    <span><strong>封面与控件背景模糊</strong><small id="playback-blur-description">立体运镜歌词页 · 向右渐退</small></span>
-    <input type="checkbox" role="switch" name="blur-controls" aria-label="封面与控件背景模糊" aria-describedby="playback-blur-description">
-  </label>`;
+    ${effectChoices.map(([value, label, preview]) => `
+      <label>
+        <img src="${new URL(`./playback-previews/${preview}.webp`, import.meta.url)}" alt="" loading="lazy" decoding="async">
+        <span><input type="radio" name="playback-effects" value="${value}"><strong>${label}</strong></span>
+      </label>`).join('')}
+  </fieldset>`;
 
 export function bindPlaybackEffectsPicker(container) {
-  const radios = container.querySelectorAll('[name="playback-effects"]');
-  const floatCover = container.querySelector('[name="float-cover"]');
-  const classicBeat = container.querySelector('[name="classic-beat"]');
-  const blurControls = container.querySelector('[name="blur-controls"]');
-  let settings = readPlaybackEffects();
-  function update() {
-    for (const radio of radios) radio.checked = radio.value === settings.style;
-    floatCover.checked = settings.floatCover;
-    floatCover.disabled = settings.style !== 'kinetic';
-    classicBeat.checked = settings.classicBeat;
-    classicBeat.disabled = settings.style !== 'classic';
-    blurControls.checked = settings.blurControls;
-    blurControls.disabled = settings.style !== 'kinetic';
+  const effects = readPlaybackEffects();
+  const choice = effects.style === 'folia' ? `folia:${effects.foliaMode}` : effects.style;
+  for (const radio of container.querySelectorAll('[name="playback-effects"]')) {
+    radio.checked = radio.value === choice;
   }
-  container.onchange = event => {
-    if (![floatCover, classicBeat, blurControls].includes(event.target) && event.target.name !== 'playback-effects') return;
-    settings = normalizeEffects({
-      style: container.querySelector('[name="playback-effects"]:checked')?.value,
-      floatCover: floatCover.checked,
-      classicBeat: classicBeat.checked,
-      blurControls: blurControls.checked,
-    });
-    currentEffects = settings;
-    try { localStorage.setItem(storageKey, JSON.stringify(settings)); }
-    catch { /* Apply the selection for this page when device storage is unavailable. */ }
-    window.dispatchEvent(new CustomEvent(changeEvent, { detail: settings }));
-    update();
+  container.onchange = ({ target }) => {
+    if (target.name !== 'playback-effects' || !target.checked) return;
+    const saved = readPlaybackEffects();
+    const [style, foliaMode = saved.foliaMode] = target.value.split(':');
+    savePlaybackEffects({ ...saved, style, foliaMode });
   };
-  update();
   container.querySelector('[name="playback-effects"]:checked')?.focus({ preventScroll: true });
+}
+
+const isPendolo = (style, mode) => style === 'folia' && mode === 'pendolo';
+const effectSettings = [
+  {
+    key: 'showTranslation', name: 'show-translation', label: '显示歌词翻译',
+    description: '歌曲提供译词时显示',
+  },
+  {
+    key: 'cappellaStickers', name: 'cappella-stickers', label: '显示表情包',
+    description: '在群唱对话中显示表情包',
+    applies: (style, mode) => style === 'folia' && mode === 'cappella',
+  },
+  {
+    key: 'pendoloSmooth', name: 'pendolo-smooth', label: '平滑换句',
+    description: '歌词沿表盘平滑移入和移出',
+    applies: isPendolo,
+  },
+  {
+    key: 'pendoloDensity', name: 'pendolo-density', label: '歌词疏密',
+    range: true,
+    applies: isPendolo,
+  },
+  {
+    key: 'floatCover', name: 'float-cover', label: '封面与控件漂浮',
+    description: '实验性 · 立体运镜封面页',
+    applies: style => style === 'kinetic',
+  },
+  {
+    key: 'classicBeat', name: 'classic-beat', label: '背景随鼓点律动',
+    description: '实验性 · AM 风格歌词',
+    applies: style => style === 'classic',
+  },
+  {
+    key: 'blurControls', name: 'blur-controls', label: '封面与控件背景模糊',
+    description: '歌词页 · 向右渐退',
+    applies: style => style !== 'classic' && desktopEffectsMedia().matches
+      && !document.documentElement.hasAttribute('data-tongpin-android')
+      && (CSS.supports('backdrop-filter', 'blur(1px)') || CSS.supports('-webkit-backdrop-filter', 'blur(1px)')),
+  },
+];
+
+function renderEffectSetting({ name, label, description, range }) {
+  if (range) return `
+      <label class="playback-effect-range">
+        <span class="playback-effect-range-heading"><strong>${label}</strong><output aria-hidden="true"></output></span>
+        <span class="playback-effect-range-track">
+          <span aria-hidden="true">疏</span>
+          <input type="range" name="${name}" min="0" max="100" aria-label="${label}">
+          <span aria-hidden="true">密</span>
+        </span>
+      </label>`;
+  return `
+      <label class="playback-effect-switch">
+        <span><strong>${label}</strong><small id="playback-${name}-description">${description}</small></span>
+        <input type="checkbox" role="switch" name="${name}" aria-label="${label}" aria-describedby="playback-${name}-description">
+      </label>`;
+}
+
+function syncPlaybackEffectSettings(view) {
+  if (!view) return;
+  const effects = readPlaybackEffects();
+  const applicable = effectSettings.filter(option => !option.applies || option.applies(effects.style, effects.foliaMode));
+  const entry = view.querySelector('[data-playback-effect-settings-entry]');
+  if (entry) entry.disabled = applicable.length === 0;
+
+  const container = view.querySelector('.playback-effect-settings');
+  if (!container) return;
+  const visibleNames = applicable.map(option => option.name).join(' ');
+  if (container.dataset.visibleNames !== visibleNames) {
+    container.dataset.visibleNames = visibleNames;
+    container.innerHTML = applicable.map(renderEffectSetting).join('') || '<p>当前样式在这台设备上没有可调选项。</p>';
+  }
+  for (const { key, name, range } of applicable) {
+    const input = container.querySelector(`[name="${name}"]`);
+    if (range) {
+      const percent = `${effects[key]}%`;
+      input.value = effects[key];
+      input.setAttribute('aria-valuetext', percent);
+      input.closest('label').querySelector('output').value = percent;
+    } else {
+      input.checked = effects[key];
+    }
+  }
+  function updateEffect(target, value) {
+    const option = applicable.find(({ name }) => name === target.name);
+    const saved = readPlaybackEffects();
+    if (option && saved[option.key] !== value) savePlaybackEffects({ ...saved, [option.key]: value });
+  }
+  container.onchange = ({ target }) => {
+    if (target.type === 'checkbox') updateEffect(target, target.checked);
+  };
+  container.oninput = ({ target }) => {
+    if (target.type === 'range') updateEffect(target, target.valueAsNumber);
+  };
+}
+
+const playbackPageContent = {
+  page: ['播放页', `<div class="playback-page-options">
+    <button type="button" data-playback-page="effects"><span>播放动效</span></button>
+    <button type="button" data-playback-page="settings" data-playback-effect-settings-entry disabled><span>播放动效设置</span></button>
+  </div>`],
+  effects: ['播放动效', `<div class="playback-effects-picker">${playbackEffectsOptions}</div>`],
+  settings: ['播放动效设置', '<div class="playback-effect-settings"></div>'],
+};
+
+export function createPlaybackSettingsScreen(dialog, { rootBackLabel }) {
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  let activeView;
+  let page;
+  let outgoingView;
+  let closing = false;
+
+  function animate(view, from, to) {
+    if (reducedMotion.matches) return;
+    return view.animate(
+      [{ transform: from }, { transform: `translateX(${to})` }],
+      { duration: 300, easing: 'cubic-bezier(.22, .72, .24, 1)' },
+    );
+  }
+
+  function show(nextPage, returning = false) {
+    if (closing || (dialog.open && page === nextPage)) return;
+    outgoingView?.remove();
+    const previous = activeView;
+    const [title, content] = playbackPageContent[nextPage];
+    const view = document.createElement('section');
+    view.className = 'playback-settings-view';
+    view.innerHTML = `<header class="playback-settings-header">
+      <button type="button" class="playback-page-back" data-playback-back>${nextPage === 'page' ? rootBackLabel : '返回播放页'}</button>
+      <h2 id="${dialog.id}-title" tabindex="-1">${title}</h2>
+    </header><div class="playback-settings-content">${content}</div>`;
+    previous?.querySelector('h2').removeAttribute('id');
+    dialog.append(view);
+    activeView = view;
+    page = nextPage;
+    syncPlaybackEffectSettings(view);
+    if (!dialog.open) dialog.showModal();
+    const picker = view.querySelector('.playback-effects-picker');
+    if (picker) bindPlaybackEffectsPicker(picker);
+    else view.querySelector('h2').focus({ preventScroll: true });
+    if (previous) {
+      const position = getComputedStyle(previous).transform;
+      for (const motion of previous.getAnimations()) motion.cancel();
+      previous.inert = true;
+      previous.setAttribute('aria-hidden', 'true');
+      previous.classList.toggle('is-on-top', returning);
+      outgoingView = previous;
+      const motion = animate(previous, position, returning ? '100%' : '-24%');
+      if (motion) void motion.finished.then(() => previous.remove(), () => previous.remove());
+      else previous.remove();
+    }
+    animate(view, returning ? 'translateX(-24%)' : 'translateX(100%)', '0');
+  }
+
+  function back() {
+    if (!dialog.open || closing) return;
+    if (page !== 'page') {
+      show('page', true);
+      return;
+    }
+    closing = true;
+    outgoingView?.remove();
+    const position = getComputedStyle(activeView).transform;
+    for (const motion of activeView.getAnimations()) motion.cancel();
+    const motion = reducedMotion.matches ? null : activeView.animate(
+      [{ transform: position }, { transform: 'translateX(100%)' }],
+      { duration: 260, easing: 'cubic-bezier(.32, .1, .65, .92)' },
+    );
+    if (motion) void motion.finished.then(() => dialog.close(), () => {});
+    else dialog.close();
+  }
+
+  dialog.addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (!button || button.disabled) return;
+    if (button.hasAttribute('data-playback-back')) back();
+    else if (button.dataset.playbackPage) show(button.dataset.playbackPage);
+  });
+  dialog.addEventListener('cancel', event => {
+    event.preventDefault();
+    back();
+  });
+  dialog.addEventListener('close', () => {
+    if (dialog.open) return;
+    dialog.replaceChildren();
+    page = activeView = outgoingView = undefined;
+    closing = false;
+  });
+  const sync = () => syncPlaybackEffectSettings(activeView);
+  watchPlaybackEffects(sync);
+  desktopEffectsMedia().addEventListener('change', sync);
+  return { open: () => show('page'), back };
 }

@@ -4,7 +4,7 @@
 
 ## 本地运行
 
-需要 Node.js 22.13 或以上。
+需要 Node.js 24 或以上。第一次启动会构建 Folia 歌词渲染器，需要访问其源码和锁文件中的构建依赖。生成的网页资源由同频提供。
 
 ```sh
 npm run dev:local -- --host 127.0.0.1
@@ -27,3 +27,7 @@ node scripts/package-selfhost.mjs
 - [网易云浏览器连接器](docs/netease-browser-bridge-r021.md)
 - [Android 客户端](mobile/android/README.md)
 - [鸿蒙客户端](mobile/harmony/README.md)
+
+## 开源许可
+
+同频按 [GNU AGPL 3.0](LICENSE) 发布。歌词模式使用 [Folia v0.7.28](https://github.com/chthollyphile/folia-major/tree/a44758bbc02929225ca7304b5a4c4580d7b4e87b) 的原版渲染器。适配和构建配置在 [vendor/folia](vendor/folia/)。`npm run build:folia` 按固定提交和 SHA-256 构建，保留 Folia 和渲染资源各自的许可声明。

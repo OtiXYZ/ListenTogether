@@ -18,13 +18,54 @@ test('lyric adapter keeps LRC timestamps, translations and line breaks and fetch
   const url = new URL(calls[0].input);
   assert.equal(url.origin + url.pathname, 'https://music.163.com/api/song/lyric');
   assert.equal(url.searchParams.get('id'), '123');
+  assert.equal(url.searchParams.get('yv'), '-1');
   assert.equal(calls[0].init.redirect, 'manual');
   assert.equal(calls[0].init.headers.Cookie, undefined);
 });
 
+test('NetEase returns native word timing alongside the existing line and translation tracks', async () => {
+  const lrc = '[00:01.20]今晚风很轻';
+  const translation = '[00:01.20]A soft breeze tonight';
+  const yrc = '[1200,2120](1200,900,0)今晚(2100,450,0)风(2550,770,0)很轻\n[4080,1120](4080,1120,0)慢慢听';
+  const result = await fetchLyrics(track, { fetchImpl: async () => json({
+    code: 200,
+    lrc: { lyric: lrc },
+    tlyric: { lyric: translation },
+    yrc: { lyric: '\uFEFF' + yrc.replace('\n', '\r\n') + '\u0000' },
+  }) });
+  assert.deepEqual(result, { lrc, translation, instrumental: false, wordLyrics: { format: 'yrc', text: yrc } });
+});
+
+test('unusable word timing leaves the line display available', async () => {
+  const lrc = '[00:01.20]今晚风很轻';
+  for (const lyric of ['', 'parse error', '[1200,2120](1200,900,0)(2100,450,0)', '[1200,2120]没有逐词标签']) {
+    const result = await fetchLyrics(track, { fetchImpl: async () => json({ code: 200, lrc: { lyric: lrc }, yrc: { lyric } }) });
+    assert.deepEqual(result, { lrc, translation: '', instrumental: false });
+  }
+});
+
+test('NetEase uses native line starts and complete lyric text when plain LRC is missing or blank', async () => {
+  const yrc = [
+    '{"t":0,"c":[{"tx":"平台元数据"}]}',
+    '[61203,2000](61220,310,0)Your (61530,570,0)whole line (62100,1103,0)stays (here)',
+    '[65504,400](65504,400,0)',
+    '[66501,1000](66501,1000,0)听见',
+  ].join('\n');
+  const translation = '[01:01.203]保留整句';
+  for (const lrc of [undefined, { lyric: ' \r\n\t' }]) {
+    const result = await fetchLyrics(track, { fetchImpl: async () => json({
+      code: 200, lrc, tlyric: { lyric: translation }, yrc: { lyric: yrc },
+    }) });
+    assert.deepEqual(result, {
+      lrc: '[01:01.203]Your whole line stays (here)\n[01:06.501]听见',
+      translation, instrumental: false, wordLyrics: { format: 'yrc', text: yrc },
+    });
+  }
+});
+
 test('lyric adapter distinguishes missing lyrics and instrumental tracks', async () => {
   assert.deepEqual(await fetchLyrics(track, { fetchImpl: async () => json({ code: 200, uncollected: true }) }), { lrc: '', translation: '', instrumental: false });
-  for (const body of [{ code: 200, nolyric: true }, { code: 200, lrc: { lyric: '[99:00.00]纯音乐，请欣赏' } }]) {
+  for (const body of [{ code: 200, nolyric: true, yrc: { lyric: '[1200,900](1200,900,0)平台占位' } }, { code: 200, lrc: { lyric: '[99:00.00]纯音乐，请欣赏' } }]) {
     assert.deepEqual(await fetchLyrics(track, { fetchImpl: async () => json(body) }), { lrc: '', translation: '', instrumental: true });
   }
 });
@@ -91,7 +132,8 @@ function fixture(t, lyricImpl = async () => ({ lrc: '[00:01.00]原创测试', tr
 }
 
 test('lyrics require a session and a track known to the listener; arbitrary IDs never fetch', async t => {
-  const f = fixture(t);
+  const wordLyrics = { format: 'yrc', text: '[1000,600](1000,600,0)原创测试' };
+  const f = fixture(t, async () => ({ lrc: '[00:01.00]原创测试', translation: '', instrumental: false, wordLyrics }));
   assert.equal((await f.request('/api/lyrics?trackId=netease:123')).response.status, 401);
   const alice = await f.login('柠七');
   const bob = await f.login('叶舟');
@@ -103,6 +145,7 @@ test('lyrics require a session and a track known to the listener; arbitrary IDs 
   const result = await f.request('/api/lyrics?trackId=netease:123', { cookie: alice });
   assert.equal(result.response.status, 200);
   assert.equal(result.data.lrc, '[00:01.00]原创测试');
+  assert.deepEqual(result.data.wordLyrics, wordLyrics);
   assert.equal(result.data.instrumental, false);
   assert.equal(result.response.headers.get('cache-control'), 'no-store');
   assert.equal(f.calls.length, 1);
