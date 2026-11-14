@@ -7,7 +7,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { ResolverCache } from './resolver-cache.js';
 import { MAX_IMPORT_TRACKS, MAX_QQ_IMPORT_TRACKS, normalizePlaylistImportInput, parseRequestedQuality, validateAudioUrl } from './music-providers.js';
 import { MAX_SAVED_PLAYLISTS, createPlaylistImportJobs } from './playlist-import-jobs.js';
-import { createClientDiagnostics, MAX_BATCH_BYTES } from './client-diagnostics.js';
+import { createClientDiagnostics, MAX_BATCH_BYTES, PLAYBACK_FEEDBACK_PATH, playbackFeedback } from './client-diagnostics.js';
 import { BILIBILI_SOURCE_ID, bilibiliVideoURL, readBilibiliTrack, readBilibiliVideo, streamBilibiliAudio } from './bilibili.js';
 
 const DEFAULT_WHITELIST = ['听众'];
@@ -1213,6 +1213,9 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
       }
       if (path === '/api/diagnostics' && request.method === 'POST') {
         return clientDiagnostics(await body(request, MAX_BATCH_BYTES), { session, sink: env.CLIENT_DIAGNOSTICS });
+      }
+      if (path === PLAYBACK_FEEDBACK_PATH && request.method === 'POST') {
+        return playbackFeedback(await body(request, MAX_BATCH_BYTES), { session, sink: env.CLIENT_DIAGNOSTICS });
       }
       if (path === '/api/profile/avatar' && request.method === 'GET') {
         const profile = await env.DB.prepare('SELECT avatar_json FROM user_profiles WHERE username = ?').bind(username).first();

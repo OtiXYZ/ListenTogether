@@ -16,10 +16,13 @@ export function formatTime(seconds) {
 const activityDate = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'long', timeZone: 'Asia/Shanghai' });
 
 export function formatRoomActivityTime(timestamp, now = Date.now()) {
+  if (timestamp < now) {
+    const date = activityDate.format(timestamp);
+    if (date !== activityDate.format(now)) return date;
+  }
   const elapsed = now - timestamp;
   if (elapsed <= 30_000) return '现在';
   const elapsedMinutes = elapsed / 60_000;
-  if (elapsedMinutes >= 24 * 60) return activityDate.format(timestamp);
   if (elapsedMinutes < 60) return `${Math.min(59, Math.round(elapsedMinutes))}分钟前`;
 
   const hours = Math.floor(elapsedMinutes / 60);
@@ -31,13 +34,14 @@ export function formatRoomActivity(entry, now = Date.now()) {
   const date = new Date(entry?.time);
   const timestamp = date.getTime();
   if (entry?.time == null || !Number.isFinite(timestamp)) return null;
-  const memberId = entry.type === 'skip' ? null : entry.memberId;
+  const { type } = entry;
+  const memberId = type === 'skip' ? null : entry.memberId;
   let description;
-  if (entry.type === 'request') description = `点了《${entry.trackTitle || '歌曲'}》`;
-  else if (entry.type === 'join') description = '加入了房间';
-  else if (entry.type === 'skip') description = '发起了切歌投票';
+  if (type === 'request') description = `点了《${entry.trackTitle || '歌曲'}》`;
+  else if (type === 'join') description = '加入了房间';
+  else if (type === 'skip') description = '发起了切歌投票';
   else return null;
-  return { memberId, actor: memberId || '有人', description, time: formatRoomActivityTime(timestamp, now), dateTime: date.toISOString() };
+  return { type, memberId, actor: type === 'skip' ? '' : memberId || '有人', description, time: formatRoomActivityTime(timestamp, now), dateTime: date.toISOString() };
 }
 
 const clone = value => JSON.parse(JSON.stringify(value));
@@ -67,9 +71,13 @@ export function clearSessionVolume(storage = browserSessionStorage()) {
   catch { /* Optional playback session storage. */ }
 }
 
-export function playlistImportSummary(jobs = []) {
+export function latestPlaylistImportResult(jobs) {
+  return jobs.find(job => job.status === 'succeeded' || job.status === 'failed');
+}
+
+export function playlistImportSummary(jobs = [], { includeResult = true } = {}) {
   const pending = jobs.filter(pendingPlaylistImport);
-  const latest = jobs.find(job => job.status === 'succeeded' || job.status === 'failed');
+  const latest = includeResult ? latestPlaylistImportResult(jobs) : null;
   const lines = pending.slice(0, 3).map(job => {
     const name = job.name ? `《${job.name}》` : '歌单';
     if (job.status === 'queued') return `${name}等待导入`;
@@ -159,7 +167,7 @@ export class RoomClient {
     visibilityTarget = typeof document !== 'undefined' ? document : null,
     resolvePublicQQ = resolveQQPublicSource, diagnostics,
   } = {}) {
-    this._diagnostics = diagnostics === undefined ? new PlaybackDiagnostics({ fetchImpl, storage, clock, monotonicClock, eventTarget, visibilityTarget }) : diagnostics;
+    this._diagnostics = diagnostics === undefined ? new PlaybackDiagnostics({ fetchImpl, storage, sessionStorage, clock, monotonicClock, eventTarget, visibilityTarget }) : diagnostics;
     this._fetch = fetchImpl;
     this._storage = storage;
     this._sessionStorage = sessionStorage;
@@ -226,7 +234,7 @@ export class RoomClient {
     this._defaultVolume = storedVolume(preferences.volume) ?? DEFAULT_VOLUME;
     this._volume = storedVolume(session.volume) ?? this._defaultVolume;
     this._muted = preferences.muted === true;
-    this._showVolumeSlider = preferences.showVolumeSlider !== false;
+    this._showVolumeSlider = preferences.showVolumeSlider === true;
     this._showDockGradient = preferences.showDockGradient !== false;
     this._lastAudibleVolume = this._volume || storedVolume(session.lastAudibleVolume) || DEFAULT_VOLUME;
   }
@@ -239,6 +247,23 @@ export class RoomClient {
 
   reportDiagnostic(type, data) {
     try { this._diagnostics?.record(type, data); } catch { /* Diagnostics never interrupt playback. */ }
+  }
+
+  async submitPlaybackFeedback(media = {}) {
+    if (!this._user || !this._diagnostics?.submitFeedback) throw new Error('暂时无法发送反馈');
+    return this._diagnostics.submitFeedback({
+      ...media,
+      trackId: this._room.current?.id,
+      expectedPosition: this.getExpectedPosition(),
+      revision: this._room.revision,
+      playbackVersion: this._room.playbackVersion,
+      playing: Boolean(this._room.playing),
+      connected: this._connected,
+    });
+  }
+
+  clearPlaybackFeedback() {
+    this._diagnostics?.clearFeedback?.();
   }
 
   _emit() { for (const listener of this._listeners) listener(this.getState()); }
@@ -499,6 +524,7 @@ export class RoomClient {
 
   _applyBootstrap(data) {
     if (!data?.user?.username || !Number.isFinite(data?.room?.revision)) throw new ApiError('服务器没有返回可用的房间状态。', { code: 'INVALID_RESPONSE' });
+    this._diagnostics?.setFeedbackOwner?.(data.user.username);
     this._setListeningUser(data.user.username);
     this._user = data.user;
     this._avatar = data.user.avatar || null;
@@ -671,6 +697,7 @@ export class RoomClient {
     const next = typeof data?.user?.username === 'string' ? data.user.username : '';
     if (!next) throw new ApiError('服务器没有返回新名字，请重试。', { code: 'INVALID_RESPONSE' });
     this._renameLocalUser(next);
+    this._diagnostics?.setFeedbackOwner?.(next);
     this._room.members = (this._room.members || []).map(member => member.id === previous
       ? { ...member, id: next, name: next, initials: [...next][0] } : member);
     this._rebuildCatalog();

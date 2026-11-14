@@ -1,0 +1,183 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { AudioPlayer, WEAK_NETWORK_STORAGE_KEY } from '../public/audio-player.js';
+
+const flush = () => new Promise(resolve => setImmediate(resolve));
+const standard = { format: 'mp3', bitrate: 128000, level: 'standard' };
+const lossless = { format: 'flac', bitrate: 1024000, level: 'lossless', lossless: true };
+const track = { id: 'qq:first', platform: 'qq', duration: 90 };
+
+class Media extends EventTarget {
+  readyState = 3;
+  duration = 90;
+  currentTime = 0;
+  playbackRate = 1;
+  paused = true;
+  src = '';
+  end = null;
+  volume = 1;
+  muted = false;
+  get buffered() {
+    return { length: this.end === null ? 0 : 1, start: () => 0, end: () => this.end };
+  }
+  async play() { this.paused = false; }
+  pause() { this.paused = true; }
+  load() {}
+  removeAttribute(name) { if (name === 'src') this.src = ''; }
+}
+
+function setup(enabled = true) {
+  const active = new Media();
+  const spare = new Media();
+  const storage = new Map([[WEAK_NETWORK_STORAGE_KEY, enabled ? '1' : '0']]);
+  const requests = [];
+  const positions = [];
+  const events = [];
+  let listener;
+  let state = { currentId: track.id, current: track, playing: true, connected: true, playbackVersion: 1,
+    revision: 1, queue: [], volume: .65 };
+  const client = {
+    getState: () => state,
+    getExpectedPosition: () => active.currentTime,
+    subscribe(fn) { listener = fn; return () => { listener = null; }; },
+    async resolveTrack(id, { quality, signal }) {
+      requests.push({ id, quality, signal });
+      const available = quality === 'standard' ? standard : lossless;
+      return { url: `https://dl.stream.qqmusic.qq.com/${id.split(':')[1]}.${available.format}`,
+        kind: 'full', quality: available, requestedQuality: quality };
+    },
+    setAudioPosition(seconds, { trackId }) { positions.push({ seconds, trackId }); },
+    reportDiagnostic(type) { events.push(type); },
+  };
+  const player = new AudioPlayer(client, { audio: active, storage: {
+    getItem: key => storage.get(key), setItem: (key, value) => storage.set(key,value),
+  }, syncInterval: 0, createPreloadAudio: () => spare });
+  const update = (change = {}) => {
+    state = { ...state, ...change };
+    listener(state);
+  };
+  return { player, active, spare, requests, positions, events, storage, update, client };
+}
+
+test('normal playback resolves FLAC directly and the new switch is persisted without changing the room', async () => {
+  const { player, active, requests, spare, storage, client } = setup(false);
+  try {
+    await flush();
+    const startingState = client.getState();
+    assert.deepEqual(requests.map(request => request.quality), ['auto']);
+    assert.match(active.src, /\.flac$/);
+    assert.equal(spare.src, '');
+    player.setWeakNetwork(true);
+    assert.equal(storage.get(WEAK_NETWORK_STORAGE_KEY), '1');
+    assert.equal(player.getStatus().weakNetwork, true);
+    assert.equal(client.getState(), startingState);
+    assert.match(player.audio.src, /\.flac$/);
+  } finally { player.destroy(); }
+});
+
+test('FLAC upgrades only after it is buffered and playing at the standard track position', async () => {
+  const { player, active, spare, requests, update, client, events } = setup();
+  try {
+    await flush();
+    assert.match(player.audio.src, /\.mp3$/);
+    active.currentTime = 12;
+    active.end = 16;
+    update();
+    assert.deepEqual(requests.map(request => request.quality), ['standard']);
+    active.end = 24;
+    update();
+    await flush();
+    assert.match(spare.src, /\.flac$/);
+    assert.equal(spare.muted, true);
+    assert.equal(player.audio, active);
+    spare.currentTime = 12;
+    spare.end = 16;
+    update();
+    await flush();
+    assert.equal(player.audio, active);
+    spare.end = 25;
+    let start;
+    spare.play = () => new Promise(resolve => { start = () => { spare.paused = false; resolve(); }; });
+    update();
+    await flush();
+    assert.equal(player.audio, active);
+    assert.equal(active.paused, false);
+    assert.equal(player.getStatus().quality.format, 'mp3');
+    start();
+    await new Promise(resolve => setTimeout(resolve, 8));
+    assert.equal(client.getState().playbackVersion, 1);
+    assert.equal(player.audio, spare);
+    assert.equal(player.currentTime, 12);
+    assert.equal(player.getStatus().quality.format, 'flac');
+    assert.equal(events.filter(type => type === 'quality-handoff').length, 1);
+    await new Promise(resolve => setTimeout(resolve, 110));
+    assert.equal(active.paused, true);
+    assert.equal(active.src, '');
+    assert.equal(spare.volume, .65);
+  } finally { player.destroy(); }
+});
+
+test('the alternate stops on buffering and late candidate completion cannot affect a different track', async () => {
+  const { player, active, spare, requests, update } = setup();
+  try {
+    await flush();
+    active.end = 30;
+    active.currentTime = 10;
+    update();
+    await flush();
+    assert.match(spare.src, /\.flac$/);
+    active.dispatchEvent(new Event('waiting'));
+    assert.equal(spare.src, '');
+    assert.equal(requests.at(-1).signal.aborted, true);
+    assert.match(active.src, /\.mp3$/);
+    update({ playing: false });
+    const next = { ...track, id: 'qq:second' };
+    update({ current: next, currentId: next.id, playbackVersion: 2, playing: true });
+    await flush();
+    assert.match(player.audio.src, /second\.mp3$/);
+    assert.equal(player.getStatus().currentId, next.id);
+  } finally { player.destroy(); }
+});
+
+test('a preview or a rejected second element leaves the complete standard source playing', async () => {
+  for (const rejectPlayback of [false, true]) {
+    const { player, active, spare, update, client } = setup();
+    try {
+      await flush();
+      active.currentTime = 5;
+      active.end = 18;
+      const resolve = client.resolveTrack;
+      if (!rejectPlayback) client.resolveTrack = async (...args) => ({ ...await resolve(...args), kind: 'preview' });
+      update();
+      await flush();
+      if (rejectPlayback) {
+        spare.currentTime = 5;
+        spare.end = 22;
+        spare.play = () => Promise.reject(Object.assign(new Error('Blocked'), { name:'NotAllowedError' }));
+        update();
+        await flush();
+      }
+      assert.equal(player.audio, active);
+      assert.equal(player.getStatus().state, 'playing');
+      assert.equal(player.getStatus().quality.format, 'mp3');
+      assert.equal(spare.src, '');
+    } finally { player.destroy(); }
+  }
+});
+
+test('when the standard tier is unavailable, the verified FLAC path can start', async () => {
+  const { player, active, requests, client } = setup();
+  const resolve = client.resolveTrack;
+  client.resolveTrack = async (...args) => {
+    const result = await resolve(...args);
+    return args[1].quality === 'standard' ? { ...result, kind: 'preview' } : result;
+  };
+  try {
+    // Reload cancels the constructor's in-flight lookup, exercising the same path as a track change.
+    await player.reloadSource();
+    await flush();
+    assert.deepEqual(requests.slice(-2).map(request => request.quality), ['standard','auto']);
+    assert.match(active.src, /\.flac$/);
+    assert.equal(player.getStatus().kind, 'full');
+  } finally { player.destroy(); }
+});

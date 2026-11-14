@@ -1,0 +1,171 @@
+diff --git a/src/components/visualizer/tempera/VisualizerTempera.tsx b/src/components/visualizer/tempera/VisualizerTempera.tsx
+index fa76dd5..8451722 100644
+--- a/src/components/visualizer/tempera/VisualizerTempera.tsx
++++ b/src/components/visualizer/tempera/VisualizerTempera.tsx
+@@ -110,9 +110,8 @@ const VisualizerTempera: React.FC<VisualizerSharedProps> = (props) => {
+         return generated;
+     }, [isInstrumental]);
+ 
+-    const programLines = showText
+-        ? (committedLines.length > 0 ? committedLines : virtualLines)
+-        : EMPTY_TEMPERA_LINES;
++    // The background uses the same shot program without drawing the lyrics.
++    const programLines = committedLines.length > 0 ? committedLines : virtualLines;
+     const wholeLineLyrics = temperaTuning.wholeLineLyrics;
+     const program = useMemo(
+         () => compileTemperaProgram(programLines, committedSeed, { wholeLineLyrics }),
+@@ -197,7 +196,7 @@ const VisualizerTempera: React.FC<VisualizerSharedProps> = (props) => {
+         // handed to the live runtime instead - see TemperaPixiRuntime.swapSong. Whether the canvas
+         // is antialiased is fixed when the context is made: post-processing decides it unless the
+         // 抗锯齿 setting forces it. The 分辨率 multiplier is pushed in place (setRenderScale).
+-        rebuildKey: [currentTime, imageBlobs, lyricsFontScale, staticMode, antialias],
++        rebuildKey: [currentTime, imageBlobs, lyricsFontScale, showText, staticMode, antialias],
+         song: songContext,
+         create: async (host, song, signal) => {
+             const { TemperaPixiRuntime } = await import('./createTemperaPixiRuntime');
+@@ -212,6 +211,7 @@ const VisualizerTempera: React.FC<VisualizerSharedProps> = (props) => {
+                 antialias,
+                 currentTime,
+                 lyricsFontScale,
++                showText,
+                 staticMode,
+                 coverColors: song.coverColors,
+                 imageBlobs,
+@@ -256,6 +256,10 @@ const VisualizerTempera: React.FC<VisualizerSharedProps> = (props) => {
+         if (paused) runtimeRef.current?.renderOnce();
+     }), [currentTime, paused]);
+ 
++    const lyricsOnly = showText && !temperaTuning.showBlocks;
++    const textTheme = lyricsOnly
++        ? { ...theme, primaryColor: '#fff9ef', secondaryColor: '#f4e4d6', backgroundColor: '#191312' }
++        : theme;
+     const fallbackFontFamily = resolveThemeFontStack(theme);
+     const fallbackFontWeight = resolveThemeFontWeight(theme, 600);
+     const finalLine = lines.at(-1);
+@@ -276,7 +280,7 @@ const VisualizerTempera: React.FC<VisualizerSharedProps> = (props) => {
+                     <div
+                         className="absolute inset-0 flex items-center justify-center px-10 text-center transition-opacity duration-300"
+                         style={{
+-                            color: theme.primaryColor,
++                            color: textTheme.primaryColor,
+                             fontFamily: fallbackFontFamily,
+                             fontWeight: fallbackFontWeight,
+                             fontSize: `clamp(2rem, ${5.4 * lyricsFontScale}vw, 5.6rem)`,
+@@ -292,7 +296,7 @@ const VisualizerTempera: React.FC<VisualizerSharedProps> = (props) => {
+                 activeLine={activeLine}
+                 recentCompletedLine={creditsRecentCompletedLine}
+                 nextLines={nextLines}
+-                theme={theme}
++                theme={textTheme}
+                 subtitleTheme={subtitleTheme}
+                 translationFontSize={`clamp(${1.05 * lyricsFontScale}rem, ${2.2 * lyricsFontScale}vw, ${1.25 * lyricsFontScale}rem)`}
+                 upcomingFontSize={`clamp(${0.9 * lyricsFontScale}rem, ${1.8 * lyricsFontScale}vw, ${1.05 * lyricsFontScale}rem)`}
+diff --git a/src/components/visualizer/tempera/createTemperaPixiRuntime.ts b/src/components/visualizer/tempera/createTemperaPixiRuntime.ts
+index 226a155..2081f4c 100644
+--- a/src/components/visualizer/tempera/createTemperaPixiRuntime.ts
++++ b/src/components/visualizer/tempera/createTemperaPixiRuntime.ts
+@@ -89,6 +89,7 @@ export interface TemperaRuntimeOptions {
+     antialias: boolean;
+     currentTime: MotionValue<number>;
+     lyricsFontScale: number;
++    showText: boolean;
+     staticMode: boolean;
+     coverColors?: string[];
+     /** Stored files for the user's placed images, keyed by placement id. */
+@@ -307,6 +308,7 @@ export class TemperaPixiRuntime {
+         width: number,
+         height: number,
+     ): TemperaCreditsView | null {
++        if (!this.options.showText || !this.options.tuning.showBlocks) return null;
+         return this.creditsLayer.build({
+             theme: song.theme,
+             coverColors: song.coverColors,
+@@ -416,6 +418,7 @@ export class TemperaPixiRuntime {
+             tuning: this.options.tuning,
+             renderResolution: this.renderResolution,
+             lyricsFontScale: this.options.lyricsFontScale,
++            showText: this.options.showText,
+             staticMode: this.options.staticMode,
+             coverColors: song.coverColors,
+             imageTextures: this.imageTextures.textures,
+@@ -548,7 +551,7 @@ export class TemperaPixiRuntime {
+             // Attached only while it blurs: a parked filter on this container would take
+             // over the lyric inversion's backdrop copy (`temperaSceneFilters.ts`).
+             setTemperaTransitionBlur(scene, transitionFrame.blur);
+-            if (transitionFrame.wipe > 0.001 && transitionFrame.wipe < 1.999) {
++            if (this.options.tuning.showBlocks && transitionFrame.wipe > 0.001 && transitionFrame.wipe < 1.999) {
+                 this.overlay.drawWipe(
+                     transitionFrame.wipe,
+                     transitionFrame.wipeAngle,
+@@ -561,7 +564,7 @@ export class TemperaPixiRuntime {
+         });
+ 
+         if (!wipeDrawn) this.overlay.drawWipe(0, 0, width, height, '#000000');
+-        this.updateInkFlash(time, width, height, paragraphIndex);
++        if (this.options.tuning.showBlocks) this.updateInkFlash(time, width, height, paragraphIndex);
+         this.creditsLayer.applyFrame(creditsFrame, hasCredits, time, finalParagraph?.endTime, width, height);
+     };
+ 
+diff --git a/src/components/visualizer/tempera/temperaSceneBuilder.ts b/src/components/visualizer/tempera/temperaSceneBuilder.ts
+index 67138c8..a5ff024 100644
+--- a/src/components/visualizer/tempera/temperaSceneBuilder.ts
++++ b/src/components/visualizer/tempera/temperaSceneBuilder.ts
+@@ -116,6 +116,7 @@ export interface TemperaSceneBuildOptions {
+      */
+     renderResolution: number;
+     lyricsFontScale: number;
++    showText: boolean;
+     staticMode: boolean;
+     /** Cover-art colours for the gradient colour mode; empty falls back to the theme hues. */
+     coverColors: string[];
+@@ -532,8 +533,8 @@ export const buildTemperaScene = (
+             settleStretch: tuning.glyphSettleStretch,
+         });
+         const glyphs = buildTemperaTextViews(pixi, {
+-            placements,
+-            palette,
++            placements: options.showText ? placements : [],
++            palette: tuning.showBlocks ? palette : { ...palette, ink: '#fff9ef', shadow: '#191312' },
+             fontFamily,
+             fontWeight,
+             shadowEnabled: tuning.showDecor,
+@@ -542,7 +543,7 @@ export const buildTemperaScene = (
+             echoLayer,
+             keywordLayer,
+         });
+-        if (shot.decor.watermark && tuning.showDecor) {
++        if (options.showText && tuning.showBlocks && shot.decor.watermark && tuning.showDecor) {
+             buildTemperaWatermark(pixi, {
+                 watermark: shot.decor.watermark,
+                 palette,
+@@ -556,7 +557,7 @@ export const buildTemperaScene = (
+             // The watermark never changes within the shot: its blur is baked once, here.
+             if (blurBaker) [...watermarkLayer.children].forEach(node => replaceWithBlurred(pixi, blurBaker, node, TEMPERA_BACK_BLUR * depthBlur));
+         }
+-        if (shot.decor.fragments.length > 0 && tuning.showDecor) {
++        if (options.showText && tuning.showBlocks && shot.decor.fragments.length > 0 && tuning.showDecor) {
+             buildTemperaFragmentViews(pixi, {
+                 fragments: shot.decor.fragments,
+                 palette,
+@@ -573,7 +574,7 @@ export const buildTemperaScene = (
+         // colour mode the ramp rides along as a tint - the filter still decides the luminance,
+         // which is the only thing keeping the lyric readable over arbitrary artwork. With the
+         // inversion switched off the same ramp is applied on its own, with no backdrop read.
+-        const textFilter = createTemperaTextFilter(pixi, palette, tuning.textInversion);
++        const textFilter = options.showText ? createTemperaTextFilter(pixi, palette, tuning.textInversion) : null;
+         if (textFilter) {
+             textLayer.filters = [textFilter];
+             postProcessFilters.push(textFilter);
+@@ -586,9 +587,9 @@ export const buildTemperaScene = (
+         });
+         // A bridge shot has no type to reveal, so the camera breath may start immediately -
+         // an instrumental gap should not hold a rigid frame.
+-        const revealDoneTime = glyphs.length > 0
+-            ? Math.max(...glyphs.map(glyph => glyph.motion.settleTime))
+-            : shot.startTime;
++        const revealDoneTime = placements.reduce((lastSettleTime, placement) => (
++            placement.char.trim() ? Math.max(lastSettleTime, placement.settleTime) : lastSettleTime
++        ), shot.startTime);
+ 
+         shotContainer.pivot.set(width / 2, height / 2);
+         shotContainer.position.set(width / 2, height / 2);

@@ -1,4 +1,6 @@
 export const MAX_BATCH_BYTES = 32_768;
+export const PLAYBACK_FEEDBACK_PATH = '/api/client-diagnostics/feedback';
+export const PLAYBACK_FEEDBACK_INTERVAL = 120_000;
 const MAX_EVENTS = 64;
 const MINUTE = 60_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -24,34 +26,88 @@ const response = (status, value, headers = {}) => Response.json(value, {
   status, headers: { 'Cache-Control': 'no-store', ...headers },
 });
 
+function sanitizeData(input) {
+  if (!object(input)) return null;
+  const data = {};
+  for (const [key, value] of Object.entries(input)) {
+    if (NUMBER_FIELDS.has(key)) {
+      if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+      data[key] = value;
+    } else if (BOOLEAN_FIELDS.has(key)) {
+      if (typeof value !== 'boolean') return null;
+      data[key] = value;
+    } else if (Object.hasOwn(STRING_FIELDS, key)) {
+      if (typeof value !== 'string' || !STRING_FIELDS[key].test(value)) return null;
+      data[key] = value;
+    }
+  }
+  return data;
+}
+
+function sanitizeEvents(input) {
+  if (!Array.isArray(input) || input.length > MAX_EVENTS) return null;
+  const events = [];
+  for (const event of input) {
+    if (!object(event) || !integer(event.id) || !integer(event.time)
+      || !EVENT_TYPES.has(event.type)) return null;
+    const data = sanitizeData(event.data);
+    if (!data) return null;
+    events.push({ id: event.id, time: event.time, type: event.type, data });
+  }
+  return events;
+}
+
 function sanitize(payload) {
   if (!object(payload) || typeof payload.clientId !== 'string' || !UUID.test(payload.clientId)
     || typeof payload.batchId !== 'string' || !UUID.test(payload.batchId)
-    || !object(payload.client) || !['web', 'android'].includes(payload.client.surface)
-    || !Array.isArray(payload.events) || !payload.events.length || payload.events.length > MAX_EVENTS) return null;
-  const events = [];
-  for (const event of payload.events) {
-    if (!object(event) || !integer(event.id) || !integer(event.time)
-      || !EVENT_TYPES.has(event.type) || !object(event.data)) return null;
-    const data = {};
-    for (const [key, value] of Object.entries(event.data)) {
-      if (NUMBER_FIELDS.has(key)) {
-        if (typeof value !== 'number' || !Number.isFinite(value)) return null;
-        data[key] = value;
-      } else if (BOOLEAN_FIELDS.has(key)) {
-        if (typeof value !== 'boolean') return null;
-        data[key] = value;
-      } else if (Object.hasOwn(STRING_FIELDS, key)) {
-        if (typeof value !== 'string' || !STRING_FIELDS[key].test(value)) return null;
-        data[key] = value;
-      }
-    }
-    events.push({ id: event.id, time: event.time, type: event.type, data });
-  }
+    || !object(payload.client) || !['web', 'android'].includes(payload.client.surface)) return null;
+  const events = sanitizeEvents(payload.events);
+  if (!events?.length) return null;
   return {
     clientId: payload.clientId.toLowerCase(), batchId: payload.batchId.toLowerCase(),
     client: { surface: payload.client.surface }, events,
   };
+}
+
+function limitedPayload(payload, normalize) {
+  try {
+    if (new TextEncoder().encode(JSON.stringify(payload)).byteLength <= MAX_BATCH_BYTES) return normalize(payload);
+  } catch { /* A malformed payload never reaches the sink. */ }
+  return null;
+}
+
+function sanitizeFeedback(payload) {
+  if (!object(payload) || !object(payload.context) || !['web', 'android'].includes(payload.context.surface)) return null;
+  const context = sanitizeData(payload.context);
+  const events = sanitizeEvents(payload.events);
+  if (!context || !events) return null;
+  context.surface = payload.context.surface;
+  if (payload.failure === undefined) return { context, events };
+  const failure = sanitizeData(payload.failure);
+  if (!failure) return null;
+  if (Object.hasOwn(payload.failure, 'time')) {
+    if (!integer(payload.failure.time)) return null;
+    failure.time = payload.failure.time;
+  }
+  return { context, events, failure };
+}
+
+/** Authentication and same-origin request parsing are performed by the API. */
+export async function playbackFeedback(payload, { session, sink } = {}) {
+  const normalized = limitedPayload(payload, sanitizeFeedback);
+  if (!normalized) return response(400, { error: 'invalid_feedback' });
+  if (!session?.username || typeof sink?.writeFeedback !== 'function') {
+    return response(503, { error: 'feedback_unavailable' });
+  }
+  try {
+    const retryAfter = await sink.writeFeedback(session.username, normalized);
+    if (retryAfter > 0) {
+      return response(429, { error: 'feedback_rate_limited', retryAfter }, { 'Retry-After': String(retryAfter) });
+    }
+    return response(200, { accepted: true, retryAfter: PLAYBACK_FEEDBACK_INTERVAL / 1000 });
+  } catch {
+    return response(503, { error: 'feedback_unavailable' });
+  }
 }
 
 /** Authentication and same-origin request parsing are performed by the API. */
@@ -61,10 +117,7 @@ export function createClientDiagnostics({ now = Date.now } = {}) {
   let globalWindow = { start: 0, count: 0 };
 
   return async function clientDiagnostics(payload, { session, sink } = {}) {
-    let normalized;
-    try {
-      if (new TextEncoder().encode(JSON.stringify(payload)).byteLength <= MAX_BATCH_BYTES) normalized = sanitize(payload);
-    } catch { /* A malformed payload never reaches the sink. */ }
+    const normalized = limitedPayload(payload, sanitize);
     if (!normalized) return response(400, { error: 'invalid_diagnostics' });
     if (!session?.sidHash || !session?.username || typeof sink?.write !== 'function') {
       return response(503, { error: 'diagnostics_unavailable' });

@@ -85,7 +85,7 @@ body.session-active.compact-music-ui #toast {
   line-height: 1.7;
   z-index: 120;
 }
-body.session-active.compact-music-ui dialog:not(.lyrics-page):not(.ms-sheet):not(.usage-consent-dialog):not(.ms-profile-dialog) {
+body.session-active.compact-music-ui dialog:not(.lyrics-page):not(.ms-sheet):not(.usage-consent-dialog):not(.ms-profile-dialog):not(.playback-settings-screen) {
   width: 100%;
   max-width: 600px;
   max-height: calc(100dvh - 24px);
@@ -114,6 +114,12 @@ dialog[data-dialog-slide="bottom"] { transform: translateY(calc(100% + 24px)); }
 dialog[data-dialog-slide="up"] { transform: translateY(18px); }
 dialog[data-dialog-slide].dialog-slide-visible { transform: translate(0, 0); }
 dialog[data-dialog-slide]:not(.dialog-slide-visible) { pointer-events: none; }
+html:not([data-tongpin-android]) dialog[data-dialog-slide="up"].dialog-slide-closing {
+  transform: translateY(28px);
+  opacity: 0;
+  transition: transform var(--dialog-slide-duration) cubic-bezier(.32, .1, .65, .92),
+    opacity var(--dialog-slide-duration) ease-in-out;
+}
 dialog[data-dialog-slide]::backdrop {
   background: var(--theme-overlay);
   opacity: 0;
@@ -269,6 +275,8 @@ body.session-active .player-card .vote-bar { justify-content: flex-end; }
 #info-dialog:has(.device-quality-body) .dialog-header { padding-bottom: 13px; }
 .device-quality-body { display: grid; gap: 14px; }
 .device-quality-body .form-label { margin: 0 0 7px; font-size: 12px; }
+.device-quality-network .ms-settings-switch { min-height: 44px; border-bottom: 0; }
+.device-quality-network p { margin: 0; color: var(--theme-muted); font-size: 12px; line-height: 1.55; }
 .device-quality-body .audio-quality-select {
   display: block;
   width: 100%;

@@ -10,6 +10,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
   return <html lang="zh-CN"><head><meta name="theme-color" content="#f8faf6" />
   <link rel="stylesheet" href="/themes.css" />
   <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/playlist-import-status.css" />
   <link rel="stylesheet" href="/desktop-shell.css" />
   <link rel="stylesheet" href="/mobile-shell.css" />
   <link rel="stylesheet" href="/lyrics-page.css" />

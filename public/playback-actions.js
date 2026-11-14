@@ -2,6 +2,10 @@ const attempts = new WeakMap();
 const versionOf = state => Number.isFinite(state.playbackVersion) ? state.playbackVersion : state.revision;
 const none = (reason, message) => ({ action: 'none', ready: false, reason, ...(message ? { message } : {}) });
 
+export function hasPlaybackFailure(trackId, status) {
+  return Boolean(trackId && status?.state === 'error' && status.currentId === trackId);
+}
+
 export function roomPreparationLabel(state) {
   if (state.connected === false) return '';
   if (state.transition) return `正在准备下一首 · 已就绪 ${state.transition.ready}/${state.transition.total}`;

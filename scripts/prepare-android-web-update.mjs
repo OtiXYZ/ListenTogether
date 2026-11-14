@@ -12,9 +12,16 @@ const maxArchive = 16 * 1024 * 1024;
 const maxFiles = 256;
 const maxFile = 8 * 1024 * 1024;
 const maxTotal = 32 * 1024 * 1024;
-const filename = '[A-Za-z0-9][A-Za-z0-9._-]{0,90}';
-const permitted = new RegExp(`^(?:music\\.html|${filename}\\.(?:js|css)|assets/${filename}\\.svg|vendor/qrcode\\.(?:js|LICENSE\\.txt))$`);
+const filename = '[A-Za-z0-9][A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+)*';
+const foliaRootAsset = `folia/${filename}\\.(?:js|css|json|txt)`;
+const foliaChunk = `folia/assets/${filename}\\.(?:js|css|json|txt|svg|png|jpe?g|webp|woff2?|wasm)`;
+const playbackPreview = `playback-previews/${filename}\\.webp`;
+const permitted = new RegExp(`^(?:music\\.html|open-source\\.html|AGPL-3\\.0\\.txt|${filename}\\.(?:js|css)|assets/${filename}\\.svg|vendor/qrcode\\.(?:js|LICENSE\\.txt)|folia/index\\.html|${foliaRootAsset}|${foliaChunk}|${playbackPreview})$`);
+const directories = new Set(['assets', 'vendor', 'folia', 'folia/assets', 'playback-previews']);
 const required = ['music.html', 'app.js', 'styles.css', 'android-safe-area.css', 'vendor/qrcode.js'];
+const requiredFolia = ['folia/index.html', 'folia/THIRD-PARTY-LICENSES.txt', 'open-source.html', 'AGPL-3.0.txt'];
+// Published APKs through code 48 reject Folia's renderer paths during archive verification.
+const lastLegacyApkCode = 48;
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 const [sourceArg, outputArg, revisionArg, versionName, minArg, maxArg, notes = ''] = process.argv.slice(2);
@@ -35,16 +42,21 @@ if (key.asymmetricKeyType !== 'rsa' || publicKey !== pinned) throw new Error('Si
 
 async function inventory() {
   const entries = [];
-  for (const item of await readdir(source, { withFileTypes: true })) {
-    if (item.isDirectory() && ['assets', 'vendor'].includes(item.name)) {
-      for (const file of await readdir(join(source, item.name), { withFileTypes: true })) {
-        if (!file.isFile()) throw new Error(`Unexpected web asset ${item.name}/${file.name}`);
-        entries.push(`${item.name}/${file.name}`);
-      }
-    } else if (item.isFile()) entries.push(item.name);
-    else throw new Error(`Unexpected web asset ${item.name}`);
+  async function walk(directory = '') {
+    for (const item of await readdir(join(source, directory), { withFileTypes: true })) {
+      const path = directory ? `${directory}/${item.name}` : item.name;
+      if (item.isDirectory() && directories.has(path)) await walk(path);
+      else if (item.isFile() && path.length <= 128 && permitted.test(path)) entries.push(path);
+      else throw new Error(`Unexpected web asset ${path}`);
+    }
   }
-  if (entries.length > maxFiles || entries.some(path => !permitted.test(path)) || required.some(path => !entries.includes(path))) {
+  await walk();
+  const hasFolia = entries.some(path => path.startsWith('folia/'));
+  if (hasFolia && Number(minArg) <= lastLegacyApkCode) {
+    throw new Error('A web bundle containing Folia requires an APK with support for Folia assets');
+  }
+  if (entries.length > maxFiles || required.some(path => !entries.includes(path))
+      || (hasFolia && requiredFolia.some(path => !entries.includes(path)))) {
     throw new Error('Unexpected or missing Android web assets');
   }
   return entries.sort();
@@ -59,7 +71,7 @@ try {
   for (const path of entries) {
     const input = join(source, path);
     const stat = await lstat(input);
-    if (!stat.isFile() || stat.size > maxFile || total + stat.size > maxTotal) throw new Error(`Invalid web asset size ${path}`);
+    if (!stat.isFile() || stat.size < 1 || stat.size > maxFile || total + stat.size > maxTotal) throw new Error(`Invalid web asset size ${path}`);
     const bytes = await readFile(input);
     if (bytes.length !== stat.size) throw new Error(`Web asset changed while packaging ${path}`);
     if (path === 'music.html' && (!bytes.includes('data-tongpin-android') || !bytes.includes('src="./app.js"'))) {

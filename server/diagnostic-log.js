@@ -2,6 +2,7 @@ import { constants } from 'node:fs';
 import { mkdir, chmod, readdir, unlink, open, rename } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
+import { PLAYBACK_FEEDBACK_INTERVAL } from './client-diagnostics.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const RETENTION = 2 * DAY;
@@ -9,6 +10,7 @@ const FILE_PATTERN = /^playback-diagnostics-(\d{4}-\d{2}-\d{2})\.jsonl$/;
 const TEMP_PATTERN = /^playback-diagnostics-(\d{4}-\d{2}-\d{2})\.jsonl\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/i;
 const date = time => new Date(time).toISOString().slice(0, 10);
 const failure = code => Object.assign(new Error(code), { code });
+const FEEDBACK_KIND = 'playback-feedback';
 
 /** One local process owns this bounded, serialized JSONL sink. */
 export function createDiagnosticLog({
@@ -23,6 +25,55 @@ export function createDiagnosticLog({
   let pending = 0;
   let closed = false;
   let lastFullCleanup = -Infinity;
+  let lastFeedbackByUser;
+
+  const logPath = time => join(directory, `playback-diagnostics-${date(time)}.jsonl`);
+
+  async function loadFeedbackTimes(time) {
+    const cutoff = time - PLAYBACK_FEEDBACK_INTERVAL;
+    const days = new Set([logPath(cutoff), logPath(time)]);
+    const feedback = new Map();
+    for (const filename of days) {
+      let file;
+      try { file = await open(filename, constants.O_RDONLY | constants.O_NOFOLLOW); }
+      catch (error) { if (error.code === 'ENOENT') continue; throw error; }
+      try {
+        const info = await file.stat();
+        if (!info.isFile() || info.size > maxFileBytes) throw failure('DIAGNOSTICS_INVALID_FILE');
+        for (const line of (await file.readFile('utf8')).trimEnd().split('\n')) {
+          let entry;
+          try { entry = JSON.parse(line); } catch { continue; }
+          if (entry?.kind !== FEEDBACK_KIND || typeof entry.user !== 'string'
+            || !Number.isFinite(entry.receivedAt) || entry.receivedAt <= cutoff || entry.receivedAt > time) continue;
+          feedback.set(entry.user, Math.max(entry.receivedAt, feedback.get(entry.user) ?? -Infinity));
+        }
+      } finally { await file.close(); }
+    }
+    return feedback;
+  }
+
+  function encode(entry, receivedAt) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw failure('DIAGNOSTICS_INVALID_ENTRY');
+    const line = Buffer.from(`${JSON.stringify({ ...entry, receivedAt })}\n`);
+    if (line.length > 65_536) throw failure('DIAGNOSTICS_ENTRY_TOO_LARGE');
+    return line;
+  }
+
+  async function append(line, receivedAt, durable = false) {
+    const file = await open(logPath(receivedAt), constants.O_APPEND | constants.O_CREAT | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
+    try {
+      await file.chmod(0o600);
+      const { size } = await file.stat();
+      if (size + line.length > maxFileBytes) throw failure('DIAGNOSTICS_FILE_FULL');
+      try {
+        await file.writeFile(line);
+        if (durable) await file.sync();
+      } catch (error) {
+        await file.truncate(size);
+        throw error;
+      }
+    } finally { await file.close(); }
+  }
 
   async function compact(filename, cutoff, time) {
     const source = await open(filename, constants.O_RDONLY | constants.O_NOFOLLOW);
@@ -95,25 +146,28 @@ export function createDiagnosticLog({
     write(entry) {
       let line;
       const receivedAt = now();
-      try {
-        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw failure('DIAGNOSTICS_INVALID_ENTRY');
-        const serialized = JSON.stringify({ ...entry, receivedAt });
-        line = Buffer.from(`${serialized}\n`);
-      }
-      catch { return Promise.reject(failure('DIAGNOSTICS_INVALID_ENTRY')); }
-      if (line.length > 65_536) return Promise.reject(failure('DIAGNOSTICS_ENTRY_TOO_LARGE'));
+      try { line = encode(entry, receivedAt); }
+      catch (error) { return Promise.reject(error.code ? error : failure('DIAGNOSTICS_INVALID_ENTRY')); }
+      return enqueue(async () => {
+        await cleanup(now());
+        await append(line, receivedAt);
+      });
+    },
+    writeFeedback(user, entry) {
       return enqueue(async () => {
         const time = now();
+        const cutoff = time - PLAYBACK_FEEDBACK_INTERVAL;
+        lastFeedbackByUser ??= await loadFeedbackTimes(time);
+        for (const [name, receivedAt] of lastFeedbackByUser) {
+          if (receivedAt <= cutoff) lastFeedbackByUser.delete(name);
+        }
+        const last = lastFeedbackByUser.get(user);
+        if (last !== undefined) return Math.ceil((last - cutoff) / 1000);
+        const line = encode({ ...entry, kind: FEEDBACK_KIND, user }, time);
         await cleanup(time);
-        const filename = join(directory, `playback-diagnostics-${date(receivedAt)}.jsonl`);
-        const file = await open(filename, constants.O_APPEND | constants.O_CREAT | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
-        try {
-          await file.chmod(0o600);
-          const { size } = await file.stat();
-          if (size + line.length > maxFileBytes) throw failure('DIAGNOSTICS_FILE_FULL');
-          try { await file.writeFile(line); }
-          catch (error) { await file.truncate(size); throw error; }
-        } finally { await file.close(); }
+        await append(line, time, true);
+        lastFeedbackByUser.set(user, time);
+        return 0;
       });
     },
     async close() {
