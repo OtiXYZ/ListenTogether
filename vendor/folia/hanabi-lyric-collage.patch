@@ -1,0 +1,176 @@
+--- a/src/components/visualizer/definition.ts
++++ b/src/components/visualizer/definition.ts
+@@ -89,5 +89,6 @@
+     songHandoff?: VisualizerSongHandoff | null;
+     staticMode?: boolean;
+     backgroundStaticMode?: boolean;
++    splitHanabiCollage?: boolean;
+     visualizerOpacity?: number;
+     background?: VisualizerBackgroundConfig;
+--- a/src/components/visualizer/hanabi/VisualizerHanabi.tsx
++++ b/src/components/visualizer/hanabi/VisualizerHanabi.tsx
+@@ -37,6 +37,7 @@
+         audioPower,
+         audioBands,
+         showText = true,
++        splitHanabiCollage = false,
+         lyricsFontScale = 1,
+         staticMode = false,
+         paused = false,
+@@ -103,7 +104,7 @@
+         hostRef,
+         label: 'Hanabi',
+         // 只有真正需要新 WebGL 上下文的输入（抗锯齿只能建上下文时定）；歌、tuning、分辨率、暂停、静态模式都就地推给运行时。
+-        rebuildKey: [currentTime, antialias],
++        rebuildKey: [currentTime, antialias, splitHanabiCollage],
+         song: songContext,
+         create: async (host, song, signal) => {
+             const [{ HanabiPixiRuntime }] = await Promise.all([
+@@ -118,6 +119,7 @@
+                 currentTime,
+                 staticMode: latest.staticMode,
+                 showText: latest.showText,
++                splitHanabiCollage,
+                 paused: latest.paused,
+                 metadata: metadataRef.current,
+                 renderScale: latest.renderScale,
+--- a/src/components/visualizer/hanabi/createHanabiPixiRuntime.ts
++++ b/src/components/visualizer/hanabi/createHanabiPixiRuntime.ts
+@@ -60,6 +60,7 @@
+     currentTime: MotionValue<number>;
+     staticMode: boolean;
+     showText: boolean;
++    splitHanabiCollage?: boolean;
+     paused: boolean;
+     metadata: HanabiCreditsMetadata;
+     /** 分辨率倍数（乘在 resolveBaseResolution 上）；预览传 1。 */
+@@ -235,7 +236,7 @@
+     }
+ 
+     private themeFor(theme: Theme) {
+-        const dark = !this.options.tuning.textOnly && this.options.tuning.sky >= DARK_SKY;
++        const dark = (!this.options.tuning.textOnly || this.options.splitHanabiCollage === true) && this.options.tuning.sky >= DARK_SKY;
+         if (this.sceneTheme?.source !== theme || this.sceneTheme.dark !== dark) {
+             this.sceneTheme = { source: theme, dark, theme: dark ? { ...theme, backgroundColor: NIGHT_BACKGROUND } : theme };
+         }
+@@ -275,6 +276,7 @@
+             tuning: this.options.tuning,
+             textures: this.texturesNow(),
+             showText: this.options.showText,
++            splitHanabiCollage: this.options.splitHanabiCollage,
+             motifs: this.motifs(),
+             songTitle: this.options.metadata.title?.trim() || null,
+             songArtist: this.options.metadata.artist?.trim() || null,
+--- a/src/components/visualizer/hanabi/hanabiSceneEntry.ts
++++ b/src/components/visualizer/hanabi/hanabiSceneEntry.ts
+@@ -29,6 +29,7 @@
+     tuning: HanabiTuning;
+     textures: HanabiTextures;
+     showText: boolean;
++    splitHanabiCollage?: boolean;
+     /** 拼贴里重复的字样（曲名、HANABI、花火）。 */
+     motifs: readonly string[];
+     /** 曲名与艺人：歌曲以前奏开头时，第一个间奏镜头放标题卡。 */
+@@ -75,6 +76,7 @@
+         seed: `${program.seed}:${paragraph.id}`,
+         theme: context.theme,
+         tuning: context.tuning,
++        splitHanabiCollage: context.splitHanabiCollage,
+         shots,
+         startTime: paragraph.startTime,
+         endTime: paragraph.endTime,
+--- a/src/components/visualizer/hanabi/scene.ts
++++ b/src/components/visualizer/hanabi/scene.ts
+@@ -71,6 +71,7 @@
+     seed: string;
+     theme: Theme;
+     tuning: HanabiTuning;
++    splitHanabiCollage?: boolean;
+     shots: HanabiSceneShot[];
+     startTime: number;
+     endTime: number;
+@@ -251,12 +252,12 @@
+         })
+         : null;
+     // 拼贴纹理整单元一份缓存（一段里贴纸、色带的组合会重复）；单元销毁时一起放。
+-    const collageOn = graphicsOn && tuning.collage > 0;
++    const collageOn = (graphicsOn || options.splitHanabiCollage) && tuning.collage > 0;
+     const motifs = options.motifs && options.motifs.length > 0 ? options.motifs : ['HANABI', '花火'];
+     const collageCache: CollageTextureCache | null = collageOn
+         ? createCollageTextureCache(pixi, options.resolution, resolveThemeFontStack(theme))
+         : null;
+-    const unitCollage: UnitCollageView | null = collageCache && lead
++    const unitCollage: UnitCollageView | null = graphicsOn && collageCache && lead
+         ? createUnitCollage(pixi, {
+             width,
+             height,
+@@ -346,7 +347,7 @@
+         const burstEnd = Math.max(...bursts.map(event => event.at + event.spec.duration), -Infinity);
+         const launchEnd = Math.max(...launches.map(event => event.at + event.duration + 0.7), -Infinity);
+         const regionBounds = { x: -region.w * width / 2, y: -region.h * height / 2, width: region.w * width, height: region.h * height };
+-        const collage: CollagePlan = collageOn
++        const fullCollage: CollagePlan = collageOn
+             ? planShotCollage({
+                 seed: `${options.seed}:${shot.id}`,
+                 family: profile.family,
+@@ -376,7 +377,16 @@
+                 icons: options.icons,
+             })
+             : { recipe: null, items: [] };
+-        previousRecipe = collage.recipe;
++        previousRecipe = fullCollage.recipe;
++        const hasLyricCard = fullCollage.recipe === 'scrapbook' || fullCollage.recipe === 'window';
++        const collage = options.splitHanabiCollage ? {
++            ...fullCollage,
++            items: fullCollage.items.filter(item => {
++                // Firework-linked accents stay in the full-screen scene.
++                const followsLyrics = hasLyricCard && item.kind !== 'pop' && item.kind !== 'whoosh';
++                return graphicsOn !== followsLyrics;
++            }),
++        } : fullCollage;
+         const collageEnd = Math.max(...collage.items.map(item => (
+             item.kind === 'pop' || item.kind === 'floater' ? item.at + item.duration
+                 : item.kind === 'whoosh' ? item.at + item.duration + 0.55
+@@ -404,21 +414,22 @@
+     });
+ 
+     const buildRig = (item: BuiltShot): ShotRig => {
+-        if (!graphicsOn) return { fireworks: null, ornaments: [], collage: null };
+-        const fireworks = createFireworks(pixi, textures, {
++        const fireworks = graphicsOn ? createFireworks(pixi, textures, {
+             width,
+             height,
+             palette: item.palette,
+             amount: Math.max(0, tuning.sparkAmount),
+             maxParticles: SHOT_PARTICLES,
+-        });
+-        item.fireworksHolder.addChild(fireworks.view);
+-        if (glow) item.fireworksHolder.filters = [glow];
++        }) : null;
++        if (fireworks) {
++            item.fireworksHolder.addChild(fireworks.view);
++            if (glow) item.fireworksHolder.filters = [glow];
++        }
+         const region = item.shot.profile.region;
+         const bounds = item.text?.bounds ?? { x: -region.w * width / 2, y: -region.h * height / 2, width: region.w * width, height: region.h * height };
+         const text = item.text;
+         const anchorsAt = text ? (time: number) => text.anchors(time) : () => [] as GlyphAnchor[];
+-        const ornaments = tuning.ornamentAmount > 0
++        const ornaments = graphicsOn && tuning.ornamentAmount > 0
+             ? item.shot.profile.ornaments.map((spec, k) => {
+                 const ornament = createOrnament(spec, {
+                     pixi,
+@@ -470,8 +481,11 @@
+             item.fireworksHolder.renderable = layers.graphics;
+             item.ornBack.renderable = layers.graphics;
+             item.ornFront.renderable = layers.graphics;
+-            item.collageBack.renderable = layers.graphics;
+-            item.collageFront.renderable = layers.graphics;
++            const showCollage = !graphicsOn && options.splitHanabiCollage
++                ? layers.text && !item.shot.textHidden
++                : layers.graphics;
++            item.collageBack.renderable = showCollage;
++            item.collageFront.renderable = showCollage;
+             item.mid.renderable = layers.mid;
+             if (item.text) {
+                 const shown = layers.text && !item.shot.textHidden;

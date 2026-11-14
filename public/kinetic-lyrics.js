@@ -127,9 +127,14 @@ function place(shot, camera, plane, { alpha = 1, band = 1, light = 0, sweep = 0,
 
 /** Timed lyric cards share a camera pose, with all decoration behind the text. */
 export class KineticLyrics {
-  constructor(stage) {
-    this.art = stage.querySelector('.lp-motion-decor');
-    this.words = stage.querySelector('.lp-motion-words');
+  constructor(art, words) {
+    if (!words) {
+      const stage = art;
+      art = stage.querySelector('.lp-motion-decor');
+      words = stage.querySelector('.lp-motion-words');
+    }
+    this.art = art;
+    this.words = words;
     this.shots = new Map();
     this.lines = [];
     this.visible = [];

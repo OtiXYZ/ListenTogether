@@ -247,7 +247,7 @@ final class WebAssetUpdates {
                 files.add(name);
             }
         }
-        if (!files.containsAll(BundledWebAssets.packagedFiles(context.getAssets()))) throw new IOException("Incomplete web bundle");
+        if (!files.containsAll(BundledWebAssets.requiredUpdateFiles(context.getAssets()))) throw new IOException("Incomplete web bundle");
         return Collections.unmodifiableSet(files);
     }
 

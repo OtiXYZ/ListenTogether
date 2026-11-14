@@ -84,7 +84,6 @@ input[type=range]{padding:0;border:0;background:transparent;accent-color:#647b55
 .member .you{font-size:9px;color:#9fa38e;margin-left:4px}
 .member .dot{margin-left:auto;width:5px;height:5px}
 .fine-print{font-size:10px;line-height:1.9;color:#989e90;margin:13px 0 0}
-.playlist-import-status{margin:10px 0 0;padding:9px 12px;border-radius:8px;background:#edf1e6;color:#526347;font-size:12px;line-height:1.7;white-space:pre-line;overflow-wrap:anywhere}
 .playlist-import-option{display:flex;align-items:center;gap:6px;margin-top:8px;width:fit-content}
 .playlist-import-option input{width:14px;height:14px;margin:0;padding:0}
 .playlist-refresh-toggle{min-height:34px;padding:0 10px;border:1px solid var(--line);border-radius:17px;background:transparent;color:var(--muted);font-size:11px}
@@ -112,6 +111,7 @@ input[type=range]{padding:0;border:0;background:transparent;accent-color:#647b55
 .form-row{display:flex;gap:9px}
 .form-row>input,.form-row>select{flex:1;width:0}
 .library-filter{display:flex;gap:9px;border-top:1px solid var(--line);margin-top:20px;padding-top:20px}
+.music-library .local-bilibili-tools{margin-bottom:0}
 .library-filter select{max-width:42%}
 .library-filter input{flex:1;width:0}
 .song-list{margin-top:13px;max-height:420px;overflow:auto}

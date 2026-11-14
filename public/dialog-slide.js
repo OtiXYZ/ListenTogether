@@ -17,7 +17,7 @@ export function openSlidingDialog(dialog, from) {
   }
   closingDialogs.delete(dialog);
   dialog.dataset.dialogSlide = from;
-  dialog.classList.remove('dialog-slide-visible');
+  dialog.classList.remove('dialog-slide-visible', 'dialog-slide-closing');
   dialog.showModal();
   // Resolve the offscreen position and clear backdrop before starting both transitions.
   dialog.getBoundingClientRect();
@@ -27,7 +27,7 @@ export function openSlidingDialog(dialog, from) {
 export function clearSlide(dialog) {
   closingDialogs.delete(dialog);
   dialog.removeAttribute('data-dialog-slide');
-  dialog.classList.remove('dialog-slide-visible');
+  dialog.classList.remove('dialog-slide-visible', 'dialog-slide-closing');
 }
 
 export async function dismissDialog(dialog) {
@@ -39,14 +39,16 @@ export async function dismissDialog(dialog) {
     return;
   }
   if (document.activeElement?.matches('input') && dialog.contains(document.activeElement)) document.activeElement.blur();
+  dialog.classList.add('dialog-slide-closing');
   dialog.classList.remove('dialog-slide-visible');
-  const slide = dialog.getAnimations?.().find(animation => animation.transitionProperty === 'transform');
-  if (!slide) {
+  const transitions = dialog.getAnimations?.().filter(animation =>
+    animation.transitionProperty === 'transform' || animation.transitionProperty === 'opacity') || [];
+  if (!transitions.length) {
     dialog.close();
     clearSlide(dialog);
     return;
   }
-  const closing = slide.finished.catch(() => {}).then(() => {
+  const closing = Promise.allSettled(transitions.map(transition => transition.finished)).then(() => {
     if (closingDialogs.get(dialog) !== closing) return;
     if (dialog.open) dialog.close();
     clearSlide(dialog);

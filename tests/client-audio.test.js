@@ -69,7 +69,7 @@ test('client keeps server state separate from device preferences and observed me
   client.disconnect();
 });
 
-test('player settings preserve legacy defaults and restore temporary volume for the same session only', () => {
+test('player settings preserve saved volume and restore temporary volume for the same session only', () => {
   let saved = JSON.stringify({ volume: .42, muted: true });
   const storage = { getItem: () => saved, setItem: (_key, value) => { saved = value; } };
   const values = new Map();
@@ -83,7 +83,8 @@ test('player settings preserve legacy defaults and restore temporary volume for 
   assert.equal(client.getState().defaultVolume, .42);
   assert.equal(client.getState().volume, .42);
   assert.equal(client.getState().muted, true);
-  assert.equal(client.getState().showVolumeSlider, true);
+  assert.equal(client.getState().showVolumeSlider, false);
+  assert.equal(client.getState().showDockGradient, true);
 
   client.setVolumeSliderVisible(false);
   client.setDefaultVolume(.3);

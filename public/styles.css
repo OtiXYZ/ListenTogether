@@ -9,6 +9,18 @@
 @media(max-width:650px){.track-actions .icon-button{width:34px;height:40px}.queue-head,.queue-item{grid-template-columns:19px minmax(80px,1fr) 34px 68px}.playback-buttons{gap:16px}.volume-slider{width:32px}.volume-control{gap:3px}.vote-button{min-height:38px}.add-song{min-height:36px}.listeners-card{padding-bottom:24px}}
 
 /* Personal music library and real client playback. */
+.room-skip-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 23px;
+  height: 23px;
+  border-radius: 50%;
+  background: var(--theme-tint);
+  color: var(--theme-accent);
+}
+.room-skip-icon > .icon { width: 15px; height: 15px; }
+
 .boot-screen{min-height:100dvh;display:flex;align-items:center;justify-content:center;font-size:14px;color:var(--theme-muted);letter-spacing:2px}
 .platform-badge{display:inline-flex;align-items:center;gap:3px;flex-shrink:0;font-size:8px;line-height:1.4;padding:2px 5px 2px 3px;border-radius:4px;vertical-align:middle;font-weight:500;letter-spacing:0}
 .platform-badge i{width:11px;height:11px;display:inline-flex;align-items:center;justify-content:center;border-radius:50%;font-style:normal;font-size:7px;color:#fff;line-height:1}
@@ -56,7 +68,6 @@
 .song-search-body .search-result .queue-track-info strong{gap:5px;max-width:100%;min-width:0}
 .song-search-body .search-result .song-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .search-result-album{display:block;font-size:9px;color:var(--theme-subtle);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:3px}
-.playlist-import-status{margin:0 0 12px;padding:9px 12px;border-radius:8px;background:var(--theme-soft);color:var(--theme-muted);font-size:12px;line-height:1.7;white-space:pre-line;overflow-wrap:anywhere}
 .playlist-import-option{display:flex;align-items:center;gap:8px;width:fit-content;margin:12px 0 0;font-size:13px;color:var(--theme-ink);cursor:pointer}
 .playlist-import-option input{width:16px;height:16px;margin:0;accent-color:var(--theme-accent)}
 .dialog-body .playlist-import-help{margin:4px 0 0;padding-left:24px;font-size:11px;color:var(--theme-muted)}

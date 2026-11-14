@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { RoomClient } from '../public/room-client.js';
+import { RoomClient, formatRoomActivityTime } from '../public/room-client.js';
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
@@ -9,6 +9,22 @@ const room = (changes = {}) => ({ revision: 1, playbackVersion: 1, current: trac
   position: 10, updatedAt: 100_000, members: [{ id: '叶原', name: '叶原' }], votes: [], ...changes });
 const envelope = (changes = {}) => ({ user: { username: '叶原' }, room: room(), playlists: [], favorites: [], history: [], serverTime: 100_000, serverReceivedAt: 100_000, ...changes });
 const clientOptions = { storage: null, clock: () => 100_000, pollInterval: 0, eventSourceFactory: null };
+
+test('room activity uses elapsed time only for the current Beijing date', () => {
+  const midnight = Date.parse('2026-11-14T00:00:00+08:00');
+  const twoAM = Date.parse('2026-11-14T02:00:00+08:00');
+  const minute = 60_000;
+
+  assert.equal(formatRoomActivityTime(twoAM - minute, twoAM), '1分钟前');
+  assert.equal(formatRoomActivityTime(twoAM - 30 * minute, twoAM), '30分钟前');
+  assert.equal(formatRoomActivityTime(twoAM - 90 * minute, twoAM), '1小时30分钟前');
+  assert.equal(formatRoomActivityTime(midnight, twoAM), '2小时前');
+  assert.equal(formatRoomActivityTime(midnight - minute, twoAM), '2026年11月13日');
+
+  assert.equal(formatRoomActivityTime(midnight - 1, midnight), '2026年11月13日');
+  assert.equal(formatRoomActivityTime(midnight, midnight), '现在');
+  assert.equal(formatRoomActivityTime(midnight, midnight + 23 * 60 * minute), '23小时前');
+});
 
 class Source extends EventTarget {
   constructor() { super(); this.closed = false; }

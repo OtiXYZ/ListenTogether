@@ -80,6 +80,7 @@ const explanation = `
     <p>昵称、头像、歌单、收藏和收听记录会随账号保存，方便下次继续使用。</p>
     <p>总收听时长和与同房在线成员一起听的时长，按账号保存在本机。</p>
     <p>为排查播放问题，会记录歌曲、进度、卡顿和连接情况，并关联你的昵称。每 15 分钟上传一次，诊断日志保留 48 小时后自动清理。</p>
+    <p>点击「Bug 反馈」时会立即发送本次播放情况和最近的故障记录，无需填写。</p>
   </section>`;
 
 export function showUsageConsent({ storage, review = false, slide = false, beforeExit, exit = exitUsage } = {}) {

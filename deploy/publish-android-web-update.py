@@ -19,9 +19,16 @@ HOSTS = ("otisuki.xyz", "music-direct.otisuki.xyz")
 MAX_ARCHIVE = 16 * 1024 * 1024
 MAX_FILE = 8 * 1024 * 1024
 MAX_TOTAL = 32 * 1024 * 1024
-NAME = r"[A-Za-z0-9][A-Za-z0-9._-]{0,90}"
-WEB_ASSET = re.compile(rf"music\.html|{NAME}\.(?:js|css)|assets/{NAME}\.svg|vendor/qrcode\.(?:js|LICENSE\.txt)")
+NAME = r"[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*"
+WEB_ASSET = re.compile(
+    rf"music\.html|open-source\.html|AGPL-3\.0\.txt|{NAME}\.(?:js|css)|assets/{NAME}\.svg"
+    rf"|vendor/qrcode\.(?:js|LICENSE\.txt)|folia/index\.html|folia/{NAME}\.(?:js|css|json|txt)"
+    rf"|folia/assets/{NAME}\.(?:js|css|json|txt|svg|png|jpe?g|webp|woff2?|wasm)"
+    rf"|playback-previews/{NAME}\.webp"
+)
 REQUIRED = {"music.html", "app.js", "styles.css", "android-safe-area.css", "vendor/qrcode.js"}
+REQUIRED_FOLIA = {"folia/index.html", "folia/THIRD-PARTY-LICENSES.txt", "open-source.html", "AGPL-3.0.txt"}
+LAST_LEGACY_APK_CODE = 48
 
 
 def digest(path):
@@ -75,8 +82,12 @@ def validate_archive(path, release):
     with zipfile.ZipFile(path) as archive:
         files = archive.infolist()
         names = {entry.filename for entry in files}
+        has_folia = any(name.startswith("folia/") for name in names)
+        if has_folia and release["minAppVersionCode"] <= LAST_LEGACY_APK_CODE:
+            raise ValueError("A web bundle containing Folia requires an APK with support for Folia assets")
         if (len(files) > 256 or len(names) != len(files) or not REQUIRED <= names
-                or any(not WEB_ASSET.fullmatch(entry.filename) or entry.file_size > MAX_FILE
+                or (has_folia and not REQUIRED_FOLIA <= names)
+                or any(len(entry.filename) > 128 or not WEB_ASSET.fullmatch(entry.filename) or not 0 < entry.file_size <= MAX_FILE
                        or stat.S_IFMT(entry.external_attr >> 16) not in (0, stat.S_IFREG) for entry in files)
                 or sum(entry.file_size for entry in files) > MAX_TOTAL or archive.testzip() is not None):
             raise ValueError("Invalid Android web archive contents")
