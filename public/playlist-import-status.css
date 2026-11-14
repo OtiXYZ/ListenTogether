@@ -1,0 +1,35 @@
+.playlist-import-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 12px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: var(--theme-soft, #edf1e6);
+  color: var(--theme-muted, #526347);
+  font-size: 12px;
+  line-height: 1.7;
+}
+.playlist-import-message { flex: 1; min-width: 0; white-space: pre-line; overflow-wrap: anywhere; }
+.playlist-import-result { display: flow-root; }
+.playlist-import-result[inert] { overflow: hidden; }
+.playlist-import-result .playlist-import-notice { padding: 6px 4px 6px 12px; }
+.playlist-import-notice .playlist-import-close {
+  display: grid;
+  flex: 0 0 44px;
+  place-items: center;
+  width: 44px;
+  height: 32px;
+  padding: 0;
+  border-radius: 6px;
+}
+.playlist-import-notice .playlist-import-close:hover { background: var(--theme-line, #dfe5d9); }
+.playlist-import-notice .playlist-import-close:focus-visible { outline-offset: -3px; }
+.playlist-import-close svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+}

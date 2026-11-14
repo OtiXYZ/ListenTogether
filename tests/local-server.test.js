@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createHandler } from '../server/api.js';
+import { PLAYBACK_FEEDBACK_PATH } from '../server/client-diagnostics.js';
 import { createLocalServer } from '../server/local-server.js';
 import { RoomClient } from '../public/room-client.js';
 import { PlaybackDiagnostics, DIAGNOSTICS_INTERVAL } from '../public/playback-diagnostics.js';
@@ -149,6 +150,58 @@ test('authenticated diagnostics use the HTTP size budget, private files and no S
   assert.equal(JSON.parse(contents).client.surface, 'android');
   assert.doesNotMatch(contents, /must-not-be-logged/);
   assert.equal((await fetch(`${f.origin}/diagnostics/${files[0]}`)).status, 404);
+});
+
+test('explicit playback feedback is private, sanitized and enforces a durable two-minute account interval', async t => {
+  const f = await fixture(t);
+  const payload = {
+    context: { surface: 'web', trackId: 'qq:123', connected: false, token: 'context-secret' },
+    failure: { mediaErrorCode: 3, code: 'media-error', time: 123, url: 'failure-secret' },
+    events: [{ id: 1, time: 123, type: 'media-error', data: { trackId: 'qq:123', hidden: true, token: 'event-secret' } }],
+    user: 'body-user', password: 'payload-secret',
+  };
+  const report = (cookie, data, headers) => f.request(PLAYBACK_FEEDBACK_PATH, { method: 'POST', cookie, data, headers });
+  assert.equal((await report(null, payload)).status, 401);
+  const web = await f.login('柠七');
+  const android = await f.login('柠七');
+  const other = await f.login('叶舟');
+  assert.notEqual(web, android);
+  assert.equal((await report(web, payload, { Origin: 'https://foreign.test' })).status, 403);
+  assert.equal((await report(web, { ...payload, extra: '界'.repeat(11_000) })).status, 413);
+  assert.deepEqual((await report(web, { ...payload, failure: { time: -1 } })).data, { error: 'invalid_feedback' });
+  assert.deepEqual((await report(web, { ...payload, context: { surface: 'web', trackId: 'https://music.test' } })).data, { error: 'invalid_feedback' });
+  assert.deepEqual((await report(web, { ...payload, events: Array(65).fill(payload.events[0]) })).data, { error: 'invalid_feedback' });
+
+  const sent = [
+    report(web, payload),
+    report(android, { ...payload, context: { ...payload.context, surface: 'android' } }),
+  ];
+  const results = await Promise.all(sent);
+  assert.deepEqual(results.map(result => result.status).sort(), [200, 429]);
+  assert.deepEqual(results.find(result => result.status === 200).data, { accepted: true, retryAfter: 120 });
+  const limited = results.find(result => result.status === 429);
+  assert.equal(limited.data.error, 'feedback_rate_limited');
+  assert.equal(Number(limited.response.headers.get('Retry-After')), limited.data.retryAfter);
+  assert.ok(limited.data.retryAfter > 0 && limited.data.retryAfter <= 120);
+  assert.deepEqual((await report(other, { context: { surface: 'android' }, events: [] })).data, { accepted: true, retryAfter: 120 });
+  await f.restart();
+  assert.equal((await report(android, payload)).status, 429);
+  const directory = join(dirname(f.app.db.path), 'diagnostics');
+  const [file] = await readdir(directory);
+  const contents = await readFile(join(directory, file), 'utf8');
+  const lines = contents.trim().split('\n').map(JSON.parse);
+  assert.equal(lines.length, 2);
+  const [first, second] = lines;
+  assert.equal(first.kind, 'playback-feedback');
+  assert.equal(first.user, '柠七');
+  assert.ok(['web', 'android'].includes(first.context.surface));
+  assert.deepEqual(first.context, { surface: first.context.surface, trackId: 'qq:123', connected: false });
+  assert.deepEqual(first.failure, { mediaErrorCode: 3, code: 'media-error', time: 123 });
+  assert.deepEqual(first.events, [{ id: 1, time: 123, type: 'media-error', data: { trackId: 'qq:123', hidden: true } }]);
+  assert.equal(second.user, '叶舟');
+  assert.deepEqual(second.events, []);
+  assert.doesNotMatch(contents, /secret|body-user|sessionTag/);
+  assert.equal((await fetch(`${f.origin}/diagnostics/${file}`)).status, 404);
 });
 
 test('web and Android reporters upload through the real diagnostics API at their fifteen-minute boundary', async t => {

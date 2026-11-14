@@ -22,6 +22,11 @@ final class BundledWebAssets implements AutoCloseable {
     private static final String NAME = "[A-Za-z0-9][A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+)*";
     private static final Pattern ROOT_FILE = Pattern.compile(NAME + "\\.(?:js|css)");
     private static final Pattern ICON = Pattern.compile("assets/" + NAME + "\\.svg");
+    private static final Pattern PLAYBACK_PREVIEW = Pattern.compile("playback-previews/" + NAME + "\\.webp");
+    private static final String FOLIA_ENTRY = "folia/index.html";
+    private static final Pattern FOLIA_FILE = Pattern.compile("folia/" + NAME + "\\.(?:js|css|json|txt)");
+    private static final Pattern FOLIA_ASSET = Pattern.compile(
+        "folia/assets/" + NAME + "\\.(?:js|css|json|txt|svg|png|jpe?g|webp|woff2?|wasm)");
     private static final Map<String, String> HEADERS;
 
     static {
@@ -50,7 +55,17 @@ final class BundledWebAssets implements AutoCloseable {
         paths.add(MAIN);
         add(paths, assets, "");
         add(paths, assets, "assets/");
+        add(paths, assets, "playback-previews/");
         add(paths, assets, "vendor/");
+        add(paths, assets, "folia/");
+        add(paths, assets, "folia/assets/");
+        return paths;
+    }
+
+    static Set<String> requiredUpdateFiles(AssetManager assets) throws IOException {
+        Set<String> paths = packagedFiles(assets);
+        // Rendered Folia files have content hashes in their names, which change in every new bundle.
+        paths.removeIf(path -> path.startsWith("folia/assets/"));
         return paths;
     }
 
@@ -63,14 +78,32 @@ final class BundledWebAssets implements AutoCloseable {
     }
 
     static boolean validArchivePath(String path) {
-        return mimeType(path) != null || "vendor/qrcode.LICENSE.txt".equals(path);
+        return mimeType(path) != null;
     }
 
     private static String mimeType(String path) {
         if (path.length() > 128) return null;
-        if (MAIN.equals(path)) return "text/html";
+        if (MAIN.equals(path) || "open-source.html".equals(path) || FOLIA_ENTRY.equals(path)) return "text/html";
+        if ("AGPL-3.0.txt".equals(path) || "vendor/qrcode.LICENSE.txt".equals(path)) return "text/plain";
         if ("vendor/qrcode.js".equals(path)) return "text/javascript";
         if (ROOT_FILE.matcher(path).matches()) return path.endsWith(".js") ? "text/javascript" : "text/css";
+        if (PLAYBACK_PREVIEW.matcher(path).matches()) return "image/webp";
+        if (FOLIA_FILE.matcher(path).matches() || FOLIA_ASSET.matcher(path).matches()) {
+            return switch (path.substring(path.lastIndexOf('.') + 1)) {
+                case "js" -> "text/javascript";
+                case "css" -> "text/css";
+                case "json" -> "application/json";
+                case "txt" -> "text/plain";
+                case "svg" -> "image/svg+xml";
+                case "png" -> "image/png";
+                case "jpg", "jpeg" -> "image/jpeg";
+                case "webp" -> "image/webp";
+                case "woff" -> "font/woff";
+                case "woff2" -> "font/woff2";
+                case "wasm" -> "application/wasm";
+                default -> null;
+            };
+        }
         return ICON.matcher(path).matches() ? "image/svg+xml" : null;
     }
 

@@ -28,16 +28,16 @@ async function fixture(t) {
   const directory = await mkdtemp(join(tmpdir(), 'tongpin-web-publish-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const root = join(directory, 'published');
-  async function stage(revision, min, max, versionName = '1.2.4') {
+  async function stage(revision, min, max, versionName = '1.2.4', extraFiles = []) {
     const path = join(directory, `stage-${revision}-${min}-${max}-${versionName}`);
     await mkdir(path);
     const archivePath = join(path, 'bundle.zip');
     await execute('python3', ['-c', `
-import sys, zipfile
+import json, sys, zipfile
 with zipfile.ZipFile(sys.argv[1], "w") as archive:
-    for name in ("music.html", "app.js", "styles.css", "android-safe-area.css", "vendor/qrcode.js"):
+    for name in ["music.html", "app.js", "styles.css", "android-safe-area.css", "vendor/qrcode.js"] + json.loads(sys.argv[2]):
         archive.writestr(name, "fixture web resource")
-`, archivePath]);
+`, archivePath, JSON.stringify(extraFiles)]);
     const archive = await readFile(archivePath);
     const sha256 = createHash('sha256').update(archive).digest('hex');
     const release = {
@@ -121,4 +121,18 @@ test('Android web publish accepts four-component release names', async t => {
   }
   await assert.rejects(release.publish(await release.stage(13, 41, 48, '1.2.5.1.0')), /Invalid signed Android web update manifest/);
   assert.deepEqual(await release.current(), current);
+});
+
+test('Android web publish accepts Folia assets and requires their source notice', async t => {
+  const release = await fixture(t);
+  const files = ['folia/index.html', 'folia/assets/style-ABC_123.js', 'folia/THIRD-PARTY-LICENSES.txt'];
+  const withoutNotice = await release.stage(13, 49, 49, '1.2.5.2', files);
+  await assert.rejects(release.publish(withoutNotice), /Invalid Android web archive contents/);
+  const withNotice = [...files, 'open-source.html', 'AGPL-3.0.txt'];
+  const withLegacyShell = await release.stage(14, 48, 49, '1.2.5.2', withNotice);
+  await assert.rejects(release.publish(withLegacyShell), /requires an APK with support for Folia assets/);
+  const withUnexpectedAsset = await release.stage(14, 49, 49, '1.2.5.2', [...withNotice, 'folia/assets/unexpected/page.html']);
+  await assert.rejects(release.publish(withUnexpectedAsset), /Invalid Android web archive contents/);
+  await release.publish(await release.stage(15, 49, 49, '1.2.5.2', withNotice));
+  assert.match((await release.current()).link, /^releases\/15-/);
 });

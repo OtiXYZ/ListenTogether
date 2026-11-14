@@ -1,0 +1,178 @@
+diff --git a/src/components/visualizer/tilt/VisualizerTilt.tsx b/src/components/visualizer/tilt/VisualizerTilt.tsx
+--- a/src/components/visualizer/tilt/VisualizerTilt.tsx
++++ b/src/components/visualizer/tilt/VisualizerTilt.tsx
+@@ -4,6 +4,7 @@
+ import { prepareWithSegments, layoutWithLines } from '@chenglou/pretext';
+ import { Line, Theme, AudioBands, type TiltColorScheme, type TiltTuning, DEFAULT_TILT_TUNING } from '../../../types';
+ import { buildWordGraphemeTimings } from '../../../utils/lyrics/graphemeTiming';
++import { useElementWidth } from '../../../hooks/useElementWidth';
+ import { getLineRenderEndTime } from '../../../utils/lyrics/renderHints';
+ import { resolveThemeFontStack, resolveThemeFontWeight } from '../../../utils/fontStacks';
+ import { SentenceLayout } from '../../../utils/lyrics/sentenceLayout';
+@@ -51,11 +52,6 @@
+ const SCALE_FLOOR_NORMAL = 0.55;
+ const SCALE_FLOOR_TILT = 0.5;
+ 
+-const getAvailableWidth = (): number => {
+-    if (typeof window === 'undefined') return 1200;
+-    return Math.max(320, window.innerWidth) * 0.85;
+-};
+-
+ const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+ 
+ interface CharTiming {
+@@ -208,15 +204,14 @@
+     return x - Math.floor(x);
+ };
+ 
+-const buildTiltLayout = (fullText: string, lineSeed: number, tuning: TiltTuning, theme: Theme, fontScale: number): TiltLayout => {
++const buildTiltLayout = (fullText: string, lineSeed: number, tuning: TiltTuning, theme: Theme, fontScale: number, availableWidth: number): TiltLayout => {
+     const fontStack = resolveThemeFontStack(theme);
+     const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1200;
+     const measureMaxPx = Math.max(viewportWidth * 0.06875, 5.625 * REM_PX * fontScale);
+     const normalBasePx = measureMaxPx;
+     const tiltBasePx = measureMaxPx;
+     const normalFontSpec = `${resolveThemeFontWeight(theme, 400)} ${normalBasePx}px ${fontStack}`;
+-    const tiltFontSpec = `${resolveThemeFontWeight(theme, 300)} ${tiltBasePx}px ${fontStack} italic`;
+-    const availableWidth = getAvailableWidth();
++    const tiltFontSpec = `italic ${resolveThemeFontWeight(theme, 300)} ${tiltBasePx}px ${fontStack}`;
+ 
+     const charCount = fullText.trim().length;
+     const isEllipsisOnly = /^[\s.…·。]+$/.test(fullText.trim());
+@@ -308,14 +303,12 @@
+                     .map(s => ({ text: s.text, width: measureAtSize(s.text, normalBasePx, normalFontSpec) }));
+                 const postWidestNormal = postNormalWithWidth.sort((a, b) => b.width - a.width)[0];
+ 
+-                let postScale = 1;
+-                if (postWidestTilt) {
+-                    const w = measureAtSize(postWidestTilt.text, tiltBasePx, tiltFontSpec);
+-                    if (w > availableWidth) postScale = Math.max(SCALE_FLOOR_TILT, availableWidth / w);
+-                } else if (postWidestNormal) {
+-                    const w = measureAtSize(postWidestNormal.text, normalBasePx, normalFontSpec);
+-                    if (w > availableWidth) postScale = Math.max(SCALE_FLOOR_NORMAL, availableWidth / w);
+-                }
++                const postTiltWidth = postWidestTilt ? measureAtSize(postWidestTilt.text, tiltBasePx, tiltFontSpec) : 0;
++                const postNormalWidth = postWidestNormal?.width ?? 0;
++                const widestWidth = Math.max(postTiltWidth, postNormalWidth);
++                const scaleFloor = postTiltWidth >= postNormalWidth ? SCALE_FLOOR_TILT : SCALE_FLOOR_NORMAL;
++                const postScale = widestWidth > availableWidth
++                    ? Math.max(scaleFloor, availableWidth / widestWidth) : 1;
+ 
+                 return { segments: markShortLastLine(newSegments), scaleMultiplier: postScale };
+             }
+@@ -336,13 +329,14 @@
+     theme: Theme;
+     fontScale: number;
+     scaleMultiplier: number;
++    availableWidth: number;
+     visible: boolean;
+     colorScheme?: TiltColorScheme;
+     currentTime?: MotionValue<number>;
+     segmentStartTime?: number;
+     segmentEndTime?: number;
+     activeLine?: Line | null;
+-}> = ({ segment, theme, fontScale, scaleMultiplier, visible, colorScheme = 'default', currentTime, segmentStartTime = 0, segmentEndTime = 0, activeLine = null }) => {
++}> = ({ segment, theme, fontScale, scaleMultiplier, availableWidth, visible, colorScheme = 'default', currentTime, segmentStartTime = 0, segmentEndTime = 0, activeLine = null }) => {
+     const baseFontScale = fontScale * scaleMultiplier;
+     const shortLastBoost = segment.isShortLastLine ? 1.18 : 1;
+     const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1200;
+@@ -350,6 +344,22 @@
+     const yOffset = tiltFontPx / 6;
+     const normalFontSize = `clamp(${(3.125 * baseFontScale * shortLastBoost).toFixed(3)}rem, ${(6.875 * baseFontScale * shortLastBoost).toFixed(3)}vw, ${(5.625 * baseFontScale * shortLastBoost).toFixed(3)}rem)`;
+     const tiltFontSize = `clamp(${(3.125 * baseFontScale).toFixed(3)}rem, ${(6.875 * baseFontScale).toFixed(3)}vw, ${(5.625 * baseFontScale).toFixed(3)}rem)`;
++    const rowRef = useRef<HTMLDivElement | null>(null);
++    const [rowWidth, setRowWidth] = useState(0);
++    useLayoutEffect(() => {
++        const row = rowRef.current;
++        if (!row) return;
++        const measure = () => {
++            // Layout width includes the isolated glyphs and letter spacing, before transforms.
++            const glyphOverhang = parseFloat(getComputedStyle(row).fontSize) * 0.45;
++            setRowWidth(row.offsetWidth + glyphOverhang);
++        };
++        measure();
++        const observer = new ResizeObserver(measure);
++        observer.observe(row);
++        return () => observer.disconnect();
++    }, []);
++    const fitScale = rowWidth ? Math.min(1, availableWidth / rowWidth) : 1;
+ 
+     /* eslint-disable-next-line no-warning-comments -- @AI: KEEP THIS EXACTLY AS IS */
+     // @note Version Control: Project Folia version 0.5.27-a16525c
+@@ -431,12 +441,15 @@
+     if (!segment.isTilt) {
+         return (
+             <motion.div
++                ref={rowRef}
+                 initial={{ opacity: 0, y: 20 }}
+                 animate={visible ? { opacity: 1, y: 0 } : { opacity: 0, y: 20 }}
+                 exit={{ opacity: 0, y: -12 }}
+                 transition={{ duration: 0.55, ease: [0.25, 0.46, 0.45, 0.94] }}
+-                className="whitespace-nowrap"
++                className="w-max whitespace-nowrap"
+                 style={{
++                    scaleX: fitScale,
++                    scaleY: fitScale,
+                     fontSize: normalFontSize,
+                     color: colors.normal,
+                     fontFamily: 'inherit',
+@@ -481,12 +494,15 @@
+ 
+     return (
+         <motion.div
++            ref={rowRef}
+             initial={{ opacity: 0, y: 24, scale: 0.92 }}
+             animate={visible ? { opacity: 1, y: 0, scale: 1 } : { opacity: 0, y: 24, scale: 0.92 }}
+             exit={{ opacity: 0, y: -16, scale: 0.95 }}
+             transition={{ duration: 0.6, ease: [0.25, 0.46, 0.45, 0.94] }}
+-            className="whitespace-nowrap"
++            className="w-max whitespace-nowrap"
+             style={{
++                scaleX: fitScale,
++                scaleY: fitScale,
+                 fontSize: tiltFontSize,
+                 color: colors.tilt,
+                 fontFamily: 'inherit',
+@@ -560,6 +576,10 @@
+     } = props;
+     const { t } = useTranslation();
+     const [visibleSegmentIndex, setVisibleSegmentIndex] = useState(-1);
++    const stageRef = useRef<HTMLDivElement | null>(null);
++    const stageWidth = useElementWidth(stageRef) || (typeof window !== 'undefined' ? window.innerWidth : 1200);
++    const sidePadding = Math.max(12, Math.min(32, stageWidth * 0.04));
++    const availableWidth = Math.max(1, stageWidth - sidePadding * 2);
+ 
+     const {
+         activeLine,
+@@ -574,8 +594,8 @@
+ 
+     const layout = useMemo<TiltLayout | null>(() => {
+         if (!activeLine?.fullText) return null;
+-        return buildTiltLayout(activeLine.fullText, activeLine.startTime, tiltTuning, theme, lyricsFontScale);
+-    }, [activeLine?.fullText, activeLine?.startTime, tiltTuning, theme, lyricsFontScale]);
++        return buildTiltLayout(activeLine.fullText, activeLine.startTime, tiltTuning, theme, lyricsFontScale, availableWidth);
++    }, [activeLine?.fullText, activeLine?.startTime, tiltTuning, theme, lyricsFontScale, availableWidth]);
+ 
+     const segmentTimings = useMemo(() => {
+         if (!activeLine || !layout) return null;
+@@ -635,7 +655,11 @@
+             audioBands={audioBands}
+             sharedProps={props}
+         >
+-            <div className="relative z-10 w-full h-[70vh] flex items-center justify-center p-8 pointer-events-none">
++            <div
++                ref={stageRef}
++                className="relative z-10 w-full h-[70vh] flex items-center justify-center py-8 pointer-events-none"
++                style={{ paddingInline: sidePadding }}
++            >
+                 <AnimatePresence mode='popLayout'>
+                     {showText && activeLine && layout ? (
+                         <motion.div
+@@ -652,6 +676,7 @@
+                                     theme={theme}
+                                     fontScale={lyricsFontScale}
+                                     scaleMultiplier={layout.scaleMultiplier}
++                                    availableWidth={availableWidth}
+                                     visible={si <= visibleSegmentIndex}
+                                     colorScheme={tiltTuning?.colorScheme}
+                                     currentTime={currentTime}

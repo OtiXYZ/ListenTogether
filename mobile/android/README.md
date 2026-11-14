@@ -23,6 +23,8 @@ export ANDROID_HOME="$HOME/Library/Android/sdk"
 
 网页更新在 App 内下载整个签名资源包。App 校验发行签名、原生版本兼容范围、摘要、资源路径和大小。启动时确认可在打开房间前使用新版，从「我的」确认则等下次打开同频。新版通过页面就绪检查后才保留，启动失败会自动恢复到上一个可用版本。网页资源更新沿用已有房间会话，App 包内的网页保留作启动兜底。构建时使用 `-PtongpinWebBaselineRevision=2` 这类参数声明随 APK 发布的网页修订号。公钥随 APK 保存，签名私钥应单独保管。
 
+从包含 Folia 的源码构建时，Gradle 同步网页之前通过 Node.js 24 或以上构建歌词渲染器。可用 `-PtongpinNode=/absolute/path/to/node` 指定 Node。首次构建需要访问 Folia 源码和依赖。包含 `folia/` 的网页更新只能发给支持这些资源路径的 Android 壳。现网版本码 48 及更早的 APK 需要先升级原生壳。
+
 涉及原生代码的更新继续使用 APK。直连发行包 1.0.10（代码 37）起支持 APK 更新。1.0.9 及更早版本需要先下载并覆盖安装一次。[下载同频 APK](https://music-direct.otisuki.xyz/music/downloads/Tongpin-Android-latest.apk)
 
 发现新版 APK 后，可选择稍后处理或下载安装。首次由同频发起安装时，Android 会要求在设置允许该来源。App 核对下载大小、SHA-256、包名、版本和签名后打开系统安装界面。覆盖安装沿用现有签名与应用数据。[Android 安装权限说明](https://developer.android.com/reference/android/content/pm/PackageManager#canRequestPackageInstalls())

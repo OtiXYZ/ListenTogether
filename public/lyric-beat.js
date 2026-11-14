@@ -5,6 +5,7 @@ export class LyricBeat {
     this.source = '';
     this.level = 0;
     this.samples = new Map();
+    this.spectrum = new Uint8Array(32);
   }
 
   attach(audio) {
@@ -56,7 +57,7 @@ export class LyricBeat {
 
   loadSample(source) {
     const duration = this.audio?.duration;
-    if (!source || this.request || this.samples.has(source) || !Number.isFinite(duration) || duration > 720
+    if (this.allowDownload === false || !source || this.request || this.samples.has(source) || !Number.isFinite(duration) || duration > 720
       || navigator.connection?.saveData || !globalThis.OfflineAudioContext) return;
     let url;
     try { url = new URL(source); }
@@ -90,7 +91,11 @@ export class LyricBeat {
       });
   }
 
-  sample(audio, stamp) {
+  sample(audio, stamp, allowDownload = true) {
+    if (this.allowDownload !== allowDownload) {
+      if (!allowDownload) this.stop();
+      this.allowDownload = allowDownload;
+    }
     this.attach(audio);
     const envelope = this.samples.get(this.source);
     if (envelope?.length) {
@@ -117,6 +122,27 @@ export class LyricBeat {
     const onset = Math.min(1, Math.max(0, (low - this.average - .034) * 4.4));
     this.level += (onset - this.level) * (1 - Math.exp(-dt * (onset > this.level ? 22 : 5)));
     return this.level;
+  }
+
+  bands() {
+    if (!this.analyser || this.context?.state !== 'running' || !this.bins?.length) return undefined;
+    // Read the same silent tap at the clock's send rate. Log spacing keeps bass and vocals
+    // visible instead of filling the spectrum with mostly inaudible upper frequencies.
+    const hzPerBin = this.context.sampleRate / this.analyser.fftSize;
+    const average = (lower, upper) => {
+      const first = Math.max(1, Math.floor(lower / hzPerBin));
+      const last = Math.min(this.bins.length, Math.max(first + 1, Math.ceil(upper / hzPerBin)));
+      let total = 0;
+      for (let index = first; index < last; index++) total += this.bins[index];
+      return last > first ? Math.round(total / (last - first)) : 0;
+    };
+    const upper = Math.min(14000, this.context.sampleRate / 2);
+    const bandEdge = i => 45 * (upper / 45) ** (i / this.spectrum.length);
+    for (let index = 0; index < this.spectrum.length; index++) {
+      this.spectrum[index] = average(bandEdge(index), bandEdge(index + 1));
+    }
+    return { bass: average(38, 155), lowMid: average(155, 380), mid: average(380, 1800),
+      vocal: average(280, 3400), treble: average(3400, upper), spectrum: this.spectrum };
   }
 
   stop() {

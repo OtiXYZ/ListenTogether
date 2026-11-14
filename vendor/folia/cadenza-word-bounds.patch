@@ -1,0 +1,161 @@
+--- a/src/components/visualizer/cadenza/VisualizerCadenza.tsx
++++ b/src/components/visualizer/cadenza/VisualizerCadenza.tsx
+@@ -56,6 +56,34 @@
+ 
+ /** Words are drawn waiting first and active last, so the word being sung sits on top. */
+ const STATUS_DRAW_ORDER = ['waiting', 'passed', 'active'] as const;
++
++const WORD_EDGE_INSET = 12;
++
++const fitWordHorizontally = (
++    anchorX: number,
++    scale: number,
++    rotation: number,
++    textX: number,
++    textTop: number,
++    fontPx: number,
++    metrics: TextMetrics,
++    left: number,
++    right: number,
++) => {
++    const radians = rotation * Math.PI / 180;
++    const cos = Math.cos(radians);
++    const sin = Math.sin(radians);
++    const textLeft = textX - Math.max(0, metrics.actualBoundingBoxLeft);
++    const textRight = textX + Math.max(metrics.width, metrics.actualBoundingBoxRight);
++    const textBottom = textTop + Math.max(fontPx, metrics.actualBoundingBoxAscent + metrics.actualBoundingBoxDescent);
++    const minX = Math.min(textLeft * cos, textRight * cos) - Math.max(textTop * sin, textBottom * sin);
++    const maxX = Math.max(textLeft * cos, textRight * cos) - Math.min(textTop * sin, textBottom * sin);
++    const fittedScale = Math.min(scale, (right - left) / Math.max(maxX - minX, 1));
++    return {
++        scale: fittedScale,
++        anchorX: clamp(anchorX, left - minX * fittedScale, right - maxX * fittedScale),
++    };
++};
+ 
+ const VisualizerCadenza: React.FC<VisualizerProps> = (props) => {
+     const {
+@@ -230,14 +258,14 @@
+ 
+         // Everything below is fixed for this prepared line, so it is worked out once per effect
+         // run rather than every frame: the placement ids, and per placement its graphemes and
+-        // the ascent of its text in the line's font.
++        // the metrics of its text in the line's font.
+         const placementIds = new Set(preparedState?.placements.map(placement => placement.id));
+         animatedPlacementRef.current.forEach((_value, key) => {
+             if (!placementIds.has(key)) {
+                 animatedPlacementRef.current.delete(key);
+             }
+         });
+-        const placementGlyphs = new Map<WordPlacement, { glyphs: string[]; cjk: boolean; ascent?: number }>();
++        const placementGlyphs = new Map<WordPlacement, { glyphs: string[]; cjk: boolean; metrics?: TextMetrics }>();
+         const glyphsOf = (placement: WordPlacement) => {
+             let entry = placementGlyphs.get(placement);
+             if (!entry) {
+@@ -246,10 +274,10 @@
+             }
+             return entry;
+         };
+-        // A web font that finishes loading mid-line changes the ascent; measure again next frame.
++        // A web font can change the measured bounds when it replaces a fallback font.
+         const fontSet = typeof document !== 'undefined' ? document.fonts : undefined;
+-        const forgetAscents = () => placementGlyphs.forEach(entry => { entry.ascent = undefined; });
+-        fontSet?.addEventListener('loadingdone', forgetAscents);
++        const forgetMetrics = () => placementGlyphs.forEach(entry => { entry.metrics = undefined; });
++        fontSet?.addEventListener('loadingdone', forgetMetrics);
+         // Placements bucketed by status, each bucket in line order - what a stable sort on the
+         // status gives, without the comparator re-deriving every status on every comparison.
+         const byStatus: Record<'waiting' | 'passed' | 'active', WordPlacement[]> = { waiting: [], passed: [], active: [] };
+@@ -301,6 +329,10 @@
+             lineLayer.style.filter = lineEnvelope.blur > 0.05 ? `blur(${lineEnvelope.blur.toFixed(2)}px)` : 'none';
+             lineLayer.style.transform = `scale(${lineEnvelope.scale})`;
+             lineLayer.style.perspective = `${linePerspective}px`;
++            // Undo the line's zoom around its center to get the safe bounds in word coordinates.
++            const edgeInset = Math.min(WORD_EDGE_INSET, width * 0.1);
++            const left = width / 2 + (edgeInset - width / 2) / lineEnvelope.scale;
++            const right = width - left;
+ 
+             textContext.font = preparedState.font;
+             textContext.textBaseline = 'alphabetic';
+@@ -389,12 +421,19 @@
+                         continue;
+                     }
+ 
+-                    const drawX = animatedState.x;
+-                    const drawBaselineY = animatedState.y;
+-                    const visualWidth = placement.width * animatedState.scale;
+-                    const visualHeight = placement.height * animatedState.scale;
++                    const textX = -placement.width / 2;
++                    const textY = placement.height * 0.42;
++                    const placementText = glyphsOf(placement);
++                    const metrics = placementText.metrics ??= textContext.measureText(placement.text);
++                    const measuredAscent = metrics.actualBoundingBoxAscent || preparedState.fontPx * 0.78;
++                    const overlayOffsetY = textY - measuredAscent;
++                    const fitted = fitWordHorizontally(
++                        animatedState.x + placement.width / 2, animatedState.scale, animatedState.rotation,
++                        textX, overlayOffsetY, preparedState.fontPx, metrics, left, right,
++                    );
++                    const visualWidth = placement.width * fitted.scale;
++                    const visualHeight = placement.height * fitted.scale;
+                     const highlightHeight = visualHeight * (status === 'active' ? 1.08 : 1);
+-                    const scaledLeft = drawX - (visualWidth - placement.width) / 2;
+                     if (status === 'active' && !placement.isInterlude) {
+                         if (activeLine.isChorus) {
+                             const rippleRadius = Math.max(visualWidth, highlightHeight) * (0.55 + progress * 0.45);
+@@ -402,8 +441,8 @@
+                             textContext.lineWidth = 1.2;
+                             textContext.beginPath();
+                             textContext.arc(
+-                                scaledLeft + visualWidth / 2,
+-                                drawBaselineY - visualHeight * 0.42,
++                                fitted.anchorX,
++                                animatedState.y - visualHeight * 0.42,
+                                 rippleRadius,
+                                 0,
+                                 Math.PI * 2,
+@@ -412,18 +451,8 @@
+                         }
+                     }
+ 
+-                    const textX = -placement.width / 2;
+-                    const textY = placement.height * 0.42;
+                     const textColor = mixColors(theme.primaryColor, placement.color, animatedState.activeMix);
+-
+-                    const overlayAnchorX = drawX + placement.width / 2;
+-                    const overlayAnchorY = drawBaselineY - placement.height * 0.42;
+-                    const overlayOffsetX = textX;
+-                    const placementText = glyphsOf(placement);
+-                    // Measured once per placement: the canvas font is the prepared line's font on every frame.
+-                    placementText.ascent ??= textContext.measureText(placement.text).actualBoundingBoxAscent;
+-                    const measuredAscent = placementText.ascent || preparedState.fontPx * 0.78;
+-                    const overlayOffsetY = textY - measuredAscent;
++                    const overlayAnchorY = animatedState.y - textY;
+                     const glyphs = placementText.glyphs;
+                     const shouldSplitGlow = wordRevealMode === 'normal' && !placementText.cjk && glyphs.length > 1;
+                     const blurScale = 1 + energy * 0.22;
+@@ -436,14 +465,14 @@
+                     overlayWord.frame = frameNumber;
+ 
+                     writeOverlayWord(overlayWord, {
+-                        outerTransform: `translate3d(${overlayAnchorX}px, ${overlayAnchorY}px, 0) rotate(${animatedState.rotation}deg) scale(${animatedState.scale})`,
++                        outerTransform: `translate3d(${fitted.anchorX}px, ${overlayAnchorY}px, 0) rotate(${animatedState.rotation}deg) scale(${fitted.scale})`,
+                         // Own compositing layer on every platform: otherwise every new scale re-rasterizes the word and
+                         // its 40px text-shadow at a new device size. That leaks shared memory in Chromium's glyph cache
+                         // (fatal on Linux, see utils/glowBlurQuantize.ts) and, on a 120 Hz Mac, kept the raster worker
+                         // at ~150 ms a second. Pixel-checked against the non-composited word: same up to edge AA.
+                         willChange: 'transform',
+                         font: preparedState.font,
+-                        innerTransform: `translate3d(${overlayOffsetX}px, ${overlayOffsetY}px, 0)`,
++                        innerTransform: `translate3d(${textX}px, ${overlayOffsetY}px, 0)`,
+                         text: placement.text,
+                         color: textColor,
+                         opacity: animatedState.bodyAlpha.toString(),
+@@ -489,7 +518,7 @@
+         draw();
+         return () => {
+             window.cancelAnimationFrame(frameId);
+-            fontSet?.removeEventListener('loadingdone', forgetAscents);
++            fontSet?.removeEventListener('loadingdone', forgetMetrics);
+             lastFrameTimeRef.current = null;
+             clearOverlayWordNodes(overlayNodesRef.current);
+         };

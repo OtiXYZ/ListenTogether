@@ -1,0 +1,176 @@
+diff --git a/src/components/visualizer/definition.ts b/src/components/visualizer/definition.ts
+--- a/src/components/visualizer/definition.ts
++++ b/src/components/visualizer/definition.ts
+@@ -122,6 +122,16 @@
+     cappellaTuning?: CappellaTuning;
+     cappellaCustomEmojiImages?: CappellaEmojiImage[];
+     cappellaCustomAvatarImages?: CappellaAvatarImage[];
++    cappellaStickers?: boolean;
++    cappellaAvatars?: {
++        left: Array<{
++            label: string;
++            color: string;
++            ink?: string;
++            icon: 'headphones' | 'music' | 'disc' | 'radio' | 'mic';
++        }>;
++        right?: { url?: string; label: string; initials: string; color: string; };
++    };
+     tiltTuning?: TiltTuning;
+     dioramaTuning?: DioramaTuning;
+     monetTuning?: MonetTuning;
+diff --git a/src/components/visualizer/cappella/VisualizerCappella.tsx b/src/components/visualizer/cappella/VisualizerCappella.tsx
+--- a/src/components/visualizer/cappella/VisualizerCappella.tsx
++++ b/src/components/visualizer/cappella/VisualizerCappella.tsx
+@@ -44,6 +44,8 @@
+         cappellaTuning = DEFAULT_CAPPELLA_TUNING,
+         cappellaCustomEmojiImages = [],
+         cappellaCustomAvatarImages = [],
++        cappellaStickers,
++        cappellaAvatars,
+         isPreviewMode = false,
+     } = props;
+     const { t } = useTranslation();
+@@ -59,7 +61,7 @@
+     const avatarSeed = seed ?? titleText;
+     const intensityConfig = useMemo(() => getCappellaIntensityConfig(theme.animationIntensity), [theme.animationIntensity]);
+     const resolvedCappellaTuning = useMemo<CappellaTuning>(() => ({
+-        showEmoMessages: cappellaTuning.showEmoMessages ?? DEFAULT_CAPPELLA_TUNING.showEmoMessages,
++        showEmoMessages: cappellaStickers ?? cappellaTuning.showEmoMessages ?? DEFAULT_CAPPELLA_TUNING.showEmoMessages,
+         emojiPackSource: (
+             cappellaTuning.emojiPackSource === 'custom' && cappellaCustomEmojiImages.length > 0
+                 ? 'custom'
+@@ -70,7 +72,7 @@
+                 ? cappellaTuning.avatarSource
+                 : DEFAULT_CAPPELLA_TUNING.avatarSource
+         ),
+-    }), [cappellaCustomEmojiImages.length, cappellaCustomAvatarImages.length, cappellaTuning.avatarSource, cappellaTuning.emojiPackSource, cappellaTuning.showEmoMessages]);
++    }), [cappellaCustomEmojiImages.length, cappellaCustomAvatarImages.length, cappellaTuning.avatarSource, cappellaTuning.emojiPackSource, cappellaTuning.showEmoMessages, cappellaStickers]);
+     const activeEmoImages = useMemo(
+         () => resolvedCappellaTuning.emojiPackSource === 'custom' && cappellaCustomEmojiImages.length > 0
+             ? cappellaCustomEmojiImages
+@@ -188,6 +190,7 @@
+                                     metricsCache={bubbleMetricsCacheRef}
+                                     intensityConfig={intensityConfig}
+                                     customAvatarImages={customAvatarImages}
++                                    avatars={cappellaAvatars}
+                                 />
+                             ))}
+                         </AnimatePresence>
+diff --git a/src/components/visualizer/cappella/CappellaMessageRow.tsx b/src/components/visualizer/cappella/CappellaMessageRow.tsx
+--- a/src/components/visualizer/cappella/CappellaMessageRow.tsx
++++ b/src/components/visualizer/cappella/CappellaMessageRow.tsx
+@@ -1,7 +1,10 @@
+ import React, { useEffect, useMemo, useState } from 'react';
+ import { motion, useMotionValueEvent, type MotionValue } from 'framer-motion';
++import { AudioLines, Disc3, Headphones, Mic, Music, Radio } from 'lucide-react';
+ import { type CappellaTuning, type Theme } from '../../../types';
+ import { resolveThemeFontWeight } from '../../../utils/fontStacks';
++import { getContrastRatio } from '../../../utils/themeColorMath';
++import type { VisualizerSharedProps } from '../definition';
+ import { mixColors } from '../colorMix';
+ import { builtinAvatarImages, type CappellaAvatarImage, resolveCappellaAvatarUrl } from './avatarImages';
+ import { type CappellaIntensityConfig, type CappellaMessage, type CappellaTimedMessage, type PreparedBubbleMetrics, isTimedMessage } from './cappellaTypes';
+@@ -13,6 +16,50 @@
+ 
+ // src/components/visualizer/cappella/CappellaMessageRow.tsx
+ // 单条聊天消息行：订阅播放时间算出当前字数与状态，组合头像、气泡与时间戳。
++
++type CappellaAvatars = NonNullable<VisualizerSharedProps['cappellaAvatars']>;
++
++const musicAvatarIcons = { headphones: Headphones, music: Music, disc: Disc3, radio: Radio, mic: Mic };
++const avatarClass = 'grid h-10 w-10 shrink-0 place-items-center overflow-hidden rounded-full border border-white/25 shadow-lg';
++const avatarForeground = (color: string) => getContrastRatio('#1e2430', color) >= 4.5 ? '#1e2430' : '#fff9ef';
++
++const ListenerAvatar: React.FC<{ profile: NonNullable<CappellaAvatars['right']>; }> = ({ profile }) => {
++    const [failedUrl, setFailedUrl] = useState<string>();
++    return (
++        <div
++            className={avatarClass}
++            style={{ backgroundColor: profile.color, color: avatarForeground(profile.color) }}
++            data-cappella-avatar="right"
++            role="img"
++            aria-label={profile.label}
++        >
++            {profile.url && failedUrl !== profile.url ? (
++                <img src={profile.url} alt="" className="h-full w-full object-cover" onError={() => setFailedUrl(profile.url)} />
++            ) : (
++                <span className="text-sm font-semibold">{profile.initials}</span>
++            )}
++        </div>
++    );
++};
++
++const MusicAvatar: React.FC<{ palette: CappellaAvatars['left'][number]; }> = ({ palette }) => {
++    const Icon = musicAvatarIcons[palette.icon] ?? AudioLines;
++    const color = palette.ink && getContrastRatio(palette.ink, palette.color) >= 3
++        ? palette.ink
++        : avatarForeground(palette.color);
++    return (
++        <div
++            className={avatarClass}
++            style={{ backgroundColor: palette.color, color }}
++            data-cappella-avatar="left"
++            data-cappella-icon={palette.icon}
++            role="img"
++            aria-label={palette.label}
++        >
++            <Icon size={20} strokeWidth={1.75} aria-hidden="true" />
++        </div>
++    );
++};
+ 
+ interface CappellaMessageRowProps {
+     message: CappellaMessage;
+@@ -27,6 +74,7 @@
+     metricsCache: React.MutableRefObject<Map<string, PreparedBubbleMetrics>>;
+     intensityConfig: CappellaIntensityConfig;
+     customAvatarImages?: CappellaAvatarImage[];
++    avatars?: CappellaAvatars;
+ }
+ 
+ export const CappellaMessageRow = React.forwardRef<HTMLDivElement, CappellaMessageRowProps>(({
+@@ -42,6 +90,7 @@
+     metricsCache,
+     intensityConfig,
+     customAvatarImages,
++    avatars,
+ }, ref) => {
+     const isRight = message.side === 'right';
+     const timedData: CappellaTimedMessage | null = isTimedMessage(message) ? message : null;
+@@ -58,7 +107,12 @@
+     const bubblePaddingX = isActiveMessage ? motionConfig.activePaddingX : motionConfig.inactivePaddingX;
+     const bubblePaddingY = isActiveMessage ? motionConfig.activePaddingY : motionConfig.inactivePaddingY;
+     const bubbleColors = getBubbleColors(message, theme);
+-    const avatarUrl = resolveCappellaAvatarUrl({
++    const rightAvatar = isRight ? avatars?.right : undefined;
++    const leftAvatars = !isRight ? avatars?.left : undefined;
++    const leftAvatar = leftAvatars?.length
++        ? leftAvatars[((message.avatarIndex % leftAvatars.length) + leftAvatars.length) % leftAvatars.length]
++        : undefined;
++    const avatarUrl = rightAvatar || leftAvatar ? null : resolveCappellaAvatarUrl({
+         avatarSource: cappellaTuning.avatarSource,
+         coverUrl,
+         avatarIndex: message.avatarIndex,
+@@ -231,13 +285,15 @@
+                     transformOrigin: isRight ? '100% 100%' : '0% 100%',
+                 }}
+             >
+-                <CappellaAvatar
+-                    avatarUrl={avatarUrl}
+-                    avatarIndex={message.avatarIndex}
+-                    theme={theme}
+-                    side={message.side}
+-                    useAvatarGridCrop={useAvatarGridCrop}
+-                />
++                {rightAvatar ? <ListenerAvatar profile={rightAvatar} /> : leftAvatar ? <MusicAvatar palette={leftAvatar} /> : (
++                    <CappellaAvatar
++                        avatarUrl={avatarUrl}
++                        avatarIndex={message.avatarIndex}
++                        theme={theme}
++                        side={message.side}
++                        useAvatarGridCrop={useAvatarGridCrop}
++                    />
++                )}
+                 {isEmoMessage
+                     ? (
+                         <motion.div

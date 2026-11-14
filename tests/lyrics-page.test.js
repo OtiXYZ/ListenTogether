@@ -2,6 +2,110 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseLrc, currentLyricIndex, LyricsPage } from '../public/lyrics-page.js';
 import { appURL } from '../public/app-path.js';
+import { FoliaLyrics } from '../public/folia-lyrics.js';
+
+test('Folia ignores readiness from a stale frame or a previous selection of the same mode', t => {
+  t.mock.method(globalThis, 'setTimeout', () => 1);
+  t.mock.method(globalThis, 'clearTimeout', () => {});
+  const location = Object.getOwnPropertyDescriptor(globalThis, 'location');
+  Object.defineProperty(globalThis, 'location', { configurable: true, value: { origin: 'http://localhost' } });
+  t.after(() => {
+    if (location) Object.defineProperty(globalThis, 'location', location);
+    else delete globalThis.location;
+  });
+  const messages = [];
+  const states = [];
+  const source = { postMessage: (message, origin) => messages.push({ message, origin }) };
+  const player = Object.assign(Object.create(FoliaLyrics.prototype), {
+    frame: { contentWindow: source, remove() {} },
+    requestId: 0,
+    onState: state => states.push(state),
+  });
+  const select = mode => player.show({ mode, track: { id: 'track-a' }, lines: [{ time: 2, text: '测试歌词' }] });
+  const signal = (data, frame = source) => player.receive({ source: frame, origin: 'http://localhost', data });
+  select('tempera');
+  signal({ type: 'tongpin:folia-ready' }, {});
+  assert.equal(messages.length, 0);
+  signal({ type: 'tongpin:folia-ready' });
+  select('nebbia');
+  select('tempera');
+  assert.deepEqual(messages.map(({ message }) => [message.mode, message.requestId]), [
+    ['tempera', 1], ['nebbia', 2], ['tempera', 3],
+  ]);
+  const render = { type: 'tongpin:folia-rendered', mode: 'tempera', trackId: 'track-a' };
+  signal({ ...render, requestId: 1 });
+  assert.deepEqual(states, ['loading', 'loading', 'loading']);
+  signal({ ...render, requestId: 3 });
+  assert.equal(states.at(-1), 'rendered');
+  player.tick({ seconds: 3, playing: true }, 100, () => ({ bass: 5 }));
+  player.tick({ seconds: 3.01, playing: true }, 110);
+  player.tick({ seconds: 8, playing: false }, 115);
+  assert.deepEqual(messages.slice(-2).map(({ message }) => [message.seconds, message.requestId]), [[3, 3], [8, 3]]);
+  assert.deepEqual(messages.at(-2).message.bands, { bass: 5 });
+  player.hide();
+  assert.equal(player.frame, null);
+});
+
+test('Folia waits for its own lyrics and falls back to kinetic only after the lyric renderer fails', t => {
+  const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: { hidden: false } });
+  t.after(() => {
+    if (previousDocument) Object.defineProperty(globalThis, 'document', previousDocument);
+    else delete globalThis.document;
+  });
+
+  const lines = [{ time: 0, text: '测试歌词' }];
+  const render = t.mock.fn();
+  const page = Object.assign(Object.create(LyricsPage.prototype), {
+    dialog: { open: true, dataset: {}, style: { setProperty() {} } },
+    effects: { style: 'folia' },
+    mode: 'lyrics',
+    lines,
+    kinetic: { lines, render },
+    motionCaption: { hidden: true },
+    state: { track: { id: 'track-a', duration: 50 } },
+    reducedMotion: { matches: false },
+    beat: { stop() {} },
+    folia: { tick() {}, failed: false },
+    foliaBackdrop: { tick() {} },
+  });
+
+  const presentation = { playing: false, observed: true, elapsed: 5 };
+  page.refreshEffects(presentation);
+  assert.equal(page.motionCaption.textContent, '测试歌词');
+  assert.equal(render.mock.callCount(), 0);
+
+  page.dialog.dataset.foliaBackdrop = 'failed';
+  page.refreshEffects(presentation);
+  assert.equal(render.mock.callCount(), 0);
+
+  page.folia.failed = true;
+  page.refreshEffects(presentation);
+  assert.equal(render.mock.callCount(), 1);
+  assert.deepEqual(render.mock.calls[0].arguments, [5, 0, 50, 0, false]);
+});
+
+test('Cappella updates stickers and the current avatar without resetting the Folia request', t => {
+  const send = t.mock.fn();
+  const player = Object.assign(Object.create(FoliaLyrics.prototype), {
+    send,
+    track: { mode: 'cappella', requestId: 7 },
+  });
+  const left = [{ icon: 'disc' }];
+  const options = {
+    cappellaAvatars: { left, right: { label: '用户', initials: '用', color: '#112233' } },
+    cappellaStickers: false,
+  };
+  player.setCappellaOptions(options);
+  player.setCappellaOptions({ ...options, cappellaAvatars: { ...options.cappellaAvatars } });
+  player.setCappellaOptions({ ...options, cappellaStickers: true });
+  assert.deepEqual(send.mock.calls.map(call => call.arguments), [
+    ['cappella-options', { ...options, requestId: 7 }],
+    ['cappella-options', { ...options, cappellaStickers: true, requestId: 7 }],
+  ]);
+  assert.equal(player.track.requestId, 7);
+  assert.equal(player.track.cappellaStickers, true);
+});
 
 test('LRC supports timestamps, repeat stamps, offsets and ignores metadata', () => {
   assert.deepEqual(parseLrc('[ar:同频]\n[offset:-500]\n[00:02.50][01:03.005]同一首歌\n[00:00.10]第一句'), [

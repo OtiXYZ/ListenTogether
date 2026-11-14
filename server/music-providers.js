@@ -407,19 +407,38 @@ export async function importPlaylist(input, options = {}) {
   return platform === 'netease' ? importNetEase(id, options) : importQQ(id, options);
 }
 
-/** Public line-timed lyrics; no platform credentials or third-party proxy. */
+const yrcWordTag = /\(\d+,\d+,\d+\)/g;
+const yrcTimedWord = /\(\d+,\d+,\d+\)[^\S\n]*[^\s(]/;
+
+function yrcLineTimeline(source) {
+  const lines = [];
+  for (const line of source.split('\n')) {
+    const match = line.match(/^\[(\d+),\d+\](.*)$/);
+    if (!match || !yrcTimedWord.test(match[2])) continue;
+    const milliseconds = Number(match[1]);
+    if (!Number.isSafeInteger(milliseconds) || milliseconds >= 60_000_000) continue;
+    const minutes = String(Math.floor(milliseconds / 60_000)).padStart(2, '0');
+    const seconds = String(Math.floor(milliseconds / 1000) % 60).padStart(2, '0');
+    const fraction = String(milliseconds % 1000).padStart(3, '0');
+    lines.push('[' + minutes + ':' + seconds + '.' + fraction + ']' + match[2].replace(yrcWordTag, '').trim());
+  }
+  return lines.join('\n');
+}
+
+/** Public lyrics with optional native word timing. */
 export async function fetchLyrics(track, options = {}) {
   if (track?.platform === 'bilibili') return { lrc: '', translation: '', instrumental: true };
   if (!track || !['netease', 'qq'].includes(track.platform)) throw new ProviderError('INVALID_TRACK', '不支持的音乐平台。', 400);
   const sourceId = String(track.sourceId ?? '');
-  let rawLrc, rawTranslation, noLyric;
+  let rawLrc, rawTranslation, rawYrc, noLyric;
   if (track.platform === 'netease') {
     if (!numericId(sourceId)) throw new ProviderError('INVALID_TRACK', '网易云歌曲标识无效。', 400);
-    const query = new URLSearchParams({ id: sourceId, lv: '-1', kv: '-1', tv: '-1' });
+    const query = new URLSearchParams({ id: sourceId, lv: '-1', kv: '-1', tv: '-1', yv: '-1' });
     const data = await jsonRequest(`https://music.163.com/api/song/lyric?${query}`, { ...options, headers: { Referer: 'https://music.163.com/' } });
     if (data.code !== 200) throw new ProviderError('LYRICS_UNAVAILABLE', '平台暂时未能提供这首歌的歌词，请稍后重试。');
     rawLrc = data.lrc?.lyric;
     rawTranslation = data.tlyric?.lyric;
+    rawYrc = data.yrc?.lyric;
     noLyric = data.nolyric === true;
   } else {
     if (!qqSongId(sourceId)) throw new ProviderError('INVALID_TRACK', 'QQ 音乐歌曲标识无效。', 400);
@@ -440,7 +459,11 @@ export async function fetchLyrics(track, options = {}) {
   const lyricText = value => typeof value === 'string' ? value.slice(0, 256_000).replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '') : '';
   const lrc = lyricText(rawLrc);
   const instrumental = noLyric || /^\s*(?:\[[^\]\n]+\]\s*)*(?:纯音乐|此歌曲为没有填词的纯音乐)[，,]?\s*请(?:您)?欣赏\s*$/.test(lrc);
-  return { lrc: instrumental ? '' : lrc, translation: instrumental ? '' : lyricText(rawTranslation), instrumental: Boolean(instrumental) };
+  if (instrumental) return { lrc: '', translation: '', instrumental: true };
+  const yrc = lyricText(rawYrc).replace(/^\uFEFF/, '');
+  const derivedLrc = yrcLineTimeline(yrc);
+  const wordLyrics = derivedLrc ? { format: 'yrc', text: yrc } : undefined;
+  return { lrc: lrc.trim() ? lrc : derivedLrc, translation: lyricText(rawTranslation), instrumental: false, ...(wordLyrics && { wordLyrics }) };
 }
 
 /** Small official-cover proxy for track displays and canvas sampling; never accepts a caller URL. */

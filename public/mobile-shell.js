@@ -2,12 +2,12 @@ import { appPath, appURL } from './app-path.js';
 import { formatAudioQuality, isPlayingSharedAudio } from './audio-player.js';
 import { neteaseArtworkPath } from './track-artwork.js';
 import { memberVipBadges, renderTrackVip, trackVipBadge } from './vip-badges.js';
-import { roomPreparationLabel } from './playback-actions.js';
+import { hasPlaybackFailure, roomPreparationLabel } from './playback-actions.js';
 import { formatRoomActivity, libraryPlaylists, canRefreshPlaylist, PLAYLIST_REFRESH_FALLBACK } from './room-client.js';
 import { dismissDialog, openSlidingDialog } from './dialog-slide.js';
 import { VoteProgress, voteProgressMarkup } from './vote-progress.js';
 
-export const TONGPIN_VERSION = '1.2.5.1';
+export const TONGPIN_VERSION = '1.3';
 export const ANDROID_DOWNLOAD_URL = 'https://music-direct.otisuki.xyz/music/downloads/Tongpin-Android-latest.apk';
 
 const GLYPHS = {
@@ -31,6 +31,7 @@ const GLYPHS = {
   palette: '<path d="M12 3a9 9 0 1 0 0 18h1.5a1.5 1.5 0 0 0 1.1-2.5 1.5 1.5 0 0 1 1.1-2.5H17a4 4 0 0 0 4-4c0-5-4-9-9-9Z"/><path d="M7.5 12h.01M10 7.5h.01M15 7.5h.01M17.5 11.5h.01" stroke-width="2.5"/>',
   settings: '<path d="M9 3h6l1 3 3 1 2 5-2 5-3 1-1 3H9l-1-3-3-1-2-5 2-5 3-1z"/><circle cx="12" cy="12" r="3"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10h.01"/>',
+  feedback: '<path d="M20 15a2 2 0 0 1-2 2H9l-5 4V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2zM12 8v3m0 2.5v.01"/>',
   logout: '<path d="M9 4H4v16h5M10 12h11m-4-4 4 4-4 4"/>',
   next: '<path d="M19 5v14M5 5l11 7L5 19z"/>',
   check: '<path d="m5 12 4 4L19 6"/>',
@@ -46,12 +47,29 @@ function profileOption(action, label, glyph, { dialog = true } = {}) {
 function profileOptionContent(label, glyph) {
   return `<span class="ms-option-icon">${icon(glyph)}</span><span>${label}</span>${icon('arrow')}`;
 }
-function settingsSwitch(id, label, checked) {
+export function settingsSwitch(id, label, checked) {
   return `<label class="ms-settings-switch">
     <span>${label}</span>
     <input id="${id}" type="checkbox" role="switch"${checked ? ' checked' : ''}>
     <span class="ms-switch-track" aria-hidden="true"></span>
   </label>`;
+}
+export function defaultVolumeSetting(id, defaultVolume) {
+  const volume = Math.round(defaultVolume * 100);
+  return `<div class="ms-default-volume">
+    <div class="ms-default-volume-label"><label for="${id}">默认音量</label><output for="${id}" aria-hidden="true">${volume}%</output></div>
+    <input id="${id}" type="range" min="0" max="100" value="${volume}" aria-valuetext="${volume}%" aria-describedby="${id}-hint">
+    <p id="${id}-hint">进入房间时使用，仅在此设备生效。</p>
+  </div>`;
+}
+export function bindDefaultVolumeSetting(input, setDefaultVolume) {
+  const output = input.closest('.ms-default-volume').querySelector('output');
+  input.addEventListener('input', () => {
+    const percent = `${input.value}%`;
+    output.value = percent;
+    input.setAttribute('aria-valuetext', percent);
+  });
+  input.addEventListener('change', () => setDefaultVolume(input.valueAsNumber / 100));
 }
 const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
 const imageURL = (value, fallback = appPath('assets/favicon.svg')) => {
@@ -117,14 +135,7 @@ export class MobileShell {
     document.fonts?.addEventListener('loadingdone', this.onTitleResize);
     this.onClick = event => this.handleClick(event);
     this.root.addEventListener('click', this.onClick);
-    this.root.addEventListener('input', event => {
-      if (event.target.id !== 'ms-default-volume') return;
-      const value = `${event.target.value}%`;
-      this.root.querySelector('#ms-default-volume-value').textContent = value;
-      event.target.setAttribute('aria-valuetext', value);
-    });
     this.root.addEventListener('change', event => {
-      if (event.target.id === 'ms-default-volume') this.callbacks.onDefaultVolume?.(event.target.valueAsNumber / 100);
       if (event.target.id === 'ms-show-volume-slider') this.callbacks.onShowVolumeSlider?.(event.target.checked);
       if (event.target.id === 'ms-show-dock-gradient') this.callbacks.onShowDockGradient?.(event.target.checked);
     });
@@ -224,6 +235,7 @@ export class MobileShell {
       const samePage = page.dataset.view === pageKey;
       const scrollTop = samePage ? page.querySelector(PAGE_SCROLL_AREA)?.scrollTop : 0;
       const sharing = page.querySelector('.room-source-sharing');
+      const importStatus = samePage ? page.querySelector('.playlist-import-status') : null;
       const focused = document.activeElement?.closest('.mobile-shell .ms-page [data-ms-action]');
       const focusAction = focused?.dataset.msAction;
       const focusId = focused?.dataset.msId;
@@ -235,6 +247,7 @@ export class MobileShell {
       const content = document.createElement('template');
       content.innerHTML = this.renderTab();
       if (voteButton) content.content.querySelector('.ms-vote')?.replaceWith(voteButton);
+      if (importStatus) content.content.querySelector('.playlist-import-status')?.replaceWith(importStatus);
       page.replaceChildren(content.content);
       page.dataset.view = pageKey;
       this.observeCurrentTitle(page, titleScrollTime);
@@ -363,8 +376,11 @@ export class MobileShell {
     const activities = (this.state.activities || []).map(entry => formatRoomActivity(entry, this.state.serverNow)).filter(Boolean);
     const members = this.getMembers();
     return activities.map(entry => {
-      const member = members.find(member => member.id === entry.memberId) || { name: entry.memberId || '♪' };
-      return `<li class="ms-room-activity-item">${this.avatar(member)}<div><p><strong>${escape(entry.actor)}</strong> ${escape(entry.description)}</p><time datetime="${entry.dateTime}">${escape(entry.time)}</time></div></li>`;
+      const marker = entry.type === 'skip'
+        ? `<span class="room-skip-icon">${icon('next')}</span>`
+        : this.avatar(members.find(member => member.id === entry.memberId) || { name: entry.memberId || '♪' });
+      const actor = entry.actor ? `<strong>${escape(entry.actor)}</strong> ` : '';
+      return `<li class="ms-room-activity-item">${marker}<div><p>${actor}${escape(entry.description)}</p><time datetime="${entry.dateTime}">${escape(entry.time)}</time></div></li>`;
     }).join('') || '<li class="ms-room-info-empty">还没有新动态。</li>';
   }
 
@@ -393,7 +409,8 @@ export class MobileShell {
     return `${this.header('一起听', { subtitle: '同一首歌，同一个此刻', settings: true })}
       <main class="ms-main ms-room-page"><section class="ms-room-hero" aria-label="当前收听房间"><div class="ms-room-topline">${attribution}<span class="ms-room-online">${members.length} 人在线</span></div>
       ${track ? `<button type="button" class="ms-current" data-ms-action="player" aria-label="打开完整播放器：${escape(track.title)}">${current}</button>` : `<div class="ms-current">${current}</div>`}
-      <div class="ms-room-actions"><button class="ms-primary" data-ms-action="search" aria-haspopup="dialog">${icon('plus')}点一首歌</button><button type="button" class="ms-vote vote-progress" data-ms-action="vote">${voteProgressMarkup()}</button></div></section>
+      <div class="ms-room-actions"><button class="ms-primary" data-ms-action="search" aria-haspopup="dialog">${icon('plus')}点一首歌</button><button type="button" class="ms-vote vote-progress" data-ms-action="vote">${voteProgressMarkup()}</button></div>
+      <button type="button" class="feedback-link ms-playback-feedback" data-ms-action="feedback-location" hidden>播放失败 · 前往「我的」使用 Bug 反馈</button></section>
       <div class="ms-section-title"><h2 id="ms-room-queue-title">接下来播放 <span>${state.queue.length}</span></h2><button class="ms-text-button" data-ms-action="search" aria-haspopup="dialog">点歌 ${icon('plus')}</button></div>
       <section class="ms-room-queue" aria-labelledby="ms-room-queue-title">
         ${state.queue.length ? `<div class="ms-tracks">${state.queue.map((id, index) => this.trackRow(id, index, true)).join('')}</div>` : this.empty(
@@ -429,7 +446,7 @@ export class MobileShell {
           </div>
         </div>
         <section class="ms-library-scroll" aria-labelledby="ms-library-title">
-          <div class="playlist-import-status" role="status" hidden></div>
+          <div class="playlist-import-status" hidden></div>
           <div class="ms-playlist-grid">
             <div class="ms-library-featured">
               ${this.playlistCard(bilibili)}
@@ -521,6 +538,7 @@ export class MobileShell {
         <div class="ms-profile-options">
           <button type="button" data-ms-action="personal-settings" aria-haspopup="dialog"><span class="ms-option-icon">${icon('settings')}</span><span>设置</span>${icon('arrow')}</button>
           <button type="button" data-ms-action="settings" aria-haspopup="dialog"><span class="ms-option-icon">${icon('settings')}</span><span>房间设置</span>${icon('arrow')}</button>
+          <button type="button" data-ms-action="bug-feedback" aria-labelledby="ms-feedback-label" aria-describedby="ms-feedback-hint"><span class="ms-option-icon">${icon('feedback')}</span><span id="ms-feedback-label">Bug 反馈</span><small id="ms-feedback-hint">发送播放情况</small></button>
           <button type="button" data-ms-action="about" aria-haspopup="dialog"><span class="ms-option-icon">${icon('info')}</span><span>关于</span>${icon('arrow')}</button>
         </div>
       </main>`;
@@ -532,6 +550,7 @@ export class MobileShell {
     this.profileDialog.dataset.profilePage = action;
     this.profileDialog.innerHTML = `${this.header(about ? '关于' : '设置', { backLabel: '返回我的', showSearch: false })}
       ${about ? this.renderAbout() : this.renderPersonalSettings()}`;
+    if (!about) bindDefaultVolumeSetting(this.profileDialog.querySelector('#ms-default-volume'), value => this.callbacks.onDefaultVolume?.(value));
     this.profileDialog.querySelector('h1').id = 'ms-profile-dialog-title';
     openSlidingDialog(this.profileDialog, 'right');
   }
@@ -552,6 +571,7 @@ export class MobileShell {
       <div class="ms-profile-options ms-settings-card">
         ${update}
         ${legacyAndroidUpdate ? `<a class="ms-update-download" href="${ANDROID_DOWNLOAD_URL}">${profileOptionContent('下载新版 APK', 'import')}</a>` : ''}
+        ${profileOption('open-source', '开源许可证与源码', 'info')}
         ${profileOption('usage', '用户协议与数据说明', 'info')}
       </div>
       <div class="ms-about-consent">
@@ -562,13 +582,12 @@ export class MobileShell {
 
   renderPersonalSettings() {
     const { defaultVolume, showVolumeSlider, showDockGradient } = this.state;
-    const volume = Math.round(defaultVolume * 100);
     return `<main class="ms-main ms-settings-page">
         <section class="ms-settings-group" aria-labelledby="ms-appearance-settings-title">
           <h2 id="ms-appearance-settings-title">外观</h2>
           <div class="ms-profile-options ms-settings-card">
             ${profileOption('theme', '主题', 'palette')}
-            ${profileOption('playback-effects', '播放动效', 'wave')}
+            ${profileOption('playback-page', '播放页', 'wave')}
             ${settingsSwitch('ms-show-dock-gradient', '底栏渐变背景', showDockGradient !== false)}
           </div>
         </section>
@@ -577,11 +596,7 @@ export class MobileShell {
           <div class="ms-profile-options ms-settings-card">
             ${profileOption('quality', '本机播放音质', 'music')}
             ${settingsSwitch('ms-show-volume-slider', '显示播放器音量条', showVolumeSlider)}
-            <div class="ms-default-volume">
-              <div class="ms-default-volume-label"><label for="ms-default-volume">默认音量</label><span id="ms-default-volume-value" aria-hidden="true">${volume}%</span></div>
-              <input id="ms-default-volume" type="range" min="0" max="100" value="${volume}" aria-valuetext="${volume}%" aria-describedby="ms-default-volume-hint">
-              <p id="ms-default-volume-hint">进入房间时使用，仅在此设备生效。</p>
-            </div>
+            ${defaultVolumeSetting('ms-default-volume', defaultVolume)}
             ${profileOption('info', '播放与音源说明', 'info')}
           </div>
         </section>
@@ -611,7 +626,10 @@ export class MobileShell {
       mini.querySelector('.ms-mini-source').innerHTML = track ? badge(track.platform) : '';
     }
     renderTrackVip(this.root.querySelector('.ms-mini-vip'), track);
-    const subtitle = state.connected === false ? '连接已断开，正在重连…' : preparationLabel || (this.status.state === 'error' ? '此歌曲暂时无法播放' : this.status.state === 'blocked' ? '点播放，开始收听' : this.status.state === 'loading' ? '正在获取音源…' : isPlayingSharedAudio(state, this.status) ? '正在使用会员增益' : track?.artist || '');
+    const failed = !preparationLabel && hasPlaybackFailure(state.currentId, this.status);
+    const feedback = this.root.querySelector('.ms-playback-feedback');
+    if (feedback) feedback.hidden = !failed;
+    const subtitle = state.connected === false ? '连接已断开，正在重连…' : preparationLabel || (failed ? '播放失败 · 去「我的」反馈' : this.status.state === 'blocked' ? '点播放，开始收听' : this.status.state === 'loading' ? '正在获取音源…' : isPlayingSharedAudio(state, this.status) ? '正在使用会员增益' : track?.artist || '');
     const subtitleNode = mini.querySelector('.ms-mini-subtitle');
     subtitleNode.textContent = subtitle;
     subtitleNode.hidden = !subtitle;
@@ -644,6 +662,7 @@ export class MobileShell {
     if (key === this.sheetSignature) return;
     const count = queue.length + (current ? 1 : 0);
     const scrollTop = this.sheet.querySelector('.ms-sheet-list')?.scrollTop || 0;
+    const rows = queue.map((id, index) => this.trackRow(id, index, true)).join('');
     this.sheet.innerHTML = `
       <div class="ms-sheet-handle" aria-hidden="true"></div>
       <header>
@@ -655,11 +674,20 @@ export class MobileShell {
         <span><strong>${escape(current.title)}</strong><small>${badge(current.platform)}${trackVipBadge(current)}当前歌曲</small></span>
         ${icon('room')}
       </button>` : ''}
-      ${queue.length ? `<div class="ms-sheet-list">${queue.map((id, index) => this.trackRow(id, index, true)).join('')}</div>` : ''}
+      ${queue.length ? `<div class="ms-sheet-queue">
+        <div class="ms-sheet-list">${rows}</div>
+        <div class="ms-sheet-queue-blur" aria-hidden="true" inert><div>${rows}</div></div>
+      </div>` : ''}
       ${count ? `<div class="ms-sheet-footer"><button class="ms-primary" data-ms-action="search">${icon('plus')}继续点歌</button></div>`
         : `<div class="ms-sheet-list ms-sheet-empty">${this.empty('下一首，等你来点', '把喜欢的歌，放给同频的人听。', 'search', '点一首歌')}</div>`}`;
     const list = this.sheet.querySelector('.ms-sheet-list');
-    if (list) list.scrollTop = scrollTop;
+    const blur = this.sheet.querySelector('.ms-sheet-queue-blur > div');
+    if (blur) {
+      const alignBlur = () => { blur.scrollTop = list.scrollTop; };
+      list.scrollTop = scrollTop;
+      alignBlur();
+      list.addEventListener('scroll', alignBlur, { passive: true });
+    }
     this.sheetSignature = key;
   }
 
@@ -714,7 +742,14 @@ export class MobileShell {
       return;
     }
     if (action === 'edit-avatar') { this.callbacks.onEditAvatar?.(); return; }
+    if (action === 'bug-feedback') { void this.callbacks.onFeedback?.(button); return; }
+    if (action === 'feedback-location') {
+      this.selectTab('me');
+      this.root.querySelector('[data-ms-action="bug-feedback"]')?.focus();
+      return;
+    }
     if (action === 'check-update') { this.callbacks.onCheckUpdate?.(); return; }
+    if (action === 'open-source') { this.callbacks.onOpenSource?.(); return; }
     if (action === 'back') { this.goBack(); return; }
     if (action === 'library-back') { this.selectTab('library'); return; }
     if (action === 'playlist' || action === 'collection') {
@@ -738,14 +773,19 @@ export class MobileShell {
       this.callbacks.onBilibiliTool?.(action === 'bilibili-search' ? 'search' : 'link');
       return;
     }
-    if (['search', 'import', 'create-playlist', 'settings', 'info', 'accounts', 'quality', 'theme', 'playback-effects', 'rename', 'usage'].includes(action)) {
+    if (['search', 'import', 'create-playlist', 'settings', 'info', 'accounts', 'quality', 'theme', 'playback-page', 'rename', 'usage'].includes(action)) {
       if (action === 'search') this.callbacks.onSearch?.({
         scope: button.dataset.msSearchScope || 'global',
         playlistId: button.dataset.msPlaylistId || null,
         addToPlaylist: button.hasAttribute('data-ms-add-to-playlist'),
         roomSheet: !button.dataset.msPlaylistId && button.dataset.msSearchScope !== 'local',
       });
-      else this.callbacks[{ import: 'onImport', 'create-playlist': 'onCreatePlaylist', settings: 'onSettings', info: 'onInfo', accounts: 'onAccounts', quality: 'onQuality', theme: 'onTheme', 'playback-effects': 'onPlaybackEffects', rename: 'onRename', usage: 'onUsage' }[action]]?.();
+      else this.callbacks[{
+        import: 'onImport', 'create-playlist': 'onCreatePlaylist', settings: 'onSettings', info: 'onInfo',
+        accounts: 'onAccounts', quality: 'onQuality', theme: 'onTheme',
+        'playback-page': 'onPlaybackPage',
+        rename: 'onRename', usage: 'onUsage',
+      }[action]]?.();
       return;
     }
     const callback = { play: 'onPlay', vote: 'onVote', add: 'onAdd', remove: 'onRemove', like: 'onLike', 'bilibili-preview': 'onPreviewBilibili', 'delete-playlist': 'onDeletePlaylist', 'playlist-remove-track': 'onRemovePlaylistTrack', 'playlist-refresh-option': 'onPlaylistRefresh', logout: 'onLogout', 'revoke-usage': 'onRevokeUsage' }[action];

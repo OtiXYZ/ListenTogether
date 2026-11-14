@@ -3,9 +3,10 @@ import { appPath, appURL } from './app-path.js';
 import { RoomClient, clearSessionVolume, CATALOG, apiRequest, formatTime, playlistImportSummary, libraryPlaylists, canRefreshPlaylist, PLAYLIST_REFRESH_FALLBACK } from './room-client.js';
 import { AudioPlayer } from './audio-player.js';
 import { LyricsPage } from './lyrics-page.js';
-import { bindPlaybackEffectsPicker, playbackEffectsOptions } from './playback-effects.js';
+import { createPlaybackSettingsScreen } from './playback-effects.js';
 import { memberVipBadges, renderTrackVip, trackVipBadge } from './vip-badges.js';
 import { roomPreparationLabel, toggleRoomPlayback } from './playback-actions.js';
+import { renderPlaylistImportStatus } from './playlist-import-status.js';
 import { ensureUsageConsent, hasAcceptedUsage, showUsageConsent, revokeUsageConsent, watchUsageConsent } from './usage-consent.js';
 
 const $ = selector => document.querySelector(selector);
@@ -38,6 +39,8 @@ function updateLyrics() {
   if (!state) return;
   lyricsPage.update({
     track: state.current || trackById(state.currentId), elapsed: state.elapsed,
+    user: state.user,
+    userColor: state.members.find(member => member.id === state.user?.username)?.color,
     playing: state.playing, volume: state.muted ? 0 : state.volume,
     showVolumeSlider: state.showVolumeSlider,
     preparationLabel: roomPreparationLabel(state),
@@ -106,6 +109,7 @@ function renderAudioStatus() {
   const preparationLabel = state ? roomPreparationLabel(state) : '';
   $('#audio-status').textContent = preparationLabel || audioStatus.message || labels[audioStatus.state] || '等待音源就绪';
   $('#audio-status').dataset.error = String(!preparationLabel && audioStatus.state === 'error');
+  $('#weak-network').checked = audioStatus.weakNetwork === true;
   $('#song-kind').textContent = !state?.current ? '等一首好歌' : audioStatus.kind === 'full' ? '完整音源 · 同步收听' : audioStatus.state === 'error' ? '音源暂不可用' : '共享房间选曲';
   if (state) updateControls();
   updateLyrics();
@@ -160,10 +164,7 @@ function render(next) {
     }).join('') : '<li class="empty-state">下一首，等你来点。</li>';
   }
   renderLibrary();
-  const importStatus = $('#playlist-import-status');
-  const summary = playlistImportSummary(state.playlistImports);
-  importStatus.hidden = !summary;
-  if (importStatus.textContent !== summary) importStatus.textContent = summary;
+  renderPlaylistImportStatus($('#playlist-import-status'), state.playlistImports);
   renderAudioStatus();
 }
 function renderLibrary() {
@@ -242,6 +243,7 @@ async function enterRoom() {
       onError: error => toast(error.message),
       onBlocked: () => renderAudioStatus(),
     });
+    audioStatus = player.getStatus();
     player.audio.id = 'tongpin-audio';
     player.audio.hidden = true;
     player.audio.setAttribute('aria-hidden', 'true');
@@ -321,6 +323,7 @@ $('#progress').addEventListener('change', () => {
 });
 $('#progress').addEventListener('pointercancel', () => { seeking = false; if (state) render(state); });
 $('#volume').addEventListener('input', () => client?.setVolume(Number($('#volume').value) / 100));
+$('#weak-network').addEventListener('change', event => player?.setWeakNetwork(event.target.checked));
 $('#vote-skip').addEventListener('click', () => run($('#vote-skip'), () => client.voteSkip()));
 $('#queue-list').addEventListener('click', event => {
   const button = event.target.closest('button[data-remove]');
@@ -380,12 +383,8 @@ $('#import-form').addEventListener('submit', event => {
 });
 $('#cover').addEventListener('error', () => { $('#cover').hidden = true; $('#empty-cover').hidden = false; });
 $('#open-lyrics').addEventListener('click', () => lyricsPage.open());
-$('#open-playback-effects').addEventListener('click', () => {
-  const dialog = $('#local-playback-effects');
-  dialog.querySelector('.playback-effects-picker').innerHTML = playbackEffectsOptions;
-  dialog.showModal();
-  bindPlaybackEffectsPicker(dialog.querySelector('.playback-effects-picker'));
-});
+const playbackSettingsScreen = createPlaybackSettingsScreen($('#playback-settings-screen'), { rootBackLabel: '返回' });
+$('#open-playback-page').addEventListener('click', playbackSettingsScreen.open);
 addEventListener('tongpin:session-expired', showIdentities);
 setInterval(() => client?.tick(), 500);
 async function boot() {

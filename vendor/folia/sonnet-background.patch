@@ -1,0 +1,128 @@
+diff --git a/src/components/visualizer/sonnet/VisualizerSonnet.tsx b/src/components/visualizer/sonnet/VisualizerSonnet.tsx
+--- a/src/components/visualizer/sonnet/VisualizerSonnet.tsx
++++ b/src/components/visualizer/sonnet/VisualizerSonnet.tsx
+@@ -118,9 +118,8 @@
+         return generated;
+     }, [isInstrumental]);
+ 
+-    const programLines = showText
+-        ? (committedLines.length > 0 ? committedLines : virtualLines)
+-        : EMPTY_SONNET_LINES;
++    // The backdrop follows the same shots and beats while the lyric glyphs are hidden.
++    const programLines = committedLines.length > 0 ? committedLines : virtualLines;
+     const program = useMemo(
+         () => compileSonnetProgram(programLines, committedSeed),
+         [programLines, committedSeed],
+@@ -152,6 +151,7 @@
+             lyricsFontScale,
+             sonnetTuning.textureResolution,
+             antialias,
++            showText,
+             sonnetTuning.showOnlyText,
+             sonnetTuning.showBackgroundDecor,
+             staticMode,
+@@ -175,6 +175,7 @@
+                 audioBands,
+                 lyricsFontScale,
+                 staticMode,
++                showText,
+                 transparentBackground,
+                 paused: pausedRef.current,
+                 songTitle: metadata.title,
+diff --git a/src/components/visualizer/sonnet/createSonnetPixiRuntime.ts b/src/components/visualizer/sonnet/createSonnetPixiRuntime.ts
+--- a/src/components/visualizer/sonnet/createSonnetPixiRuntime.ts
++++ b/src/components/visualizer/sonnet/createSonnetPixiRuntime.ts
+@@ -88,6 +88,7 @@
+     audioBands?: AudioBands;
+     lyricsFontScale: number;
+     staticMode: boolean;
++    showText: boolean;
+     transparentBackground: boolean;
+     paused: boolean;
+     songTitle?: string | null;
+@@ -267,7 +268,7 @@
+ 
+     private drawCredits(width: number, height: number) {
+         destroySonnetContainerChildren(this.creditsContainer);
+-        if (this.options.tuning.showOnlyText) return;
++        if (!this.options.showText || this.options.tuning.showOnlyText) return;
+         const metadata = {
+             title: this.options.songTitle,
+             artist: this.options.songArtist,
+@@ -357,6 +358,7 @@
+             smartBeatEnabled: this.options.smartBeatEnabled,
+             lyricsFontScale: this.options.lyricsFontScale,
+             staticMode: this.options.staticMode,
++            showText: this.options.showText,
+             transparentBackground: this.options.transparentBackground,
+         }, iconTextures, song.program.paragraphs[index]);
+     }
+@@ -414,6 +416,7 @@
+         const shotFrameContext: SonnetShotFrameContext = {
+             tuning: this.options.tuning,
+             smartBeatEnabled: this.options.smartBeatEnabled,
++            showText: this.options.showText,
+             theme: this.options.theme,
+             audioBands: this.options.audioBands,
+             audioPower: this.options.audioPower,
+diff --git a/src/components/visualizer/sonnet/sonnetShotFrame.ts b/src/components/visualizer/sonnet/sonnetShotFrame.ts
+--- a/src/components/visualizer/sonnet/sonnetShotFrame.ts
++++ b/src/components/visualizer/sonnet/sonnetShotFrame.ts
+@@ -26,6 +26,7 @@
+ /** What a shot frame reads besides the view and the clock; all of it is read fresh every frame. */
+ export interface SonnetShotFrameContext {
+     tuning: SonnetTuning;
++    showText: boolean;
+     /** 智能动感模式 (`smartBeatActive`: on or cached), whether or not this track's beats are in yet. */
+     smartBeatEnabled: boolean;
+     theme: Theme;
+@@ -78,7 +79,7 @@
+     width: number,
+     height: number,
+     shakeIntensity: number,
+-    { tuning, smartBeatEnabled, theme, audioBands, audioPower: audioPowerValue, mod, beatFx }: SonnetShotFrameContext,
++    { tuning, showText, smartBeatEnabled, theme, audioBands, audioPower: audioPowerValue, mod, beatFx }: SonnetShotFrameContext,
+ ) => {
+     const progress = resolveShotProgress(view.shot, time);
+     const motion = tuning.typographyMotion * resolveSonnetAnimationScale(theme) * mod('motionScale');
+@@ -261,10 +262,10 @@
+             const rotation = glyph.finalRotation + glyph.entryRotation * offset;
+             const isGiantDecorativeText = segmentView.role === 'decoration';
+             const showTextGlyph = glyph.isTextGlyph !== false;
+-            const glyphVisible = tuning.showOnlyText
++            const glyphVisible = (showText || !showTextGlyph) && (tuning.showOnlyText
+                 ? showTextGlyph && (!isGiantDecorativeText || tuning.showGiantDecorativeText)
+                 : (!glyph.isBackgroundShape || tuning.showBackgroundDecor)
+-                    && (!isGiantDecorativeText || tuning.showGiantDecorativeText);
++                    && (!isGiantDecorativeText || tuning.showGiantDecorativeText));
+ 
+             // Simulated Parallax 3D effect
+             const depth = glyph.zDepth || 0;
+@@ -281,6 +282,7 @@
+             glyph.display.position.set(x + parallaxX, y + parallaxY);
+             glyph.display.rotation = rotation;
+             if (glyph.halo) {
++                glyph.halo.visible = glyphVisible;
+                 glyph.halo.alpha = haloAlpha;
+                 glyph.halo.scale.set(scale * (1.08 - glyphProgress * 0.08));
+                 glyph.halo.position.set(x, y);
+diff --git a/src/components/visualizer/sonnet/sonnetSceneBuilder.ts b/src/components/visualizer/sonnet/sonnetSceneBuilder.ts
+--- a/src/components/visualizer/sonnet/sonnetSceneBuilder.ts
++++ b/src/components/visualizer/sonnet/sonnetSceneBuilder.ts
+@@ -70,6 +70,7 @@
+     smartBeatEnabled: boolean;
+     lyricsFontScale: number;
+     staticMode: boolean;
++    showText: boolean;
+     transparentBackground: boolean;
+ }
+ 
+@@ -96,7 +97,7 @@
+     const showFixedGeo = !showOnlyText && options.tuning.showFixedGeo;
+     const showBackgroundDecor = !showOnlyText && options.tuning.showBackgroundDecor;
+     const showGuide = !showOnlyText && options.tuning.showGuide;
+-    const showOuterMetadata = !showOnlyText && options.tuning.outerFrameMode === 'full';
++    const showOuterMetadata = options.showText && !showOnlyText && options.tuning.outerFrameMode === 'full';
+     const sceneSeed = hashSonnetSeed(`${options.programSeed}:${paragraph.id}`);
+     const postProcessProfile = resolveSonnetPostProcessProfile(
+         options.theme,
