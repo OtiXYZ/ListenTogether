@@ -138,10 +138,7 @@ export class LyricsPage {
       this.handleClick(event);
     });
     const finishEntrance = event => {
-      if (this.dialog.open && event.target === this.dialog
-          && (event.animationName === 'lp-page-enter' || event.animationName === 'lp-page-fade-in')) {
-        document.documentElement.classList.remove('lyrics-entering');
-      }
+      if (this.dialog.open && event.target === this.dialog && event.animationName === 'lp-page-enter') document.documentElement.classList.remove('lyrics-entering');
     };
     this.dialog.addEventListener('animationend', finishEntrance);
     this.dialog.addEventListener('animationcancel', finishEntrance);
@@ -175,8 +172,6 @@ export class LyricsPage {
       this.opener?.focus({ preventScroll: true });
     });
     this.$('.lp-art').addEventListener('error', event => this.recoverArtwork(event.currentTarget));
-    this.$('.lp-art').addEventListener('load', event => event.currentTarget.setAttribute('data-artwork-ready', ''));
-    this.$('.lp-art-haze')?.addEventListener('load', event => event.currentTarget.setAttribute('data-artwork-ready', ''));
     this.$('.lp-progress').addEventListener('input', event => {
       this.seeking = true;
       this.$('.lp-elapsed').textContent = formatTime(event.target.value);
@@ -233,7 +228,6 @@ export class LyricsPage {
     this.loadedId = null;
     this.browsing = false;
     const root = document.documentElement;
-    this.dialog.toggleAttribute('data-desktop-transition', this.wideWeb?.matches === true);
     root.classList.toggle('lyrics-entering', (fromMini || !preview) && matchMedia('(prefers-reduced-motion: no-preference)').matches);
     this.dialog.showModal();
     root.classList.add('lyrics-open');
@@ -243,25 +237,16 @@ export class LyricsPage {
   dismiss() {
     if (!this.dialog.open || this.exitAnimation) return;
     if (!matchMedia('(prefers-reduced-motion: no-preference)').matches) { this.close(); return; }
-    let start, end, duration;
-    if (this.dialog.hasAttribute('data-desktop-transition')) {
-      const opacity = Number(getComputedStyle(this.dialog).opacity);
-      if (opacity === 0) { this.close(); return; }
-      start = { opacity };
-      end = { opacity: 0 };
-      duration = Math.max(90, 200 * opacity);
-    } else {
-      const { top, height } = this.dialog.getBoundingClientRect();
-      if (top >= height) { this.close(); return; }
-      start = { transform: `translateY(${top}px)` };
-      end = { transform: 'translateY(100%)' };
-      duration = Math.max(100, 270 * (1 - top / height));
-    }
+    const { top, height } = this.dialog.getBoundingClientRect();
+    if (top >= height) { this.close(); return; }
 
     const root = document.documentElement;
     root.classList.remove('lyrics-entering');
     root.classList.add('lyrics-leaving');
-    const animation = this.dialog.animate([start, end], { duration, easing: 'cubic-bezier(.42,0,.72,.78)', fill: 'forwards' });
+    const animation = this.dialog.animate([
+      { transform: `translateY(${top}px)` },
+      { transform: 'translateY(100%)' },
+    ], { duration: Math.max(100, 270 * (1 - top / height)), easing: 'cubic-bezier(.42,0,.72,.78)', fill: 'forwards' });
     this.exitAnimation = animation;
     const finish = () => { if (this.exitAnimation === animation) this.close(); };
     animation.finished.then(finish, finish);
@@ -422,10 +407,6 @@ export class LyricsPage {
       for (const image of [art, this.$('.lp-art-haze')]) {
         if (!image) continue;
         image.dataset.artworkTrack = track.id;
-        if (this.dialog.dataset.desktopTransition !== undefined) {
-          if (image.src === cover) continue;
-          image.removeAttribute('data-artwork-ready');
-        }
         image.src = cover;
       }
       this.applyArtwork(track);
