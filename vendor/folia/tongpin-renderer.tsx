@@ -45,6 +45,7 @@ type ClockMessage = {
   bands?: FrequencyBands;
   reducedMotion?: boolean;
   rate?: number;
+  sampleHorizon?: number;
   trackId?: string;
   requestId?: number;
 };
@@ -52,8 +53,10 @@ type ColorsMessage = { type: 'tongpin:folia-colors'; colors: Palette; trackId?: 
 type LayoutMessage = { type: 'tongpin:folia-layout'; wheelCenterY: number; requestId: number };
 type PendoloOptionsMessage = { type: 'tongpin:folia-pendolo-options'; pendoloDensity: number; smoothPendolo?: boolean; requestId: number };
 type CappellaOptionsMessage = CappellaOptions & { type: 'tongpin:folia-cappella-options'; requestId: number };
-type Clock = { seconds: number; received: number; playing: boolean; rate: number };
+type Clock = { seconds: number; received: number; playing: boolean; rate: number; sampleHorizon: number };
 
+const DEFAULT_SAMPLE_HORIZON = 0.25;
+const MAX_SAMPLE_HORIZON = 1;
 const MODES = new Set<string>(BUILTIN_VISUALIZER_MODES);
 const PALETTE_KEYS = ['backgroundColor', 'primaryColor', 'accentColor', 'secondaryColor'] as const;
 const DEFAULT_THEME: Theme = {
@@ -208,7 +211,7 @@ function TongpinRenderer() {
   const spectrum = useMotionValue(EMPTY_SPECTRUM);
   const audioBands = useMemo(() => ({ bass, lowMid, mid, vocal, treble, spectrum }), [bass, lowMid, mid, vocal, treble, spectrum]);
   const activeTrack = useRef<TrackMessage | undefined>(undefined);
-  const clock = useRef<Clock>({ seconds: 0, received: 0, playing: false, rate: 1 });
+  const clock = useRef<Clock>({ seconds: 0, received: 0, playing: false, rate: 1, sampleHorizon: DEFAULT_SAMPLE_HORIZON });
   const drawn = useRef<TrackMessage | undefined>(undefined);
   const lines = useMemo(() => track ? parseLines(track) : [], [track]);
   const isPendoloLyrics = track?.mode === 'pendolo' && track.layer !== 'background';
@@ -244,7 +247,7 @@ function TongpinRenderer() {
       if (data.type === 'tongpin:folia-track') {
         if (!MODES.has(data.mode) || typeof data.track?.id !== 'string' || !Array.isArray(data.lines)) return;
         if (activeTrack.current?.track.id !== data.track.id) {
-          clock.current = { seconds: 0, received: performance.now(), playing: false, rate: 1 };
+          clock.current = { seconds: 0, received: performance.now(), playing: false, rate: 1, sampleHorizon: DEFAULT_SAMPLE_HORIZON };
           currentTime.set(0);
           setPlaying(false);
         }
@@ -276,7 +279,10 @@ function TongpinRenderer() {
         const play = data.playing === true;
         const seconds = Math.max(0, data.seconds);
         const rate = typeof data.rate === 'number' && Number.isFinite(data.rate) ? Math.max(0.5, Math.min(2, data.rate)) : 1;
-        clock.current = { seconds, received: performance.now(), playing: play, rate };
+        const sampleHorizon = typeof data.sampleHorizon === 'number' && Number.isFinite(data.sampleHorizon)
+          ? Math.max(DEFAULT_SAMPLE_HORIZON, Math.min(MAX_SAMPLE_HORIZON, data.sampleHorizon))
+          : DEFAULT_SAMPLE_HORIZON;
+        clock.current = { seconds, received: performance.now(), playing: play, rate, sampleHorizon };
         setPlaying(play);
         setReducedMotion(data.reducedMotion === true);
         const beat = play && !data.reducedMotion && Number.isFinite(data.beat) ? Math.max(0, Math.min(1, data.beat!)) : 0;
@@ -305,7 +311,7 @@ function TongpinRenderer() {
     function tick(now: number) {
       const sample = clock.current;
       // Stop extrapolation when the host stops sending updates, such as during a background tab suspend.
-      const elapsed = sample.playing ? Math.max(0, Math.min(.25, (now - sample.received) / 1000)) * sample.rate : 0;
+      const elapsed = sample.playing ? Math.max(0, Math.min(sample.sampleHorizon, (now - sample.received) / 1000)) * sample.rate : 0;
       const seconds = Math.min(track?.track.duration || Number.POSITIVE_INFINITY, sample.seconds + elapsed);
       currentTime.set(seconds);
       const index = findLineIndex(lines, seconds);

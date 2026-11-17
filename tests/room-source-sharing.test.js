@@ -11,7 +11,6 @@ const DONOR = 'MUSIC_U=fixture-donor-cookie';
 const SECOND_DONOR = 'MUSIC_U=fixture-second-cookie';
 const QQ_DONOR = 'uin=123; qqmusic_key=fixture-donor-cookie';
 const OWN = 'MUSIC_U=fixture-listener-cookie';
-const ENTRY_CODE = 'fixture-0123456789abcdef-access';
 const TRACK = 'netease:1';
 const NEXT_TRACK = 'netease:2';
 const QQ_TRACK = 'qq:FixtureQQTrack01';
@@ -49,7 +48,7 @@ function membership(platform, cookie) {
 }
 
 async function fixture(t, { resolveDonor, checkMembership = async (platform, cookie) => membership(platform, cookie),
-  random = () => 0.5, accountsEnabled = true, roomProtected = true, observedTrackVip } = {}) {
+  random = () => 0.5, accountsEnabled = true, legacySharing = true, observedTrackVip } = {}) {
   const database = new LocalD1({ dbPath: ':memory:' });
   let time = 1_800_000_000_000;
   const accounts = new Map();
@@ -86,7 +85,7 @@ async function fixture(t, { resolveDonor, checkMembership = async (platform, coo
       throw new ProviderError('AUDIO_UNAVAILABLE', '模拟平台没有为本机提供完整音源。');
     },
   });
-  const env = { ALLOWED_USERNAMES: '柠七,叶舟,丰年听雨,奶冻', ...(accountsEnabled ? { MUSIC_ACCOUNTS: musicAccounts } : {}), ...(roomProtected ? { ROOM_ENTRY_CODE: ENTRY_CODE } : {}) };
+  const env = { ALLOWED_USERNAMES: '柠七,叶舟,丰年听雨,奶冻', ...(accountsEnabled ? { MUSIC_ACCOUNTS: musicAccounts } : {}), ...(legacySharing ? { LEGACY_ROOM_SHARING: '1' } : {}) };
   const app = createLocalServer({ database, handler, env, eventInterval: 35 });
   t.after(async () => { await app.close(); database.close(); });
   const { port } = await app.listen(0, '127.0.0.1');
@@ -102,15 +101,9 @@ async function fixture(t, { resolveDonor, checkMembership = async (platform, coo
   };
   const post = (path, session, body) => request(path, session, { method: 'POST', body });
   const login = async username => {
-    let accessCookie;
-    if (roomProtected) {
-      const access = await post('/api/room/access', null, { code: ENTRY_CODE });
-      assert.equal(access.status, 200);
-      accessCookie = access.headers.get('set-cookie').split(';')[0];
-    }
-    const result = await post('/api/login', accessCookie, { username });
+    const result = await post('/api/login', null, { username });
     assert.equal(result.status, 200);
-    return [result.headers.get('set-cookie').split(';')[0], accessCookie].filter(Boolean).join('; ');
+    return result.headers.get('set-cookie').split(';')[0];
   };
   const bind = (session, credential, platform = 'netease') => {
     const token = session.split(';')[0].slice(session.indexOf('=') + 1);
@@ -478,11 +471,12 @@ test('room SSE exposes sharing status without exposing the shared playback addre
   const { a, b } = await f.prepare();
   await f.waitForSharing(a);
   assert.equal((await f.resolve(b)).data.url, donorUrl);
-  const sidOnly = b.split(';')[0];
-  const denied = await f.request('/api/room/events', sidOnly);
-  assert.equal(denied.status, 401);
-  assert.equal(denied.data.error.code, 'room-access-required');
-  assert.equal((await f.resolve(sidOnly)).data.error.code, 'room-access-required');
+  const unauthenticated = await f.request('/api/room/events', null);
+  assert.equal(unauthenticated.status, 401);
+  assert.equal(unauthenticated.data.error.code, 'unauthorized');
+  const deniedSource = await f.resolve(null);
+  assert.equal(deniedSource.status, 401);
+  assert.equal(deniedSource.data.error.code, 'unauthorized');
   const response = await fetch(`${f.origin}/api/room/events`, { headers: { Cookie: b }, signal: AbortSignal.timeout(3000) });
   assert.equal(response.status, 200);
   assert.match(response.headers.get('content-type'), /^text\/event-stream/);
@@ -508,12 +502,12 @@ test('room SSE exposes sharing status without exposing the shared playback addre
       frame += decoder.decode(value, { stream: true });
     }
     const denied = JSON.parse(/event: session-error\ndata: (.+)/.exec(frame)[1]);
-    assert.equal(denied.error.code, 'room-access-required');
+    assert.equal(denied.error.code, 'unauthorized');
   } finally { await reader.cancel(); }
 });
 
-test('sharing requires protected room access and platform accounts', async t => {
-  for (const [reason, options] of [['without platform accounts', { accountsEnabled: false }], ['without room protection', { roomProtected: false }]]) {
+test('legacy room sharing requires operator opt-in and platform accounts', async t => {
+  for (const [reason, options] of [['without platform accounts', { accountsEnabled: false }], ['without legacy sharing enabled', { legacySharing: false }]]) {
     await t.test(reason, async t => {
       let checks = 0;
       const f = await fixture(t, { ...options, checkMembership: async () => { checks++; return true; } });

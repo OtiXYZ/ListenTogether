@@ -14,7 +14,7 @@ function videoCover(cover) {
 }
 
 export class BilibiliLibrary {
-  constructor(client, { mode = 'search', track, container, playlistId = null, onQueued } = {}) {
+  constructor(client, { mode = 'search', track, container, playlistId = null, onQueued, silenceMainAudio } = {}) {
     this.client = client;
     this.results = [];
     this.qualities = new Map();
@@ -23,6 +23,7 @@ export class BilibiliLibrary {
     this.pending = new Set();
     this.playlistId = playlistId;
     this.onQueued = onQueued;
+    this.silenceMainAudio = silenceMainAudio;
 
     const search = mode === 'search';
     const form = search
@@ -45,6 +46,27 @@ export class BilibiliLibrary {
     this.status = content.querySelector('.bilibili-status');
     this.preview = content.querySelector('.bilibili-preview');
     this.audio = this.preview?.querySelector('audio');
+    this.audio?.addEventListener('play', () => {
+      if (this.previewRequest && !this.audio.paused && !this.releaseMainAudio) {
+        this.releaseMainAudio = this.silenceMainAudio?.();
+        this.status.textContent = this.releaseMainAudio ? '正在试听，主播放器暂时静音。' : '正在试听。';
+      }
+    });
+    this.audio?.addEventListener('pause', () => {
+      if (!this.previewRequest || !this.audio.paused || this.audio.ended || this.audio.error) return;
+      this.resumeMainAudio();
+      this.status.textContent = '试听已暂停。';
+    });
+    this.audio?.addEventListener('ended', () => {
+      if (!this.previewRequest || !this.audio.ended) return;
+      this.resumeMainAudio();
+      this.status.textContent = '试听已结束。';
+    });
+    this.audio?.addEventListener('error', () => {
+      if (!this.previewRequest || !this.audio.error) return;
+      this.resumeMainAudio();
+      this.status.textContent = '试听播放失败，请重新加载。';
+    });
     this.resultsPane = content.querySelector('.bilibili-results');
     if (this.resultsPane && typeof IntersectionObserver === 'function') {
       this.qualityObserver = new IntersectionObserver(entries => {
@@ -98,6 +120,8 @@ export class BilibiliLibrary {
     const state = this.client.getState();
     const savedIds = new Set((state.bilibiliVideos || []).map(track => track.id));
     const queuedIds = new Set([state.currentId, ...(state.queue || [])]);
+    const inRoom = state.playbackScope === 'room';
+    const queueTarget = inRoom ? '房间' : '待播列表';
     const playlist = this.playlistId ? this.playlistResultState(state) : null;
     const focused = this.resultsPane.contains(document.activeElement)
       ? document.activeElement.closest('button[data-bili-action][data-id]') : null;
@@ -120,7 +144,7 @@ export class BilibiliLibrary {
           <button type="button" class="button outline" data-bili-action="preview" data-id="${id}" aria-label="试听 ${title}">试听</button>
           ${playlist ? `<button type="button" class="button outline" data-bili-action="playlist-add" data-id="${id}" aria-label="将 ${title} 加入歌单" ${playlist.ids.has(track.id) || playlist.disabled || pending ? 'disabled' : ''}>${playlist.ids.has(track.id) ? '已加入' : '加入歌单'}</button>`
           : `<button type="button" class="button outline" data-bili-action="save" data-id="${id}" aria-label="收藏 ${title}" ${saved || pending ? 'disabled' : ''}>${saved ? '已收藏' : '收藏'}</button>
-          <button type="button" class="button outline" data-bili-action="queue" data-id="${id}" aria-label="将 ${title} 加入房间" ${queued || pending ? 'disabled' : ''}>${queued ? '已点歌' : '点歌'}</button>`}
+          <button type="button" class="button outline" data-bili-action="queue" data-id="${id}" aria-label="${queued ? '已在' : '加入'}${queueTarget}：${title}" ${queued || pending ? 'disabled' : ''}>${inRoom ? (queued ? '已点歌' : '点歌') : (queued ? '已在待播' : '加入待播')}</button>`}
         </div>
       </div>`;
     }).join('') || `<p class="empty-state">${escape(emptyMessage || '没有找到匹配的视频。')}</p>`;
@@ -166,11 +190,17 @@ export class BilibiliLibrary {
     }
   }
 
+  resumeMainAudio() {
+    this.releaseMainAudio?.();
+    this.releaseMainAudio = null;
+  }
+
   stopPreview() {
     this.previewRequest?.abort();
     this.previewRequest = null;
     if (!this.audio) return;
     this.audio.pause();
+    this.resumeMainAudio();
     this.audio.removeAttribute('src');
     this.audio.load();
     this.preview.hidden = true;
@@ -201,9 +231,11 @@ export class BilibiliLibrary {
       this.preview.hidden = false;
       try {
         await this.audio.play();
-        if (!request.signal.aborted) this.status.textContent = '试听仅在本机播放。';
       } catch {
-        if (!request.signal.aborted) this.status.textContent = this.audio.error ? '试听播放失败，请重新加载。' : '音轨已加载，可点击播放。';
+        if (!request.signal.aborted) {
+          this.resumeMainAudio();
+          this.status.textContent = this.audio.error ? '试听播放失败，请重新加载。' : '音轨已加载，可点击播放。';
+        }
       }
     } catch (error) {
       if (!request.signal.aborted && !this.closed) this.status.textContent = error.message || '试听失败，请重试。';
@@ -271,14 +303,18 @@ export class BilibiliLibrary {
         if (!this.closed) this.status.textContent = `已加入《${playlist.name}》。`;
         return;
       }
-      const saved = this.client.getState().bilibiliVideos?.find(video => video.id === id);
-      const selected = saved || await this.client.saveBilibiliVideo({ trackId: id });
       if (biliAction === 'queue') {
         this.stopPreview();
-        await this.client.addTrack(selected.id);
-        this.status.textContent = `《${selected.title}》已加入房间。`;
-        if (!this.closed) this.onQueued?.(selected);
-      } else this.status.textContent = `已收藏《${selected.title}》。`;
+        const queueTarget = this.client.getState().playbackScope === 'room' ? '房间' : '待播列表';
+        await this.client.addTrack(id);
+        if (!this.closed) {
+          this.status.textContent = `《${track.title}》已加入${queueTarget}。`;
+          this.onQueued?.(track);
+        }
+      } else {
+        const saved = await this.client.saveBilibiliVideo({ trackId: id });
+        if (!this.closed) this.status.textContent = `已收藏《${saved.title}》。`;
+      }
     } catch (error) {
       if (!this.closed) this.status.textContent = error.message || '操作失败，请重试。';
     } finally {

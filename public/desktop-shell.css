@@ -1149,6 +1149,19 @@
 }
 .audio-notice .feedback-link { display: block; margin-top: 2px; }
 
+.solo-search-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.solo-search-actions :is([data-action="solo-play"], [data-action="solo-next"], [data-action="save-solo-track"]) { min-width: 36px; padding-inline: 8px; }
+.solo-sleep-choices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.solo-sleep-choices button { padding-inline: 6px; }
+.solo-sleep-choices button[aria-pressed="true"] { background: var(--theme-tint); border-color: var(--theme-accent); }
+.solo-save-form label { display: block; margin-top: 12px; }
+.solo-save-new input { display: block; margin-top: 5px; }
+
+@media (max-width: 540px) {
+  .search-result:has(> [data-solo-search]) { flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+  .search-result:has(> [data-solo-search]) > .queue-track { flex-basis: 100%; }
+}
+
 @media (min-width: 721px) and (max-width: 860px) {
   .session-active .content,
   .session-active .topbar {

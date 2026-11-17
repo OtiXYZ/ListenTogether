@@ -25,6 +25,8 @@ const sensitive = value => value.split('/').some(part => part.startsWith('.') ||
   || /\.(?:env|sqlite(?:-wal|-shm)?|db|pem|key|enc|log|map)$/i.test(value);
 const publicExtensions = new Set(['.html', '.js', '.css', '.svg', '.png', '.jpg', '.jpeg', '.webp', '.ico', '.woff', '.woff2', '.json', '.txt', '.wasm', '.apk']);
 const publicArchives = new Set(['public/netease-browser-bridge.zip', 'public/listentogether-source.tar.gz']);
+const webEntry = 'public/music.html';
+const iosWebRelease = 'public/ios-web-release.json';
 const stage = await mkdtemp(join(tmpdir(), 'listentogether-package-'));
 const packageRoot = join(stage, name);
 
@@ -74,26 +76,37 @@ async function browserBundle() {
   return { entry: `public/${filename}`, filename, sha256 };
 }
 
-async function publicFiles(directory = 'public', frontend) {
+async function publicFiles(directory = 'public') {
   for (const entry of await readdir(join(root, directory), { withFileTypes: true })) {
     const path = `${directory}/${entry.name}`;
     if (sensitive(path)) continue;
     if (entry.isSymbolicLink()) throw new Error(`Refusing public symlink: ${path}`);
-    if (entry.isDirectory()) await publicFiles(path, frontend);
-    else if (entry.isFile() && (publicExtensions.has(extname(entry.name).toLowerCase()) || publicArchives.has(path))) {
-      if (path === 'public/music.html') {
-        const source = (await regularFile(path)).toString('utf8');
-        let replacements = 0;
-        const html = source.replace(/(<script\b[^>]*\bsrc\s*=\s*)(["'])(?:\.\/|\/)?app\.js\2/g, (match, prefix, quote) => {
-          ++replacements;
-          return `${prefix}${quote}./${frontend.filename}${quote}`;
-        });
-        if (replacements !== 1) throw new Error('Expected exactly one app.js entry in public/music.html');
-        await add(path, html);
-      } else await add(path);
-    }
+    if (path === webEntry) continue;
+    if (entry.isDirectory()) await publicFiles(path);
+    else if (entry.isFile() && (publicExtensions.has(extname(entry.name).toLowerCase()) || publicArchives.has(path))) await add(path);
     else throw new Error(`Review unsupported public asset before packaging: ${path}`);
   }
+}
+
+async function addWebEntry(frontend) {
+  const source = (await regularFile(webEntry)).toString('utf8');
+  let replacements = 0;
+  const html = source.replace(/(<script\b[^>]*\bsrc\s*=\s*)(["'])(?:\.\/|\/)?app\.js\2/g, (_, prefix, quote) => {
+    ++replacements;
+    return `${prefix}${quote}./${frontend.filename}${quote}`;
+  });
+  if (replacements !== 1) throw new Error('Expected exactly one app.js entry in public/music.html');
+  if (!html.includes('</head>') || /\btongpin-web-revision\b/i.test(html)) {
+    throw new Error('Expected a music page without generated web revision metadata');
+  }
+
+  // Standalone download archives can have different build timestamps for the same site.
+  const assets = inventory.filter(({ path }) => path.startsWith('public/') && !publicArchives.has(path) && !path.endsWith('.apk'))
+    .map(({ path, sha256 }) => `${path}\0${sha256}`).sort();
+  const revision = createHash('sha256').update(JSON.stringify([html, assets])).digest('hex');
+  const meta = `  <meta name="tongpin-web-revision" content="${revision}">\n`;
+  await add(webEntry, html.replace('</head>', `${meta}</head>`));
+  await add(iosWebRelease, `${JSON.stringify({ schemaVersion: 1, revision })}\n`);
 }
 
 const visited = new Set();
@@ -127,10 +140,11 @@ async function enhancedBundle() {
 
 async function serverModule(path) {
   if (visited.has(path)) return;
-  if (!path.startsWith('server/') || extname(path) !== '.js') throw new Error(`Unexpected server dependency: ${path}`);
+  const shared = path.startsWith('public/') && inventory.some(file => file.path === path);
+  if ((!path.startsWith('server/') && !shared) || extname(path) !== '.js') throw new Error(`Unexpected server dependency: ${path}`);
   visited.add(path);
   if (path === enhancedEntry) return enhancedBundle();
-  const source = await add(path);
+  const source = shared ? (await regularFile(path)).toString('utf8') : await add(path);
   const imports = [
     ...[...source.matchAll(/^\s*(?:import|export)\s+(?:[^'";\n]*(?:\n[^'";]*)?\s+from\s*)?['"]([^'"]+)['"]/gm)].map(match => match[1]),
     ...[...source.matchAll(/\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g)].map(match => match[1]),
@@ -148,7 +162,8 @@ try {
   await import('./build-folia.mjs');
   await import('./package-source.mjs');
   const frontend = await browserBundle();
-  await publicFiles('public', frontend);
+  await publicFiles();
+  await addWebEntry(frontend);
   await add('LICENSE');
   await serverModule('server/local-server.js');
   for (const entry of await readdir(join(root, 'drizzle'), { withFileTypes: true })) {

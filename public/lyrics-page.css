@@ -109,6 +109,10 @@ html.lyrics-leaving .lyrics-page[open] { pointer-events:none; }
 .lp-transport{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));place-items:center;max-width:300px;margin:14px auto 0}
 .lp-transport .lp-play{grid-column:2}
 .lp-transport [data-lp=next]{grid-column:3}
+.lp-transport[data-solo-controls]{grid-template-columns:repeat(5,minmax(0,1fr));max-width:320px}
+.lp-transport[data-solo-controls] .lp-play{grid-column:3}
+.lp-transport[data-solo-controls] [data-lp=next]{grid-column:4}
+.lp-transport [data-lp=sleep].is-active{background:#fff3}
 .lp-transport .lp-icon svg{width:24px;height:24px;stroke-width:1}
 .lyrics-page .lp-play{width:60px;height:60px;display:flex;align-items:center;justify-content:center;border-radius:50%;background:#fff1;transition:background .2s,transform .2s}
 .lyrics-page .lp-play:hover{background:#fff2;transform:scale(1.04)}
@@ -550,9 +554,13 @@ html.lyrics-leaving .lyrics-page[open] { pointer-events:none; }
   }
 }
 
+.lyrics-page[data-desktop-kinetic] {
+  /* Give the controls more breathing room without enlarging the cover. */
+  --lp-side-width: calc(25vw + min(11vw, 224px));
+  --lp-lyrics-center: calc(50vw + var(--lp-side-width) / 2);
+}
 .lyrics-page[data-desktop-kinetic] .lp-body {
-  --lp-side-width: 25vw;
-  --lp-panel-width: min(calc(var(--lp-side-width) - clamp(24px, 3vw, 56px)), 365px);
+  --lp-panel-width: min(calc(25vw - clamp(24px, 3vw, 56px)), 365px);
   max-width: none;
   padding: 0;
   grid-template: minmax(0, 1fr) / var(--lp-side-width) minmax(0, 1fr);
@@ -706,12 +714,12 @@ html.lyrics-leaving .lyrics-page[open] { pointer-events:none; }
   perspective: clamp(260px, 88cqw, 1080px);
   perspective-origin: 50% 49%;
 }
-/* Match the center of the right-hand 75% lyrics column. */
+/* Align the full-width motion scene with the lyrics column. */
 .lyrics-page[data-desktop-kinetic] .lp-motion-decor .lp-motion-shot {
-  perspective-origin: 62.5% 49%;
+  perspective-origin: var(--lp-lyrics-center) 49%;
 }
 .lyrics-page[data-desktop-kinetic] .lp-motion-decor :is(.lp-motion-camera, .lp-motion-plane) {
-  transform-origin: 62.5% 50%;
+  transform-origin: var(--lp-lyrics-center) 50%;
 }
 .lp-motion-shot[data-layout="steps"] {
   --angle: 5deg;

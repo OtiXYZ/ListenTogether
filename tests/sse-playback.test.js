@@ -212,8 +212,10 @@ async function installAppExpiryHandler(client, player) {
   assert.ok(teardown && listener, 'the app expiry entry points must be available');
   const target = new EventTarget();
   const noop = () => {};
+  let timerDestroyed = false;
   const context = vm.createContext({ window: target, returningToLogin: false, cancelSearch: noop,
     platformAuth: null, mobileShell: null, bilibiliLibrary: null, lyricsPage: { close: noop, update: noop },
+    sleepTimer: { destroy: () => { timerDestroyed = true; } },
     desktopVoteProgress: { destroy: noop },
     clearSessionVolume,
     document: { body: { classList: { remove: noop } }, querySelectorAll: () => [] },
@@ -221,7 +223,7 @@ async function installAppExpiryHandler(client, player) {
     store: client, state: client.getState(), androidShell: false, $: () => ({}),
     readSession: async () => ({}), renderLogin: noop, renderBrowserConnectionError: noop });
   vm.runInContext(`${teardown}\n${listener}`, context);
-  return { dispatch: event => target.dispatchEvent(event), context };
+  return { dispatch: event => target.dispatchEvent(event), context, timerDestroyed: () => timerDestroyed };
 }
 
 test('explicit SSE and HTTP authentication failures invoke app teardown and stop native audio', async t => {
@@ -250,6 +252,7 @@ test('explicit SSE and HTTP authentication failures invoke app teardown and stop
       assert.equal(f.sources[0].closed, true);
       assert.equal(app.context.store, null);
       assert.equal(app.context.audio, null);
+      assert.equal(app.timerDestroyed(), true);
       assert.equal(f.audio.paused, true);
       assert.equal(f.audio.src, '');
       f.sources[0].send('room', { room: { ...f.snapshot().room, revision: 99 } });

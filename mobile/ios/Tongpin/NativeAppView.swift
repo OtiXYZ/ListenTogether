@@ -1,0 +1,1420 @@
+import AVFoundation
+import SwiftUI
+
+
+struct MusicTrack: Identifiable, Hashable {
+    let id: String
+    let title: String
+    let artist: String
+    let album: String
+    let duration: Double
+    let cover: String
+    let platform: String
+    let vip: Bool
+    let requestedBy: String?
+
+    init?(_ value: Any?) {
+        guard let item = value as? [String: Any], let id = item["id"] as? String, !id.isEmpty else { return nil }
+        self.id = id
+        self.title = item["title"] as? String ?? "未命名歌曲"
+        self.artist = item["artist"] as? String ?? "未知艺术家"
+        self.album = item["album"] as? String ?? ""
+        let length = (item["duration"] as? NSNumber)?.doubleValue ?? 0
+        self.duration = length.isFinite ? max(0, min(length, 86_400)) : 0
+        self.cover = item["cover"] as? String ?? ""
+        self.platform = item["platform"] as? String ?? id.split(separator: ":").first.map(String.init) ?? ""
+        self.vip = item["vip"] as? Bool ?? false
+        self.requestedBy = item["requestedBy"] as? String
+    }
+}
+
+enum NativeHomeFeed: String, Identifiable {
+    case qqDaily = "qq.daily"
+    case neteaseDaily = "netease.daily"
+    case qqChart = "qq.chart"
+    case neteaseChart = "netease.chart"
+
+    var id: String { rawValue }
+    var isDaily: Bool { self == .qqDaily || self == .neteaseDaily }
+    var platform: String { self == .qqDaily || self == .qqChart ? "qq" : "netease" }
+    var platformTitle: String { platform == "qq" ? "QQ 音乐" : "网易云" }
+    var kindTitle: String {
+        guard isDaily else { return "热歌榜" }
+        return platform == "qq" ? "每日 30 首" : "每日推荐"
+    }
+    var title: String { "\(platformTitle) · \(kindTitle)" }
+    var path: String { "/api/home-music?platform=\(platform)&kind=\(isDaily ? "daily" : "chart")" }
+}
+
+struct NativeHomeFeedResult {
+    enum Status: String {
+        case ready, unavailable
+        case authorizationRequired = "authorization-required"
+    }
+
+    let status: Status
+    let tracks: [MusicTrack]
+    let updatedAt: Date?
+    let authorizationURL: URL?
+    let credentialStored: Bool
+    let authorized: Bool
+    let fetchedAt = Date()
+
+    init(_ value: [String: Any], feed: NativeHomeFeed) {
+        status = Status(rawValue: value["status"] as? String ?? "") ?? .unavailable
+        var seen = Set<String>()
+        tracks = status == .ready ? (value["tracks"] as? [Any] ?? []).compactMap(MusicTrack.init).filter {
+            $0.platform == feed.platform && seen.insert($0.id).inserted
+        } : []
+        let timestamp = (value["updatedAt"] as? NSNumber)?.doubleValue ?? 0
+        updatedAt = timestamp.isFinite && timestamp > 0 && timestamp < 253_402_300_800_000
+            ? Date(timeIntervalSince1970: timestamp / 1_000) : nil
+        authorizationURL = Self.authorizationLink(value["authorizationUrl"], platform: feed.platform)
+        credentialStored = value["credentialStored"] as? Bool ?? false
+        authorized = value["authorized"] as? Bool ?? (status == .ready)
+    }
+
+    private static func authorizationLink(_ rawValue: Any?, platform: String) -> URL? {
+        let hosts = platform == "qq" ? ["y.qq.com"] : ["music.163.com", "developer.music.163.com", "openapi.music.163.com"]
+        guard let rawValue = rawValue as? String, let url = URL(string: rawValue),
+              url.scheme == "https", let host = url.host, hosts.contains(host),
+              url.user == nil, url.password == nil, url.port == nil || url.port == 443 else { return nil }
+        return url
+    }
+}
+
+struct NativeTrackVersion: Identifiable {
+    let track: MusicTrack
+    let availability: String
+    let quality: String?
+
+    var id: String { track.id }
+    var available: Bool { availability == "available" }
+
+    init?(_ value: Any) {
+        guard let fields = value as? [String: Any], let track = MusicTrack(fields) else { return nil }
+        self.track = track
+        availability = fields["availability"] as? String ?? "unverified"
+        quality = (fields["quality"] as? [String: Any])?["label"] as? String
+    }
+}
+
+struct NativeRecordingGroup: Identifiable {
+    let tracks: [MusicTrack]
+    var id: String { tracks[0].id }
+
+    private struct Key: Hashable {
+        let title: String
+        let artists: [String]
+        let editions: [String]
+    }
+    private static let editionPattern = try! NSRegularExpression(
+        pattern: #"\b(?:live|remaster(?:ed)?|acoustic|instrumental|karaoke|demo|remix|edit)\b|现场|演唱会|翻唱|重制|伴奏|纯音乐|混音"#
+    )
+
+    private static func normalize(_ value: String) -> String {
+        value.precomposedStringWithCompatibilityMapping.lowercased()
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    private static func key(_ track: MusicTrack) -> Key? {
+        let title = normalize(track.title)
+        let separators = #" +[/&,] +|[、；]"#
+        let artists = Array(Set(normalize(track.artist)
+            .replacingOccurrences(of: separators, with: "\n", options: .regularExpression)
+            .split(separator: "\n").map { normalize(String($0)) }.filter { !$0.isEmpty })).sorted()
+        guard !title.isEmpty, !artists.isEmpty, track.duration.isFinite, track.duration > 0 else { return nil }
+        let editionText = normalize(track.title + " " + track.album)
+        let matches = editionPattern.matches(in: editionText, range: NSRange(editionText.startIndex..., in: editionText))
+        let editions = Array(Set(matches.compactMap { Range($0.range, in: editionText).map { String(editionText[$0]) } })).sorted()
+        return Key(title: title, artists: artists, editions: editions)
+    }
+
+    static func group(_ tracks: [MusicTrack], combine: Bool) -> [Self] {
+        guard combine else { return tracks.map { Self(tracks: [$0]) } }
+        var groups: [[MusicTrack]] = []
+        var matches: [Key: [Int]] = [:]
+        for track in tracks {
+            let key = key(track)
+            let compatible = key.flatMap { matches[$0] }?.first { index in
+                groups[index].allSatisfy {
+                    abs($0.duration - track.duration) <= min(4, min($0.duration, track.duration) * 0.02)
+                }
+            }
+            if let compatible { groups[compatible].append(track) }
+            else {
+                if let key { matches[key, default: []].append(groups.count) }
+                groups.append([track])
+            }
+        }
+        return groups.map { Self(tracks: $0) }
+    }
+}
+
+@MainActor
+final class NativeAppModel: ObservableObject {
+    @Published var username: String?
+    @Published var profileAvatar: [String: Any]?
+    @Published private(set) var searchResults: [MusicTrack] = [] {
+        didSet { searchGroups = NativeRecordingGroup.group(searchResults, combine: searchPlatform == "all") }
+    }
+    private(set) var searchGroups: [NativeRecordingGroup] = []
+    @Published private(set) var searchQualities: [String: String] = [:]
+    @Published var searchPlatform = "all"
+    @Published var searchSubmitted = false
+    @Published var isSearching = false
+    @Published private(set) var previewTrack: MusicTrack?
+    @Published private(set) var previewLoading = false
+    @Published var roomActivities: [[String: Any]] = []
+    @Published var playbackOrder = "off"
+    @Published var canNext = false
+    @Published var sleepAfterTrack = false
+    @Published private(set) var sleepDeadline: Date?
+    @Published private(set) var listenedSeconds = 0.0
+    @Published var playbackQuality: String?
+    @Published var isPreparing = false
+    @Published private(set) var isWaitingForRoomStart = false
+    @Published private(set) var canRetryPlayback = false
+    @Published private(set) var roomSourceSharing: [String: Bool]?
+    @Published private(set) var playbackUsesSharedSource = false
+    @Published var joinCode = ""
+    @Published var loginName = ""
+    @Published var tracks: [MusicTrack] = []
+    @Published private(set) var discoveryTracks: [MusicTrack] = []
+    @Published private(set) var homeFeeds: [NativeHomeFeed: NativeHomeFeedResult] = [:]
+    @Published private(set) var loadingHomeFeeds = Set<NativeHomeFeed>()
+    @Published var favorites: [MusicTrack] = []
+    @Published var history: [MusicTrack] = []
+    @Published var playlists: [[String: Any]] = []
+    @Published var current: MusicTrack?
+    @Published var queue: [MusicTrack] = []
+    @Published var roomName = "独自听"
+    @Published var roomMembers: [[String: Any]] = []
+    @Published var roomId: String?
+    @Published var isPlaying = false
+    @Published private(set) var playsElsewhere = false
+    @Published var position: Double = 0
+    @Published var errorMessage: String?
+    @Published var isLoading = false
+    @Published var searchText = ""
+    @Published var roomCode = ""
+    @Published var newRoomName = "一起听"
+    @Published var createdRoomCode: String?
+    @Published var tab = 0
+
+    let baseURL: URL
+    private let soloDevice: String
+    let player = AVPlayer()
+    private let previewPlayer = AVPlayer()
+    private var previewGeneration = 0
+    private var previewSuppressesMain = false
+    private var timer: Timer?
+    private var positionTimer: Timer?
+    private var currentPlaybackVersion = 0
+    private var loadedTrackId: String?
+    private var playbackGeneration = 0
+    private var snapshotGeneration = 0
+    private var revision = 0
+    private var acceptedServerTime = -Double.infinity
+    private var scopeGeneration = 0
+    private var startAt: ContinuousClock.Instant?
+    private var startTimestamp: Double?
+    private var playbackSampleAt = ContinuousClock.now
+    private var playTime = 0.0
+    private struct PlaybackIntent: Equatable {
+        let trackId: String
+        let version: Int
+    }
+    private var currentIntent: PlaybackIntent? {
+        current.map { PlaybackIntent(trackId: $0.id, version: currentPlaybackVersion) }
+    }
+    private var failedIntent: PlaybackIntent?
+    private var roomTransitionPending = false
+    private var readyIntent: PlaybackIntent?
+    private var readyRetryAt = ContinuousClock.now
+    private var readyTask: Task<Void, Never>?
+    private var playbackSyncTask: Task<Void, Never>?
+    private var preparingTask: Task<Void, Never>?
+    private var preparingTaskID: UUID?
+    private var preparingToAnnounce = false
+    private var pendingSeek: Double?
+    private var seekTask: Task<Void, Never>?
+    private var toggleScope: Int?
+    private var historyRecorded = false
+    private var roomStreamTask: Task<Void, Never>?
+    private var roomStreamHealthy = false
+    private var roomConnectionLost = false
+    private var lastRoomStreamData = ContinuousClock.now
+    private var searchGeneration = 0
+    private var qualityTask: Task<Void, Never>?
+    private var discoveryArtist: String?
+    private var homeFeedRequests: [NativeHomeFeed: UUID] = [:]
+    private var homeSession = UUID()
+    private var sleepTask: Task<Void, Never>?
+    private var lastAudioTime: Double?
+    private var lastSavedListenedSeconds = 0.0
+    private var polling = false
+    private(set) var lastPlaybackIssue: (trackId: String, currentTime: Double, date: Date)?
+    private var playerObserver: NSObjectProtocol?
+    private var playerFailureObserver: NSObjectProtocol?
+
+    init(baseURL: URL) {
+        self.baseURL = baseURL
+        let preferences = UserDefaults.standard
+        if let saved = preferences.string(forKey: "tongpin.solo.device"),
+           saved.range(of: "^[0-9a-f]{32}$", options: .regularExpression) != nil {
+            soloDevice = saved
+        } else {
+            let created = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+            preferences.set(created, forKey: "tongpin.solo.device")
+            soloDevice = created
+        }
+        player.volume = Float(UserDefaults.standard.object(forKey: "tongpin.player.defaultVolume") as? Double ?? 1)
+        playerObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main) { [weak self] notification in
+            let endedItem = notification.object as? AVPlayerItem
+            Task { @MainActor in
+                guard let self, let endedItem else { return }
+                if self.previewPlayer.currentItem === endedItem {
+                    self.stopPreview()
+                    return
+                }
+                guard self.player.currentItem === endedItem, self.isPlaying, !self.isWaitingForRoomStart else { return }
+                try? await self.mutate("ended")
+                try? await self.refresh()
+            }
+        }
+        playerFailureObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: nil, queue: .main) { [weak self] notification in
+            let failedItem = notification.object as? AVPlayerItem
+            Task { @MainActor in
+                guard let self, let failedItem else { return }
+                if self.previewPlayer.currentItem === failedItem {
+                    self.stopPreview()
+                    self.errorMessage = "这条 B 站视频暂时无法试听。"
+                    return
+                }
+                guard self.player.currentItem === failedItem else { return }
+                self.rememberPlaybackIssue()
+                self.errorMessage = "播放中断了，可以去「我的」提交 Bug 反馈。"
+                self.resetTransport()
+                self.failedIntent = self.currentIntent
+                self.canRetryPlayback = self.currentIntent != nil
+                if self.roomId == nil { try? await self.mutate("pause"); try? await self.refresh(sync: false) }
+            }
+        }
+    }
+
+    private var roomPath: String { scoped("/api/room") }
+    var queueRevision: Int { revision }
+    private var spacesActionPath: String { "/api/spaces?device=\(soloDevice)" }
+    func scoped(_ path: String) -> String {
+        path + (path.contains("?") ? "&" : "?") + "space=" + scope
+            + (roomId.map { "&roomId=\(query($0))" } ?? "&device=\(soloDevice)")
+    }
+    func query(_ value: String) -> String {
+        value.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&=+#?"))) ?? ""
+    }
+
+    private var scope: String { roomId == nil ? "solo" : "room" }
+    private func endpoint(_ path: String) -> URL { URL(string: baseURL.absoluteString + String(path.dropFirst()))! }
+
+    func request(_ path: String, method: String = "GET", body: [String: Any]? = nil) async throws -> [String: Any] {
+        var request = URLRequest(url: endpoint(path), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25)
+        request.httpMethod = method
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let value = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        guard (200..<300).contains(status) else {
+            let nested = value["error"] as? [String: Any]
+            throw NSError(domain: "TongpinAPI", code: status, userInfo: [
+                NSLocalizedDescriptionKey: nested?["message"] as? String ?? value["message"] as? String ?? "请求没有完成，请稍后再试。",
+            ])
+        }
+        return value
+    }
+
+    func start() async {
+        guard !isLoading else { return }
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            let session = try await request("/api/session?space=solo")
+            if let user = session["user"] as? [String: Any], let name = user["username"] as? String {
+                username = name
+                restoreListeningTime(for: name)
+                await loadActiveRoom()
+                try await refresh()
+                startPolling()
+            }
+        } catch { errorMessage = error.localizedDescription }
+    }
+
+    func login(register: Bool = false) async {
+        guard !isLoading else { return }
+        let name = loginName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else {
+            errorMessage = "先写一个昵称吧。"
+            return
+        }
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            let requested = register ? (try await request("/api/register?space=solo", method: "POST", body: ["username": name]))["username"] as? String ?? name : name
+            _ = try await request("/api/login?space=solo", method: "POST", body: ["username": requested])
+            username = requested
+            restoreListeningTime(for: requested)
+            await loadActiveRoom()
+            try await refresh()
+            startPolling()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func refresh(sync: Bool = true, includeLibrary: Bool = true) async throws {
+        snapshotGeneration += 1
+        let generation = snapshotGeneration
+        let playbackScope = scopeGeneration
+        let result = try await request(scoped(includeLibrary ? "/api/bootstrap" : "/api/room"))
+        guard generation == snapshotGeneration, playbackScope == scopeGeneration else { return }
+        if includeLibrary {
+            playlists = result["playlists"] as? [[String: Any]] ?? []
+            favorites = (result["favorites"] as? [Any] ?? []).compactMap(MusicTrack.init)
+            history = (result["history"] as? [Any] ?? []).compactMap(MusicTrack.init)
+            if let user = result["user"] as? [String: Any] {
+                username = user["username"] as? String ?? username
+                profileAvatar = user["avatar"] as? [String: Any]
+            }
+        }
+        applySnapshot(result, sync: sync)
+    }
+
+    private func applySnapshot(_ result: [String: Any], sync: Bool = true) {
+        guard let room = result["room"] as? [String: Any],
+              result["playbackScope"] as? String == scope,
+              result["roomId"] as? String == roomId else { return }
+        let newRevision = (room["revision"] as? NSNumber)?.intValue ?? 0
+        let measured = (result["serverTime"] as? NSNumber)?.doubleValue
+        let serverTime = (measured?.isFinite == true ? measured : nil) ?? Date().timeIntervalSince1970 * 1000
+        guard newRevision > revision || (newRevision == revision && serverTime >= acceptedServerTime) else { return }
+        revision = newRevision
+        acceptedServerTime = serverTime
+        roomConnectionLost = false
+        applyRoom(room, serverTime: serverTime, sync: sync)
+    }
+
+    private func applyRoom(_ room: [String: Any], serverTime: Double, sync: Bool) {
+        let track = MusicTrack(room["current"])
+        let version = (room["playbackVersion"] as? NSNumber)?.intValue ?? 0
+        let trackChanged = current?.id != track?.id
+        let playbackChanged = trackChanged || version != currentPlaybackVersion
+        let priorSharing = roomSourceSharing
+        let sharing = (room["sourceSharing"] as? [String: [String: Any]])?.compactMapValues { $0["active"] as? Bool }
+        if trackChanged { cancelPreparation(); resetTransport() }
+        if playbackChanged { failedIntent = nil }
+        current = track
+        queue = (room["queue"] as? [Any] ?? []).compactMap(MusicTrack.init)
+        roomName = room["roomName"] as? String ?? "独自听"
+        roomMembers = room["members"] as? [[String: Any]] ?? []
+        roomActivities = room["activities"] as? [[String: Any]] ?? []
+        if roomSourceSharing != sharing { roomSourceSharing = sharing }
+        if let track, priorSharing?[track.platform] != true, sharing?[track.platform] == true {
+            failedIntent = nil
+        } else if let track, (playbackUsesSharedSource || isPreparing),
+                  priorSharing?[track.platform] == true, sharing?[track.platform] == false {
+            cancelPreparation()
+            resetTransport()
+        }
+        currentPlaybackVersion = version
+        canRetryPlayback = failedIntent != nil && failedIntent == currentIntent
+        let order = room["playbackOrder"] as? [String: Any] ?? [:]
+        playbackOrder = order["shuffle"] as? Bool == true ? "shuffle" : order["repeat"] as? String ?? "off"
+        canNext = roomId != nil ? !queue.isEmpty : order["canNext"] as? Bool ?? !queue.isEmpty
+        sleepAfterTrack = room["sleepAfterTrack"] as? Bool ?? false
+        let playing = track != nil && (room["playing"] as? Bool ?? false)
+        let remote = roomId == nil && room["soloOutput"] as? String == "remote"
+        playsElsewhere = remote
+        let localPlaying = playing && !remote
+        let changedPlaying = isPlaying != localPlaying
+        isPlaying = localPlaying
+        let updatedAt = (room["updatedAt"] as? NSNumber)?.doubleValue ?? 0
+        playbackSampleAt = .now
+        let newStart = (room["startAt"] as? NSNumber)?.doubleValue
+        if newStart != startTimestamp {
+            startTimestamp = newStart
+            startAt = newStart.flatMap { $0.isFinite && $0 > serverTime
+                ? playbackSampleAt + .seconds(min(25, ($0 - serverTime) / 1000)) : nil }
+        }
+        roomTransitionPending = !remote && track != nil && room["transition"] is [String: Any]
+        isWaitingForRoomStart = roomTransitionPending || (localPlaying && startAt.map { $0 > .now } == true)
+        playTime = ((room["position"] as? NSNumber)?.doubleValue ?? 0) + (playing && updatedAt > 0 ? max(0, (serverTime - updatedAt) / 1000) : 0)
+        if let track, track.duration > 0 { playTime = min(playTime, track.duration) }
+        if loadedTrackId != track?.id || playbackChanged || changedPlaying || remote { position = playTime }
+        if remote {
+            cancelPreparation()
+            if player.currentItem != nil || isPreparing { resetTransport() }
+            return
+        }
+        guard let track else { position = 0; return }
+        guard sync else { return }
+        synchronizeTransport(track, reposition: playbackChanged || changedPlaying)
+    }
+
+    private func loadActiveRoom() async {
+        guard let value = try? await request("/api/spaces"), let room = value["room"] as? [String: Any] else { return }
+        setPlaybackRoom(room["id"] as? String)
+        if roomId != nil { tab = 1 }
+    }
+
+    func loadRecommendations() async throws {
+        let result = try await request("/api/recommendations")
+        tracks = (result["tracks"] as? [Any] ?? []).compactMap(MusicTrack.init)
+    }
+
+    func loadHomeDailyFeeds(refresh: Bool = false) async {
+        await withTaskGroup(of: Void.self) { group in
+            for feed in [NativeHomeFeed.qqDaily, .neteaseDaily] {
+                group.addTask { [weak self] in await self?.loadHomeFeed(feed, refresh: refresh) }
+            }
+        }
+    }
+
+    func loadHomeFeed(_ feed: NativeHomeFeed, refresh: Bool = false) async {
+        guard username != nil, !Task.isCancelled else { return }
+        if !refresh, homeFeedRequests[feed] != nil { return }
+        if !refresh, let previous = homeFeeds[feed],
+           Calendar.current.isDateInToday(previous.fetchedAt), Date().timeIntervalSince(previous.fetchedAt) < 300 { return }
+
+        let requestID = UUID()
+        homeFeedRequests[feed] = requestID
+        loadingHomeFeeds.insert(feed)
+        defer {
+            if homeFeedRequests[feed] == requestID {
+                homeFeedRequests.removeValue(forKey: feed)
+                loadingHomeFeeds.remove(feed)
+            }
+        }
+
+        do {
+            let value = try await request(feed.path)
+            guard homeFeedRequests[feed] == requestID, !Task.isCancelled else { return }
+            homeFeeds[feed] = NativeHomeFeedResult(value, feed: feed)
+        } catch {
+            guard homeFeedRequests[feed] == requestID, !Task.isCancelled else { return }
+            let previous = homeFeeds[feed]
+            homeFeeds[feed] = NativeHomeFeedResult([
+                "authorizationUrl": previous?.authorizationURL?.absoluteString as Any,
+                "credentialStored": previous?.credentialStored ?? false,
+                "authorized": previous?.authorized ?? false
+            ], feed: feed)
+        }
+    }
+
+    func setQQHomeCredential(_ apiKey: String?) async throws {
+        let path = "/api/home-music/qq/credential"
+        let session = homeSession
+        if let apiKey {
+            let result = try await request(path, method: "POST", body: ["apiKey": apiKey])
+            guard session == homeSession else { return }
+            homeFeedRequests.removeValue(forKey: .qqDaily)
+            loadingHomeFeeds.remove(.qqDaily)
+            homeFeeds[.qqDaily] = NativeHomeFeedResult(result, feed: .qqDaily)
+        } else {
+            _ = try await request(path, method: "DELETE", body: [:])
+            guard session == homeSession else { return }
+            await refreshHomeAuthorization(.qqDaily)
+        }
+    }
+
+    func refreshHomeAuthorization(_ feed: NativeHomeFeed) async {
+        homeFeedRequests.removeValue(forKey: feed)
+        loadingHomeFeeds.remove(feed)
+        homeFeeds.removeValue(forKey: feed)
+        await loadHomeFeed(feed, refresh: true)
+    }
+
+    func loadDiscovery() async {
+        let candidates = favorites + history
+        guard let artist = candidates.map(\.artist).first(where: { !$0.isEmpty && $0.count <= 80 && $0 != "未知艺术家" }),
+              artist != discoveryArtist, let username else { return }
+        discoveryArtist = artist
+        do {
+            let result = try await request("/api/recommendations?artist=\(query(artist))")
+            guard self.username == username, discoveryArtist == artist else { return }
+            let known = Set(tracks.map(\.id) + candidates.map(\.id))
+            discoveryTracks = (result["tracks"] as? [Any] ?? []).compactMap(MusicTrack.init).filter { !known.contains($0.id) }
+        } catch {
+            if self.username == username, discoveryArtist == artist { discoveryArtist = nil }
+        }
+    }
+
+    func selectSearchPlatform(_ platform: String) {
+        guard platform != searchPlatform else { return }
+        stopPreview()
+        searchGeneration += 1
+        searchPlatform = platform
+        searchResults = []
+        qualityTask?.cancel()
+        searchQualities = [:]
+        searchSubmitted = false
+        isSearching = false
+    }
+
+    func search() async {
+        stopPreview()
+        searchGeneration += 1
+        let generation = searchGeneration
+        qualityTask?.cancel()
+        searchQualities = [:]
+        let term = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        searchSubmitted = !term.isEmpty
+        guard !term.isEmpty else { searchResults = []; isSearching = false; return }
+        isSearching = true
+        defer { if generation == searchGeneration { isSearching = false } }
+        do {
+            let result = try await request(scoped("/api/search?q=\(query(term))&platform=\(searchPlatform)&limit=20"))
+            guard generation == searchGeneration else { return }
+            searchResults = (result["tracks"] as? [Any] ?? []).compactMap(MusicTrack.init)
+            if searchPlatform == "bilibili" { loadSearchQualities(for: searchResults, generation: generation) }
+        } catch { if generation == searchGeneration { searchResults = []; errorMessage = error.localizedDescription } }
+    }
+
+    func clearSearch() {
+        stopPreview()
+        searchGeneration += 1
+        searchText = ""
+        searchResults = []
+        qualityTask?.cancel()
+        searchQualities = [:]
+        searchSubmitted = false
+        isSearching = false
+    }
+
+    private func loadSearchQualities(for tracks: [MusicTrack], generation: Int) {
+        // Explicit Bilibili searches show the highest account-available result without starting audio.
+        qualityTask = Task { [weak self] in
+            for track in tracks {
+                guard let self, !Task.isCancelled, self.searchGeneration == generation else { return }
+                let path = self.scoped("/api/resolve?trackId=\(self.query(track.id))&quality=auto&metadata=1")
+                let result = try? await self.request(path)
+                guard !Task.isCancelled, self.searchGeneration == generation else { return }
+                self.searchQualities[track.id] = (result?["quality"] as? [String: Any])?["label"] as? String ?? "暂无音质信息"
+            }
+        }
+    }
+
+    func previewBilibili(_ track: MusicTrack) async {
+        guard track.platform == "bilibili" else { return }
+        if previewTrack?.id == track.id { stopPreview(); return }
+        // Keep the main player paused when replacing one active preview with another.
+        previewGeneration += 1
+        previewPlayer.pause()
+        previewPlayer.replaceCurrentItem(with: nil)
+        let generation = previewGeneration
+        previewTrack = track
+        previewLoading = true
+        do {
+            let result = try await request(scoped("/api/resolve?trackId=\(query(track.id))&quality=auto&preview=1"))
+            guard generation == previewGeneration else { return }
+            guard let source = playbackURL(result) else { throw URLError(.resourceUnavailable) }
+            let item = AVPlayerItem(url: source)
+            previewPlayer.replaceCurrentItem(with: item)
+            let deadline = ContinuousClock.now + .seconds(12)
+            while item.status == .unknown, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(100))
+                guard generation == previewGeneration else { return }
+            }
+            guard item.status == .readyToPlay else { throw item.error ?? URLError(.cannotDecodeContentData) }
+            previewSuppressesMain = true
+            player.pause()
+            previewLoading = false
+            previewPlayer.volume = player.volume
+            try? AVAudioSession.sharedInstance().setActive(true)
+            previewPlayer.play()
+        } catch {
+            guard generation == previewGeneration else { return }
+            stopPreview()
+            if !Task.isCancelled { errorMessage = "这条 B 站视频暂时无法试听。\(error.localizedDescription)" }
+        }
+    }
+
+    func stopPreview(restore: Bool = true) {
+        guard previewTrack != nil else { return }
+        let resume = restore && previewSuppressesMain && isPlaying
+        previewGeneration += 1
+        previewPlayer.pause()
+        previewPlayer.replaceCurrentItem(with: nil)
+        previewTrack = nil
+        previewLoading = false
+        previewSuppressesMain = false
+        guard resume, let track = current else { return }
+        if roomId != nil {
+            // Room time continues during a local preview. Refresh to the live position before resuming.
+            Task { try? await refresh(includeLibrary: false) }
+        } else { synchronizeTransport(track) }
+    }
+
+    func play(_ track: MusicTrack) async {
+        guard !isLoading else { return }
+        guard !playsElsewhere else { promptToContinueHere(); return }
+        stopPreview()
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            if roomId == nil {
+                try await mutate("select", ["trackId": track.id], sync: false)
+                if let current, current.id == track.id { try await prepare(current, announce: true) }
+            } else {
+                try await mutate("enqueue", ["trackId": track.id])
+                if current?.id == track.id, !isPlaying { try await prepare(track, announce: true) }
+            }
+        } catch { errorMessage = error.localizedDescription }
+    }
+
+    func playCollection(_ playlistId: String, startingAt track: MusicTrack? = nil) async {
+        guard !playsElsewhere else { promptToContinueHere(); return }
+        stopPreview()
+        if roomId != nil {
+            if let track { await play(track) }
+            return
+        }
+        do {
+            var values: [String: Any] = ["playlistId": playlistId]
+            if let track { values["trackId"] = track.id }
+            try await mutate("play-list", values, sync: false)
+            if let current { try await prepare(current, announce: true) }
+        } catch { errorMessage = error.localizedDescription }
+    }
+
+    func versions(for track: MusicTrack) async throws -> [NativeTrackVersion] {
+        let quality = UserDefaults.standard.string(forKey: "tongpin.player.quality") ?? "auto"
+        let result = try await request(scoped("/api/versions?trackId=\(query(track.id))&quality=\(query(quality))"))
+        return (result["tracks"] as? [Any] ?? []).compactMap(NativeTrackVersion.init)
+    }
+
+    func replaceVersion(with track: MusicTrack, matching currentId: String) async throws {
+        guard roomId == nil, !playsElsewhere, current?.id == currentId, track.id != currentId else {
+            throw NSError(domain: "TongpinPlayback", code: 409, userInfo: [NSLocalizedDescriptionKey: "当前播放已变化，请重新打开版本列表。"])
+        }
+        stopPreview()
+        let quality = UserDefaults.standard.string(forKey: "tongpin.player.quality") ?? "auto"
+        try await mutate("replace-source", ["trackId": track.id, "quality": quality])
+    }
+
+    func add(_ track: MusicTrack) async { await roomAction("enqueue", ["trackId": track.id]) }
+    func playNext(_ track: MusicTrack) async { await roomAction("play-next", ["trackId": track.id]) }
+    func removeFromQueue(_ track: MusicTrack) async { await roomAction("remove", ["trackId": track.id]) }
+    func reorderQueue(_ track: MusicTrack, before: MusicTrack?) async {
+        guard roomId == nil else { return }
+        await roomAction("reorder", ["trackId": track.id, "beforeTrackId": before?.id as Any? ?? NSNull(), "revision": revision])
+    }
+    func clearQueue() async { await roomAction("clear-queue", ["revision": revision]) }
+    func setSleepAfterTrack(_ enabled: Bool) async {
+        if enabled { cancelSleepTimer() }
+        await roomAction("sleep-after-track", ["enabled": enabled])
+    }
+
+    func setSleepMinutes(_ minutes: Int?) {
+        cancelSleepTimer()
+        guard let minutes, minutes > 0, roomId == nil else { return }
+        let deadline = Date().addingTimeInterval(Double(minutes) * 60)
+        sleepDeadline = deadline
+        sleepTask = Task { [weak self] in
+            if let self, self.sleepAfterTrack { await self.roomAction("sleep-after-track", ["enabled": false]) }
+            do { try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow))) }
+            catch { return }
+            guard let self, self.sleepDeadline == deadline else { return }
+            self.sleepDeadline = nil
+            if self.roomId == nil, self.isPlaying { await self.togglePlayback() }
+        }
+    }
+
+    private func cancelSleepTimer() {
+        sleepTask?.cancel()
+        sleepTask = nil
+        sleepDeadline = nil
+    }
+    func setPlaybackOrder(_ mode: String) async {
+        await roomAction("playback-order", ["shuffle": mode == "shuffle", "repeat": ["one", "all"].contains(mode) ? mode : "off"])
+    }
+
+    private func roomAction(_ action: String, _ values: [String: Any] = [:]) async {
+        guard !playsElsewhere else { promptToContinueHere(); return }
+        do { try await mutate(action, values) }
+        catch { errorMessage = error.localizedDescription }
+    }
+
+    private func mutate(_ action: String, _ values: [String: Any] = [:], sync: Bool = true) async throws {
+        var body = values
+        body["action"] = action
+        body["currentId"] = current?.id as Any? ?? NSNull()
+        body["playbackVersion"] = currentPlaybackVersion
+        let playbackScope = scopeGeneration
+        let result = try await request(roomPath, method: "POST", body: body)
+        guard playbackScope == scopeGeneration else { return }
+        snapshotGeneration += 1
+        applySnapshot(result, sync: sync)
+    }
+
+    private func resetTransport() {
+        saveListeningTime()
+        lastAudioTime = nil
+        playbackGeneration += 1
+        playbackSyncTask?.cancel()
+        playbackSyncTask = nil
+        cancelReadyTask()
+        readyIntent = nil
+        readyRetryAt = .now
+        player.pause()
+        player.currentItem?.cancelPendingSeeks()
+        player.replaceCurrentItem(with: nil)
+        loadedTrackId = nil
+        playbackQuality = nil
+        playbackUsesSharedSource = false
+        historyRecorded = false
+        preparingToAnnounce = false
+        isPreparing = false
+    }
+
+    private func cancelReadyTask() {
+        guard readyTask != nil else { return }
+        readyTask?.cancel()
+        readyTask = nil
+        player.cancelPendingPrerolls()
+        player.currentItem?.cancelPendingSeeks()
+    }
+
+    private func cancelPreparation() {
+        preparingTask?.cancel()
+        preparingTask = nil
+        preparingTaskID = nil
+    }
+
+    private func hasBufferedAudio(_ item: AVPlayerItem, at target: Double) -> Bool {
+        item.isPlaybackLikelyToKeepUp || item.loadedTimeRanges.contains {
+            let range = $0.timeRangeValue
+            return range.start.seconds <= target + 0.05 && CMTimeRangeGetEnd(range).seconds > target + 0.1
+        }
+    }
+
+    private func prerollAudio() async -> Bool {
+        guard player.status == .readyToPlay else { return false }
+        let generation = playbackGeneration
+        let timeout = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(3)) }
+            catch { return }
+            if let self, self.playbackGeneration == generation { self.player.cancelPendingPrerolls() }
+        }
+        defer { timeout.cancel() }
+        return await player.preroll(atRate: 1)
+    }
+
+    private func reportReadyIfNeeded(_ intent: PlaybackIntent) {
+        guard roomTransitionPending, readyTask == nil, readyIntent != intent,
+              readyRetryAt <= .now, player.status == .readyToPlay,
+              let item = player.currentItem, item.status == .readyToPlay else { return }
+        let generation = playbackGeneration
+        let duration = item.duration.seconds
+        guard duration.isFinite, duration > 0, duration + 3 >= (current?.duration ?? 0) else { return }
+        readyTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.playbackGeneration == generation, self.currentIntent == intent, !Task.isCancelled {
+                    self.readyTask = nil
+                }
+            }
+            guard await self.player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero),
+                  !Task.isCancelled, self.roomTransitionPending, self.currentIntent == intent else { return }
+            if !self.hasBufferedAudio(item, at: 0) {
+                guard await self.prerollAudio() else {
+                    if !Task.isCancelled { self.readyRetryAt = .now + .milliseconds(750) }
+                    return
+                }
+            }
+            guard !Task.isCancelled, generation == self.playbackGeneration,
+                  self.roomTransitionPending, self.currentIntent == intent else { return }
+            do {
+                try await self.mutate("ready")
+                if !Task.isCancelled, generation == self.playbackGeneration, self.currentIntent == intent {
+                    self.readyIntent = intent
+                }
+            } catch {
+                if !Task.isCancelled, generation == self.playbackGeneration, self.currentIntent == intent {
+                    self.readyRetryAt = .now + .milliseconds(750)
+                }
+            }
+        }
+    }
+
+    private func synchronizeTransport(_ track: MusicTrack, reposition: Bool = false) {
+        guard let intent = currentIntent, intent.trackId == track.id, !playsElsewhere, !roomConnectionLost else { return }
+        if previewSuppressesMain {
+            playbackSyncTask?.cancel()
+            playbackSyncTask = nil
+            player.pause()
+            return
+        }
+        if !roomTransitionPending { cancelReadyTask() }
+        if !isPlaying && !roomTransitionPending {
+            playbackSyncTask?.cancel()
+            playbackSyncTask = nil
+            player.pause()
+            if isPreparing && (!preparingToAnnounce || reposition) { cancelPreparation(); resetTransport() }
+            if loadedTrackId == track.id, reposition {
+                lastAudioTime = nil
+                player.currentItem?.cancelPendingSeeks()
+                player.seek(to: CMTime(seconds: playTime, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+            }
+            return
+        }
+
+        guard loadedTrackId == track.id else {
+            guard !isPreparing, preparingTask == nil, failedIntent != intent else { return }
+            let playbackScope = scopeGeneration
+            let taskID = UUID()
+            preparingTaskID = taskID
+            preparingTask = Task { [weak self] in
+                guard let self else { return }
+                if self.scopeGeneration == playbackScope, self.currentIntent == intent,
+                   self.isPlaying || self.roomTransitionPending {
+                    try? await self.prepare(track, announce: false)
+                }
+                guard self.preparingTaskID == taskID else { return }
+                self.preparingTask = nil
+                self.preparingTaskID = nil
+                // A newer snapshot may have arrived while the resolver was running.
+                if self.currentIntent != intent, let current = self.current {
+                    self.synchronizeTransport(current)
+                }
+            }
+            return
+        }
+
+        if roomTransitionPending {
+            playbackSyncTask?.cancel()
+            playbackSyncTask = nil
+            player.pause()
+            reportReadyIfNeeded(intent)
+            return
+        }
+
+        if reposition {
+            playbackSyncTask?.cancel()
+            playbackSyncTask = nil
+            player.currentItem?.cancelPendingSeeks()
+        }
+        guard playbackSyncTask == nil else { return }
+        let local = player.currentTime().seconds
+        let expected = synchronizedPosition(of: track)
+        guard reposition || player.rate == 0 || (roomId != nil && local.isFinite && abs(local - expected) > 1.25) else { return }
+        let generation = playbackGeneration
+        let targetStart = startAt
+        playbackSyncTask = Task { [weak self] in
+            guard let self else { return }
+            defer { if !Task.isCancelled { self.playbackSyncTask = nil } }
+            if let targetStart, targetStart > .now {
+                self.player.pause()
+                do { try await Task.sleep(until: targetStart, clock: .continuous) }
+                catch { return }
+            }
+            guard !Task.isCancelled, self.playbackGeneration == generation,
+                  self.currentIntent == intent, self.isPlaying, !self.roomTransitionPending,
+                  !self.previewSuppressesMain, !self.playsElsewhere else { return }
+            self.isWaitingForRoomStart = false
+            let position = self.synchronizedPosition(of: track)
+            let mediaPosition = self.player.currentTime().seconds
+            if !mediaPosition.isFinite || abs(mediaPosition - position) > 0.15 {
+                self.lastAudioTime = nil
+                _ = await self.player.seek(to: CMTime(seconds: position, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+            }
+            guard !Task.isCancelled, self.playbackGeneration == generation,
+                  self.currentIntent == intent, self.isPlaying, !self.roomTransitionPending,
+                  !self.previewSuppressesMain, !self.playsElsewhere else { return }
+            self.player.play()
+            self.startPositionUpdates()
+        }
+    }
+
+    private func prepare(_ track: MusicTrack, announce: Bool) async throws {
+        guard let requested = currentIntent, track.id == requested.trackId, !playsElsewhere, !isPreparing else { return }
+        resetTransport()
+        let generation = playbackGeneration
+        isPreparing = true
+        preparingToAnnounce = announce
+        defer {
+            if generation == playbackGeneration {
+                isPreparing = false
+                preparingToAnnounce = false
+            }
+        }
+        do {
+            let quality = UserDefaults.standard.string(forKey: "tongpin.player.quality") ?? "auto"
+            let result = try await request(scoped("/api/resolve?trackId=\(query(track.id))&quality=\(query(quality))"))
+            guard generation == playbackGeneration, current?.id == track.id, announce || isPlaying || roomTransitionPending else { return }
+            let kind = result["kind"] as? String
+            guard let source = playbackURL(result, track: track), kind == "full" || kind == "client-check",
+                  !(result["preview"] is [String: Any]), result["preview"] as? Bool != true else { throw URLError(.resourceUnavailable) }
+            let item = AVPlayerItem(url: source)
+            player.replaceCurrentItem(with: item)
+            player.volume = Float(UserDefaults.standard.object(forKey: "tongpin.player.defaultVolume") as? Double ?? 1)
+            try? AVAudioSession.sharedInstance().setActive(true)
+            let deadline = ContinuousClock.now + .seconds(12)
+            while item.status == .unknown, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(100))
+                guard generation == playbackGeneration else { return }
+            }
+            guard generation == playbackGeneration else { return }
+            guard item.status == .readyToPlay else { throw item.error ?? URLError(.cannotDecodeContentData) }
+            if kind == "client-check" {
+                let duration = try await item.asset.load(.duration).seconds
+                guard generation == playbackGeneration else { return }
+                guard duration.isFinite, duration > 0, track.duration > 0,
+                      abs(track.duration - duration) <= 3 else {
+                    throw URLError(.cannotDecodeContentData)
+                }
+            }
+            if announce, currentIntent == requested, !isWaitingForRoomStart, !isPlaying {
+                let target = playTime
+                let seeked = await player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+                guard generation == playbackGeneration, currentIntent == requested else { return }
+                guard seeked else { throw URLError(.cannotDecodeContentData) }
+                if !hasBufferedAudio(item, at: target) {
+                    guard await prerollAudio() else { throw URLError(.timedOut) }
+                }
+                guard generation == playbackGeneration, currentIntent == requested else { return }
+            }
+            loadedTrackId = track.id
+            playbackQuality = (result["quality"] as? [String: Any])?["label"] as? String
+            playbackUsesSharedSource = roomId != nil && result["shared"] as? Bool == true
+            failedIntent = nil
+            canRetryPlayback = false
+            isPreparing = false
+            preparingToAnnounce = false
+            if announce, currentIntent == requested, !isWaitingForRoomStart, !isPlaying {
+                try await mutate("play")
+            } else {
+                synchronizeTransport(track, reposition: true)
+            }
+        } catch {
+            guard generation == playbackGeneration, !Task.isCancelled else { return }
+            if (error as NSError).domain == "TongpinAPI", (error as NSError).code == 409 {
+                // An updated room intent should win over a delayed local play command.
+                failedIntent = loadedTrackId == nil ? currentIntent : nil
+                canRetryPlayback = failedIntent != nil
+                isPreparing = false
+                preparingToAnnounce = false
+                try? await refresh(includeLibrary: false)
+                return
+            }
+            rememberPlaybackIssue()
+            resetTransport()
+            failedIntent = currentIntent
+            canRetryPlayback = failedIntent != nil
+            let message = "这首歌暂时无法播放。可以去「我的」提交 Bug 反馈。"
+            errorMessage = message
+            throw NSError(domain: "TongpinPlayback", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+        }
+    }
+
+    private func synchronizedPosition(of track: MusicTrack) -> Double {
+        let anchor = startAt ?? playbackSampleAt
+        let elapsed = anchor.duration(to: .now).components
+        let progress = playTime + max(0, Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18)
+        return track.duration > 0 ? min(progress, track.duration) : progress
+    }
+
+    private func playbackURL(_ result: [String: Any], track: MusicTrack? = nil) -> URL? {
+        if let value = result["url"] as? String, let url = URL(string: value), url.scheme == "https",
+           url.host != nil, url.user == nil, url.password == nil {
+            if result["kind"] as? String == "client-check" {
+                guard let track, track.platform == "netease", let id = track.id.split(separator: ":").last,
+                      value == "https://music.163.com/song/media/outer/url?id=\(id).mp3" else { return nil }
+                guard let secureField = result["secureUrl"] else { return url }
+                guard let secureValue = secureField as? String, let secure = URL(string: secureValue),
+                      secure.scheme == "https", secure.host?.lowercased().hasSuffix(".music.126.net") == true,
+                      secure.user == nil, secure.password == nil, secure.port == nil, secure.fragment == nil,
+                      secure.pathExtension.lowercased() == "mp3" else { return nil }
+                return secure
+            }
+            return url
+        }
+        if let path = result["mediaPath"] as? String, path.hasPrefix("/api/bilibili/media/") { return endpoint(scoped(path)) }
+        return nil
+    }
+
+    private func rememberPlaybackIssue() {
+        if let current { lastPlaybackIssue = (current.id, position.isFinite ? position : 0, Date()) }
+    }
+
+    func togglePlayback() async {
+        if playsElsewhere { await continueHere(); return }
+        guard let current, !isLoading, !isPreparing, !isWaitingForRoomStart, toggleScope == nil else { return }
+        let playbackScope = scopeGeneration
+        toggleScope = playbackScope
+        defer { if toggleScope == playbackScope { toggleScope = nil } }
+        stopPreview(restore: false)
+        do {
+            if isPlaying && failedIntent == currentIntent {
+                try await prepare(current, announce: false)
+            } else if isPlaying {
+                try await mutate("pause")
+            } else if loadedTrackId == current.id {
+                try await mutate("play")
+                startPositionUpdates()
+            } else {
+                try await prepare(current, announce: true)
+            }
+        } catch { errorMessage = error.localizedDescription }
+    }
+
+    func next() async {
+        guard !playsElsewhere else { promptToContinueHere(); return }
+        await roomAction(roomId == nil ? "next" : "vote")
+    }
+
+    func previous() async {
+        guard roomId == nil else { return }
+        guard !playsElsewhere else { promptToContinueHere(); return }
+        do {
+            let wasPlaying = isPlaying
+            try await mutate("previous", sync: !wasPlaying)
+            if wasPlaying, let current {
+                if loadedTrackId == current.id {
+                    await player.seek(to: CMTime(seconds: position, preferredTimescale: 600))
+                } else {
+                    try await prepare(current, announce: !isPlaying)
+                }
+            }
+        } catch { errorMessage = error.localizedDescription }
+    }
+
+    func seek(_ seconds: Double) {
+        guard let current, seconds.isFinite, !playsElsewhere, !isWaitingForRoomStart else { return }
+        pendingSeek = min(max(0, seconds), current.duration > 0 ? current.duration : seconds)
+        guard seekTask == nil else { return }
+        let playbackScope = scopeGeneration
+        seekTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if !Task.isCancelled {
+                    self.seekTask = nil
+                    self.pendingSeek = nil
+                }
+            }
+            // Each POST uses the version returned by the preceding seek.
+            while self.scopeGeneration == playbackScope, self.current?.id == current.id,
+                  !self.isWaitingForRoomStart, let target = self.pendingSeek {
+                self.pendingSeek = nil
+                do { try await self.mutate("seek", ["position": target]) }
+                catch {
+                    try? await self.refresh(includeLibrary: false)
+                    if self.scopeGeneration == playbackScope, !Task.isCancelled { self.errorMessage = error.localizedDescription }
+                    return
+                }
+            }
+        }
+    }
+
+    func continueHere() async {
+        guard roomId == nil, playsElsewhere, !isLoading else { return }
+        isLoading = true
+        defer { isLoading = false }
+        stopPreview(restore: false)
+        // Force a fresh prepare so the AVPlayer honors the takeover startAt and current time.
+        resetTransport()
+        do { try await mutate("takeover") }
+        catch { errorMessage = error.localizedDescription }
+    }
+
+    private func promptToContinueHere() {
+        errorMessage = "另一台设备正在播放。请先在播放器选择「在这台继续听」。"
+    }
+
+    func requestFavorite(_ track: MusicTrack) async throws {
+        let addBilibili = track.platform == "bilibili" && !favorites.contains { $0.id == track.id }
+        let updated = try await request(scoped(addBilibili ? "/api/favorites/bilibili" : "/api/favorites"), method: "POST", body: ["trackId": track.id])
+        if let entries = updated["favorites"] as? [Any] { favorites = entries.compactMap(MusicTrack.init) }
+        else { try await refresh() }
+    }
+
+    func createRoom() async {
+        guard !isLoading else { return }
+        isLoading = true
+        defer { isLoading = false }
+        let code = roomCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (4...64).contains(code.count), !code.contains(where: \.isWhitespace) else { errorMessage = "房间口令需要 4 到 64 个字符，不能包含空格。"; return }
+        do {
+            let result = try await request(spacesActionPath, method: "POST", body: ["action": "create", "code": code, "name": newRoomName])
+            stopPreview(restore: false)
+            cancelSleepTimer()
+            setPlaybackRoom((result["room"] as? [String: Any])?["id"] as? String)
+            createdRoomCode = code
+            tab = 1
+            try await refresh()
+            startRoomStream()
+        } catch { errorMessage = error.localizedDescription }
+    }
+
+    func joinRoom() async {
+        guard !isLoading else { return }
+        isLoading = true
+        defer { isLoading = false }
+        let code = joinCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (4...64).contains(code.count) else { errorMessage = "请输入有效的房间口令。"; return }
+        do {
+            let result = try await request(spacesActionPath, method: "POST", body: ["action": "join", "code": code])
+            stopPreview(restore: false)
+            cancelSleepTimer()
+            setPlaybackRoom((result["room"] as? [String: Any])?["id"] as? String)
+            try await refresh()
+            startRoomStream()
+        } catch { errorMessage = error.localizedDescription }
+    }
+
+    func leaveRoom() async {
+        guard !isLoading else { return }
+        isLoading = true
+        defer { isLoading = false }
+        stopRoomStream()
+        do {
+            _ = try await request(spacesActionPath, method: "POST", body: ["action": "leave"])
+            stopPreview(restore: false)
+            cancelSleepTimer()
+            setPlaybackRoom(nil)
+            createdRoomCode = nil
+            try await refresh()
+        } catch { errorMessage = error.localizedDescription; startRoomStream() }
+    }
+
+    func logout() async {
+        do {
+            _ = try await request("/api/logout", method: "POST", body: [:])
+            stopPreview(restore: false)
+            cancelSleepTimer()
+            setPlaybackRoom(nil, force: true)
+            timer?.invalidate()
+            positionTimer?.invalidate()
+            current = nil
+            playsElsewhere = false
+            username = nil
+            profileAvatar = nil
+            lastPlaybackIssue = nil
+            listenedSeconds = 0
+            lastSavedListenedSeconds = 0
+            discoveryArtist = nil
+            discoveryTracks = []
+            homeSession = UUID()
+            homeFeedRequests = [:]
+            homeFeeds = [:]
+            loadingHomeFeeds = []
+            tab = 0
+            clearSearch()
+            tracks = []
+            favorites = []
+            history = []
+            playlists = []
+        } catch { errorMessage = error.localizedDescription }
+    }
+
+    func loadLyricDocument() async -> NativeLyricsDocument {
+        guard let current else { return NativeLyricsDocument(lrc: "") }
+        do {
+            let result = try await request(scoped("/api/lyrics?trackId=\(query(current.id))"))
+            return NativeLyricsDocument(lrc: result["lrc"] as? String ?? result["lyrics"] as? String ?? "", translation: result["translation"] as? String ?? "", instrumental: result["instrumental"] as? Bool ?? false, wordLyrics: result["wordLyrics"] as? [String: String])
+        } catch { return NativeLyricsDocument(lrc: "") }
+    }
+
+    private func setPlaybackRoom(_ id: String?, force: Bool = false) {
+        guard force || roomId != id else { return }
+        stopRoomStream()
+        scopeGeneration += 1
+        snapshotGeneration += 1
+        revision = 0
+        acceptedServerTime = -.infinity
+        seekTask?.cancel()
+        seekTask = nil
+        pendingSeek = nil
+        toggleScope = nil
+        cancelPreparation()
+        resetTransport()
+        current = nil
+        isPlaying = false
+        position = 0
+        queue = []
+        roomId = id
+        roomSourceSharing = nil
+        startAt = nil
+        startTimestamp = nil
+        roomTransitionPending = false
+        roomConnectionLost = false
+        isWaitingForRoomStart = false
+        failedIntent = nil
+        canRetryPlayback = false
+    }
+
+    private func stopRoomStream() {
+        roomStreamTask?.cancel()
+        roomStreamTask = nil
+        roomStreamHealthy = false
+    }
+
+    private func startRoomStream() {
+        guard roomId != nil, roomStreamTask == nil else { return }
+        let playbackScope = scopeGeneration
+        var request = URLRequest(url: endpoint(scoped("/api/room/events")), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 45)
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        roomStreamTask = Task { [weak self] in
+            var retrySeconds = 1.0
+            while !Task.isCancelled, self?.scopeGeneration == playbackScope {
+                do {
+                    let (bytes, response) = try await URLSession.shared.bytes(for: request)
+                    guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+                          http.mimeType == "text/event-stream" else { throw URLError(.badServerResponse) }
+                    var event = ""
+                    for try await line in bytes.lines {
+                        guard let self, !Task.isCancelled, self.scopeGeneration == playbackScope else { return }
+                        self.lastRoomStreamData = .now
+                        if line.hasPrefix("event: ") { event = String(line.dropFirst(7)) }
+                        else if line.hasPrefix("data: ") {
+                            if event == "session-error" { throw URLError(.userAuthenticationRequired) }
+                            if event == "room", line.utf8.count <= 1_000_000,
+                               let snapshot = try JSONSerialization.jsonObject(with: Data(line.dropFirst(6).utf8)) as? [String: Any] {
+                                self.applySnapshot(snapshot)
+                                self.roomStreamHealthy = true
+                                retrySeconds = 1
+                            }
+                            event = ""
+                        }
+                    }
+                } catch { /* The ordinary room poll stays active while the event stream reconnects. */ }
+                guard !Task.isCancelled, self?.scopeGeneration == playbackScope else { return }
+                self?.roomStreamHealthy = false
+                do { try await Task.sleep(for: .seconds(retrySeconds)) }
+                catch { return }
+                retrySeconds = min(15, retrySeconds * 2)
+            }
+        }
+    }
+
+    private func startPolling() {
+        timer?.invalidate()
+        startRoomStream()
+        timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.username != nil, !self.polling, !self.isLoading else { return }
+                if self.roomStreamHealthy, !self.isWaitingForRoomStart, self.lastRoomStreamData.duration(to: .now) < .seconds(30) { return }
+                self.polling = true
+                defer { self.polling = false }
+                let playbackScope = self.scopeGeneration
+                do { try await self.refresh(includeLibrary: false) }
+                catch {
+                    guard self.scopeGeneration == playbackScope, self.roomId != nil, !self.roomStreamHealthy,
+                          !self.roomConnectionLost else { return }
+                    self.roomConnectionLost = true
+                    self.playbackSyncTask?.cancel()
+                    self.playbackSyncTask = nil
+                    self.cancelReadyTask()
+                    self.player.pause()
+                    self.isPlaying = false
+                }
+            }
+        }
+    }
+
+    private func startPositionUpdates() {
+        positionTimer?.invalidate()
+        positionTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                guard self.isPlaying, self.player.timeControlStatus == .playing else {
+                    self.lastAudioTime = nil
+                    self.saveListeningTime()
+                    return
+                }
+                let value = self.player.currentTime().seconds
+                if value.isFinite {
+                    self.position = max(0, value)
+                    if !self.historyRecorded, let track = self.current, self.loadedTrackId == track.id {
+                        self.historyRecorded = true
+                        let scope = self.scopeGeneration
+                        let generation = self.playbackGeneration
+                        let path = self.scoped("/api/history")
+                        Task {
+                            if let result = try? await self.request(path, method: "POST", body: ["trackId": track.id]),
+                               self.scopeGeneration == scope, self.playbackGeneration == generation {
+                                self.history = (result["history"] as? [Any] ?? []).compactMap(MusicTrack.init)
+                            }
+                        }
+                    }
+                    if let previous = self.lastAudioTime, (0...1.5).contains(value - previous) {
+                        self.listenedSeconds += value - previous
+                        if self.listenedSeconds - self.lastSavedListenedSeconds >= 5 { self.saveListeningTime() }
+                    }
+                    self.lastAudioTime = value
+                }
+            }
+        }
+    }
+
+    private func restoreListeningTime(for username: String) {
+        listenedSeconds = UserDefaults.standard.double(forKey: "tongpin.listened.\(username)")
+        lastSavedListenedSeconds = listenedSeconds
+    }
+
+    private func saveListeningTime() {
+        guard let username, listenedSeconds > lastSavedListenedSeconds else { return }
+        UserDefaults.standard.set(listenedSeconds, forKey: "tongpin.listened.\(username)")
+        lastSavedListenedSeconds = listenedSeconds
+    }
+
+    deinit {
+        timer?.invalidate()
+        positionTimer?.invalidate()
+        sleepTask?.cancel()
+        qualityTask?.cancel()
+        roomStreamTask?.cancel()
+        playbackSyncTask?.cancel()
+        preparingTask?.cancel()
+        readyTask?.cancel()
+        seekTask?.cancel()
+        if let playerObserver { NotificationCenter.default.removeObserver(playerObserver) }
+        if let playerFailureObserver { NotificationCenter.default.removeObserver(playerFailureObserver) }
+    }
+}
+
+struct Artwork: View {
+    let url: String
+    let size: CGFloat
+    var body: some View {
+        AsyncImage(url: URL(string: url)) { phase in
+            if let image = phase.image { image.resizable().scaledToFill() }
+            else { ZStack { LinearGradient(colors: [Color(hex: 0xC8D8E5), Color(hex: 0xE5D8CE)], startPoint: .topLeading, endPoint: .bottomTrailing); Image(systemName: "music.note").font(.system(size: size * 0.32, weight: .light)).foregroundStyle(.white.opacity(0.9)) } }
+        }.frame(width: size, height: size).clipped()
+    }
+}
+
+private struct BrandMark: View {
+    var body: some View {
+        HStack(alignment: .center, spacing: 3) { Capsule().frame(width: 4, height: 13); Capsule().frame(width: 4, height: 23); Capsule().frame(width: 4, height: 17); Capsule().frame(width: 4, height: 10) }
+            .foregroundStyle(Color(hex: 0x416D92)).frame(width: 42, height: 42).background(Color(hex: 0xE5EDF4), in: RoundedRectangle(cornerRadius: 13))
+    }
+}
+
+struct PrimaryButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { configuration.label.fontWeight(.semibold).foregroundStyle(.white).frame(maxWidth: .infinity).padding(14).background(Color(hex: 0x416D92).opacity(configuration.isPressed ? 0.8 : 1), in: RoundedRectangle(cornerRadius: 13)) }
+}
+
+extension MusicTrack {
+    var platformLabel: String { ["netease": "网易云", "qq": "QQ 音乐", "bilibili": "B 站"][platform] ?? "音源" }
+    var platformColor: UInt { ["netease": 0xC85C52, "qq": 0x4A8B63, "bilibili": 0xB25479][platform] ?? 0x60758A }
+    var durationLabel: String { String(format: "%d:%02d", Int(duration) / 60, Int(duration) % 60) }
+}
+
+
+extension Color {
+    init(hex: UInt) { self.init(red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255, blue: Double(hex & 0xFF) / 255) }
+}

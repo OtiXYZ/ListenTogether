@@ -28,6 +28,7 @@ export class WebMediaSession {
     this.trackId = '';
     this.playbackState = '';
     this.positionAt = -Infinity;
+    this.previousEnabled = true;
     this.nextEnabled = null;
     if (this.supported) this._bind();
   }
@@ -75,7 +76,7 @@ export class WebMediaSession {
   }
 
   /** Drive from the same snapshot that renders the in-page playback controls. */
-  update({ track = null, playing = false, connected = false, status = '', position = 0, duration = 0, canSeek = false, canNext = false } = {}) {
+  update({ track = null, playing = false, connected = false, status = '', position = 0, duration = 0, canSeek = false, canNext = false, canPrevious = true } = {}) {
     if (!this.supported) return;
     if (!track) { this.clear(); return; }
     if (this.trackId !== track.id) {
@@ -91,6 +92,10 @@ export class WebMediaSession {
     }
     if (canSeek && duration > 0) this._setPosition(position, duration);
     else this._clearPosition();
+    if (canPrevious !== this.previousEnabled) {
+      this.previousEnabled = canPrevious;
+      this._action('previoustrack', canPrevious ? () => this.handlers.onPrevious?.() : null);
+    }
     if (canNext !== this.nextEnabled) {
       this.nextEnabled = canNext;
       this._action('nexttrack', canNext ? () => this.handlers.onNext?.() : null);
@@ -105,5 +110,8 @@ export class WebMediaSession {
     try { this.session.metadata = null; } catch { /* Nothing to clear. */ }
     try { this.session.playbackState = 'none'; } catch { /* Read-only in this browser. */ }
     this._clearPosition();
+    if (this.previousEnabled) this._action('previoustrack', null);
+    if (this.nextEnabled !== false) this._action('nexttrack', null);
+    this.previousEnabled = this.nextEnabled = false;
   }
 }

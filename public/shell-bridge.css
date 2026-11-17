@@ -9,7 +9,7 @@ body.session-active.compact-music-ui .mobile-nav { display: none !important; }
 body.session-active.compact-music-ui { background: var(--theme-canvas, #f8f9f5); }
 html:has(body.session-active.compact-music-ui) { overflow: hidden; overscroll-behavior: none; }
 .lyrics-page { z-index: 90; }
-body.session-active:not(.compact-music-ui) .mobile-shell { display: none !important; }
+html:has(body.session-active.responsive-listening-ui) { overflow: hidden; overscroll-behavior: none; }
 .vote-progress {
   position: relative;
   isolation: isolate;

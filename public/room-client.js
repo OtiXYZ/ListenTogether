@@ -57,6 +57,22 @@ const browserStorage = (name = 'localStorage') => { try { return globalThis[name
 const browserSessionStorage = () => typeof window === 'undefined' ? null : browserStorage('sessionStorage');
 const storedVolume = value => Number.isFinite(value) ? clamp(value, 0, 1) : null;
 const pendingPlaylistImport = job => job.status === 'queued' || job.status === 'running';
+const scopedPlaybackRequest = /^\/api\/(?:bootstrap|room|resolve|artwork|lyrics|versions|favorites(?:\/bilibili)?|history)(?:\?|$)/;
+
+export function soloDeviceId(storage, navigation = globalThis.performance) {
+  const key = 'tongpin-solo-output-device';
+  try {
+    storage ??= globalThis.sessionStorage;
+    const saved = storage?.getItem(key);
+    if (navigation?.getEntriesByType('navigation')[0]?.type === 'reload' && /^[a-f0-9]{32}$/.test(saved)) return saved;
+  } catch { /* Tabbing and private mode can restrict session storage. */ }
+  const id = [...globalThis.crypto.getRandomValues(new Uint8Array(16))].map(value => value.toString(16).padStart(2, '0')).join('');
+  try { storage?.setItem(key, id); } catch { /* This document still has its own identifier. */ }
+  return id;
+}
+const unavailableRoom = error => error?.code === 'space-room-unavailable';
+const inactivePlaybackSpace = error => error?.code === 'space-active-elsewhere';
+const privateRoomId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 function readPlayerPreferences(storage, key = PREF_KEY) {
   try {
@@ -165,7 +181,7 @@ export class RoomClient {
     eventSourceFactory = typeof globalThis.EventSource === 'function' ? url => new EventSource(url) : null,
     eventTarget = typeof window !== 'undefined' ? window : null,
     visibilityTarget = typeof document !== 'undefined' ? document : null,
-    resolvePublicQQ = resolveQQPublicSource, diagnostics,
+    resolvePublicQQ = resolveQQPublicSource, diagnostics, soloFirst = false, deviceId = null,
   } = {}) {
     this._diagnostics = diagnostics === undefined ? new PlaybackDiagnostics({ fetchImpl, storage, sessionStorage, clock, monotonicClock, eventTarget, visibilityTarget }) : diagnostics;
     this._fetch = fetchImpl;
@@ -182,7 +198,15 @@ export class RoomClient {
     this._eventTarget = eventTarget;
     this._visibilityTarget = visibilityTarget;
     this._resolvePublicQQ = resolvePublicQQ;
+    this._soloFirst = soloFirst;
+    this._deviceId = deviceId;
+    this._joinedRoom = null;
+    this._scopeChanging = false;
+    this._scopeSuspended = false;
+    this._scopeGeneration = 0;
+    this._scopeRequests = new Set();
     this._listeners = new Set();
+    this._playbackListeners = new Set();
     this._room = { revision: -1, roomName: '把日子慢慢听', current: null, queue: [], playing: false, position: 0, updatedAt: this._clock(), votes: [], members: [], threshold: 1 };
     this._library = { playlists: [], favorites: [], history: [] };
     this._playlistVersion = 0;
@@ -217,7 +241,7 @@ export class RoomClient {
     this._lastPollAt = -Infinity;
     this._resume = () => {
       if (!this._active || this._visibilityTarget?.hidden) return;
-      this.refresh();
+      this._poll(true, { reactivate: true });
       void this._pollPlaylistImports();
     };
     this._saveListeningOnHide = () => {
@@ -245,6 +269,11 @@ export class RoomClient {
     return () => this._listeners.delete(listener);
   }
 
+  subscribePlayback(listener) {
+    this._playbackListeners.add(listener);
+    return () => this._playbackListeners.delete(listener);
+  }
+
   reportDiagnostic(type, data) {
     try { this._diagnostics?.record(type, data); } catch { /* Diagnostics never interrupt playback. */ }
   }
@@ -266,7 +295,10 @@ export class RoomClient {
     this._diagnostics?.clearFeedback?.();
   }
 
-  _emit() { for (const listener of this._listeners) listener(this.getState()); }
+  _emit() {
+    for (const listener of this._playbackListeners) listener(this.getPlaybackState());
+    for (const listener of this._listeners) listener(this.getState());
+  }
   _persistPreferences(changes) {
     try {
       const saved = readPlayerPreferences(this._storage);
@@ -290,6 +322,37 @@ export class RoomClient {
     return clamp(Number(room.position || 0) + advance, 0, Number(room.current.duration) || Infinity);
   }
 
+  _needsSoloTakeover() {
+    return this._room.soloOutput === 'remote'
+      || Boolean(this._deviceId && this._room.soloOutput === 'idle' && this._room.playing);
+  }
+
+  /** Audio synchronization samples this without copying the music library. */
+  getPlaybackState() {
+    const room = this._room;
+    const observing = this._needsSoloTakeover();
+    const startAt = Number.isFinite(room.startAt) ? room.startAt : null;
+    return clone({
+      currentId: observing ? null : room.current?.id ?? null,
+      current: observing ? null : room.current,
+      queue: !observing && room.queue.length ? [room.queue[0].id] : [],
+      playing: !observing && Boolean(room.playing),
+      transition: observing ? null : room.transition || null,
+      startAt,
+      startInMs: startAt === null ? 0 : Math.max(0, startAt - this._serverClock.now()),
+      volume: this._volume,
+      muted: this._muted,
+      user: this._user ? { username: this._user.username } : null,
+      revision: room.revision,
+      playbackVersion: Number.isFinite(room.playbackVersion) ? room.playbackVersion : null,
+      members: (room.members || []).map(({ id }) => ({ id })),
+      sourceSharing: room.sourceSharing || null,
+      connected: this._connected,
+      scopeChanging: this._scopeChanging,
+      scopeVersion: this._scopeGeneration,
+    });
+  }
+
   getState() {
     const room = this._room;
     const serverNow = this._serverClock.now();
@@ -297,7 +360,7 @@ export class RoomClient {
     const startInMs = startAt === null ? 0 : Math.max(0, startAt - serverNow);
     const expectedPosition = this.getExpectedPosition();
     const sample = this._audioPosition;
-    const elapsed = !room.transition && !startInMs && sample && room.current?.id && sample.trackId === room.current.id && sample.active
+    const elapsed = !this._needsSoloTakeover() && !room.transition && !startInMs && sample && room.current?.id && sample.trackId === room.current.id && sample.active
       ? sample.seconds : expectedPosition;
     return clone({
       currentId: room.current?.id ?? null,
@@ -338,6 +401,15 @@ export class RoomClient {
       serverNow,
       sourceSharing: room.sourceSharing || null,
       connected: this._connected,
+      playbackScope: this._soloFirst && !this._joinedRoom ? 'solo' : 'room',
+      soloOutput: room.soloOutput || 'idle',
+      soloNeedsTakeover: this._needsSoloTakeover(),
+      joinedRoom: this._joinedRoom,
+      roomJoined: !this._soloFirst || this._joinedRoom !== null,
+      scopeChanging: this._scopeChanging,
+      scopeVersion: this._scopeGeneration,
+      playbackOrder: this._soloFirst && !this._joinedRoom ? room.playbackOrder || null : null,
+      sleepAfterTrack: this._soloFirst && !this._joinedRoom && room.sleepAfterTrack === true,
     });
   }
 
@@ -437,13 +509,41 @@ export class RoomClient {
     const ownMember = this._room.members.find(member => member.id === this._user?.username);
     if (ownMember) { this._avatar = ownMember.avatar || null; if (this._user) this._user.avatar = this._avatar; }
     if (Number.isFinite(serverTime)) this._roomServerTime = serverTime;
+    if (this._joinedRoom && typeof room.roomName === 'string') this._joinedRoom.name = room.roomName;
     if (trackChanged) this._audioPosition = null;
     if (libraryChanged || previousCatalog !== nextCatalog) this._rebuildCatalog();
     return true;
   }
 
+  playbackPath(path) {
+    if (!this._soloFirst) return path;
+    const [pathname, query = ''] = path.split('?');
+    const search = new URLSearchParams(query);
+    search.set('space', this._joinedRoom ? 'room' : 'solo');
+    if (this._joinedRoom) search.set('roomId', this._joinedRoom.id);
+    else {
+      search.delete('roomId');
+      if (this._deviceId) search.set('device', this._deviceId);
+    }
+    return `${pathname}?${search}`;
+  }
+
+  _validatePlaybackScope(data) {
+    if (!this._soloFirst) return;
+    const expectedScope = this._joinedRoom ? 'room' : 'solo';
+    const expectedRoomId = this._joinedRoom?.id;
+    if (data?.playbackScope !== expectedScope || data.roomId !== expectedRoomId) {
+      throw new ApiError('服务器没有返回当前播放空间的数据。', { code: 'INVALID_RESPONSE' });
+    }
+  }
+
   async _request(path, options, timeout = this._requestTimeout) {
     const generation = this._generation;
+    const scoped = this._soloFirst && (scopedPlaybackRequest.test(path)
+      || (path.startsWith('/api/playlists') && options?.body?.trackId));
+    const scopeGeneration = this._scopeGeneration;
+    const current = () => generation === this._generation && (!scoped || scopeGeneration === this._scopeGeneration);
+    const staleRequest = cause => new ApiError(generation !== this._generation ? '登录状态已更新，请重试。' : '播放环境已更新，请重试。', { code: 'SESSION_CHANGED', cause });
     const sequence = ++this._requestSequence;
     const sent = this._serverClock.begin();
     const controller = new AbortController();
@@ -452,26 +552,31 @@ export class RoomClient {
     if (callerSignal?.aborted) abort();
     callerSignal?.addEventListener('abort', abort, { once: true });
     this._requests.add(controller);
+    if (scoped) this._scopeRequests.add(controller);
     let timedOut = false;
     const timer = timeout > 0 ? setTimeout(() => { timedOut = true; controller.abort(); }, timeout) : null;
     timer?.unref?.();
     try {
-      const data = await apiRequest(path, { ...options, signal: controller.signal, fetchImpl: this._fetch });
-      if (generation !== this._generation) throw new ApiError('登录状态已更新，请重试。', { code: 'SESSION_CHANGED' });
+      const requestPath = scoped ? this.playbackPath(path) : path;
+      const observe = scoped && path === '/api/room' && options?.observe;
+      const data = await apiRequest(observe ? `${requestPath}&observe=1` : requestPath, { ...options, signal: controller.signal, fetchImpl: this._fetch });
+      if (!current()) throw staleRequest();
       if (controller.signal.aborted) throw new DOMException('请求已取消。', 'AbortError');
+      if (path === '/api/room' || path === '/api/bootstrap') this._validatePlaybackScope(data);
       // A late snapshot cannot adjust either the room or the time base of a newer snapshot.
       if (!data?.room || this._canApplyRoom(data.room, data.serverTime)) this._serverClock.observe(sent, data, sequence);
       if (path === '/api/bootstrap' || path.includes('/resolve') || (path === '/api/room' && options?.method)) this.reportDiagnostic('http-result', { action: path.includes('resolve') ? 'resolve' : path === '/api/bootstrap' ? 'bootstrap' : 'request', rtt: this._monotonicClock() - sent.monotonicTime, status: 200 });
       return data;
     } catch (cause) {
-      if (generation === this._generation && cause?.name !== 'AbortError') this.reportDiagnostic('http-result', { action: path.includes('resolve') ? 'resolve' : path === '/api/bootstrap' ? 'bootstrap' : 'request', status: cause.status || 0, code: cause.code, rtt: this._monotonicClock() - sent.monotonicTime });
-      if (generation !== this._generation) throw new ApiError('登录状态已更新，请重试。', { code: 'SESSION_CHANGED', cause });
+      if (current() && cause?.name !== 'AbortError') this.reportDiagnostic('http-result', { action: path.includes('resolve') ? 'resolve' : path === '/api/bootstrap' ? 'bootstrap' : 'request', status: cause.status || 0, code: cause.code, rtt: this._monotonicClock() - sent.monotonicTime });
+      if (!current()) throw staleRequest(cause);
       if (timedOut) throw new ApiError('连接超时，正在尝试重新连接。', { code: 'NETWORK_ERROR', cause });
       throw cause;
     } finally {
       clearTimeout(timer);
       callerSignal?.removeEventListener('abort', abort);
       this._requests.delete(controller);
+      if (scoped) this._scopeRequests.delete(controller);
     }
   }
 
@@ -522,6 +627,106 @@ export class RoomClient {
     }
   }
 
+  createRoom({ name, code } = {}) { return this._changeSpace({ action: 'create', name, code }); }
+  joinRoom(code) { return this._changeSpace({ action: 'join', code }); }
+  resumeRoom() {
+    if (this._joinedRoom && !this._scopeSuspended) return Promise.resolve(this.getState());
+    return this._changeSpace();
+  }
+  leaveRoom() { return this._changeSpace({ action: 'leave' }); }
+  goSolo() { return this._changeSpace(null); }
+
+  async _changeSpace(action) {
+    if (!this._soloFirst || !this._active || !this._user) throw new ApiError('请先登录。', { code: 'AUTH_REQUIRED' });
+    if (this._spaceOperation || this._scopeChanging) throw new ApiError('正在切换播放环境，请稍候。', { code: 'SPACE_BUSY' });
+    const generation = this._generation;
+    const operation = (async () => {
+      const destination = this._deviceId ? `/api/spaces?device=${this._deviceId}` : '/api/spaces';
+      const data = action === null ? { room: null }
+        : await this._request(destination, action ? { method: 'POST', body: action } : undefined);
+      if (generation !== this._generation) throw new ApiError('登录状态已更新，请重试。', { code: 'SESSION_CHANGED' });
+      const room = data?.room;
+      if (room !== null && (typeof room?.id !== 'string' || !privateRoomId.test(room.id) || typeof room.name !== 'string')) {
+        throw new ApiError('服务器没有返回可用的房间信息。', { code: 'INVALID_RESPONSE' });
+      }
+      return this._loadPlaybackSpace(room && { id: room.id, name: room.name });
+    })();
+    this._spaceOperation = operation;
+    try { return await operation; }
+    catch (error) {
+      if (generation === this._generation && error.status === 401) this._handleFailure(error);
+      throw error;
+    } finally {
+      if (this._spaceOperation === operation) this._spaceOperation = null;
+    }
+  }
+
+  async _loadPlaybackSpace(room) {
+    if (this._joinedRoom?.id === room?.id && !this._scopeSuspended) return this.getState();
+    const generation = this._generation;
+    const scopeGeneration = ++this._scopeGeneration;
+    const current = () => generation === this._generation && scopeGeneration === this._scopeGeneration;
+    this._saveListeningTime();
+    this._closeStream();
+    for (const controller of this._scopeRequests) controller.abort();
+    this._scopeRequests.clear();
+    this._joinedRoom = room;
+    this._scopeChanging = true;
+    this._scopeSuspended = false;
+    this._polling = null;
+    this._connected = false;
+    this._lastPollAt = -Infinity;
+    this._lastPollError = '';
+    this._nextStreamAttemptAt = 0;
+    this._streamFailures = 0;
+    this._roomServerTime = -Infinity;
+    this._serverClock.reset();
+    this._room = { revision: -1, current: null, queue: [], votes: [], members: [], playing: false, position: 0, updatedAt: this._serverClock.now() };
+    this._audioPosition = null;
+    this._rebuildCatalog();
+    // Notify the player before loading the new scope, even when both contain the same track ID.
+    this._emit();
+    try {
+      const data = await this._request('/api/room');
+      if (!current()) throw new ApiError('播放环境已更新，请重试。', { code: 'SESSION_CHANGED' });
+      this._acceptRoomSnapshot(data);
+    } catch (error) {
+      if (current() && room && unavailableRoom(error)) {
+        await this._loadPlaybackSpace(null);
+        throw error;
+      }
+      if (current()) this._handleFailure(error);
+      throw error;
+    } finally {
+      if (current()) {
+        this._scopeChanging = false;
+        if (this._connected) this._openStream();
+        this._emit();
+      }
+    }
+    return this.getState();
+  }
+
+  _suspendPlaybackSpace() {
+    ++this._scopeGeneration;
+    this._scopeSuspended = true;
+    this._closeStream();
+    for (const controller of this._scopeRequests) controller.abort();
+    this._scopeRequests.clear();
+    this._polling = null;
+    this._connected = false;
+    this._emit();
+  }
+
+  _acceptRoomSnapshot(data) {
+    if (!Number.isFinite(data?.room?.revision)) throw new ApiError('服务器没有返回可用的房间状态。', { code: 'INVALID_RESPONSE' });
+    if (data.user?.username && this._user && data.user.username !== this._user.username) this._renameLocalUser(data.user.username);
+    this._applyRoom(data.room, data.serverTime);
+    this._connected = true;
+    this._lastPollError = '';
+    this._lastPollAt = this._monotonicClock();
+  }
+
   _applyBootstrap(data) {
     if (!data?.user?.username || !Number.isFinite(data?.room?.revision)) throw new ApiError('服务器没有返回可用的房间状态。', { code: 'INVALID_RESPONSE' });
     this._diagnostics?.setFeedbackOwner?.(data.user.username);
@@ -539,12 +744,18 @@ export class RoomClient {
     this._saveListeningTime();
     try { this._diagnostics?.stop(); } catch { /* Session teardown still owns the room and media lifecycle. */ }
     ++this._generation;
+    if (this._soloFirst) ++this._scopeGeneration;
     this._active = false;
+    this._joinedRoom = null;
+    this._scopeChanging = false;
+    this._scopeSuspended = false;
+    this._spaceOperation = null;
     if (this._timer) clearInterval(this._timer);
     this._timer = null;
     this._closeStream();
     for (const controller of this._requests) controller.abort();
     this._requests.clear();
+    this._scopeRequests.clear();
     ++this._searchSequence;
     this._searchController?.abort();
     this._searchController = null;
@@ -574,7 +785,7 @@ export class RoomClient {
     const generation = this._generation;
     let source;
     try {
-      source = this._eventSourceFactory(appPath('/api/room/events'));
+      source = this._eventSourceFactory(appPath(this.playbackPath('/api/room/events')));
       if (!source) return;
       this._stream = source;
     } catch { this.reportDiagnostic('sse-error', { code: 'CONSTRUCTION_FAILED' }); this._nextStreamAttemptAt = this._monotonicClock() + 10_000; return; }
@@ -588,6 +799,12 @@ export class RoomClient {
       if (!current()) return;
       let data;
       try { data = JSON.parse(event.data); } catch { return; }
+      try { this._validatePlaybackScope(data); }
+      catch (error) {
+        this._closeStream();
+        this._handleFailure(error);
+        return;
+      }
       if (data.user?.username && this._user && data.user.username !== this._user.username) this._renameLocalUser(data.user.username);
       // SSE has no client-send timestamp: only HTTP responses calibrate the clock.
       if (!this._applyRoom(data.room || data, data.serverTime)) return;
@@ -605,7 +822,11 @@ export class RoomClient {
       let error;
       try { error = JSON.parse(event.data)?.error; } catch { /* HTTP refresh confirms unreadable stream failures. */ }
       this.reportDiagnostic('sse-session-error', { code: error?.code });
-      if (String(error?.code || '').toLowerCase() === 'unauthorized') {
+      if (inactivePlaybackSpace(error)) {
+        this._handleFailure(new ApiError(error.message, { code: error.code, status: 409 }));
+      } else if (unavailableRoom(error)) {
+        this._handleFailure(new ApiError(error.message, { code: error.code, status: 409 }));
+      } else if (String(error?.code || '').toLowerCase() === 'unauthorized') {
         this._handleFailure(new ApiError(error.message || '登录已过期，请重新登录。', { code: 'UNAUTHORIZED', status: 401 }));
       } else {
         this._closeStream();
@@ -635,6 +856,18 @@ export class RoomClient {
 
   _handleFailure(error) {
     if (error?.name === 'AbortError' || error?.code === 'SESSION_CHANGED') return;
+    if (this._soloFirst && inactivePlaybackSpace(error)) {
+      if (this._spaceOperation) this._closeStream();
+      else this._suspendPlaybackSpace();
+      return;
+    }
+    if (this._joinedRoom && unavailableRoom(error)) {
+      this._closeStream();
+      if (this._spaceOperation) return;
+      void this._loadPlaybackSpace(null).catch(() => {});
+      this._onError?.(error);
+      return;
+    }
     if (error.status === 401) this._expireSession();
     else if (!error.status || error.status >= 500 || error.code === 'INVALID_RESPONSE') {
       this._connected = false;
@@ -647,25 +880,21 @@ export class RoomClient {
   /** A read-only refresh is safe to repeat; mutations are never retried automatically. */
   refresh() { return this._poll(true); }
 
-  _poll(force = false) {
-    if (!this._active) return Promise.resolve(this.getState());
+  _poll(force = false, { reactivate = false } = {}) {
+    if (!this._active || this._scopeChanging || this._spaceOperation) return Promise.resolve(this.getState());
+    if (this._scopeSuspended && !reactivate) return Promise.resolve(this.getState());
+    this._scopeSuspended = false;
     if (this._polling) return this._polling;
     if (!force && this._streamOpen && this._connected && this._monotonicClock() - this._lastPollAt < this._heartbeatInterval) return Promise.resolve(this.getState());
     const generation = this._generation;
     const operation = (async () => {
       try {
         const bootstrap = !this._user;
-        const data = await this._request(bootstrap ? '/api/bootstrap' : '/api/room');
+        const data = bootstrap ? await this._request('/api/bootstrap')
+          : await this._request('/api/room', { observe: !reactivate });
         if (generation !== this._generation) return this.getState();
-        if (!Number.isFinite(data?.room?.revision)) throw new ApiError('服务器没有返回可用的房间状态。', { code: 'INVALID_RESPONSE' });
         if (bootstrap) this._applyBootstrap(data);
-        else {
-          if (data.user?.username && this._user && data.user.username !== this._user.username) this._renameLocalUser(data.user.username);
-          this._applyRoom(data.room, data.serverTime);
-          this._connected = true;
-          this._lastPollError = '';
-          this._lastPollAt = this._monotonicClock();
-        }
+        else this._acceptRoomSnapshot(data);
         this._openStream();
         this._emit();
       } catch (error) {
@@ -731,7 +960,7 @@ export class RoomClient {
     if (['play', 'seek'].includes(action.action) && (this._room.transition || this._room.startAt > this._serverClock.now())) {
       throw new ApiError('下一首正在准备，请稍候。', { code: 'ROOM_PREPARING' });
     }
-    if (['play', 'pause', 'seek', 'ended'].includes(action.action)) action = {
+    if (['play', 'pause', 'seek', 'ended', 'next', 'previous', 'play-next', 'play-list', 'playback-order', 'sleep-after-track', 'replace-source', 'takeover'].includes(action.action)) action = {
       currentId: this._room.current?.id ?? null,
       ...(Number.isFinite(this._room.playbackVersion) ? { playbackVersion: this._room.playbackVersion } : {}),
       ...action,
@@ -743,18 +972,79 @@ export class RoomClient {
       return { ok: true, ...data };
     } catch (error) {
       // Finishing a buffer load can race with a vote or the shared start.
-      if (action.action !== 'ready' || error.status !== 409) this._handleFailure(error);
+      // A failed provider probe is handled in the source picker and must not interrupt current audio.
+      if (action.action === 'replace-source') {
+        if (error.status === 401 || inactivePlaybackSpace(error)) this._handleFailure(error);
+      } else if (action.action !== 'ready' || error.status !== 409) this._handleFailure(error);
       if (error.status === 409) this.refresh();
       throw error;
     }
   }
   reportReady(currentId, playbackVersion) { return this._roomAction({ action: 'ready', currentId, playbackVersion }); }
+  takeOverSoloOutput() { return this._roomAction({ action: 'takeover' }); }
+  replaceSoloSource(trackId, quality) { return this._roomAction({ action: 'replace-source', trackId, quality }); }
+  async songVersions(trackId, { quality = 'auto', signal, candidates = [] } = {}) {
+    const query = new URLSearchParams({ trackId, quality });
+    for (const id of candidates.slice(0, 6)) query.append('candidate', id);
+    const result = await this._request(`/api/versions?${query}`, { signal }, 20_000);
+    if (!Array.isArray(result?.tracks)) throw new ApiError('服务器没有返回歌曲来源，请重试。', { code: 'INVALID_RESPONSE' });
+    return result.tracks;
+  }
   togglePlay() { return this._roomAction({ action: this._room.playing ? 'pause' : 'play' }); }
   seek(position) {
     if (!Number.isFinite(position)) return Promise.reject(new ApiError('无效的播放进度。', { code: 'INVALID_POSITION' }));
     return this._roomAction({ action: 'seek', position: Math.max(0, position) });
   }
   addTrack(trackId) { return this._roomAction({ action: 'enqueue', trackId }); }
+  selectSoloTrack(trackId) {
+    if (!this._soloFirst || this._joinedRoom) return Promise.reject(new ApiError('请先返回独听。', { code: 'SOLO_REQUIRED' }));
+    return this._roomAction({ action: 'select', trackId });
+  }
+  playSoloCollection(playlistId, trackId) {
+    if (!this._soloFirst || this._joinedRoom) return Promise.reject(new ApiError('请先返回独听。', { code: 'SOLO_REQUIRED' }));
+    return this._roomAction({ action: 'play-list', playlistId, ...(trackId ? { trackId } : {}) });
+  }
+  playSoloNext(trackId) {
+    if (!this._soloFirst || this._joinedRoom) return Promise.reject(new ApiError('请先返回独听。', { code: 'SOLO_REQUIRED' }));
+    return this._roomAction({ action: 'play-next', trackId });
+  }
+  reorderSoloQueue(trackId, beforeTrackId, revision) {
+    if (!this._soloFirst || this._joinedRoom) return Promise.reject(new ApiError('请先返回独听。', { code: 'SOLO_REQUIRED' }));
+    return this._roomAction({ action: 'reorder', trackId, beforeTrackId, revision });
+  }
+  skipSoloTrack() {
+    if (!this._soloFirst || this._joinedRoom) return Promise.reject(new ApiError('请先返回独听。', { code: 'SOLO_REQUIRED' }));
+    return this._roomAction({ action: 'next' });
+  }
+  previousSoloTrack() {
+    return this._soloControl({ action: 'previous' });
+  }
+  setSoloPlaybackOrder({ shuffle, repeat }) {
+    return this._soloControl({ action: 'playback-order', shuffle, repeat });
+  }
+  clearSoloQueue(revision) {
+    return this._soloControl({ action: 'clear-queue', revision });
+  }
+  setSoloSleepAfterTrack(enabled, intent) {
+    return this._soloControl({ action: 'sleep-after-track', enabled }, intent);
+  }
+  pauseSoloForTimer(intent) {
+    return this._soloControl({ action: 'pause' }, intent);
+  }
+  async _soloControl(action, intent) {
+    if (!this._soloFirst || this._joinedRoom || this._scopeChanging || this._spaceOperation) {
+      throw new ApiError('请先返回独听。', { code: 'SOLO_REQUIRED' });
+    }
+    if (intent) {
+      const { scopeVersion, username, currentId, playbackVersion } = intent;
+      if (scopeVersion !== this._scopeGeneration || username !== this._user?.username ||
+          currentId !== (this._room.current?.id ?? null) || playbackVersion !== this._room.playbackVersion) {
+        throw new ApiError('播放状态已更新。', { code: 'stale-playback', status: 409 });
+      }
+      action = { ...action, currentId, playbackVersion };
+    }
+    return this._roomAction(action);
+  }
   /** Full-platform song search; local playlist filtering stays entirely in the UI. */
   async searchTracks(query, { platform = 'all', signal } = {}) {
     if (!this._active || !this._user) throw new ApiError('请先进入房间再搜索歌曲。', { code: 'ROOM_OFFLINE' });
@@ -856,8 +1146,24 @@ export class RoomClient {
     if (emit) this._emit();
     return playlist;
   }
-  createPlaylist(name, requestId) {
-    return this._requestPlaylist('/api/playlists', 'POST', { name, requestId });
+  createPlaylist(name, requestId, source) {
+    return this._requestPlaylist('/api/playlists', 'POST', { name, requestId, source });
+  }
+  async organizePlaylist(id, body) {
+    const path = `/api/playlists/${encodeURIComponent(id)}/organize`;
+    const result = await this._request(path, { method: 'POST', body });
+    const updates = [[id, result.playlist]];
+    if (body.action === 'move') updates.push([body.targetId, result.targetPlaylist]);
+    if (updates.some(([id, list]) => list?.id !== id || !Array.isArray(list.tracks) || !Number.isSafeInteger(list.updatedAt))) {
+      throw new ApiError('没有收到完整的歌单信息，请刷新歌单。', { code: 'INVALID_RESPONSE' });
+    }
+    const available = new Set(this._library.playlists.map(list => list.id));
+    if (updates.some(([id]) => !available.has(id))) {
+      throw new ApiError('歌单已更新，请重新打开整理窗口。', { code: 'playlist-stale', status: 409 });
+    }
+    for (const [, list] of updates) this._applySavedPlaylist(list, { mustExist: true, emit: false });
+    this._emit();
+    return result;
   }
   addPlaylistTrack(playlistId, trackId) {
     return this._requestPlaylist(`/api/playlists/${encodeURIComponent(playlistId)}/tracks`, 'POST', { trackId });
@@ -956,6 +1262,7 @@ export class RoomClient {
   }
   async resolveTrack(trackId, { signal, quality = 'auto', preview = false } = {}) {
     const generation = this._generation;
+    const scopeGeneration = this._scopeGeneration;
     const username = this._user?.username;
     const controller = new AbortController();
     const abort = () => controller.abort();
@@ -963,7 +1270,9 @@ export class RoomClient {
     if (signal?.aborted) abort(); else signal?.addEventListener('abort', abort, { once: true });
     // Keep the whole operation cancellable after the server request has ended.
     this._requests.add(controller);
+    if (this._soloFirst) this._scopeRequests.add(controller);
     const valid = () => !controller.signal.aborted && generation === this._generation
+      && scopeGeneration === this._scopeGeneration
       && this._active && this._connected && username && this._user?.username === username
       && this._room.current?.id === trackId;
     try {
@@ -1002,6 +1311,7 @@ export class RoomClient {
       unsubscribe?.();
       signal?.removeEventListener('abort', abort);
       this._requests.delete(controller);
+      this._scopeRequests.delete(controller);
     }
   }
 

@@ -24,7 +24,7 @@ class LocalD1 {
       CREATE TABLE user_playlists(id TEXT PRIMARY KEY, username TEXT NOT NULL, platform TEXT NOT NULL, source_id TEXT NOT NULL, name TEXT NOT NULL, data_json TEXT NOT NULL, updated_at INTEGER NOT NULL, refresh_on_open INTEGER NOT NULL DEFAULT 0, UNIQUE(username, platform, source_id));
       CREATE TABLE user_library(username TEXT PRIMARY KEY, favorites_json TEXT NOT NULL DEFAULT '[]', history_json TEXT NOT NULL DEFAULT '[]');
       CREATE TABLE user_profiles(username TEXT PRIMARY KEY, avatar_json TEXT NOT NULL, updated_at INTEGER NOT NULL);
-    CREATE TABLE user_accounts(username TEXT PRIMARY KEY, created_at INTEGER NOT NULL, last_renamed_at INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE user_accounts(username TEXT PRIMARY KEY, created_at INTEGER NOT NULL, last_renamed_at INTEGER NOT NULL DEFAULT 0, signup_client_hash TEXT);
     CREATE TABLE retired_names(username TEXT PRIMARY KEY, retired_at INTEGER NOT NULL);
     CREATE TABLE registration_throttle(client_hash TEXT PRIMARY KEY, last_registered_at INTEGER NOT NULL);
       CREATE TABLE room(id TEXT PRIMARY KEY, revision INTEGER NOT NULL, state_json TEXT NOT NULL);
@@ -76,6 +76,97 @@ function fixture(environment = {}, handlerOptions = {}, requestOrigin = 'https:/
   const action = (cookie, data) => request('/api/room', { method: 'POST', cookie, data });
   return { DB, request, login, importOwn, action, advance: milliseconds => { time += milliseconds; }, calls: () => ({ importCalls, resolveCalls }), resolveOptions: () => resolveOptions };
 }
+
+test('personal playback transfer fences old commands and preserves the playhead and queue', async () => {
+  const f = fixture();
+  const first = await f.login('柠七');
+  const second = await f.login('柠七');
+  const pathA = `/api/room?space=solo&device=${'a'.repeat(32)}`;
+  const pathB = `/api/room?space=solo&device=${'b'.repeat(32)}`;
+  await f.importOwn(first);
+  const action = (path, cookie, data) => f.request(path, { method: 'POST', cookie, data });
+  const selected = await action(pathA, first, { action: 'select', trackId: 'netease:1' });
+  assert.equal(selected.data.room.soloOutput, 'local');
+  assert.equal((await action(pathA, first, { action: 'enqueue', trackId: 'netease:2' })).status, 200);
+  assert.equal((await action(pathA, first, { action: 'seek', position: 40 })).status, 200);
+  assert.equal((await action(pathA, first, { action: 'play' })).status, 200);
+  f.advance(1200);
+  const observer = await f.request(pathB, { cookie: second });
+  assert.equal(observer.data.room.soloOutput, 'remote');
+  assert.equal(Object.hasOwn(observer.data.room, 'soloDevice'), false);
+  const intent = { currentId: observer.data.room.current.id, playbackVersion: observer.data.room.playbackVersion };
+  const transfer = await action(pathB, second, { action: 'takeover', ...intent });
+  assert.equal(transfer.status, 200);
+  assert.equal(transfer.data.room.soloOutput, 'local');
+  assert.equal(transfer.data.room.position, 41.2);
+  assert.ok(transfer.data.room.startAt > transfer.data.serverTime);
+  assert.deepEqual(transfer.data.room.queue.map(track => track.id), ['netease:2']);
+  const replay = await action(pathA, first, { action: 'takeover', ...intent });
+  assert.equal(replay.data.error.code, 'stale-playback');
+  const old = await f.request(pathA, { cookie: first });
+  assert.equal(old.data.room.soloOutput, 'remote');
+  assert.equal((await action(pathA, first, { action: 'pause', currentId: 'netease:1', playbackVersion: old.data.room.playbackVersion })).data.error.code, 'solo-output-remote');
+  assert.equal((await action(pathA, first, { action: 'ready' })).data.error.code, 'solo-output-remote');
+  assert.equal((await f.request('/api/room?space=solo&device=invalid', { cookie: first })).status, 400);
+  assert.equal((await f.request('/api/room', { cookie: first })).data.room.soloOutput, undefined);
+});
+
+test('recording switch filters distinct takes and verifies the new source before replacing it', async () => {
+  const alternate = sampleTrack('alt', 'qq');
+  alternate.title = '歌曲 1';
+  alternate.duration = 121;
+  const live = { ...sampleTrack('live', 'qq'), title: '歌曲 1', album: '测试现场', duration: 121 };
+  const unavailable = { ...sampleTrack('nope', 'qq'), title: '歌曲 1', duration: 121 };
+  const f = fixture({}, {
+    searchTracks: async (_query, { platform }) => ({ tracks: platform === 'bilibili' ? [] : [live, alternate, unavailable], platforms: [] }),
+    resolveTrack: async track => ({ kind: track.id === unavailable.id ? 'preview' : 'full', url: 'https://test.invalid/a.mp3', quality: { format: 'mp3', bitrate: 320000 } }),
+  });
+  const cookie = await f.login('柠七');
+  await f.importOwn(cookie);
+  const path = `/api/room?space=solo&device=${'c'.repeat(32)}`;
+  const act = data => f.request(path, { method: 'POST', cookie, data });
+  await act({ action: 'select', trackId: 'netease:1' });
+  await act({ action: 'enqueue', trackId: 'netease:2' });
+  const current = await act({ action: 'seek', position: 25 });
+  const intent = { currentId: current.data.room.current.id, playbackVersion: current.data.room.playbackVersion };
+  const choices = await f.request('/api/versions?space=solo&trackId=netease%3A1', { cookie });
+  assert.deepEqual(choices.data.tracks.map(track => [track.id, track.availability, track.quality.bitrate]), [
+    ['netease:1', 'available', 320000], ['qq:alt', 'available', 320000],
+  ]);
+  assert.equal(choices.data.tracks.some(track => track.url), false);
+  await f.request('/api/search?platform=all&q=歌曲', { cookie });
+  assert.equal((await act({ action: 'replace-source', trackId: live.id, ...intent })).status, 409);
+  assert.equal((await act({ action: 'replace-source', trackId: unavailable.id, ...intent })).status, 422);
+  const switched = await act({ action: 'replace-source', trackId: alternate.id, ...intent });
+  assert.equal(switched.status, 200, JSON.stringify(switched.data));
+  assert.equal(switched.data.room.current.id, alternate.id);
+  assert.equal(switched.data.room.position, 25);
+  assert.equal(switched.data.room.playing, false);
+  assert.deepEqual(switched.data.room.queue.map(track => track.id), ['netease:2']);
+});
+
+test('QQ playback and daily recommendation can be disconnected independently', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'tongpin-qq-independent-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const vault = new AccountVault({ directory });
+  const accounts = new MusicAccountService({ vault });
+  const f = fixture({ MUSIC_ACCOUNTS: accounts }, { homeDaily: async () => ({ status: 'ready', tracks: [] }) });
+  const cookie = await f.login('柠七');
+  const row = await f.DB.prepare('SELECT sid_hash, username, expires_at FROM sessions').first();
+  const owner = { sidHash: row.sid_hash, username: row.username, expiresAt: row.expires_at };
+  vault.set(owner, 'qq', 'uin=123; qqmusic_key=playback-fixture');
+  accounts.setQQDailyKey(owner, 'qmk-daily-fixture');
+  const playback = await f.request('/api/music-accounts/qq', { method: 'DELETE', cookie });
+  assert.equal(playback.status, 200);
+  assert.equal(accounts.cookie(owner, 'qq'), undefined);
+  assert.equal((await f.request('/api/home-music?platform=qq&kind=daily', { cookie })).data.authorized, true);
+
+  vault.set(owner, 'qq', 'uin=123; qqmusic_key=playback-fixture');
+  const daily = await f.request('/api/home-music/qq/credential', { method: 'DELETE', cookie });
+  assert.equal(daily.status, 200);
+  assert.equal(accounts.qqDailyKey(owner), undefined);
+  assert.match(accounts.cookie(owner, 'qq'), /playback-fixture/);
+});
 
 test('platform authorization stays server-side and is selected only for the matching source', async () => {
   const f = fixture({ NETEASE_MUSIC_COOKIE: 'MUSIC_U=net-private', QQ_MUSIC_COOKIE: 'uin=123; qqmusic_key=qq-private' });
@@ -153,6 +244,100 @@ test('imported playlists update by saved source ID and preserve their last compl
   assert.deepEqual(empty.data.playlist.tracks, []);
 });
 
+test('playlist organization snapshots read-only imports and a personal queue without changing the sources', async () => {
+  const f = fixture();
+  const cookie = await f.login('柠七');
+  const guest = await f.login('叶舟');
+  const imported = await f.importOwn(cookie);
+  const trackIds = list => list.tracks.map(track => track.id);
+  const create = (data, owner = cookie) => f.request('/api/playlists', { method: 'POST', cookie: owner, data });
+  const organize = (list, data) => f.request(`/api/playlists/${list.id}/organize`, {
+    method: 'POST', cookie, data: { updatedAt: list.updatedAt, ...data },
+  });
+  const copyRequest = { name: 'Editable copy', requestId: 'f'.repeat(32), source: { kind: 'playlist', id: imported.id, updatedAt: imported.updatedAt } };
+  assert.equal((await create(copyRequest, guest)).status, 404);
+  assert.equal((await organize(imported, { action: 'reorder', order: [2, 1, 0] })).data.error.code, 'playlist-read-only');
+  const { status, data: { playlist: copied } } = await create(copyRequest);
+  assert.equal(status, 201);
+  assert.equal(copied.platform, 'custom');
+  assert.notEqual(copied.id, imported.id);
+  assert.equal(copied.refreshOnOpen, undefined);
+  assert.deepEqual(trackIds(copied), trackIds(imported));
+  assert.equal((await organize(copied, { action: 'reorder', order: [0, 0, 2] })).status, 400);
+  const reordered = await organize(copied, { action: 'reorder', order: [2, 0, 1] });
+  assert.deepEqual(trackIds(reordered.data.playlist), ['netease:3', 'netease:1', 'netease:2']);
+  assert.equal((await organize(copied, { action: 'reorder', order: [1, 0, 2] })).data.error.code, 'playlist-stale');
+  const original = (await f.request('/api/playlists', { cookie })).data.playlists.find(list => list.id === imported.id);
+  assert.deepEqual(trackIds(original), trackIds(imported));
+
+  const solo = data => f.request('/api/room?space=solo', { method: 'POST', cookie, data });
+  assert.equal((await solo({ action: 'select', trackId: 'netease:1' })).status, 200);
+  assert.equal((await solo({ action: 'enqueue', trackId: 'netease:3' })).status, 200);
+  const pending = await solo({ action: 'enqueue', trackId: 'netease:2' });
+  assert.equal(pending.status, 200);
+  const revision = pending.data.room.revision;
+  const queueRequest = { name: 'Pending playlist', requestId: 'a'.repeat(32), source: { kind: 'queue', revision } };
+  assert.equal((await create({ ...queueRequest, source: { kind: 'queue', revision: revision - 1 } })).data.error.code, 'playlist-queue-changed');
+  const queueCopy = await create(queueRequest);
+  assert.equal(queueCopy.status, 201);
+  assert.deepEqual(trackIds(queueCopy.data.playlist), ['netease:3', 'netease:2']);
+  assert.equal((await solo({ action: 'remove', trackId: 'netease:3' })).status, 200);
+  const retry = await create(queueRequest);
+  assert.equal(retry.status, 200);
+  assert.equal(retry.data.playlist.id, queueCopy.data.playlist.id);
+  assert.deepEqual(trackIds(retry.data.playlist), ['netease:3', 'netease:2']);
+});
+
+test('playlist organization moves both lists atomically and dedupes only compatible selected versions', async () => {
+  const exact = { ...sampleTrack('sameQQ', 'qq'), title: '歌曲 1' };
+  const different = { ...sampleTrack('liveQQ', 'qq'), title: '歌曲 1', duration: 121 };
+  const f = fixture({}, { importPlaylist: async input => input.includes('qq')
+    ? { platform: 'qq', id: '123', title: 'QQ', tracks: [exact, different], total: 2 }
+    : { platform: 'netease', id: '123', title: 'NetEase', tracks: [sampleTrack(1), sampleTrack(2), sampleTrack(3)], total: 3 } });
+  const cookie = await f.login('柠七');
+  const imported = await f.importOwn(cookie);
+  const qq = await f.importOwn(cookie, 'qq:123');
+  const create = data => f.request('/api/playlists', { method: 'POST', cookie, data });
+  const add = (list, trackId) => f.request(`/api/playlists/${list.id}/tracks`, { method: 'POST', cookie, data: { trackId } });
+  const organize = (list, data) => f.request(`/api/playlists/${list.id}/organize`, {
+    method: 'POST', cookie, data: { updatedAt: list.updatedAt, ...data },
+  });
+  const ids = list => list.tracks.map(track => track.id);
+  let source = (await create({ name: 'Source', source: { kind: 'playlist', id: imported.id } })).data.playlist;
+  const target = (await create({ name: 'Target', source: { kind: 'playlist', id: qq.id } })).data.playlist;
+  source = (await add(source, exact.id)).data.playlist;
+  source = (await add(source, different.id)).data.playlist;
+  assert.equal((await organize(source, { action: 'dedupe', indices: [3, 4] })).data.error.code, 'invalid-playlist-duplicates');
+  assert.equal((await organize(source, { action: 'dedupe', indices: [0, 3] })).data.error.code, 'invalid-playlist-duplicates');
+  const removed = await organize(source, { action: 'dedupe', indices: [3] });
+  assert.equal(removed.status, 200);
+  source = removed.data.playlist;
+  assert.deepEqual(ids(source), ['netease:1', 'netease:2', 'netease:3', different.id]);
+  const move = (list, destination, indices) => organize(list, {
+    action: 'move', indices, targetId: destination.id, targetUpdatedAt: destination.updatedAt,
+  });
+  const editedTarget = (await add(target, 'netease:2')).data.playlist;
+  assert.equal((await move(source, target, [2, 0])).data.error.code, 'playlist-stale');
+  const batch = await move(source, editedTarget, [3, 2, 0]);
+  assert.equal(batch.status, 200, JSON.stringify(batch.data));
+  assert.equal(batch.data.skipped, 1);
+  assert.equal(batch.data.moved, 2);
+  assert.deepEqual(ids(batch.data.playlist), ['netease:2', different.id]);
+  assert.deepEqual(ids(batch.data.targetPlaylist), [exact.id, different.id, 'netease:2', 'netease:1', 'netease:3']);
+  const current = (await f.request('/api/playlists', { cookie })).data.playlists;
+  assert.deepEqual(ids(current.find(list => list.id === source.id)), ids(batch.data.playlist));
+  assert.deepEqual(ids(current.find(list => list.id === target.id)), ids(batch.data.targetPlaylist));
+
+  const race = await Promise.all([
+    move(batch.data.targetPlaylist, batch.data.playlist, [3]),
+    move(batch.data.targetPlaylist, batch.data.playlist, [4]),
+  ]);
+  assert.deepEqual(race.map(result => result.status).sort(), [200, 409]);
+  const winner = race.find(result => result.status === 200).data;
+  assert.equal(winner.playlist.tracks.length, 4);
+  assert.equal(winner.targetPlaylist.tracks.length, 3);
+});
+
 test('a refresh in flight respects disabling and deleting the imported playlist', async () => {
   let startRead;
   let finishRead;
@@ -216,6 +401,50 @@ test('music login API enforces CSRF and private session ownership, uses account 
   await f.request('/api/logout', { method: 'POST', cookie: alice });
   assert.equal(Object.keys(vault.entries).length, 0);
   assert.equal((await f.request('/api/music-accounts', { cookie: alice })).status, 401);
+});
+
+test('homepage charts are available before platform login and daily authorization belongs to the current session', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'tongpin-home-music-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const now = () => 1_800_000_000_000;
+  const vault = new AccountVault({ directory, now });
+  const MUSIC_ACCOUNTS = new MusicAccountService({ vault, now });
+  const apiKey = 'qmk-home-test-private';
+  const f = fixture({ MUSIC_ACCOUNTS, NETEASE_MUSIC_COOKIE: 'MUSIC_U=not-for-personal-lists' }, {
+    homeCharts: async platform => [sampleTrack(platform === 'qq' ? 'QQChart01' : '119', platform)],
+    homeDaily: async (platform, _owner, credential) => {
+      if (platform === 'qq' && credential === apiKey) return { status: 'ready', tracks: [sampleTrack('QQDaily01', 'qq')], updatedAt: now() };
+      return { status: 'authorization-required', tracks: [] };
+    },
+  });
+  const alice = await f.login('柠七');
+  const otherSession = await f.login('柠七');
+  const feed = (platform, kind, cookie = alice) => f.request(`/api/home-music?platform=${platform}&kind=${kind}`, { cookie });
+  const credentialPath = '/api/home-music/qq/credential';
+
+  assert.equal((await feed('qq', 'chart', '')).status, 401);
+  assert.equal((await feed('qq', 'chart')).data.tracks[0].id, 'qq:QQChart01');
+  assert.equal((await feed('netease', 'chart')).data.tracks[0].id, 'netease:119');
+  assert.equal((await f.request('/api/resolve?trackId=netease:119', { cookie: alice })).status, 200);
+  for (const platform of ['qq', 'netease']) {
+    const { data } = await feed(platform, 'daily');
+    assert.equal(data.status, 'authorization-required');
+    assert.equal(data.authorized, false);
+  }
+  assert.equal((await f.request(credentialPath, { method: 'POST', cookie: alice, data: { apiKey }, origin: 'https://example.test' })).status, 403);
+  assert.equal((await f.request(credentialPath, { method: 'POST', cookie: alice, data: { apiKey: 'qmk-rejected-test-key' } })).status, 422);
+  const saved = await f.request(credentialPath, { method: 'POST', cookie: alice, data: { apiKey } });
+  assert.equal(saved.status, 200);
+  assert.deepEqual(saved.data.tracks.map(track => track.id), ['qq:QQDaily01']);
+  assert.equal(saved.data.authorized, true);
+  assert.equal((await feed('qq', 'daily', otherSession)).data.credentialStored, false);
+  assert.doesNotMatch(JSON.stringify(saved.data), /qmk-/);
+  assert.doesNotMatch(await readFile(join(directory, 'accounts.enc'), 'utf8'), /qmk-/);
+  assert.equal((await f.request('/api/resolve?trackId=qq:QQDaily01', { cookie: otherSession })).status, 403);
+  assert.equal((await f.request(credentialPath, { method: 'DELETE', cookie: alice })).status, 200);
+  const disconnected = (await feed('qq', 'daily')).data;
+  assert.equal(disconnected.credentialStored, false);
+  assert.equal(disconnected.status, 'authorization-required');
 });
 
 test('PC QR starts with the browser header and cancelling a new scan keeps the previous authorization', async t => {

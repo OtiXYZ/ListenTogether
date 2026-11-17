@@ -1,0 +1,1 @@
+ALTER TABLE `user_accounts` ADD `signup_client_hash` text;

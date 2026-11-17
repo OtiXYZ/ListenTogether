@@ -9,6 +9,7 @@ const room = (changes = {}) => ({ revision: 1, roomName: 'A room', current: trac
 const bootstrap = (changes = {}) => ({ user: { username: '叶舟' }, room: room(), playlists: [{ id: 'pl1', tracks: [track, track2] }], favorites: [], history: [], serverTime: 100_000, ...changes });
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
 const flush = async () => { await new Promise(resolve => setImmediate(resolve)); };
+const scopedSnapshot = (data, roomId = null) => ({ ...data, playbackScope: roomId ? 'room' : 'solo', ...(roomId ? { roomId } : {}) });
 
 test('an empty room is readable before connect and after an empty bootstrap', async () => {
   const client = new RoomClient({
@@ -170,6 +171,227 @@ class FakeAudio extends EventTarget {
   load() {}
   removeAttribute(name) { if (name === 'src') this.src = ''; }
 }
+
+test('solo-first playback resets the audio source across explicit room navigation, even for the same track', async () => {
+  const roomId = '5661d25c-6159-4e97-bf0c-7cba4068358c';
+  const streams = [];
+  const paths = [];
+  const actions = [];
+  let membership = { id: roomId, name: '口令房间' };
+  let pendingPoll;
+  let pendingHistory;
+  let staleRoomResolve;
+  let soloRoom = room({ playbackVersion: 1, members: [] });
+  const roomSnapshot = () => room({ roomName: membership.name, playbackVersion: 1 });
+  const client = new RoomClient({ soloFirst: true, storage: null, pollInterval: 0, clock: () => 100_000,
+    fetchImpl: (path, options) => {
+      paths.push(path);
+      const url = new URL(path, 'http://localhost');
+      const scope = url.searchParams.get('space');
+      if (url.pathname === '/api/spaces') {
+        const action = options.body && JSON.parse(options.body);
+        if (action?.action === 'join' && action.code !== 'correct-code') return json({ error: { code: 'invalid-room-code' } }, 404);
+        if (action?.action === 'leave') membership = null;
+        return json({ room: membership });
+      }
+      assert.ok(['solo', 'room'].includes(scope));
+      assert.equal(url.searchParams.get('roomId'), scope === 'room' ? roomId : null);
+      if (url.pathname === '/api/bootstrap') return json(scopedSnapshot(bootstrap({ room: soloRoom })));
+      if (url.pathname === '/api/resolve') return scope === 'room' && staleRoomResolve
+        ? staleRoomResolve : json({ url: `https://m10.music.126.net/${scope}.mp3`, kind: 'full' });
+      if (url.pathname === '/api/history') return pendingHistory;
+      assert.equal(url.pathname, '/api/room');
+      if (options.method === 'POST') {
+        const action = JSON.parse(options.body);
+        actions.push(action);
+        soloRoom = action.action === 'select' ? room({ revision: 2, current: track2, members: [] }) : soloRoom;
+      }
+      if (scope === 'solo' && pendingPoll) return pendingPoll;
+      return json(scopedSnapshot({ room: scope === 'solo' ? soloRoom : roomSnapshot(), serverTime: 100_000 }, url.searchParams.get('roomId')));
+    },
+    eventSourceFactory: url => {
+      const source = new EventTarget();
+      source.url = url;
+      source.close = () => { source.closed = true; };
+      streams.push(source);
+      return source;
+    },
+  });
+  const audio = new FakeAudio();
+  const player = new AudioPlayer(client, { audio, syncInterval: 0 });
+  const states = [];
+  client.subscribe(state => states.push(state));
+  try {
+    const initial = await client.connect();
+    await flush();
+    assert.equal(initial.playbackScope, 'solo');
+    assert.equal(initial.roomJoined, false);
+    assert.deepEqual(paths, ['/api/bootstrap?space=solo', '/api/resolve?trackId=netease%3A1&quality=auto&space=solo']);
+    assert.equal(streams[0].url, '/api/room/events?space=solo');
+    assert.equal(audio.src, 'https://m10.music.126.net/solo.mp3');
+    assert.equal(initial.user.username, '叶舟');
+    client.setVolume(.27);
+    await assert.rejects(client.joinRoom('wrong-code'), { code: 'invalid-room-code' });
+    assert.equal(audio.src, 'https://m10.music.126.net/solo.mp3');
+
+    let settlePoll;
+    pendingPoll = new Promise(resolve => { settlePoll = resolve; });
+    const stale = client.refresh();
+    assert.equal(paths.at(-1), '/api/room?space=solo&observe=1');
+    let settleHistory;
+    pendingHistory = new Promise(resolve => { settleHistory = resolve; });
+    audio.dispatchEvent(new Event('ended'));
+    assert.ok(paths.some(path => path.startsWith('/api/history?space=solo')));
+    const joined = await client.joinRoom('correct-code');
+    assert.deepEqual(joined.joinedRoom, membership);
+    assert.equal(joined.playbackScope, 'room');
+    assert.equal(joined.roomJoined, true);
+    assert.deepEqual(joined.playlists, initial.playlists);
+    assert.equal(joined.volume, .27);
+    assert.ok(states.some(state => state.scopeChanging && !state.currentId));
+    assert.equal(streams[1].url, `/api/room/events?space=room&roomId=${roomId}`);
+    assert.equal(streams[0].closed, true);
+    await flush();
+    assert.equal(audio.src, 'https://m10.music.126.net/room.mp3');
+
+    // A delayed old HTTP response and an already queued callback from the old stream cannot repaint the room.
+    pendingPoll = null;
+    settlePoll(json({ room: room({ revision: 99, current: track2 }), serverTime: 900_000 }));
+    settleHistory(json({ history: [track] }));
+    await stale;
+    streams[0].dispatchEvent(new MessageEvent('room', { data: JSON.stringify({ room: room({ revision: 97, current: track2 }) }) }));
+    assert.equal(client.getState().currentId, track.id);
+    assert.equal(audio.src, 'https://m10.music.126.net/room.mp3');
+
+    assert.equal((await client.goSolo()).playbackScope, 'solo');
+    let settleResolve;
+    staleRoomResolve = new Promise(resolve => { settleResolve = resolve; });
+    assert.equal((await client.resumeRoom()).roomJoined, true);
+    assert.equal(audio.src, '');
+    assert.equal((await client.leaveRoom()).roomJoined, false);
+    settleResolve(json({ url: 'https://m10.music.126.net/stale-private-source.mp3', kind: 'full' }));
+    await flush();
+    assert.equal(audio.src, 'https://m10.music.126.net/solo.mp3');
+    assert.equal((await client.resumeRoom()).roomJoined, false);
+    await client.selectSoloTrack(track2.id);
+    await client.skipSoloTrack();
+    assert.deepEqual(actions, [
+      { action: 'select', trackId: track2.id },
+      { action: 'next', currentId: track2.id },
+    ]);
+    assert.equal(client.playbackPath('/api/lyrics?trackId=qq%3Asecond'), '/api/lyrics?trackId=qq%3Asecond&space=solo');
+  } finally { player.destroy(); client.disconnect(); }
+});
+
+test('a revoked room stream returns to solo without clearing the account', async () => {
+  const streams = [];
+  const errors = [];
+  const member = { id: '5661d25c-6159-4e97-bf0c-7cba4068358c', name: '私人房间' };
+  const client = new RoomClient({ soloFirst: true, storage: null, pollInterval: 0, clock: () => 100_000, onError: error => errors.push(error),
+    fetchImpl: async path => {
+      if (path === '/api/spaces') return json({ room: member });
+      if (path === '/api/bootstrap?space=solo') return json(scopedSnapshot(bootstrap()));
+      const roomId = new URL(path, 'http://localhost').searchParams.get('roomId');
+      return json(scopedSnapshot({ room: room({ roomName: roomId ? member.name : '独听' }), serverTime: 100_000 }, roomId));
+    },
+    eventSourceFactory: () => {
+      const source = new EventTarget();
+      source.close = () => { source.closed = true; };
+      streams.push(source);
+      return source;
+    },
+  });
+  try {
+    await client.connect();
+    await client.resumeRoom();
+    streams[1].dispatchEvent(new MessageEvent('session-error', { data: JSON.stringify({ error: { code: 'space-room-unavailable' } }) }));
+    await flush();
+    assert.equal(streams[1].closed, true);
+    assert.equal(client.getState().playbackScope, 'solo');
+    assert.equal(client.getState().user.username, '叶舟');
+    assert.equal(client.getState().connected, true);
+    assert.equal(errors[0].code, 'space-room-unavailable');
+  } finally { client.disconnect(); }
+});
+
+test('a tab displaced by another tab does not compete for the same session through background polls', async () => {
+  const visible = new EventTarget();
+  const streams = [];
+  const requests = [];
+  const errors = [];
+  const membership = { id: '5661d25c-6159-4e97-bf0c-7cba4068358c', name: '私人房间' };
+  const client = new RoomClient({ soloFirst: true, storage: null, pollInterval: 0, visibilityTarget: visible, onError: error => errors.push(error),
+    fetchImpl: async path => {
+      requests.push(path);
+      if (path === '/api/spaces') return json({ room: membership });
+      return json(scopedSnapshot(bootstrap(), new URL(path, 'http://localhost').searchParams.get('roomId')));
+    },
+    eventSourceFactory: () => {
+      const source = new EventTarget();
+      source.close = () => { source.closed = true; };
+      streams.push(source);
+      return source;
+    },
+  });
+  try {
+    await client.connect();
+    await client.resumeRoom();
+    streams[1].dispatchEvent(new MessageEvent('session-error', { data: JSON.stringify({ error: { code: 'space-active-elsewhere' } }) }));
+    assert.equal(streams[1].closed, true);
+    assert.equal(client.getState().connected, false);
+    assert.equal(client.getState().roomJoined, true);
+    assert.deepEqual(errors, []);
+    const count = requests.length;
+    await client._poll();
+    await client.refresh();
+    assert.equal(requests.length, count);
+    visible.dispatchEvent(new Event('visibilitychange'));
+    await flush();
+    assert.equal(requests[count], `/api/room?space=room&roomId=${membership.id}`);
+    assert.equal(streams.length, 3);
+    assert.equal(client.getState().connected, true);
+    assert.equal(client.getState().roomJoined, true);
+  } finally { client.disconnect(); }
+});
+
+test('a solo-first client refuses old-server and wrong-space snapshots before displaying playback', async () => {
+  const streams = [];
+  const joinedRoom = { id: '5661d25c-6159-4e97-bf0c-7cba4068358c', name: '当前房间' };
+  const otherRoomId = '57d156ac-88d4-4f78-8355-e1eb92a7cbb5';
+  let verified = false;
+  const client = new RoomClient({ soloFirst: true, storage: null, pollInterval: 0,
+    fetchImpl: async (path, options) => {
+      if (path === '/api/spaces') return json({ room: joinedRoom });
+      const roomId = new URL(path, 'http://localhost').searchParams.get('roomId');
+      if (options.method === 'POST') return json(scopedSnapshot(bootstrap({ room: room({ current: track2 }) }), otherRoomId));
+      return json(verified ? scopedSnapshot(bootstrap(), roomId) : bootstrap());
+    },
+    eventSourceFactory: () => {
+      const source = new EventTarget();
+      source.close = () => { source.closed = true; };
+      streams.push(source);
+      return source;
+    },
+  });
+  try {
+    await assert.rejects(client.connect(), { code: 'INVALID_RESPONSE' });
+    assert.equal(client.getState().currentId, null);
+    assert.equal(client.getState().user, null);
+    assert.deepEqual(streams, []);
+    verified = true;
+    await client.connect();
+    await client.joinRoom('valid-code');
+    await assert.rejects(client.togglePlay(), { code: 'INVALID_RESPONSE' });
+    assert.equal(client.getState().currentId, track.id);
+    assert.equal(client.getState().connected, false);
+
+    streams[1].dispatchEvent(new MessageEvent('room', { data: JSON.stringify(scopedSnapshot(bootstrap({ room: room({ revision: 99, current: track2 }) }), otherRoomId)) }));
+    assert.equal(streams[1].closed, true);
+    assert.equal(client.getState().currentId, track.id);
+    assert.equal(client.getState().connected, false);
+  } finally { client.disconnect(); }
+});
+
 class FakeClient {
   constructor(changes = {}) { this.state = { ...room(), currentId: track.id, elapsed: 10, expectedPosition: 10, volume: .4, muted: false, ...changes }; this.listeners = new Set(); this.calls = []; this.resolve = async () => ({ url: 'https://m10.music.126.net/song.mp3', kind: 'full' }); }
   getState() { return { ...this.state }; }
@@ -578,12 +800,14 @@ const publicCandidate = (changes = {}) => ({
 test('a public candidate stays paused and inactive until a fresh complete metadata event', async () => {
   const client = new FakeClient({ playing: true });
   // A bogus quality claim in a candidate must never become an actual badge.
-  client.resolve = async () => publicCandidate({ quality: losslessQuality });
+  const secureUrl = 'https://m801.music.126.net/signed/song.mp3?token=a%2Fb&x=x%2By';
+  client.resolve = async () => publicCandidate({ quality: losslessQuality, secureUrl });
   const audio = new FakeAudio();
   let loads = 0;
   audio.load = () => { ++loads; };
   const player = new AudioPlayer(client, { audio, storage: null, syncInterval: 0 });
   await flush();
+  assert.equal(audio.src, secureUrl, 'load the checked TLS endpoint rather than the legacy outer redirect');
   assert.equal(player.getStatus().kind, 'client-check');
   assert.equal(player.getStatus().state, 'loading');
   assert.equal(audio.plays, 0, 'a cached readyState cannot stand in for the new resource metadata');
@@ -661,6 +885,13 @@ test('public validation requires the same known track and a strictly fixed HTTPS
     { url: 'https://music.163.com/song/media/outer/url?id=1.mp3&id=1.mp3' },
     { url: 'https://music.163.com/song/media/outer/url?id=%31.mp3' },
     { url: 'https://other.example/song/media/outer/url?id=1.mp3' },
+    { secureUrl: 'http://m801.music.126.net/song.mp3' },
+    { secureUrl: 'https://m801.music.126.net.outside.invalid/song.mp3' },
+    { secureUrl: 'https://m801.music.126.net:8443/song.mp3' },
+    { secureUrl: 'https://user:secret@m801.music.126.net/song.mp3' },
+    { secureUrl: 'https://m801.music.126.net/song.mp3#frag' },
+    { secureUrl: 'https://m801.music.126.net/not-music.html' },
+    { secureUrl: null },
     { kind: 'full' },
   ];
   for (const change of invalid) {

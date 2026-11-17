@@ -100,6 +100,16 @@ test('offline unexpired sessions do not transfer avatar data in room snapshots',
   assert.equal(transferred, 1, 'other presence adapters filter online users before loading profiles');
 });
 
+test('a delayed heartbeat cannot overwrite newer in-memory presence', () => {
+  const presence = new MemoryPresence();
+  const listener = { sidHash: 'fixture', username: identities[0], expiresAt: 360_000 };
+  presence.touch(listener, 1000);
+  presence.touch(listener, 179_000);
+  presence.touch(listener, 2000);
+  assert.equal(presence.isOnline(listener.sidHash, 180_000), true);
+  assert.equal(presence.visit(listener.sidHash).time, 179_000);
+});
+
 test('memory presence expires, deduplicates devices, and forgets only the logged-out session', async t => {
   const f = await fixture(t);
   const a = await f.login(identities[0]);

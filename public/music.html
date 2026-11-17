@@ -4,14 +4,15 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#f8faf6">
-  <meta name="description" content="同频，一间房间，几位朋友。导入网易云与 QQ 歌单，由浏览器直接播放。">
-  <title>同频 · 一起听</title>
+  <meta name="description" content="在同频发现歌曲、播放自己的音乐，也可以凭口令和朋友一起听。">
+  <title>同频 · 音乐播放器</title>
   <link rel="icon" href="./assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./themes.css">
   <link rel="stylesheet" href="./styles.css">
   <link rel="stylesheet" href="./playlist-import-status.css">
   <link rel="stylesheet" href="./desktop-shell.css" />
   <link rel="stylesheet" href="./mobile-shell.css" />
+  <link rel="stylesheet" href="./listening-home.css" />
   <link rel="stylesheet" href="./lyrics-page.css" />
   <link rel="stylesheet" href="./vip-badges.css" />
   <link rel="stylesheet" href="./shell-bridge.css" />
@@ -24,8 +25,8 @@
   <div id="app"><div class="boot-screen">同频 · 正在连接房间…</div></div>
   <div id="toast" role="status" aria-live="polite"></div>
   <dialog id="search-dialog" aria-labelledby="search-title"></dialog>
+  <dialog id="versions-dialog" aria-labelledby="versions-title"></dialog>
   <dialog id="settings-dialog" aria-labelledby="settings-title"></dialog>
-  <dialog id="personal-settings-dialog" aria-labelledby="personal-settings-title"></dialog>
   <dialog id="import-dialog" aria-labelledby="import-title"></dialog>
   <dialog id="info-dialog" aria-labelledby="info-title"></dialog>
   <dialog id="playback-settings-screen" class="playback-settings-screen" aria-labelledby="playback-settings-screen-title"></dialog>

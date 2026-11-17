@@ -1,0 +1,176 @@
+const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+}[char]));
+
+export const homeMusicSections = [
+  { id: 'qq-daily', platform: 'qq', kind: 'daily', source: 'QQ 音乐', label: '每日 30 首' },
+  { id: 'netease-daily', platform: 'netease', kind: 'daily', source: '网易云', label: '每日推荐' },
+  { id: 'qq-chart', platform: 'qq', kind: 'chart', source: 'QQ 音乐', label: '热歌榜' },
+  { id: 'netease-chart', platform: 'netease', kind: 'chart', source: '网易云', label: '热歌榜' },
+];
+
+const platformDate = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+});
+function renderHomeMusic({ feeds, attr, scope, icon, image }) {
+  const chartCard = { id: 'chart', kind: 'chart', label: '热歌榜' };
+  const visible = [
+    ...homeMusicSections.filter(item => item.kind === 'daily' && feeds[item.id]?.authorized === true),
+    chartCard,
+  ];
+  const { year, month, day } = Object.fromEntries(platformDate.formatToParts(new Date()).map(({ type, value }) => [type, value]));
+  const cards = visible.map(item => {
+    const source = item.source || 'QQ · 网易云';
+    const look = item.platform || 'chart';
+    const glyph = { qq: 'disc', netease: 'wave', chart: 'chart' }[look];
+    const track = item.kind === 'daily' ? feeds[item.id].tracks?.[0] : null;
+    const cover = track?.cover ? image(track) : '';
+    const decoration = {
+      qq: '', netease: '<i></i><i></i><i></i><i></i><i></i>', chart: '<i></i><i></i><i></i>',
+    }[look];
+    const id = `${scope}-platform-music-${item.id}`;
+    return `<button type="button" class="listening-platform-card" id="${id}"
+      data-platform-card="${look}"${cover ? ' data-has-cover' : ''}
+      ${attr}-action="home-music-section" ${attr}-id="${item.id}" aria-label="${homeMusicTitle(item.id)}" aria-describedby="${id}-date">
+      <span class="listening-platform-art" aria-hidden="true">${decoration}</span>
+      ${cover ? `<span class="listening-platform-photo" aria-hidden="true">${cover}<span class="listening-platform-frost">${cover}</span></span>` : ''}
+      <span class="listening-platform-top">
+        <span class="listening-platform-icon" aria-hidden="true">${icon(glyph)}</span>
+        <time id="${id}-date" datetime="${year}-${month}-${day}">${month}.${day}</time>
+      </span>
+      <span class="listening-platform-copy"><small>${source}</small><strong>${item.label}</strong></span>
+    </button>`;
+  }).join('');
+  return `<section class="listening-recommendations listening-platform-music" aria-labelledby="${scope}-platform-music">
+    <h2 id="${scope}-platform-music">平台推荐</h2>
+    <div class="listening-platform-grid" data-card-count="${visible.length}">${cards}</div>
+  </section>`;
+}
+
+export function homeMusicTitle(id) {
+  const feed = homeMusicSections.find(item => item.id === id);
+  return feed ? `${feed.source} · ${feed.label}` : '热歌榜';
+}
+
+function trackRows({ attr, image, icon, badge, currentId, queue = [], connected = true, saveTrack = false }) {
+  const queued = new Set(queue);
+  return (items, { discovery = false, ranked = false } = {}) => {
+    const tag = ranked ? 'ol' : 'ul';
+    return `<${tag} class="listening-tracks${ranked ? ' listening-ranked-tracks' : ''}">${items.map((track, index) => {
+    const id = escape(track.id);
+    const title = escape(track.title);
+    const current = track.id === currentId;
+    const added = current || queued.has(track.id);
+    return `<li class="listening-track" data-listening-track="${id}">
+      ${ranked ? `<span class="listening-track-rank" aria-label="第 ${index + 1} 名">${index + 1}</span>` : ''}
+      <button type="button" class="listening-track-play" ${attr}-action="solo-play" ${attr}-id="${id}"
+        aria-label="播放：${title}" ${connected === false ? 'disabled' : ''}>
+        <span class="listening-art">${image(track)}<span>${icon(current ? 'wave' : 'play')}</span></span>
+        <span class="listening-copy"><strong>${title}</strong><small><span class="listening-artist">${escape(track.artist)}</span>${badge(track.platform)}</small></span>
+      </button>
+      <div class="listening-track-meta">
+        <button type="button" class="listening-queue-add" ${attr}-action="solo-add" ${attr}-id="${id}"
+          aria-label="${added ? '已在播放列表' : '加入个人待播列表'}：${title}" title="${added ? '已在播放列表' : '加入待播'}"
+          ${added || connected === false ? 'disabled' : ''}>${icon(added ? 'check' : 'plus')}</button>
+        <button type="button" class="listening-queue-add" ${attr}-action="play-next" ${attr}-id="${id}"
+          aria-label="下一首播放：${title}" title="下一首播放" ${current || connected === false ? 'disabled' : ''}>${icon('play-next')}</button>
+        ${saveTrack ? `<button type="button" class="listening-queue-add" ${attr}-action="save-track" ${attr}-id="${id}"
+          aria-label="存到歌单：${title}" title="存到歌单" aria-haspopup="dialog" ${connected === false ? 'disabled' : ''}>${icon('save')}</button>` : ''}
+        ${discovery ? `<button type="button" class="listening-queue-add" ${attr}-action="suppress-discovery" ${attr}-id="${id}"
+          aria-label="少推荐这类歌曲：${title}" title="少推荐这类">${icon('minus')}</button>` : ''}
+      </div>
+    </li>`;
+    }).join('')}</${tag}>`;
+  };
+}
+
+export function renderHomeMusicPage({ activeFeed, chartPlatform, feeds = {}, ...controls }) {
+  const isChart = activeFeed === 'chart';
+  const charts = homeMusicSections.filter(item => item.kind === 'chart');
+  const section = isChart ? charts.find(item => item.platform === chartPlatform) || charts[0]
+    : homeMusicSections.find(item => item.id === activeFeed);
+  if (!section) return '';
+  const feed = feeds[section.id] || {};
+  const rows = trackRows({ ...controls, attr: 'data-ms' });
+  const tabs = isChart ? `<div class="listening-platform-tabs" role="group" aria-label="榜单平台">${charts.map(item => `
+    <button type="button" class="listening-platform-action" data-ms-action="home-music-chart-tab"
+      data-ms-id="${item.platform}" aria-pressed="${item === section}">${item.source}</button>`).join('')}</div>` : '';
+  const retry = `<button type="button" class="listening-platform-action" data-ms-action="home-music-retry"
+    data-ms-id="${section.id}" ${controls.connected ? '' : 'disabled'}>重试</button>`;
+  let content;
+  if (feed.status === 'unavailable') content = `<p class="listening-empty">暂时无法加载，请稍后重试。</p>${retry}`;
+  else if (feed.status === 'ready') content = feed.tracks?.length ? rows(feed.tracks, { ranked: isChart })
+    : '<p class="listening-empty">暂时没有歌曲。</p>';
+  else content = '<p class="listening-empty listening-discovery-progress" role="status"><span class="playlist-spinner" aria-hidden="true"></span>正在加载…</p>';
+  return `${tabs}<div class="listening-platform-results">${content}</div>`;
+}
+
+export function renderListeningHome({
+  tracks, continuation, takeover, remoteTrack, discoveries = {}, feeds = {}, image, icon, badge, currentId, queue,
+  connected = true, scope = 'desktop', saveTrack = false,
+}) {
+  const attr = scope === 'mobile' ? 'data-ms' : 'data';
+  const rows = trackRows({ attr, image, icon, badge, currentId, queue, connected, saveTrack });
+  const continuedTrack = continuation?.track;
+  const continuedSeconds = Number.isFinite(continuation?.elapsed) && continuation.elapsed > 0 ? Math.floor(continuation.elapsed) : 0;
+  const continuedTime = `${Math.floor(continuedSeconds / 60)}:${String(continuedSeconds % 60).padStart(2, '0')}`;
+  const discovered = discoveries.tracks || [];
+  return `
+    <div class="listening-home">
+      <button type="button" class="listening-search" ${attr}-action="solo-search" aria-haspopup="dialog">
+        ${icon('search')}<span>搜索歌名、歌手或专辑</span>
+      </button>
+      ${takeover ? `<button type="button" class="listening-continue" ${attr}-action="play" ${connected ? '' : 'disabled'}>
+        <span class="listening-art">${remoteTrack ? image(remoteTrack) : icon('music')}</span>
+        <span class="listening-copy"><strong>在这台继续听</strong><small>${remoteTrack ? `${escape(remoteTrack.title)} · ` : ''}另一台设备</small></span>
+        <span class="listening-continue-icon">${icon('play')}</span>
+      </button>` : continuedTrack ? `<section class="listening-recommendations" aria-labelledby="${scope}-continue-listening">
+        <h2 id="${scope}-continue-listening">继续听</h2>
+        <button type="button" class="listening-continue" ${attr}-action="continue"
+          aria-label="继续播放：${escape(continuedTrack.title)}" ${connected === false ? 'disabled' : ''}>
+          <span class="listening-art">${image(continuedTrack)}</span>
+          <span class="listening-copy"><strong>${escape(continuedTrack.title)}</strong>
+            <small>${escape(continuedTrack.artist)}${continuedSeconds ? ` · ${continuedTime}` : ''}</small></span>
+          <span class="listening-continue-icon">${icon('play')}</span>
+        </button>
+      </section>` : ''}
+      ${renderHomeMusic({ feeds, attr, scope, icon, image })}
+      <section class="listening-recommendations" aria-labelledby="${scope}-listening-recommendations">
+        <h2 id="${scope}-listening-recommendations">为你推荐</h2>
+        ${tracks.length ? rows(tracks) : '<p class="listening-empty">可以先搜索一首想听的歌。</p>'}
+      </section>
+      <section class="listening-recommendations listening-discovery" aria-labelledby="${scope}-listening-discovery">
+        <h2 id="${scope}-listening-discovery" tabindex="-1">发现新歌</h2>
+        ${discovered.length ? rows(discovered, { discovery: true })
+          : discoveries.loading ? '<p class="listening-empty listening-discovery-progress" role="status"><span class="playlist-spinner" aria-hidden="true"></span>正在找新歌…</p>'
+            : '<p class="listening-empty">暂时没有新歌推荐。</p>'}
+      </section>
+    </div>`;
+}
+
+export function renderPrivateRoomGate({ scope = 'desktop', connected = true } = {}) {
+  const prefix = `${scope}-listening-room`;
+  const unavailable = connected === false ? 'disabled' : '';
+  return `
+    <div class="listening-room-gate">
+      <form class="listening-room-card" method="post" data-listening-room-form="join" aria-labelledby="${prefix}-join">
+        <h2 id="${prefix}-join">加入房间</h2>
+        <label for="${prefix}-join-code">房间口令</label>
+        <input id="${prefix}-join-code" type="password" name="code" minlength="4" maxlength="128"
+          autocomplete="off" autocapitalize="none" spellcheck="false" required>
+        <p class="listening-room-feedback" role="status"></p>
+        <button type="submit" class="listening-room-submit" ${unavailable}>加入房间</button>
+      </form>
+      <form class="listening-room-card" method="post" data-listening-room-form="create" aria-labelledby="${prefix}-create">
+        <h2 id="${prefix}-create">创建房间</h2>
+        <label for="${prefix}-name">房间名称</label>
+        <input id="${prefix}-name" name="name" maxlength="48" autocomplete="off" required>
+        <label for="${prefix}-create-code">设置房间口令</label>
+        <input id="${prefix}-create-code" type="password" name="code" minlength="4" maxlength="128" aria-describedby="${prefix}-code-hint"
+          autocomplete="off" autocapitalize="none" spellcheck="false" required>
+        <p class="listening-room-code-hint" id="${prefix}-code-hint">4–64 个字符，不能包含空格。</p>
+        <p class="listening-room-feedback" role="status"></p>
+        <button type="submit" class="listening-room-submit" ${unavailable}>创建房间</button>
+      </form>
+    </div>`;
+}

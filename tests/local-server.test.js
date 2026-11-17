@@ -183,7 +183,7 @@ test('explicit playback feedback is private, sanitized and enforces a durable tw
   assert.equal(limited.data.error, 'feedback_rate_limited');
   assert.equal(Number(limited.response.headers.get('Retry-After')), limited.data.retryAfter);
   assert.ok(limited.data.retryAfter > 0 && limited.data.retryAfter <= 120);
-  assert.deepEqual((await report(other, { context: { surface: 'android' }, events: [] })).data, { accepted: true, retryAfter: 120 });
+  assert.deepEqual((await report(other, { context: { surface: 'ios' }, events: [] })).data, { accepted: true, retryAfter: 120 });
   await f.restart();
   assert.equal((await report(android, payload)).status, 429);
   const directory = join(dirname(f.app.db.path), 'diagnostics');
@@ -199,6 +199,7 @@ test('explicit playback feedback is private, sanitized and enforces a durable tw
   assert.deepEqual(first.failure, { mediaErrorCode: 3, code: 'media-error', time: 123 });
   assert.deepEqual(first.events, [{ id: 1, time: 123, type: 'media-error', data: { trackId: 'qq:123', hidden: true } }]);
   assert.equal(second.user, '叶舟');
+  assert.deepEqual(second.context, { surface: 'ios' });
   assert.deepEqual(second.events, []);
   assert.doesNotMatch(contents, /secret|body-user|sessionTag/);
   assert.equal((await fetch(`${f.origin}/diagnostics/${file}`)).status, 404);
@@ -258,7 +259,10 @@ test('a hot auth cache observes revocations committed by another SQLite connecti
 test('a mounted HTTPS proxy preserves CSRF, Secure scoped cookies, the main UI and authenticated SSE', async t => {
   const origin = 'https://listen.example';
   const headers = { Origin: origin };
-  const f = await fixture(t, { env: { PUBLIC_ORIGIN: origin, COOKIE_PATH: '/music/', SESSION_COOKIE_NAME: 'tongpin_music_sid', HOMEPAGE: 'music.html' } });
+  const f = await fixture(t, {
+    handler: createHandler({ requireAccountDevice: false }),
+    env: { PUBLIC_ORIGIN: origin, COOKIE_PATH: '/music/', SESSION_COOKIE_NAME: 'tongpin_music_sid', HOMEPAGE: 'music.html' },
+  });
   // Exercise a real HTTP reverse proxy: browser fetch cannot set the Host header.
   const proxy = createServer((incoming, outgoing) => {
     const upstream = httpRequest(`${f.origin}${incoming.url}`, { method: incoming.method, headers: { ...incoming.headers, host: 'listen.example' } }, response => {
@@ -297,7 +301,10 @@ test('a mounted HTTPS proxy preserves CSRF, Secure scoped cookies, the main UI a
 test('canonical and direct hosts use one room with separate login cookies and exact origins', async t => {
   const canonicalOrigin = 'https://otisuki.xyz';
   const directOrigin = 'https://music-direct.otisuki.xyz';
-  const f = await fixture(t, { env: { PUBLIC_ORIGIN: canonicalOrigin, PUBLIC_DIRECT_ORIGIN: directOrigin, COOKIE_PATH: '/music/', SESSION_COOKIE_NAME: 'tongpin_music_sid' } });
+  const f = await fixture(t, {
+    handler: createHandler({ requireAccountDevice: false }),
+    env: { PUBLIC_ORIGIN: canonicalOrigin, PUBLIC_DIRECT_ORIGIN: directOrigin, COOKIE_PATH: '/music/', SESSION_COOKIE_NAME: 'tongpin_music_sid' },
+  });
   const proxy = createServer((incoming, outgoing) => {
     const { 'x-test-host': host, ...headers } = incoming.headers;
     const upstream = httpRequest(`${f.origin}${incoming.url}`, { method: incoming.method, headers: { ...headers, host } }, response => {
@@ -531,10 +538,12 @@ test('SSE broadcasts readiness and one scheduled start time to both listeners', 
   await f.action(alice, { action: 'enqueue', trackId: 'netease:2' });
   await f.action(alice, { action: 'play' });
   const streams = await Promise.all([alice, bob].map(cookie => events(t, `${f.origin}/api/room/events`, cookie)));
-  now += 179_000;
-  // Both remain online at the boundary, even though this fixture jumps time.
-  await Promise.all([alice, bob].map(cookie => f.request('/api/session', { cookie })));
-  now += 1000;
+  // Advance the song clock while keeping both sessions alive as clients do.
+  for (let step = 0; step < 8; step++) {
+    now += 22_000;
+    await Promise.all([alice, bob].map(cookie => f.request('/api/session', { cookie })));
+  }
+  now += 4000;
   const preparing = (await f.request('/api/room', { cookie: alice })).data.room;
   assert.equal(preparing.transition.total, 2);
 
@@ -578,6 +587,107 @@ test('SSE rejects unsigned and cross-origin clients before opening a stream', as
   const foreign = await fetch(`${f.origin}/api/room/events`, { headers: { Cookie: cookie, Origin: 'https://foreign.test' } });
   assert.equal(foreign.status, 403);
   assert.equal(foreign.headers.get('access-control-allow-origin'), null);
+});
+
+test('scoped SSE sees only the selected playback space and closes when its binding is no longer active', async t => {
+  const f = await fixture(t, { eventInterval: 10_000 });
+  const alice = await f.login('柠七');
+  const bob = await f.login('叶舟');
+  const other = await f.login('奶冻');
+  const post = (path, cookie, data) => f.request(path, { method: 'POST', cookie, data });
+  await post('/api/playlists/import', alice, { url: 'netease:123' });
+  const solo = '?space=solo';
+  const first = await post(`/api/room${solo}`, alice, { action: 'select', trackId: 'netease:1' });
+  assert.equal(first.status, 200, JSON.stringify(first.data));
+  const aSolo = await events(t, `${f.origin}/api/room/events${solo}`, alice);
+  const bSolo = await events(t, `${f.origin}/api/room/events${solo}`, bob);
+  assert.equal((await aSolo.next(event => event.type === 'room')).data.room.current.id, 'netease:1');
+  assert.equal((await bSolo.next(event => event.type === 'room')).data.room.current, null);
+
+  const created = await post('/api/spaces', alice, { action: 'create', name: '私密一起听', code: 'jointest42' });
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  const privateRoom = `?space=room&roomId=${created.data.room.id}`;
+  assert.equal((await fetch(`${f.origin}/api/room/events${privateRoom}`, { headers: { Cookie: other } })).status, 409);
+  assert.equal((await fetch(`${f.origin}/api/room/events?space=room`, { headers: { Cookie: alice } })).status, 400);
+  await aSolo.next(event => event.type === 'session-error' && event.data.error.code === 'space-active-elsewhere');
+  await aSolo.finished;
+  const aShared = await events(t, `${f.origin}/api/room/events${privateRoom}`, alice);
+  assert.equal((await aShared.next(event => event.type === 'room')).data.room.roomName, '私密一起听');
+  assert.equal((await post('/api/spaces', bob, { action: 'join', code: 'jointest42' })).status, 200);
+  await bSolo.next(event => event.type === 'session-error' && event.data.error.code === 'space-active-elsewhere');
+  const bShared = await events(t, `${f.origin}/api/room/events${privateRoom}`, bob);
+
+  const song = await post(`/api/room${privateRoom}`, alice, { action: 'enqueue', trackId: 'netease:2' });
+  assert.equal(song.status, 200, JSON.stringify(song.data));
+  await Promise.all([aShared, bShared].map(stream => stream.next(event => event.data.room?.current?.id === 'netease:2')));
+  assert.equal((await post('/api/spaces', alice, { action: 'leave' })).status, 200);
+  await aShared.next(event => event.type === 'session-error' && event.data.error.code === 'space-room-unavailable');
+  const returned = await events(t, `${f.origin}/api/room/events${solo}`, alice);
+  assert.equal((await returned.next(event => event.type === 'room')).data.room.current.id, 'netease:1');
+  assert.equal(bShared.ended, false);
+  assert.ok(bSolo.received.every(event => event.data.room?.current == null));
+});
+
+test('an immediate SSE update reads only that playback space and shares work only for identical credentials', async t => {
+  const backend = testHandler();
+  const checks = [];
+  const handler = (request, env, options) => {
+    if (options?.passivePresence) checks.push({ cookie: request.headers.get('cookie'), url: request.url });
+    return backend(request, env, options);
+  };
+  const f = await fixture(t, { handler, eventInterval: 10_000 });
+  const alice = await f.login('柠七');
+  const secondSession = await f.login('柠七');
+  const otherRoom = await f.login('叶舟');
+  const solo = await f.login('奶冻');
+  const post = (path, cookie, data) => f.request(path, { method: 'POST', cookie, data });
+  const room = (await post('/api/spaces', alice, { action: 'create', name: '房间一', code: 'fixture-room-1' })).data.room;
+  const other = (await post('/api/spaces', otherRoom, { action: 'create', name: '房间二', code: 'fixture-room-2' })).data.room;
+  await post('/api/spaces', secondSession, { action: 'join', code: 'fixture-room-1' });
+  const scope = `?space=room&roomId=${room.id}`;
+  const url = `${f.origin}/api/room/events${scope}`;
+  const identical = await events(t, url, alice);
+  const duplicate = await events(t, url, alice);
+  const sameAccount = await events(t, url, secondSession);
+  const outside = await events(t, `${f.origin}/api/room/events?space=room&roomId=${other.id}`, otherRoom);
+  const personal = await events(t, `${f.origin}/api/room/events?space=solo`, solo);
+  await Promise.all([identical, duplicate, sameAccount, outside, personal].map(stream => stream.next(event => event.type === 'room')));
+  await delay(30);
+  checks.length = 0;
+  const updated = await post(`/api/room${scope}`, alice, { action: 'rename', name: '验证分流' });
+  assert.equal(updated.status, 200, JSON.stringify(updated.data));
+  await Promise.all([identical, duplicate, sameAccount].map(stream => stream.next(event => event.data.room?.roomName === '验证分流')));
+  assert.deepEqual(checks.map(item => item.cookie).sort(), [alice, secondSession].sort());
+  assert.ok(checks.every(item => item.url.endsWith(`/api/room${scope}`)));
+  assert.ok([...outside.received, ...personal.received].every(event => event.data.room?.roomName !== '验证分流'));
+
+  await post('/api/logout', alice, {});
+  await Promise.all([identical, duplicate].map(stream => stream.next(event => event.data.error?.code === 'unauthorized')));
+  assert.equal(sameAccount.ended, false);
+});
+
+test('a healthy client receives repeated solo SSE frames larger than the old backlog limit', async t => {
+  const upload = Array.from({ length: 2000 }, (_, index) => ({ ...track(index + 1), title: `大歌单歌曲 ${index} ${'字'.repeat(45)}` }));
+  let revision = 0;
+  const handler = async (request, _env, options) => {
+    if (request.method === 'POST') {
+      revision++;
+      options.onPlaybackChange({ kind: 'solo', id: 'solo:fixture', username: 'fixture' });
+      return Response.json({ ok: true });
+    }
+    return Response.json({ playbackScope: 'solo', user: { username: 'fixture' }, room: { revision, queue: upload } });
+  };
+  const f = await fixture(t, { handler, eventInterval: 40 });
+  const path = '/api/room?space=solo';
+  const stream = await events(t, `${f.origin}/api/room/events?space=solo`, 'fixture=1');
+  const initial = await stream.next(event => event.data.room?.revision === 0);
+  assert.ok(Buffer.byteLength(JSON.stringify(initial.data)) > 256 * 1024);
+  for (let next = 1; next <= 2; next++) {
+    assert.equal((await f.request(path, { method: 'POST', cookie: 'fixture=1', data: {} })).status, 200);
+    const event = await stream.next(message => message.data.room?.revision === next);
+    assert.equal(event.data.room.queue.length, 2000);
+  }
+  assert.equal(stream.ended, false);
 });
 
 test('serves only public assets, uses local homepage, supports HEAD/ranges, and bounds JSON requests', async t => {

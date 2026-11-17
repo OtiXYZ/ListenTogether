@@ -41,6 +41,7 @@ export async function toggleRoomPlayback(client, player) {
     if (attempts.get(client) !== sequence) return none('superseded');
     const current = client.getState();
     if (current.connected === false || current.user?.username !== initial.user.username
+        || current.scopeVersion !== initial.scopeVersion
         || current.currentId !== initial.currentId || versionOf(current) !== versionOf(initial)
         || Boolean(current.playing) !== Boolean(initial.playing)) {
       return none('stale', '歌曲或播放状态已更新，请重新确认。');

@@ -77,7 +77,7 @@ function limitedPayload(payload, normalize) {
 }
 
 function sanitizeFeedback(payload) {
-  if (!object(payload) || !object(payload.context) || !['web', 'android'].includes(payload.context.surface)) return null;
+  if (!object(payload) || !object(payload.context) || !['web', 'android', 'ios'].includes(payload.context.surface)) return null;
   const context = sanitizeData(payload.context);
   const events = sanitizeEvents(payload.events);
   if (!context || !events) return null;

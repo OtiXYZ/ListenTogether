@@ -17,6 +17,9 @@ const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': 
 const emptyFlow = () => ({ state: 'idle', flowId: null, qrUrl: null, qrImage: null, verificationUrl: null, verificationMessage: '', captchaId: null, challengeBusy: false, expiresAt: 0, error: '' });
 const defaultBrowserContext = () => ({ netease: true, qq: false, bilibili: false });
 const emptyBrowserBridge = () => ({ netease: { available: false } });
+const QQ_RECOMMENDATION_PATH = '/api/home-music?platform=qq&kind=daily';
+const QQ_RECOMMENDATION_CREDENTIAL_PATH = '/api/home-music/qq/credential';
+const QQ_RECOMMENDATION_AUTHORIZATION_URL = 'https://y.qq.com/n/ryqq_v2/qqmusic_skills';
 const bridgeId = value => typeof value === 'string' && /^[a-p]{32}$/.test(value);
 const bridgeKey = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 const bridgeAbort = () => new DOMException('Browser connection was cancelled.', 'AbortError');
@@ -108,6 +111,14 @@ export function officialLoginURL(platform, value) {
       && officialHosts[platform]?.has(url.hostname)
       && (platform !== 'bilibili' || (url.hostname === 'account.bilibili.com'
         ? url.pathname === '/h5/account-h5/auth/scan-web' : url.pathname === '/qrcode/h5/login')) ? url.href : null;
+  } catch { return null; }
+}
+
+function qqRecommendationAuthorizationURL(value) {
+  try {
+    const url = new URL(value);
+    return url.origin === 'https://y.qq.com' && !url.username && !url.password
+      && url.pathname === '/n/ryqq_v2/qqmusic_skills' ? url.href : null;
   } catch { return null; }
 }
 
@@ -585,9 +596,16 @@ export class PlatformAuthSession {
 
 /** Native modal presentation. It never receives or persists platform cookies. */
 export class PlatformAuth {
-  constructor({ onConnected, onDisconnected, onError, request = apiRequest, qrEncoder, deviceToken = getNetEaseDeviceToken, challenge = runNetEaseChallenge, browserConnect = requestNetEaseBrowserBridge } = {}) {
+  constructor({ onConnected, onDisconnected, onRecommendationAuthorization, onError, request = apiRequest, qrEncoder, deviceToken = getNetEaseDeviceToken, challenge = runNetEaseChallenge, browserConnect = requestNetEaseBrowserBridge } = {}) {
     this.qrEncoder = qrEncoder;
-    this.manager = new PlatformAuthSession({ request, onConnected, onDisconnected, onError, deviceToken, challenge, browserConnect });
+    this.manager = new PlatformAuthSession({
+      request, onConnected, onDisconnected, onError, deviceToken, challenge, browserConnect,
+    });
+    this.request = request;
+    this.onRecommendationAuthorization = onRecommendationAuthorization;
+    this.qqRecommendation = null;
+    this.qqRecommendationLoading = false;
+    this.qqRecommendationMutation = false;
     this.qrCache = new Map();
     this.qrGeneration = 0;
     this.ignoreCloseEvents = 0;
@@ -597,8 +615,26 @@ export class PlatformAuth {
     this.dialog.className = 'platform-auth-dialog';
     this.dialog.setAttribute('aria-labelledby', 'platform-auth-title');
     this.dialog.innerHTML = '<div class="pa-header"><div><span class="pa-eyebrow">在这里，连接你的音乐</span><h2 id="platform-auth-title">音乐账号</h2></div><button class="pa-icon-button" type="button" data-pa-action="close" aria-label="关闭音乐账号"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div><div class="pa-content"></div>';
+    this.qqRecommendationPanel = document.createElement('section');
+    this.qqRecommendationPanel.className = 'pa-qq-recommendation';
+    this.qqRecommendationPanel.hidden = !this.onRecommendationAuthorization;
+    this.qqRecommendationPanel.setAttribute('aria-labelledby', 'pa-qq-recommendation-title');
+    this.dialog.append(this.qqRecommendationPanel);
     document.body.append(this.dialog);
     this.onClick = event => this.handleClick(event);
+    this.onRecommendationSubmit = event => {
+      if (!event.target.matches('[data-pa-qq-recommendation-form]')) return;
+      event.preventDefault();
+      const field = event.target.elements.apiKey;
+      const apiKey = field.value.trim();
+      field.value = '';
+      if (!/^qmk-[A-Za-z0-9_-]{1,252}$/.test(apiKey)) {
+        this.renderQQRecommendation('请输入从 QQ 音乐获取的 API Key。');
+        this.qqRecommendationPanel.querySelector('input')?.focus();
+        return;
+      }
+      void this.changeQQRecommendation('POST', apiKey);
+    };
     this.onPageAvailability = () => this.manager.setPollingPaused(document.hidden);
     this.onNetEaseFocus = () => { if (isMobileMusicWeb() && !document.hidden) this.manager.setPollingPaused(false, 'netease'); };
     document.addEventListener('visibilitychange', this.onPageAvailability);
@@ -610,8 +646,15 @@ export class PlatformAuth {
       const frame = image?.tagName === 'IMG' ? image.closest('[data-pa-qr]') : null;
       if (frame) frame.textContent = '二维码无法显示，请取消后重新获取。';
     };
-    this.onClose = () => { if(this.ignoreCloseEvents){--this.ignoreCloseEvents;return;} ++this.qrGeneration; this.qrCache.clear(); this.manager.close(); };
+    this.onClose = () => {
+      if(this.ignoreCloseEvents){--this.ignoreCloseEvents;return;}
+      ++this.qrGeneration;
+      this.qrCache.clear();
+      this.qqRecommendationPanel.querySelector('form')?.reset();
+      this.manager.close();
+    };
     this.dialog.addEventListener('click', this.onClick);
+    this.dialog.addEventListener('submit', this.onRecommendationSubmit);
     this.dialog.addEventListener('error', this.onImageError, true);
     this.dialog.addEventListener('close', this.onClose);
     this.unsubscribe = this.manager.subscribe(state => this.render(state));
@@ -625,7 +668,106 @@ export class PlatformAuth {
       const mobile = this.dialog.ownerDocument.body.classList.contains('compact-music-ui');
       openSlidingDialog(this.dialog, mobile ? 'bottom' : 'up');
     }
+    if (this.onRecommendationAuthorization) void this.loadQQRecommendation();
     await this.manager.open();
+  }
+
+  qqRecommendationStatus() {
+    const state = this.qqRecommendation;
+    if (!state || this.qqRecommendationLoading) return '正在读取…';
+    if (state.status === 'unavailable') return state.authorized ? '已授权，暂时不可用' : '暂时无法读取';
+    if (state.authorized) return '已授权';
+    return state.credentialStored ? '需重新授权' : '未授权';
+  }
+
+  renderQQRecommendation(message = '') {
+    const panel = this.qqRecommendationPanel;
+    if (!this.onRecommendationAuthorization) {
+      panel.hidden = true;
+      return;
+    }
+    const state = this.qqRecommendation;
+    const loading = !state || this.qqRecommendationLoading;
+    const mutating = this.qqRecommendationMutation;
+    const authorized = state?.authorized === true;
+    const stored = state?.credentialStored === true;
+    const summary = this.dialog.querySelector('[data-pa-qq-recommendation-status]');
+    if (summary) {
+      summary.textContent = `每日 30 首 · ${this.qqRecommendationStatus()}`;
+      summary.classList.toggle('pa-connected', authorized && !loading);
+    }
+    const url = qqRecommendationAuthorizationURL(state?.authorizationUrl)
+      || (state?.status === 'authorization-required' ? QQ_RECOMMENDATION_AUTHORIZATION_URL : null);
+    const inApp = document.documentElement.hasAttribute('data-tongpin-android') || document.documentElement.hasAttribute('data-tongpin-ios');
+    const link = url ? `<a href="${escape(url)}"${inApp ? '' : ' target="_blank" rel="noopener noreferrer"'} referrerpolicy="no-referrer">前往 QQ 音乐获取 API Key</a>` : '';
+    const explanation = '播放账号用 QQ 扫码连接。每日 30 首需要单独通过 API Key 授权。';
+    const form = `<form data-pa-qq-recommendation-form method="post" autocomplete="off">
+      <label for="pa-qq-recommendation-key">QQ 音乐 API Key</label>
+      <div class="pa-qq-recommendation-fields">
+        <input id="pa-qq-recommendation-key" name="apiKey" type="password" maxlength="256"
+          placeholder="qmk-…" autocomplete="off" spellcheck="false" autocapitalize="none" required ${mutating ? 'disabled' : ''}>
+        <button type="submit" class="pa-button" ${mutating ? 'disabled' : ''}>${mutating ? '正在连接…' : '连接'}</button>
+      </div>
+    </form>`;
+    const disconnect = stored ? `<button type="button" class="pa-button pa-button-outline" data-pa-action="recommendation-disconnect"
+      ${mutating ? 'disabled' : ''}>${mutating ? '正在处理…' : '断开推荐授权'}</button>` : '';
+    const status = loading ? '<p class="pa-scan-hint" role="status">正在读取推荐授权…</p>'
+      : state.status === 'unavailable' && !stored && !url ? '<p class="pa-scan-hint" role="status">暂时无法读取推荐授权。</p><button type="button" class="pa-button pa-button-outline" data-pa-action="recommendation-refresh">重试</button>'
+        : authorized ? `<p class="pa-account-name" role="status">${this.qqRecommendationStatus()}</p>${disconnect}`
+          : `<p class="pa-scan-hint">${explanation} ${link}</p>${form}${disconnect}`;
+    panel.innerHTML = `<h3 id="pa-qq-recommendation-title" tabindex="-1">QQ 音乐 · 每日 30 首授权</h3>${status}
+      ${message ? `<p class="pa-card-error" role="status">${escape(message)}</p>` : ''}`;
+  }
+
+  async loadQQRecommendation() {
+    if (this.destroyed || this.qqRecommendationLoading || this.qqRecommendationMutation) return;
+    this.qqRecommendationLoading = true;
+    this.renderQQRecommendation();
+    try {
+      this.qqRecommendation = await this.recommendationRequest(QQ_RECOMMENDATION_PATH);
+      if (!this.destroyed) this.onRecommendationAuthorization?.(this.qqRecommendation);
+    } catch {
+      this.qqRecommendation = { status: 'unavailable' };
+    } finally {
+      this.qqRecommendationLoading = false;
+      if (!this.destroyed) this.renderQQRecommendation();
+    }
+  }
+
+  async recommendationRequest(path, options) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 12_000);
+    try { return await this.request(path, { ...options, signal: controller.signal }); }
+    finally { clearTimeout(timeout); }
+  }
+
+  async changeQQRecommendation(method, apiKey) {
+    if (this.qqRecommendationMutation || this.destroyed) return;
+    this.qqRecommendationMutation = true;
+    this.renderQQRecommendation();
+    let message;
+    try {
+      const result = await this.recommendationRequest(QQ_RECOMMENDATION_CREDENTIAL_PATH, {
+        method,
+        body: method === 'POST' ? { apiKey } : {},
+      });
+      if (this.destroyed) return;
+      this.qqRecommendation = method === 'POST' ? result : {
+        status: 'authorization-required', authorizationUrl: this.qqRecommendation?.authorizationUrl,
+      };
+      this.onRecommendationAuthorization?.(this.qqRecommendation);
+    } catch (error) {
+      message = method === 'DELETE' ? '暂时无法断开授权，请重试。'
+        : [400, 403, 422].includes(error?.status) ? 'QQ 音乐未接受这枚 API Key。请检查后重新填写。'
+          : '暂时无法连接 QQ 音乐，请重试。';
+    } finally {
+      this.qqRecommendationMutation = false;
+      if (!this.destroyed) {
+        this.renderQQRecommendation(message);
+        if (this.dialog.open) (message && this.qqRecommendationPanel.querySelector('input')
+          || this.qqRecommendationPanel.querySelector('h3'))?.focus({ preventScroll: true });
+      }
+    }
   }
 
   async encode(url) {
@@ -686,7 +828,9 @@ export class PlatformAuth {
     else if (!active) action = `<p class="pa-card-placeholder">${flow.state === 'expired' ? '重新生成二维码，再试一次。' : '扫码后，在手机官方页面确认。'}</p><button type="button" class="pa-button" data-pa-action="start" data-pa-platform="${platform}" ${flow.state === 'starting' ? 'disabled' : ''}>${flow.state === 'starting' ? '正在生成二维码…' : flow.state === 'expired' || flow.state === 'error' ? '重新获取二维码' : '扫码连接'}</button>`;
     const browserPanel = browserWaiting ? `<div class="pa-qr-panel"><p class="pa-card-placeholder" role="status">请在连接器中确认，并在网易云官网完成登录。确认后将验证账号连接。</p><button class="pa-text-button" type="button" data-pa-action="cancel" data-pa-platform="netease">取消连接</button></div>` : '';
     const browserAction = browserAvailable && !connected && !state.loading && !browserWaiting ? `<div class="pa-browser-connect"><button class="pa-button pa-button-outline" type="button" data-pa-action="browser-connect" data-pa-platform="netease">连接官网登录</button><p class="pa-scan-hint">仅供电脑 Edge / Chrome，连接当前同频会话。<a href="${escape(appPath('/netease-browser-bridge.zip'))}" download>下载网易云连接器</a>；安装后先在网易云官网登录，无需复制 Cookie。</p></div>` : '';
-    return `<section class="pa-card pa-card-${platform}"><div class="pa-card-header"><span class="pa-platform-mark" aria-hidden="true">${{ netease: '云', qq: 'Q', bilibili: 'B' }[platform]}</span><div><h3>${NAMES[platform]}</h3><span class="pa-connection${connected ? ' pa-connected' : ''}">${label}</span></div></div>${action}${qr}${verificationPanel}${browserPanel}${browserAction}${!active && flow.error ? `<p class="pa-card-error" role="alert">${escape(flow.error)}</p>` : ''}</section>`;
+    const isQQ = platform === 'qq';
+    const recommendation = isQQ && this.onRecommendationAuthorization ? `<span class="pa-connection pa-qq-recommendation-status${this.qqRecommendation?.authorized && !this.qqRecommendationLoading ? ' pa-connected' : ''}" data-pa-qq-recommendation-status>每日 30 首 · ${this.qqRecommendationStatus()}</span>` : '';
+    return `<section class="pa-card pa-card-${platform}"><div class="pa-card-header"><span class="pa-platform-mark" aria-hidden="true">${{ netease: '云', qq: 'Q', bilibili: 'B' }[platform]}</span><div><h3>${NAMES[platform]}</h3><span class="pa-connection${connected ? ' pa-connected' : ''}">${isQQ ? '播放 · ' : ''}${label}</span>${recommendation}</div></div>${action}${qr}${verificationPanel}${browserPanel}${browserAction}${!active && flow.error ? `<p class="pa-card-error" role="alert">${escape(flow.error)}</p>` : ''}</section>`;
   }
 
   async fillQRCodes(state) {
@@ -724,6 +868,8 @@ export class PlatformAuth {
     const { paAction: action, paPlatform: platform } = button.dataset;
     if (action === 'close') void dismissDialog(this.dialog);
     else if (action === 'refresh') this.manager.open();
+    else if (action === 'recommendation-refresh') this.loadQQRecommendation();
+    else if (action === 'recommendation-disconnect') this.changeQQRecommendation('DELETE');
     else if (action === 'start') this.manager.start(platform);
     else if (action === 'reconnect') this.manager.start(platform, { reconnect: true });
     else if (action === 'browser-connect' && canOfferNetEaseConnector()) this.manager.connectBrowser(platform);
@@ -792,6 +938,7 @@ export class PlatformAuth {
     window.removeEventListener('online', this.onPageAvailability);
     window.removeEventListener('focus', this.onNetEaseFocus);
     this.dialog.removeEventListener('click', this.onClick);
+    this.dialog.removeEventListener('submit', this.onRecommendationSubmit);
     this.dialog.removeEventListener('error', this.onImageError, true);
     this.dialog.removeEventListener('close', this.onClose);
     if (this.dialog.open) this.dialog.close();

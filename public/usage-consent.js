@@ -85,8 +85,7 @@ const explanation = `
 
 export function showUsageConsent({ storage, review = false, slide = false, beforeExit, exit = exitUsage } = {}) {
   if (activeDialog) return activeDialog;
-  const settingsLocation = document.body.classList.contains('compact-music-ui') ? '「我的 → 关于」'
-    : document.querySelector('#usage-revoke') ? '页面底部' : '左下角的账号菜单';
+  const settingsLocation = document.querySelector('#usage-revoke') ? '页面底部' : '「我的 → 关于」';
   activeDialog = new Promise(resolve => {
     const dialog = document.createElement('dialog');
     dialog.className = 'usage-consent-dialog';

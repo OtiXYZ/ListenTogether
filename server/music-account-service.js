@@ -85,6 +85,21 @@ export class MusicAccountService {
 
   cookie(owner, platform) { this._check(owner, platform); return this.vault.get(owner, platform)?.cookie; }
 
+  qqDailyKey(owner) {
+    this._check(owner, 'qq');
+    return this.vault.get(owner, 'qq-daily')?.cookie;
+  }
+
+  setQQDailyKey(owner, key) {
+    this._check(owner, 'qq');
+    this.vault.set(owner, 'qq-daily', key);
+  }
+
+  removeQQDailyKey(owner) {
+    this._check(owner, 'qq');
+    this.vault.remove(owner, 'qq-daily');
+  }
+
   _cancelPlatform(owner, platform) {
     if (!platform || platform === 'netease') this.browserBridge?.revoke(owner);
     for (const [id, flow] of this.flows) if (flow.sidHash === owner.sidHash && (!platform || flow.platform === platform)) this.flows.delete(id);
@@ -222,7 +237,8 @@ export class MusicAccountService {
   }
 
   disconnect(owner, platform) {
-    this._check(owner, platform); this._cancelPlatform(owner, platform); this.vault.remove(owner, platform);
+    this._check(owner, platform); this._cancelPlatform(owner, platform);
+    this.vault.remove(owner, platform);
     return { ok: true };
   }
 

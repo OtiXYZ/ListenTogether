@@ -64,9 +64,15 @@ test('media session actions drive playback only through injected callbacks', () 
   assert.deepEqual(calls, ['play', 'pause', 'pause', ['seek', 42.5], ['relative', 15], ['relative', -10], 'previous']);
   media.update({ track, connected: true, playing: true, status: 'playing', canSeek: true, duration: 240, canNext: false });
   assert.equal(session.handlers.nexttrack, null);
-  media.update({ track, connected: true, playing: true, status: 'playing', canSeek: true, duration: 240, canNext: true });
+  media.update({ track, connected: true, playing: true, status: 'playing', canSeek: true, duration: 240, canNext: true, canPrevious: false });
+  assert.equal(session.handlers.previoustrack, null);
   session.handlers.nexttrack();
   assert.equal(calls.at(-1), 'next');
+  media.update({ track, connected: true, canPrevious: true });
+  session.handlers.previoustrack();
+  assert.equal(calls.at(-1), 'previous');
+  media.clear();
+  assert.equal(session.handlers.previoustrack, null);
 });
 
 test('clearing and unsupported environments stay safe', () => {

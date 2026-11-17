@@ -46,7 +46,13 @@ export const userAccounts = sqliteTable("user_accounts", {
   username: text("username").primaryKey(),
   createdAt: integer("created_at").notNull(),
   lastRenamedAt: integer("last_renamed_at").notNull().default(0),
+  signupClientHash: text("signup_client_hash"),
 });
+
+export const accountDevices = sqliteTable("account_devices", {
+  username: text("username").notNull(),
+  clientHash: text("client_hash").notNull(),
+}, (table) => [uniqueIndex("account_devices_username_client_idx").on(table.username, table.clientHash)]);
 
 export const retiredNames = sqliteTable("retired_names", {
   username: text("username").primaryKey(),
@@ -75,3 +81,17 @@ export const room = sqliteTable("room", {
   revision: integer("revision").notNull(),
   stateJson: text("state_json").notNull(),
 });
+
+export const privateRooms = sqliteTable("private_rooms", {
+  id: text("id").notNull().primaryKey().references(() => room.id, { onDelete: "cascade" }),
+  codeHash: text("code_hash").notNull(),
+  lastActiveAt: integer("last_active_at").notNull(),
+}, (table) => [
+  uniqueIndex("private_rooms_code_hash_unique").on(table.codeHash),
+  index("private_rooms_activity_idx").on(table.lastActiveAt),
+]);
+
+export const privateRoomSessions = sqliteTable("private_room_sessions", {
+  sidHash: text("sid_hash").notNull().primaryKey().references(() => sessions.sidHash, { onDelete: "cascade" }),
+  roomId: text("room_id").notNull().references(() => privateRooms.id, { onDelete: "cascade" }),
+}, (table) => [index("private_room_sessions_room_idx").on(table.roomId)]);
