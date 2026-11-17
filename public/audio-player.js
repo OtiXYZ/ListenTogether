@@ -150,6 +150,7 @@ function bufferedAhead(media, position = media.currentTime) {
 export class AudioPlayer {
   constructor(client, {
     onStatus, onError, onBlocked, onTrackEnded, audio = null, syncInterval = 250,
+    resolvePublicAudioURL = null,
     eventTarget = typeof window !== 'undefined' ? window : null,
     visibilityTarget = typeof document !== 'undefined' ? document : null,
     storage = deviceStorage(), startTimeout = 10_000,
@@ -157,6 +158,7 @@ export class AudioPlayer {
   } = {}) {
     this.client = client;
     this.audio = audio || new Audio();
+    this._resolvePublicAudioURL = resolvePublicAudioURL;
     this.audio.preload = 'metadata';
     this._storage = storage;
     this._qualityPreference = 'auto';
@@ -969,6 +971,7 @@ export class AudioPlayer {
     const generation = this._generation;
     this._abort?.abort();
     this._abort = new AbortController();
+    const signal = this._abort.signal;
     this._quality = null;
     this._requestedQuality = null;
     this._qualityLimited = false;
@@ -981,7 +984,7 @@ export class AudioPlayer {
     const preferred = this._effectiveQuality();
     const fallback = this.usesWeakNetwork() && quality === 'standard' && preferred !== quality;
     const operation = nextSource ? Promise.resolve(nextSource)
-      : this.client.resolveTrack(trackId, { signal: this._abort.signal, quality });
+      : this.client.resolveTrack(trackId, { signal, quality });
     this._loading = operation;
     try {
       const resolved = await operation;
@@ -991,6 +994,13 @@ export class AudioPlayer {
       if (resolved.kind === 'client-check') {
         sourceURL = publicOuterCandidateURL(resolved, this._readPlaybackState(), trackId);
         if (quality === 'standard' || !sourceURL) throw Object.assign(new Error('平台没有返回可验证的公开音源。'), { code: 'PUBLIC_AUDIO_CANDIDATE_INVALID' });
+        if (!Object.hasOwn(resolved, 'secureUrl') && typeof this._resolvePublicAudioURL === 'function') {
+          const id = this._readPlaybackState().current.sourceId;
+          const secureUrl = await this._resolvePublicAudioURL(id, signal);
+          if (signal.aborted || this._destroyed || generation !== this._generation || trackId !== this._currentId) return;
+          sourceURL = publicOuterCandidateURL({ ...resolved, secureUrl }, this._readPlaybackState(), trackId);
+          if (!sourceURL) throw Object.assign(new Error('公开音源未返回可用的 HTTPS 地址。'), { code: 'PUBLIC_AUDIO_CANDIDATE_INVALID' });
+        }
         this._kind = 'client-check';
         this._source = PUBLIC_OUTER_SOURCE;
         this._publicOuter = true;

@@ -45,6 +45,11 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.Objects;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -61,6 +66,7 @@ public final class MainActivity extends Activity {
     private static final int AVATAR_PICKER_RESULT = 3;
     private static final String IMAGE_MIME = "image/*";
     private final Handler mainThread = new Handler(Looper.getMainLooper());
+    private final ExecutorService publicAudioWorker = new ThreadPoolExecutor(0, 2, 15, TimeUnit.SECONDS, new SynchronousQueue<>());
     private AppUpdates updates;
     private StartupUpdates startupUpdates;
     private BundledWebAssets bundledAssets;
@@ -475,6 +481,10 @@ public final class MainActivity extends Activity {
                 if (json.length() == 2 && Integer.valueOf(1).equals(json.opt("version"))) openProviderLogin();
                 return;
             }
+            if ("TONGPIN_RESOLVE_NETEASE_PUBLIC_AUDIO".equals(json.opt("type"))) {
+                resolveNetEasePublicAudio(json, reply);
+                return;
+            }
             String requestId = json.optString("requestId", null);
             if (!NetEaseGrant.isFlowId(requestId)) return;
             String flowId = json.optString("flowId", null);
@@ -510,6 +520,36 @@ public final class MainActivity extends Activity {
                 android.os.SystemClock.uptimeMillis() + expiresAt - now);
         } catch (JSONException malformed) {
             // No well-formed request ID to reply to.
+        }
+    }
+
+    private void resolveNetEasePublicAudio(JSONObject request, JavaScriptReplyProxy reply) {
+        if (!(request.opt("requestId") instanceof String requestId) || !NetEaseGrant.isFlowId(requestId)) return;
+        PageLoad page = pageLoad;
+        if (request.length() != 4 || !Integer.valueOf(1).equals(request.opt("version"))
+            || !(request.opt("trackId") instanceof String trackId) || !NetEasePublicAudio.validTrackId(trackId)) {
+            replyWithPublicAudio(page, reply, requestId, null);
+            return;
+        }
+        try {
+            publicAudioWorker.execute(() -> {
+                String url = NetEasePublicAudio.resolve(trackId);
+                mainThread.post(() -> replyWithPublicAudio(page, reply, requestId, url));
+            });
+        } catch (RejectedExecutionException busy) {
+            replyWithPublicAudio(page, reply, requestId, null);
+        }
+    }
+
+    private void replyWithPublicAudio(PageLoad page, JavaScriptReplyProxy reply, String requestId, String url) {
+        if (!currentLoad(page) || !connectorPage()) return;
+        try {
+            reply.postMessage(new JSONObject()
+                .put("type", "TONGPIN_NETEASE_PUBLIC_AUDIO_RESULT")
+                .put("requestId", requestId)
+                .put("url", url == null ? JSONObject.NULL : url).toString());
+        } catch (JSONException | IllegalStateException ignored) {
+            // The page may already have navigated away.
         }
     }
 
@@ -700,6 +740,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        publicAudioWorker.shutdownNow();
         startupUpdates.close();
         updates.close();
         destroyBrowser();

@@ -797,6 +797,31 @@ const publicCandidate = (changes = {}) => ({
   fallbackReason: '改由本机验证网易云公开外链；平台未提供可选音质和参数。', ...changes,
 });
 
+test('a native public-source lookup resolves on the device and still holds for complete duration', async () => {
+  for (const destination of ['https://m801.music.126.net/track.mp3', null, 'http://m801.music.126.net/track.mp3']) {
+    const client = new FakeClient({ playing: true });
+    client.resolve = async () => publicCandidate();
+    const audio = new FakeAudio();
+    let lookup;
+    const player = new AudioPlayer(client, {
+      audio, storage: null, syncInterval: 0,
+      resolvePublicAudioURL: async (id, signal) => { lookup = { id, signal }; return destination; },
+    });
+    await flush();
+    assert.equal(lookup.id, '1');
+    assert.equal(audio.plays, 0);
+    if (destination?.startsWith('https:')) {
+      assert.equal(audio.src, destination);
+      assert.equal(player.getStatus().kind, 'client-check');
+    } else {
+      assert.equal(player.getStatus().state, 'error');
+      assert.ok(!audio.src);
+    }
+    player.destroy();
+    assert.equal(lookup.signal.aborted, true);
+  }
+});
+
 test('a public candidate stays paused and inactive until a fresh complete metadata event', async () => {
   const client = new FakeClient({ playing: true });
   // A bogus quality claim in a candidate must never become an actual badge.

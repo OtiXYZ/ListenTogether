@@ -19,6 +19,7 @@
   if (typeof runtime.sendMessage === 'function') return;
 
   let pending = null;
+  let pendingAudio = null;
   const error = code => ({ error: { code } });
   function finish(result) {
     if (!pending) return;
@@ -28,10 +29,39 @@
     callback(result);
   }
 
+  function finishAudio(requestId, url = null) {
+    if (!pendingAudio || requestId !== pendingAudio.requestId) return;
+    const { resolve, signal, cancel, timer } = pendingAudio;
+    pendingAudio = null;
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', cancel);
+    resolve(url);
+  }
+
+  if (android) Object.defineProperty(window, 'TongpinResolveNetEasePublicAudio', {
+    value(trackId, signal) {
+      if (typeof trackId !== 'string' || !/^[1-9]\d{0,19}$/.test(trackId) || signal?.aborted) return Promise.resolve(null);
+      if (pendingAudio) finishAudio(pendingAudio.requestId);
+      const requestId = crypto.randomUUID();
+      return new Promise(resolve => {
+        const cancel = () => finishAudio(requestId);
+        pendingAudio = { requestId, resolve, signal, cancel, timer: setTimeout(cancel, 4500) };
+        signal?.addEventListener('abort', cancel, { once: true });
+        try { native.postMessage(JSON.stringify({ type: 'TONGPIN_RESOLVE_NETEASE_PUBLIC_AUDIO', version: 1, requestId, trackId })); }
+        catch { cancel(); }
+      });
+    },
+  });
+
   native.onmessage = event => {
-    if (!pending || typeof event?.data !== 'string' || event.data.length > 16_000) return;
+    if ((!pending && !pendingAudio) || typeof event?.data !== 'string' || event.data.length > 16_000) return;
     let response;
     try { response = JSON.parse(event.data); } catch { return; }
+    if (response?.type === 'TONGPIN_NETEASE_PUBLIC_AUDIO_RESULT') {
+      if (pendingAudio) finishAudio(response.requestId, typeof response.url === 'string' ? response.url : null);
+      return;
+    }
+    if (!pending) return;
     if (response?.requestId !== pending.requestId) return;
     if (Date.now() >= pending.expiresAt) { finish(error('EXPIRED')); return; }
     const envelope = response.envelope;

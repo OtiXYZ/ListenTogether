@@ -471,7 +471,11 @@ async function startSession(){
   });
   document.body.classList.add('session-active','responsive-listening-ui');
   mountMobileShell();
-  audio=new AudioPlayer(store,{onStatus:status=>{audioStatus=status;renderPlayback();maybeStartSoloTrack();},onError:report,onBlocked:()=>notify('浏览器需要你点一下播放，才能开始收听。')});
+  audio=new AudioPlayer(store,{
+    resolvePublicAudioURL: androidShell ? window.TongpinResolveNetEasePublicAudio : null,
+    onStatus:status=>{audioStatus=status;renderPlayback();maybeStartSoloTrack();},
+    onError:report,onBlocked:()=>notify('浏览器需要你点一下播放，才能开始收听。'),
+  });
   audioStatus=audio.getStatus();
   audio.audio.id='client-audio';audio.audio.hidden=true;$('#app').append(audio.audio);
   unsubscribe=store.subscribe(render);render(state);

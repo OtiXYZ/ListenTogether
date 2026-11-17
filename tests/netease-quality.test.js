@@ -250,8 +250,9 @@ test('the public route can still serve audio directly and a redirect response bo
   assert.equal(cancelled, true);
 });
 
-test('public media rejects untrusted redirect destinations and refuses non-audio or incomplete range headers', async () => {
+test('public media never follows untrusted redirects or advertises non-audio or incomplete range responses', async () => {
   for (const target of [
+    'http://music.163.com/404',
     'https://outside.invalid/song.mp3',
     'http://169.254.169.254/song.mp3',
     'https://m801.music.126.net.outside.invalid/song.mp3',
@@ -261,7 +262,10 @@ test('public media rejects untrusted redirect destinations and refuses non-audio
     'https://m801.music.126.net/not-a-song.html',
   ]) {
     const fixture = publicFixture({ outer: () => redirectTo(target), media: () => assert.fail('unsafe redirect must never be fetched') });
-    await assert.rejects(resolveTrack(publicTrack, { fetchImpl: fixture.fetchImpl }), error => error.code === 'AUDIO_UNAVAILABLE');
+    const result = await resolveTrack(publicTrack, { fetchImpl: fixture.fetchImpl });
+    assert.equal(result.kind, 'client-check');
+    assert.equal(result.url, 'https://music.163.com/song/media/outer/url?id=123.mp3');
+    assert.equal(result.secureUrl, undefined);
     assert.equal(fixture.calls.at(-1).url.pathname, '/song/media/outer/url');
   }
   for (const headers of [
@@ -271,11 +275,27 @@ test('public media rejects untrusted redirect destinations and refuses non-audio
     { 'content-type': 'audio/mpeg', 'content-range': 'bytes 0-0/3000', 'content-length': '0' },
   ]) {
     const fixture = publicFixture({ media: () => new Response(null, { status: 206, headers }) });
-    await assert.rejects(resolveTrack(publicTrack, { fetchImpl: fixture.fetchImpl }), error => error.code === 'AUDIO_UNAVAILABLE');
+    const result = await resolveTrack(publicTrack, { fetchImpl: fixture.fetchImpl });
+    assert.equal(result.kind, 'client-check');
+    assert.equal(result.secureUrl, undefined);
   }
   const loop = publicFixture({ media: () => redirectTo(securePublicUrl) });
-  await assert.rejects(resolveTrack(publicTrack, { fetchImpl: loop.fetchImpl }), error => error.code === 'AUDIO_UNAVAILABLE');
+  const result = await resolveTrack(publicTrack, { fetchImpl: loop.fetchImpl });
+  assert.equal(result.kind, 'client-check');
+  assert.equal(result.secureUrl, undefined);
   assert.equal(loop.calls.filter(call => call.url.hostname === 'm801.music.126.net').length, 4);
+});
+
+test('an unavailable server probe preserves listener validation while a canceled request returns no candidate', async () => {
+  const blocked = publicFixture({ outer: () => { throw Error('egress unavailable'); } });
+  const result = await resolveTrack(publicTrack, { fetchImpl: blocked.fetchImpl });
+  assert.equal(result.kind, 'client-check');
+  assert.equal(result.url, 'https://music.163.com/song/media/outer/url?id=123.mp3');
+  assert.equal(result.secureUrl, undefined);
+  assert.equal(result.expiresAt, null);
+  const controller = new AbortController();
+  const canceled = publicFixture({ outer: () => { controller.abort(); throw new DOMException('canceled', 'AbortError'); } });
+  await assert.rejects(resolveTrack(publicTrack, { signal: controller.signal, fetchImpl: canceled.fetchImpl }), error => error.code === 'REQUEST_ABORTED');
 });
 
 test('unverified client-check candidates are not cached with an invented lifetime', async () => {

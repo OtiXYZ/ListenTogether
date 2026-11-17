@@ -675,11 +675,13 @@ async function neteasePublicCandidate(track, sourceId, requestedQuality, options
     // browser must still reject an error/preview or a mismatched timeline.
     const url = new URL('https://music.163.com/song/media/outer/url');
     url.searchParams.set('id', `${sourceId}.mp3`);
-    const secureUrl = await neteasePublicMediaURL(url, options);
-    if (!secureUrl) return null;
+    // An egress refusal cannot decide availability on the listener's network.
+    // Keep only the fixed official route when we could not verify a CDN URL.
+    const secureUrl = await neteasePublicMediaURL(url, options).catch(() => null);
+    if (options.signal?.aborted) throw new ProviderError('REQUEST_ABORTED', '请求已取消。', 499);
     return {
       kind: 'client-check', source: 'netease-public-outer', url: url.href,
-      ...(secureUrl === url.href ? {} : { secureUrl }),
+      ...(secureUrl && secureUrl !== url.href ? { secureUrl } : {}),
       quality: null, requestedQuality, qualityLimited: true, expiresAt: null,
       fallbackReason: '改由本机验证网易云公开外链；平台未提供可选音质和参数。',
     };
