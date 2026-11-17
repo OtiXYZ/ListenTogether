@@ -8,7 +8,6 @@ import { createHandler } from '../server/api.js';
 import { createLocalServer } from '../server/local-server.js';
 
 const token = 'a'.repeat(64);
-const roomCode = 'test-listening-room-secret';
 const track = sourceId => ({
   sourceId: String(sourceId), platform: 'netease', title: `歌曲 ${sourceId}`,
   artist: '测试歌手', duration: 180, requestedBy: '不得继承',
@@ -33,6 +32,7 @@ async function fixture(t, configuredToken = token) {
   const start = async () => {
     const handler = createHandler({
       now: () => now,
+      requireAccountDevice: false,
       searchTracks: async (query, options) => {
         searchCalls.push({ query, ...options });
         return { tracks: [track(1), track(2), track(3)], platforms: [{ platform: 'netease', state: 'ok', total: 3 }] };
@@ -40,7 +40,7 @@ async function fixture(t, configuredToken = token) {
     });
     app = createLocalServer({
       dbPath, handler, eventInterval: 60_000,
-      env: { PUBLIC_ORIGIN: 'https://listen.test', ROOM_ENTRY_CODE: roomCode, ALLOWED_USERNAMES: 'Alice,Bob', LISTEN_TOGETHER_XENO_TOKEN: configuredToken },
+      env: { PUBLIC_ORIGIN: 'https://listen.test', ALLOWED_USERNAMES: 'Alice,Bob', LISTEN_TOGETHER_XENO_TOKEN: configuredToken },
     });
     const { port } = await app.listen(0, '127.0.0.1');
     base = `http://127.0.0.1:${port}`;
@@ -63,13 +63,9 @@ async function fixture(t, configuredToken = token) {
   };
   const bridge = (path, data) => request(`/api/xeno/${path}`, { data, headers: { authorization: `Bearer ${token}` } });
   const login = async username => {
-    const entry = await request('/api/room/access', { browser: true, data: { code: roomCode } });
-    assert.equal(entry.status, 200);
-    const access = entry.response.headers['set-cookie'][0].split(';')[0];
-    const result = await request('/api/login', { browser: true, headers: { cookie: access }, data: { username } });
+    const result = await request('/api/login', { browser: true, data: { username } });
     assert.equal(result.status, 200);
-    const sid = result.response.headers['set-cookie'].find(value => value.startsWith('tongpin_sid=')).split(';')[0];
-    return `${access}; ${sid}`;
+    return result.response.headers['set-cookie'].find(value => value.startsWith('tongpin_sid=')).split(';')[0];
   };
   const browser = (path, cookie, data) => request(path, { browser: true, headers: { cookie }, data });
   return {

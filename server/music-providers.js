@@ -14,6 +14,7 @@ const QQ_IMPORT_PAGING_TIMEOUT_MS = 20000;
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
 const MAX_REDIRECTS = 4;
 const REQUEST_TIMEOUT_MS = 14000;
+const NETEASE_PUBLIC_MEDIA_TIMEOUT_MS = 2500;
 const MEMBERSHIP_TIMEOUT_MS = 5000;
 const MEMBERSHIP_BODY_LIMIT = 64 * 1024;
 const LINK_HOSTS = new Set([
@@ -594,6 +595,37 @@ function neteaseQuality(song) {
   };
 }
 
+async function neteasePublicMediaURL(outer, { fetchImpl, signal }) {
+  const deadline = AbortSignal.timeout(NETEASE_PUBLIC_MEDIA_TIMEOUT_MS);
+  const probeSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  let url = outer;
+  for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects++) {
+    const response = await timedFetch(url.href, {
+      fetchImpl, signal: probeSignal, headers: { Accept: 'audio/mpeg', Range: 'bytes=0-0' },
+    });
+    void response.body?.cancel().catch(() => {});
+    if ([301, 302, 303, 307, 308].includes(response.status)) {
+      const location = response.headers.get('location');
+      if (!location || location.length > 8192 || redirects === MAX_REDIRECTS) return null;
+      const next = new URL(location, url);
+      if (next.hash || !/\.mp3$/i.test(next.pathname)) return null;
+      // The historic public route can send a cleartext Location. Validate the
+      // provider CDN and upgrade the exact signed URL before requesting it.
+      url = new URL(validateAudioUrl(next.href, 'netease'));
+      continue;
+    }
+    const type = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
+    if (!['audio/mpeg', 'audio/mp3'].includes(type)) return null;
+    const contentLength = response.headers.get('content-length');
+    const range = response.headers.get('content-range')?.match(/^bytes 0-0\/([1-9]\d*)$/i);
+    if (response.status === 206 && range && (contentLength === null || contentLength === '1')) return url.href;
+    const length = Number(contentLength);
+    if (response.status === 200 && Number.isSafeInteger(length) && length > 0) return url.href;
+    return null;
+  }
+  return null;
+}
+
 async function requestNetEaseSong(sourceId, level, { neteaseSongUrl, cookie, fetchImpl, signal }) {
   const path = '/api/song/enhance/player/url/v1';
   const headers = { Referer: 'https://music.163.com/', ...(cookie ? { Cookie: cookie } : {}) };
@@ -643,8 +675,11 @@ async function neteasePublicCandidate(track, sourceId, requestedQuality, options
     // browser must still reject an error/preview or a mismatched timeline.
     const url = new URL('https://music.163.com/song/media/outer/url');
     url.searchParams.set('id', `${sourceId}.mp3`);
+    const secureUrl = await neteasePublicMediaURL(url, options);
+    if (!secureUrl) return null;
     return {
       kind: 'client-check', source: 'netease-public-outer', url: url.href,
+      ...(secureUrl === url.href ? {} : { secureUrl }),
       quality: null, requestedQuality, qualityLimited: true, expiresAt: null,
       fallbackReason: '改由本机验证网易云公开外链；平台未提供可选音质和参数。',
     };

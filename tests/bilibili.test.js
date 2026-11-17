@@ -196,8 +196,7 @@ test('Bilibili favorites survive bootstrap and only current room audio uses a ve
         quality: { level: member ? 'hires' : 'aac', lossless: member, sampleRate: member ? 96000 : 48000 }, requestedQuality: options.quality };
     },
   });
-  const entry = 'test-bilibili-entry-123456789';
-  const app = createLocalServer({ database: db, handler, env: { ROOM_ENTRY_CODE: entry, ALLOWED_USERNAMES: '甲,乙',
+  const app = createLocalServer({ database: db, handler, env: { LEGACY_ROOM_SHARING: '1', ALLOWED_USERNAMES: '甲,乙',
     MUSIC_ACCOUNTS: { supports: platform => platform === 'bilibili', cookie: (owner, platform) =>
       platform === 'bilibili' && ownerTokens.has(owner.sidHash) ? membershipCookie : undefined,
       disconnect: owner => ownerTokens.delete(owner.sidHash) } } });
@@ -209,13 +208,13 @@ test('Bilibili favorites survive bootstrap and only current room audio uses a ve
       ...(body ? { Origin: origin, 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
     return { status: res.status, data: await res.json(), cookie: res.headers.get('set-cookie')?.split(';')[0] };
   }
-  const gate = await request('/api/room/access', null, { code: entry });
   async function login(name) {
-    const result = await request('/api/login', gate.cookie, { username: name });
-    return [result.cookie, gate.cookie].join('; ');
+    const result = await request('/api/login', null, { username: name });
+    assert.equal(result.status, 200);
+    return result.cookie;
   }
   const a = await login('甲'), b = await login('乙');
-  ownerTokens.add(createHash('sha256').update(a.split(';')[0].split('=')[1]).digest('hex'));
+  ownerTokens.add(createHash('sha256').update(a.split('=')[1]).digest('hex'));
   assert.equal((await request('/api/favorites/bilibili', null, { url: videoURL })).status, 401);
   assert.equal((await request('/api/favorites/bilibili', a, { trackId: id })).status, 403);
   const source = '/api/resolve?trackId=' + encodeURIComponent(id);

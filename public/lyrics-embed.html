@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' https: http: data:; frame-src 'self'; object-src 'none'; base-uri 'none'">
+  <title>同频歌词</title>
+  <link rel="stylesheet" href="lyrics-page.css">
+  <style>
+    html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
+    .lyrics-page.embed, .lyrics-page.embed[data-effects] { height: 100%; background: transparent; }
+    .embed [hidden] { display: none !important; }
+    .embed .folio, .embed .lp-motion-decor, .embed .lp-motion-words { position: absolute; inset: 0; }
+    .embed .folio { pointer-events: none; opacity: 0; transition: opacity .18s ease; }
+    .embed[data-folia="rendered"] .folio { opacity: 1; }
+    .embed[data-layer="lyrics"][data-folia-mode="machi"] .folio,
+    .embed[data-layer="lyrics"][data-folia-mode="nebbia"] .folio {
+      mask-image: linear-gradient(transparent, #000 13% 83%, transparent);
+    }
+    .embed .lp-motion-words, .embed .lp-motion-decor { container-type: size; }
+    .embed .folio iframe { display: block; width: 100%; height: 100%; border: 0; background: transparent; }
+    .embed .lp-motion-words { mask-image: linear-gradient(transparent, #000 8% 91%, transparent); }
+    .embed .lines {
+      position: absolute;
+      inset: 0 max(24px, calc((100% - 560px) / 2));
+      overflow: auto;
+      scrollbar-width: none;
+      overscroll-behavior: contain;
+      padding-block: 32dvh 37dvh;
+      mask-image: linear-gradient(transparent, #000 13% 85%, transparent);
+    }
+    .embed .line {
+      margin: 0;
+      padding: 10px 2px;
+      font-size: clamp(18px, 5.3vw, 27px);
+      line-height: 1.36;
+      font-weight: 650;
+      color: rgb(255 249 239 / .43);
+      overflow-wrap: anywhere;
+      transform-origin: left center;
+      transition: color .3s ease, transform .42s cubic-bezier(.25,.75,.24,1);
+    }
+    .embed .line.active { color: var(--lp-white); transform: scale(1.025); }
+    .embed .line small { display: block; margin-top: 5px; font-size: .65em; font-weight: 450; color: rgb(255 249 239 / .63); }
+    .embed .lines[data-timed="false"] { padding-block: 20px 45px; }
+    .embed .lines[data-timed="false"] .line { color: var(--lp-white); }
+    .embed .message {
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+      margin: 0;
+      text-align: center;
+      color: rgb(255 249 239 / .71);
+      font-size: 15px;
+    }
+    .embed .follow {
+      position: absolute;
+      left: 50%; bottom: 12px; transform: translateX(-50%);
+      border: 1px solid rgb(255 249 239 / .2);
+      border-radius: 999px;
+      background: rgb(40 33 30 / .86);
+      padding: 7px 14px;
+      white-space: nowrap;
+      font-size: 12px;
+    }
+  </style>
+</head>
+<body>
+  <main class="lyrics-page embed" aria-label="歌词">
+    <div class="folio" aria-hidden="true"></div>
+    <div class="lp-motion-decor" aria-hidden="true" hidden></div>
+    <div class="lp-motion-words" aria-hidden="true" hidden></div>
+    <div class="lines" aria-label="滚动浏览歌词" tabindex="0" hidden></div>
+    <p class="message" role="status" hidden></p>
+    <p class="lp-sr caption" aria-live="polite"></p>
+    <button class="follow" hidden>回到当前歌词 ↓</button>
+  </main>
+  <script>
+    (() => {
+      let queuedTrack;
+      let queuedClock;
+      let renderer;
+      window.tongpinLyrics = {
+        setTrack(track, clock) {
+          queuedTrack = track;
+          queuedClock = clock;
+          if (renderer) renderer.setTrack(track, clock);
+          else {
+            const status = document.querySelector('.message');
+            status.hidden = track.layer === 'background';
+            status.textContent = '正在加载歌词…';
+          }
+        },
+        updateClock(clock) {
+          queuedClock = clock;
+          renderer?.updateClock(clock);
+        },
+        attach(readyRenderer) {
+          renderer = readyRenderer;
+          if (queuedTrack) renderer.setTrack(queuedTrack, queuedClock);
+        }
+      };
+    })();
+  </script>
+  <script type="module">
+    import { extractArtworkPalette } from './artwork-palette.js';
+    import { FoliaLyrics } from './folia-lyrics.js';
+    import { KineticLyrics } from './kinetic-lyrics.js';
+    import { parseLrc, currentLyricIndex } from './lyrics-page.js';
+    import { foliaModes } from './playback-effects.js';
+
+    const page = document.querySelector('main');
+    const scroller = page.querySelector('.lines');
+    const message = page.querySelector('.message');
+    const caption = page.querySelector('.caption');
+    const follow = page.querySelector('.follow');
+    const decor = page.querySelector('.lp-motion-decor');
+    const words = page.querySelector('.lp-motion-words');
+    const kinetic = new KineticLyrics(decor, words);
+    const folia = new FoliaLyrics(page.querySelector('.folio'), applyFoliaState);
+    const availableModes = new Set(foliaModes.map(([id]) => id));
+    // AVPlayer time is sampled every 500 ms. Let Folia render between samples,
+    // with a finite timeout if the native player stops sending progress.
+    const nativeSampleHorizon = 0.8;
+    const themeAvatars = {
+      green: { icon: 'headphones', label: '薄荷绿耳机', color: '#cbded0', ink: '#31553c' },
+      blue: { icon: 'disc', label: '雾蓝唱片', color: '#cbdced', ink: '#2e4f73' },
+      pink: { icon: 'music', label: '浅粉音符', color: '#edcdd8', ink: '#733f56' },
+      yellow: { icon: 'radio', label: '奶油黄收音机', color: '#f0e1b0', ink: '#634b20' },
+      night: { icon: 'mic', label: '夜间麦克风', color: '#43454e', ink: '#f1f1f3' },
+    };
+    let track;
+    let clock;
+    let lines = [];
+    let translations = [];
+    let mode;
+    let layer;
+    let active = -1;
+    let browsing = false;
+    let motionFrame = 0;
+    let artworkRequest;
+    let kineticEnabled = false;
+
+    function showMessage(text) {
+      message.textContent = text;
+      message.hidden = !text || layer === 'background';
+    }
+
+    function applyFoliaState(state) {
+      page.dataset.folia = state;
+      if (layer === 'background') return;
+      if (state === 'rendered') showMessage('');
+      if (state === 'failed') showScroll();
+    }
+
+    function showScroll() {
+      if (!lines.length) return;
+      showMessage('');
+      scroller.hidden = false;
+      scroller.dataset.timed = String(Number.isFinite(lines[0].time));
+      scroller.replaceChildren(...lines.map((line, index) => {
+        const node = document.createElement('p');
+        node.className = 'line';
+        node.textContent = line.text;
+        if (translations[index]) {
+          const translation = document.createElement('small');
+          translation.textContent = translations[index];
+          node.append(translation);
+        }
+        return node;
+      }));
+      active = -1;
+      highlight(clock?.seconds ?? 0, true);
+    }
+
+    function centerLine(index, force = false) {
+      if (scroller.hidden || browsing || index < 0) return;
+      const line = scroller.children[index];
+      if (!line) return;
+      scroller.scrollTo({ top: Math.max(0, line.offsetTop + line.offsetHeight / 2 - scroller.clientHeight * 0.44),
+        behavior: force || clock?.reducedMotion ? 'instant' : 'smooth' });
+    }
+
+    function highlight(seconds, force = false) {
+      const index = currentLyricIndex(lines, seconds);
+      if (!force && active === index) return;
+      scroller.children[active]?.classList.remove('active');
+      scroller.children[index]?.classList.add('active');
+      active = index;
+      if (layer === 'lyrics' && scroller.hidden) caption.textContent = lines[index]?.text ?? '';
+      centerLine(index, force);
+    }
+
+    function suspendFollowing() {
+      if (scroller.dataset.timed !== 'true') return;
+      browsing = true;
+      follow.hidden = false;
+    }
+    scroller.addEventListener('touchmove', suspendFollowing, { passive: true });
+    scroller.addEventListener('wheel', suspendFollowing, { passive: true });
+    follow.addEventListener('click', () => {
+      browsing = false;
+      follow.hidden = true;
+      centerLine(active);
+    });
+
+    function renderMotion(stamp) {
+      if (!clock || !kineticEnabled) return;
+      const seconds = clock.seconds + (clock.playing ? (stamp - clock.received) / 1000 : 0);
+      highlight(seconds);
+      kinetic.render(seconds, active, track.duration, 0, clock.reducedMotion);
+      if (clock.playing && !clock.reducedMotion) motionFrame = requestAnimationFrame(renderMotion);
+      else motionFrame = 0;
+    }
+
+    function updateClock(data) {
+      if (!track || !Number.isFinite(data.seconds)) return;
+      const stamp = performance.now();
+      clock = { ...data, received: stamp };
+      if (folia.track) {
+        if (Number.isFinite(clock.wheelCenterY) && layer === 'background' && mode === 'pendolo') {
+          folia.setWheelCenterY(clock.wheelCenterY);
+        }
+        folia.tick({ seconds: clock.seconds, playing: clock.playing && !clock.reducedMotion,
+          reducedMotion: clock.reducedMotion, beat: 0, rate: 1, sampleHorizon: nativeSampleHorizon, trackId: track.id }, stamp);
+      }
+      highlight(clock.seconds);
+      if (kineticEnabled) {
+        cancelAnimationFrame(motionFrame);
+        renderMotion(stamp);
+      }
+    }
+
+    function stageColors(colors) {
+      return { accentColor: colors[0], secondaryColor: colors[1], backgroundColor: colors[2], primaryColor: '#fff9ef' };
+    }
+
+    function cappellaAvatars(theme, avatar = {}) {
+      const first = Object.hasOwn(themeAvatars, theme) ? theme : 'green';
+      const left = [themeAvatars[first], ...Object.keys(themeAvatars).filter(key => key !== first).map(key => themeAvatars[key])];
+      const url = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(avatar.url ?? '') ? avatar.url : undefined;
+      const color = /^#[a-f\d]{6}$/i.test(avatar.color ?? '') ? avatar.color : '#a3ad94';
+      return { left, right: { label: avatar.label || '你', initials: [...(avatar.initials || '你')].slice(0, 2).join(''), color, url } };
+    }
+
+    function setTrack(data, initialClock) {
+      artworkRequest?.abort();
+      cancelAnimationFrame(motionFrame);
+      motionFrame = 0;
+      folia.hide();
+      track = data.track;
+      layer = data.layer;
+      page.dataset.layer = layer;
+      mode = data.style;
+      page.dataset.foliaMode = mode;
+      page.dataset.folia = '';
+      lines = data.instrumental ? [] : parseLrc(data.lrc);
+      const translated = data.showTranslation ? parseLrc(data.translation) : [];
+      translations = lines.map(line => {
+        if (!Number.isFinite(line.time)) return;
+        const value = translated.find(row => Number.isFinite(row.time) && Math.abs(row.time - line.time) < 0.15)?.text;
+        return value === line.text ? undefined : value;
+      });
+      const timed = Number.isFinite(lines[0]?.time);
+      active = -1;
+      browsing = false;
+      follow.hidden = true;
+      scroller.hidden = true;
+      decorateKinetic(false);
+      caption.textContent = '';
+      showMessage(data.loading ? '正在加载歌词…' : '');
+      clock = { ...initialClock, received: performance.now() };
+      if (data.loading) return;
+      if (layer === 'lyrics' && !lines.length) {
+        showMessage(data.instrumental ? '此刻，让旋律说话。' : '这首歌暂时没有歌词');
+        return;
+      }
+      if (layer === 'lyrics' && mode === 'kinetic' && timed) {
+        decorateKinetic(true);
+        kinetic.setLines(lines, translations);
+      } else if (availableModes.has(mode) && (timed || layer === 'background')) {
+        if (layer === 'lyrics') showMessage('正在加载歌词动效…');
+        const defaults = ['#93472e', '#b1814e', '#493e36'];
+        const foliaLines = timed ? lines.map((line, index) => ({ ...line, translation: translations[index] })) : [];
+        const coverUrl = /^https?:\/\//i.test(track.coverUrl) ? track.coverUrl : '';
+        folia.show({ mode, track: { ...track, coverUrl }, lines: foliaLines, layer,
+          showTranslation: data.showTranslation,
+          wordLyrics: timed ? data.wordLyrics : undefined,
+          colors: stageColors(defaults), wheelCenterY: clock.wheelCenterY ?? undefined,
+          smoothPendolo: true, pendoloDensity: 0.5, cappellaStickers: false,
+          cappellaAvatars: mode === 'cappella' && layer === 'lyrics' ? cappellaAvatars(data.theme, data.avatar) : undefined });
+        artworkRequest = new AbortController();
+        extractArtworkPalette(coverUrl, { signal: artworkRequest.signal }).then(palette => {
+          if (!palette.sampled) return;
+          folia.setColors(stageColors(palette.colors));
+          palette.colors.forEach((color, index) => page.style.setProperty(`--lp-color-${index + 1}`, color));
+        }).catch(() => {});
+      } else if (layer === 'lyrics') showScroll();
+      updateClock(initialClock);
+    }
+
+    function decorateKinetic(enabled) {
+      kineticEnabled = enabled;
+      page.dataset.effects = enabled ? 'kinetic' : 'classic';
+      decor.hidden = !enabled;
+      words.hidden = !enabled;
+    }
+
+    window.tongpinLyrics.attach({ setTrack, updateClock });
+  </script>
+</body>
+</html>

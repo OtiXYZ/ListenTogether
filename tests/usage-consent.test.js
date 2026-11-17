@@ -138,8 +138,6 @@ test('entry points await consent before startup', async () => {
   ].map(path => readFile(new URL(`../${path}`, import.meta.url), 'utf8')));
   assert.match(app, /if \(await ensureUsageConsent\([\s\S]*await openAndroidRoom\(\);[\s\S]*await openBrowserRoom\(\)/);
   assert.match(local, /if \(await ensureUsageConsent\([\s\S]*await boot\(\)/);
-  assert.match(app, /data-action="usage"/);
-  assert.match(app, /data-action="revoke-usage"/);
   assert.ok(native.indexOf('source != web || !mainFrame') < native.indexOf('"TONGPIN_EXIT"'));
   assert.match(native, /"TONGPIN_EXIT"[\s\S]*json.length\(\) == 2 && Integer.valueOf\(1\).equals\(json.opt\("version"\)\)\) finish\(\)/);
 });

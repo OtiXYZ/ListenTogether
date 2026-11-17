@@ -326,6 +326,7 @@ function renderedLyricFixture(t) {
         style: { setProperty() {} },
         setAttribute: (key, value) => attributes.set(key, value),
         getAttribute: key => attributes.get(key),
+        toggleAttribute: (key, enabled) => enabled ? attributes.set(key, '') : attributes.delete(key),
       });
     }
     return nodes.get(selector);

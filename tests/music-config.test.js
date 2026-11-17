@@ -14,10 +14,8 @@ test('private music configuration loads only allowed server keys with environmen
     NETEASE_MUSIC_COOKIE: 'MUSIC_U=test-private', QQ_MUSIC_COOKIE: 'uin=456',
   });
   assert.deepEqual(localMusicEnvironment({ configPath: join(directory, 'missing'), environment: {} }), {});
-  await writeFile(configPath, 'ROOM_ENTRY_CODE=\n', { mode: 0o600 });
-  assert.deepEqual(localMusicEnvironment({ configPath, environment: {} }), { ROOM_ENTRY_CODE: '' });
-  await writeFile(configPath, 'ROOM_ENTRY_CODE=fixture-room-code-0123456789\n', { mode: 0o600 });
-  assert.deepEqual(localMusicEnvironment({ configPath, environment: { ROOM_ENTRY_CODE: '' } }), { ROOM_ENTRY_CODE: '' });
+  await writeFile(configPath, 'ROOM_ENTRY_CODE=obsolete\nROOM_ACCESS_SIGNING_KEY=obsolete\n', { mode: 0o600 });
+  assert.deepEqual(localMusicEnvironment({ configPath, environment: { ROOM_ENTRY_CODE: 'obsolete' } }), {});
   if (process.platform !== 'win32') {
     await chmod(configPath, 0o644);
     assert.throws(() => localMusicEnvironment({ configPath, environment: {} }), error => error.code === 'PRIVATE_CONFIG_PERMISSIONS');

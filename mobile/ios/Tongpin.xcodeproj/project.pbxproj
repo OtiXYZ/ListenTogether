@@ -1,0 +1,137 @@
+// !$*UTF8*$!
+{
+  archiveVersion = 1;
+  classes = {};
+  objectVersion = 56;
+  objects = {
+    A10000000000000000000001 = {
+      isa = PBXProject;
+      attributes = { LastUpgradeCheck = 2720; };
+      buildConfigurationList = A10000000000000000000002;
+      compatibilityVersion = "Xcode 14.0";
+      developmentRegion = "zh-Hans";
+      hasScannedForEncodings = 0;
+      knownRegions = ("zh-Hans", Base);
+      mainGroup = A10000000000000000000003;
+      productRefGroup = A10000000000000000000005;
+      projectDirPath = "";
+      projectRoot = "";
+      targets = (A20000000000000000000001);
+    };
+    A10000000000000000000002 = {
+      isa = XCConfigurationList;
+      buildConfigurations = (A10000000000000000000006, A10000000000000000000007);
+      defaultConfigurationIsVisible = 0;
+      defaultConfigurationName = Release;
+    };
+    A10000000000000000000003 = {
+      isa = PBXGroup;
+      children = (A10000000000000000000004, A30000000000000000000007, A10000000000000000000005);
+      sourceTree = "<group>";
+    };
+    A10000000000000000000004 = {
+      isa = PBXGroup;
+      path = Tongpin;
+      children = (
+        A30000000000000000000001,
+        A30000000000000000000002,
+        A30000000000000000000004,
+        A30000000000000000000005,
+        A30000000000000000000008,
+        A30000000000000000000009,
+        A3000000000000000000000A,
+        A3000000000000000000000B,
+        A3000000000000000000000C,
+      );
+      sourceTree = "<group>";
+    };
+    A10000000000000000000005 = {
+      isa = PBXGroup;
+      name = Products;
+      children = (A30000000000000000000006);
+      sourceTree = "<group>";
+    };
+    A10000000000000000000006 = {
+      isa = XCBuildConfiguration;
+      buildSettings = { SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; };
+      name = Debug;
+    };
+    A10000000000000000000007 = {
+      isa = XCBuildConfiguration;
+      buildSettings = { SWIFT_COMPILATION_MODE = wholemodule; };
+      name = Release;
+    };
+    A20000000000000000000001 = {
+      isa = PBXNativeTarget;
+      buildConfigurationList = A20000000000000000000002;
+      buildPhases = (A20000000000000000000003, A20000000000000000000004, A20000000000000000000008);
+      buildRules = ();
+      dependencies = ();
+      name = Tongpin;
+      productName = Tongpin;
+      productReference = A30000000000000000000006;
+      productType = "com.apple.product-type.application";
+    };
+    A20000000000000000000002 = {
+      isa = XCConfigurationList;
+      buildConfigurations = (A20000000000000000000005, A20000000000000000000006);
+      defaultConfigurationIsVisible = 0;
+      defaultConfigurationName = Release;
+    };
+    A20000000000000000000003 = {
+      isa = PBXSourcesBuildPhase;
+      buildActionMask = 2147483647;
+      files = (A40000000000000000000001, A40000000000000000000002, A40000000000000000000005, A40000000000000000000006, A40000000000000000000007, A40000000000000000000008, A40000000000000000000009);
+      runOnlyForDeploymentPostprocessing = 0;
+    };
+    A20000000000000000000004 = {
+      isa = PBXResourcesBuildPhase;
+      buildActionMask = 2147483647;
+      files = (A40000000000000000000004);
+      runOnlyForDeploymentPostprocessing = 0;
+    };
+    A20000000000000000000008 = {
+      isa = PBXShellScriptBuildPhase;
+      buildActionMask = 2147483647;
+      files = ();
+      inputPaths = ("$(SRCROOT)/../../scripts/build-folia.mjs", "$(SRCROOT)/../../scripts/package-ios-web-assets.mjs", "$(SRCROOT)/../../public/lyrics-embed.html");
+      name = "Bundle Local Web App";
+      outputPaths = ("$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/WebAssets/music.html", "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/WebAssets/lyrics-embed.html");
+      runOnlyForDeploymentPostprocessing = 0;
+      shellPath = /bin/sh;
+      shellScript = "set -eu\nWEB_ROOT=\"$(cd \"$SRCROOT/../..\" && pwd)\"\nnode \"$WEB_ROOT/scripts/build-folia.mjs\"\nnode \"$WEB_ROOT/scripts/package-ios-web-assets.mjs\" \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/WebAssets\"\n";
+    };
+    A20000000000000000000005 = {
+      isa = XCBuildConfiguration;
+      baseConfigurationReference = A30000000000000000000007;
+      buildSettings = {};
+      name = Debug;
+    };
+    A20000000000000000000006 = {
+      isa = XCBuildConfiguration;
+      baseConfigurationReference = A30000000000000000000007;
+      buildSettings = {};
+      name = Release;
+    };
+    A30000000000000000000001 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
+    A30000000000000000000002 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserViewController.swift; sourceTree = "<group>"; };
+    A30000000000000000000004 = { isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+    A30000000000000000000005 = { isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+    A30000000000000000000006 = { isa = PBXFileReference; explicitFileType = wrapper.application; path = Tongpin.app; sourceTree = BUILT_PRODUCTS_DIR; };
+    A30000000000000000000007 = { isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Tongpin.xcconfig; sourceTree = SOURCE_ROOT; };
+    A30000000000000000000008 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalAppServer.swift; sourceTree = "<group>"; };
+    A30000000000000000000009 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeAppView.swift; sourceTree = "<group>"; };
+    A3000000000000000000000A = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeListeningView.swift; sourceTree = "<group>"; };
+    A3000000000000000000000B = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeLibraryView.swift; sourceTree = "<group>"; };
+    A3000000000000000000000C = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativePlaybackView.swift; sourceTree = "<group>"; };
+    A40000000000000000000001 = { isa = PBXBuildFile; fileRef = A30000000000000000000001; };
+    A40000000000000000000002 = { isa = PBXBuildFile; fileRef = A30000000000000000000002; };
+    A40000000000000000000004 = { isa = PBXBuildFile; fileRef = A30000000000000000000005; };
+    A40000000000000000000005 = { isa = PBXBuildFile; fileRef = A30000000000000000000008; };
+    A40000000000000000000006 = { isa = PBXBuildFile; fileRef = A30000000000000000000009; };
+    A40000000000000000000007 = { isa = PBXBuildFile; fileRef = A3000000000000000000000A; };
+    A40000000000000000000008 = { isa = PBXBuildFile; fileRef = A3000000000000000000000B; };
+    A40000000000000000000009 = { isa = PBXBuildFile; fileRef = A3000000000000000000000C; };
+  };
+  rootObject = A10000000000000000000001;
+}

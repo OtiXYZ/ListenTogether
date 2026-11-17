@@ -1,0 +1,236 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { MemoryPresence } from './memory-presence.js';
+
+export const LEGACY_ROOM_ID = 'shared';
+export const ROOM_ABSENCE_LIMIT = 72 * 60 * 60 * 1000;
+const PRESENCE_WRITE_INTERVAL = 30_000;
+const JOIN_WINDOW = 60_000;
+const MAX_JOIN_MISSES = 8;
+const ROOM_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const CODE_PATTERN = /^[^\p{C}\p{Z}]{4,64}$/u;
+const clean = value => typeof value === 'string' ? value.trim().normalize('NFC') : '';
+const publicRoom = row => row ? { id: row.id, name: row.name } : null;
+const changed = result => Number(result.meta?.changes ?? result.changes ?? 0) > 0;
+const hashCode = code => createHash('sha256').update('tongpin-private-room\0').update(code).digest('hex');
+
+export function createPlaybackSpaces({ bad, initialRoom }) {
+  const instances = new WeakMap();
+  function instance(db) {
+    if (!instances.has(db)) instances.set(db, { runtimes: new Map(), fingers: new Map(), misses: new Map(), cleanedAt: -Infinity });
+    return instances.get(db);
+  }
+
+  function runtime(db, id, time) {
+    const { runtimes } = instance(db);
+    if (!runtimes.has(id)) runtimes.set(id, { presence: new MemoryPresence() });
+    const entry = runtimes.get(id);
+    entry.usedAt = time;
+    return entry;
+  }
+
+  function forget(env, sidHash) {
+    const { fingers, runtimes } = instance(env.DB);
+    runtimes.get(fingers.get(sidHash))?.presence.forget(sidHash);
+    fingers.delete(sidHash);
+  }
+
+  function existing(env, id) {
+    if (id === LEGACY_ROOM_ID) return { key: env.DB, env };
+    const key = instance(env.DB).runtimes.get(id);
+    return key ? { key, env: { ...env, PRESENCE: key.presence } } : null;
+  }
+
+  function hasScopedSession(env, sidHash) {
+    return instance(env.DB).fingers.has(sidHash);
+  }
+
+  function activeSpace(env, sidHash) {
+    return instance(env.DB).fingers.get(sidHash);
+  }
+
+  function renameSolo(env, oldName, newName) {
+    const { fingers, runtimes } = instance(env.DB);
+    const oldId = `solo:${oldName}`;
+    const newId = `solo:${newName}`;
+    const entry = runtimes.get(oldId);
+    if (entry) {
+      runtimes.delete(oldId);
+      runtimes.set(newId, entry);
+    }
+    for (const [sidHash, id] of fingers) if (id === oldId) fingers.set(sidHash, newId);
+  }
+
+  function ensureActive(env, session, id) {
+    const prior = activeSpace(env, session.sidHash);
+    if (prior && prior !== id) bad('space-active-elsewhere', '播放空间已切换，请刷新重试。', 409);
+  }
+
+  function touch(env, space, session, time, passive = false) {
+    const { fingers } = instance(env.DB);
+    const prior = fingers.get(session.sidHash);
+    if (passive) ensureActive(env, session, space.id);
+    const entry = runtime(env.DB, space.id, time);
+    if (prior !== space.id) forget(env, session.sidHash);
+    env.PRESENCE?.forget(session.sidHash);
+    entry.presence.touch(session, time);
+    fingers.set(session.sidHash, space.id);
+    return { ...space, key: entry, env: { ...env, PRESENCE: entry.presence } };
+  }
+
+  async function membership(db, session, time, roomId = null, withName = false) {
+    return db.prepare(`SELECT p.id, p.last_active_at${withName ? ", json_extract(r.state_json, '$.roomName') AS name" : ''}
+      FROM private_room_sessions AS b
+      JOIN private_rooms AS p ON p.id = b.room_id
+      ${withName ? 'JOIN room AS r ON r.id = p.id' : ''}
+      JOIN sessions AS s ON s.sid_hash = b.sid_hash
+      WHERE b.sid_hash = ? AND s.username = ? AND s.expires_at > ?
+        AND p.last_active_at > ? AND (? IS NULL OR p.id = ?)`)
+      .bind(session.sidHash, session.username, time, time - ROOM_ABSENCE_LIMIT, roomId, roomId).first();
+  }
+
+  async function lease(db, row, time) {
+    if (row.last_active_at > time - PRESENCE_WRITE_INTERVAL) return;
+    await db.prepare('UPDATE private_rooms SET last_active_at = ? WHERE id = ? AND last_active_at > ? AND last_active_at < ?')
+      .bind(time, row.id, time - ROOM_ABSENCE_LIMIT, time).run();
+  }
+
+  async function persistDeparture(env, session, time, destination = null) {
+    const departing = activeSpace(env, session.sidHash);
+    if (!departing || departing === destination || !ROOM_ID_PATTERN.test(departing)) return;
+    const db = env.DB;
+    await db.prepare(`UPDATE private_rooms SET last_active_at = ?
+      WHERE id = ? AND last_active_at > ? AND last_active_at < ?
+        AND EXISTS (SELECT 1 FROM private_room_sessions WHERE sid_hash = ? AND room_id = ?)`)
+      .bind(time, departing, time - ROOM_ABSENCE_LIMIT, time, session.sidHash, departing).run();
+  }
+
+  async function scope(env, session, params, time, { touchPresence = true, passivePresence = false } = {}) {
+    const kinds = params.getAll('space');
+    const ids = params.getAll('roomId');
+    if (!kinds.length && !ids.length) {
+      return { kind: 'legacy', id: LEGACY_ROOM_ID, key: env.DB, env };
+    }
+    if (kinds.length === 1 && kinds[0] === 'solo' && !ids.length) {
+      const value = { kind: 'solo', id: `solo:${session.username}` };
+      if (passivePresence) ensureActive(env, session, value.id);
+      else if (touchPresence) await persistDeparture(env, session, time, value.id);
+      return touchPresence ? touch(env, value, session, time, passivePresence) : value;
+    }
+    if (kinds.length !== 1 || kinds[0] !== 'room' || ids.length !== 1 || !ROOM_ID_PATTERN.test(ids[0])) {
+      bad('invalid-space', '播放空间参数无效。', 400);
+    }
+    const row = await membership(env.DB, session, time, ids[0]);
+    if (!row) bad('space-room-unavailable', '这个房间已离开或已过期，请重新加入。', 409);
+    const value = { kind: 'room', id: row.id };
+    if (passivePresence) ensureActive(env, session, value.id);
+    if (!touchPresence) return value;
+    if (!passivePresence) await persistDeparture(env, session, time, value.id);
+    await lease(env.DB, row, time);
+    return touch(env, value, session, time, passivePresence);
+  }
+
+  async function cleanup(db, time, force = false) {
+    const state = instance(db);
+    if (!force && state.cleanedAt > time - PRESENCE_WRITE_INTERVAL) return;
+    state.cleanedAt = time;
+    const cutoff = time - ROOM_ABSENCE_LIMIT;
+    const expired = await db.prepare('SELECT id FROM private_rooms WHERE last_active_at <= ? LIMIT 1').bind(cutoff).first();
+    if (expired) {
+      await db.prepare('DELETE FROM room WHERE id IN (SELECT id FROM private_rooms WHERE last_active_at <= ?)').bind(cutoff).run();
+    }
+    const { runtimes, misses, fingers } = state;
+    for (const [id, entry] of runtimes) if (entry.usedAt <= time - 60_000) runtimes.delete(id);
+    for (const [name, entry] of misses) if (entry.until <= time) misses.delete(name);
+    for (const [sid, id] of fingers) if (!runtimes.get(id)?.presence.isOnline(sid, time)) fingers.delete(sid);
+  }
+
+  function validateCode(input) {
+    const code = clean(input);
+    if (!CODE_PATTERN.test(code)) bad('invalid-room-code', '房间码需要 4 到 64 个无空格的字符。');
+    return hashCode(code);
+  }
+
+  function checkCodeAttempts(db, username) {
+    if (instance(db).misses.get(username)?.count >= MAX_JOIN_MISSES) {
+      bad('room-code-attempts', '尝试次数过多，请稍后再试。', 429);
+    }
+  }
+
+  function recordCodeMiss(db, username, time) {
+    const { misses } = instance(db);
+    let entry = misses.get(username);
+    if (!entry) misses.set(username, entry = { count: 0, until: time + JOIN_WINDOW });
+    entry.count++;
+  }
+
+  function bind(db, session, id, time) {
+    return db.prepare(`INSERT INTO private_room_sessions(sid_hash, room_id)
+      SELECT s.sid_hash, p.id FROM sessions AS s
+      JOIN private_rooms AS p ON p.id = ? AND p.last_active_at > ?
+      WHERE s.sid_hash = ? AND s.username = ? AND s.expires_at > ?
+      ON CONFLICT(sid_hash) DO UPDATE SET room_id = excluded.room_id`)
+      .bind(id, time - ROOM_ABSENCE_LIMIT, session.sidHash, session.username, time);
+  }
+
+  async function change(env, session, data, time, pauseSolo) {
+    const db = env.DB;
+    await cleanup(db, time, true);
+    if (data.action === 'leave') {
+      await persistDeparture(env, session, time);
+      await db.prepare('DELETE FROM private_room_sessions WHERE sid_hash = ?').bind(session.sidHash).run();
+      forget(env, session.sidHash);
+      return null;
+    }
+    if (data.action !== 'create' && data.action !== 'join') bad('unknown-space-action', '未知房间操作。');
+    const codeHash = validateCode(data.code);
+    checkCodeAttempts(db, session.username);
+    let room;
+    if (data.action === 'create') {
+      const name = clean(data.name);
+      if (!name || [...name].length > 24 || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(name)) bad('invalid-room-name', '房间名称需要 1 到 24 个字。');
+      if (await db.prepare('SELECT 1 FROM private_rooms WHERE code_hash = ?').bind(codeHash).first()) {
+        recordCodeMiss(db, session.username, time);
+        bad('room-code-taken', '这个房间码已被使用，请换一个。', 409);
+      }
+      room = { id: randomUUID(), name, last_active_at: time };
+      const pause = await pauseSolo?.();
+      await persistDeparture(env, session, time, room.id);
+      try {
+        const batch = await db.batch([
+          db.prepare(`INSERT INTO room (id, revision, state_json)
+            SELECT ?, 0, ? FROM sessions WHERE sid_hash = ? AND username = ? AND expires_at > ?`)
+            .bind(room.id, JSON.stringify({ ...initialRoom(time), roomName: name }), session.sidHash, session.username, time),
+          db.prepare(`INSERT INTO private_rooms (id, code_hash, last_active_at)
+            SELECT id, ?, ? FROM room WHERE id = ?`).bind(codeHash, time, room.id),
+          bind(db, session, room.id, time),
+          ...(pause ? [pause] : []),
+        ]);
+        if (!changed(batch[2])) bad('unauthorized', '请先输入名字登录。', 401);
+      } catch (error) {
+        if (await db.prepare('SELECT 1 FROM private_rooms WHERE code_hash = ? AND id <> ?').bind(codeHash, room.id).first()) {
+          recordCodeMiss(db, session.username, time);
+          bad('room-code-taken', '这个房间码已被使用，请换一个。', 409);
+        }
+        throw error;
+      }
+    } else {
+      room = await db.prepare(`SELECT p.id, json_extract(r.state_json, '$.roomName') AS name, p.last_active_at
+        FROM private_rooms AS p JOIN room AS r ON r.id = p.id WHERE p.code_hash = ? AND p.last_active_at > ?`)
+        .bind(codeHash, time - ROOM_ABSENCE_LIMIT).first();
+      if (!room) {
+        recordCodeMiss(db, session.username, time);
+        bad('room-code-not-found', '没有找到这个房间，请检查房间码。', 404);
+      }
+      const pause = await pauseSolo?.();
+      await persistDeparture(env, session, time, room.id);
+      const bound = pause ? (await db.batch([bind(db, session, room.id, time), pause]))[0] : await bind(db, session, room.id, time).run();
+      if (!changed(bound)) bad('unauthorized', '请先输入名字登录。', 401);
+      await lease(db, room, time);
+    }
+    touch(env, { kind: 'room', id: room.id }, session, time);
+    return publicRoom(room);
+  }
+
+  async function current(db, session, time) { return publicRoom(await membership(db, session, time, null, true)); }
+  return { scope, forget, cleanup, current, change, membership, existing, hasScopedSession, activeSpace, renameSolo };
+}

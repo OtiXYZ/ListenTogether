@@ -71,6 +71,7 @@ public final class RoomMediaService extends Service {
             @Override public void onPlay() { dispatch("play", 0); }
             @Override public void onPause() { dispatch("pause", 0); }
             @Override public void onSkipToNext() { dispatch("next", 0); }
+            @Override public void onSkipToPrevious() { dispatch("previous", 0); }
             @Override public void onSeekTo(long position) { dispatch("seek", position); }
         }, mainThread);
     }
@@ -88,6 +89,7 @@ public final class RoomMediaService extends Service {
         if (duration > 0) position = Math.min(position, duration);
         long nextActions = PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_PLAY_PAUSE;
         if (payload.optBoolean("canNext")) nextActions |= PlaybackState.ACTION_SKIP_TO_NEXT;
+        if (payload.optBoolean("canPrevious")) nextActions |= PlaybackState.ACTION_SKIP_TO_PREVIOUS;
         if (duration > 0 && payload.optBoolean("canSeek")) nextActions |= PlaybackState.ACTION_SEEK_TO;
         String artwork = payload.optString("artwork");
         Track nextTrack = new Track(payload.optString("title", "同频"), payload.optString("artist"),
@@ -167,15 +169,15 @@ public final class RoomMediaService extends Service {
             .setOnlyAlertOnce(true).setShowWhen(false).setOngoing(isPlaying())
             .setVisibility(Notification.VISIBILITY_PUBLIC).setStyle(style);
         if (cover != null) builder.setLargeIcon(cover);
+        boolean previous = (actions & PlaybackState.ACTION_SKIP_TO_PREVIOUS) != 0;
+        boolean next = (actions & PlaybackState.ACTION_SKIP_TO_NEXT) != 0;
+        if (previous) builder.addAction(action("previous", android.R.drawable.ic_media_previous, "上一首"));
         builder.addAction(isPlaying()
             ? action("pause", android.R.drawable.ic_media_pause, "暂停")
             : action("play", android.R.drawable.ic_media_play, "播放"));
-        if ((actions & PlaybackState.ACTION_SKIP_TO_NEXT) != 0) {
-            builder.addAction(action("next", android.R.drawable.ic_media_next, "下一首"));
-            style.setShowActionsInCompactView(0, 1);
-        } else {
-            style.setShowActionsInCompactView(0);
-        }
+        if (next) builder.addAction(action("next", android.R.drawable.ic_media_next, "下一首"));
+        style.setShowActionsInCompactView(previous && next ? new int[]{0, 1, 2}
+            : previous || next ? new int[]{0, 1} : new int[]{0});
         return builder.build();
     }
 
@@ -203,6 +205,7 @@ public final class RoomMediaService extends Service {
             }
             case "pause" -> { if (!isPlaying()) return; }
             case "next" -> { if ((actions & PlaybackState.ACTION_SKIP_TO_NEXT) == 0) return; }
+            case "previous" -> { if ((actions & PlaybackState.ACTION_SKIP_TO_PREVIOUS) == 0) return; }
             case "seek" -> {
                 if ((actions & PlaybackState.ACTION_SEEK_TO) == 0) return;
                 position = Math.max(0, Math.min(position, track.duration()));

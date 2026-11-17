@@ -166,24 +166,37 @@ test('NetEase preserves only explicit valid source lifetimes instead of inventin
 const publicTrack = { ...track, id: 'netease:123', duration: 100 };
 const unavailableSong = changes => json({ code: 404, url: null, payed: 0, ...changes });
 const detailResponse = changes => new Response(JSON.stringify({ code: 200, songs: [{ id: 123, fee: 0, dt: 100_000 }], ...changes }));
-function publicFixture({ player = () => unavailableSong(), detail = () => detailResponse() } = {}) {
+const publicPath = '/signed/ymusic/song.mp3?token=a%2Fb&x=x%2By';
+const securePublicUrl = `https://m801.music.126.net${publicPath}`;
+const redirectTo = location => new Response(null, { status: 302, headers: { location } });
+const rangeResponse = () => new Response(new Uint8Array([0x49]), { status: 206, headers: {
+  'content-type': 'audio/mpeg', 'content-range': 'bytes 0-0/3700000', 'content-length': '1',
+} });
+function publicFixture({
+  player = () => unavailableSong(), detail = () => detailResponse(),
+  outer = () => redirectTo(`http://m804.music.126.net${publicPath}`), media = () => rangeResponse(),
+} = {}) {
   const calls = [];
   return { calls, fetchImpl: async (input, options) => {
     const url = new URL(input); calls.push({ url, options });
-    assert.equal(url.origin, 'https://music.163.com');
-    if (url.pathname === '/api/v3/song/detail') return detail(url, options);
-    assert.equal(url.pathname, '/api/song/enhance/player/url/v1');
-    return player(url, options);
+    if (url.origin === 'https://music.163.com') {
+      if (url.pathname === '/api/v3/song/detail') return detail(url, options);
+      if (url.pathname === '/song/media/outer/url') return outer(url, options);
+      assert.equal(url.pathname, '/api/song/enhance/player/url/v1');
+      return player(url, options);
+    }
+    return media(url, options);
   } };
 }
 const detailCalls = fixture => fixture.calls.filter(call => call.url.pathname === '/api/v3/song/detail');
+const playerCalls = fixture => fixture.calls.filter(call => call.url.pathname === '/api/song/enhance/player/url/v1');
 
-test('verified free recording yields only an exact client-check route, with no quality or expiry claim', async () => {
+test('independently verified free recording keeps its client-check proof and chooses a checked HTTPS CDN destination', async () => {
   for (const quality of ['auto', 'high', 'lossless', 'hires']) {
     const fixture = publicFixture();
     const result = await resolveTrack(publicTrack, { quality, cookie: 'MUSIC_U=private-fixture', fetchImpl: fixture.fetchImpl });
     assert.deepEqual(result, {
-      kind: 'client-check', source: 'netease-public-outer', url: 'https://music.163.com/song/media/outer/url?id=123.mp3',
+      kind: 'client-check', source: 'netease-public-outer', url: 'https://music.163.com/song/media/outer/url?id=123.mp3', secureUrl: securePublicUrl,
       quality: null, requestedQuality: quality, qualityLimited: true, expiresAt: null,
       fallbackReason: '改由本机验证网易云公开外链；平台未提供可选音质和参数。',
     });
@@ -191,7 +204,11 @@ test('verified free recording yields only an exact client-check route, with no q
     assert.equal(details.length, 1);
     assert.deepEqual(JSON.parse(details[0].url.searchParams.get('c')), [{ id: '123', v: 0 }]);
     assert.equal(details[0].options.headers.Cookie, undefined, 'public metadata never receives the music grant');
-    assert.ok(fixture.calls.filter(call => call !== details[0]).every(call => call.options.headers.Cookie === 'MUSIC_U=private-fixture'));
+    const players = playerCalls(fixture);
+    assert.ok(players.every(call => call.options.headers.Cookie === 'MUSIC_U=private-fixture'));
+    const media = fixture.calls.slice(-2);
+    assert.deepEqual(media.map(call => call.url.href), [result.url, securePublicUrl]);
+    assert.ok(media.every(call => call.options.redirect === 'manual' && call.options.headers.Range === 'bytes=0-0' && call.options.headers.Cookie === undefined));
     assert.ok(!JSON.stringify(result).includes('private-fixture'));
     assert.throws(() => validateAudioUrl(result.url, 'netease'), error => error.code === 'INVALID_AUDIO_URL', 'normal CDN whitelist is not widened');
   }
@@ -215,8 +232,50 @@ test('independently confirmed fee8 detail permits a client-check candidate witho
   assert.equal(details.length, 1);
   assert.deepEqual(JSON.parse(details[0].url.searchParams.get('c')), [{ id: sourceId, v: 0 }]);
   assert.equal(details[0].options.headers.Cookie, undefined);
-  assert.ok(fixture.calls.filter(call => call !== details[0]).every(call => call.options.headers.Cookie === 'MUSIC_U=private-fixture'));
+  assert.ok(playerCalls(fixture).every(call => call.options.headers.Cookie === 'MUSIC_U=private-fixture'));
+  assert.ok(fixture.calls.slice(-2).every(call => call.options.headers.Cookie === undefined));
   assert.ok(!JSON.stringify(result).includes('private-fixture'));
+});
+
+test('the public route can still serve audio directly and a redirect response body is canceled', async () => {
+  let cancelled = false;
+  const direct = publicFixture({ outer: () => rangeResponse() });
+  const result = await resolveTrack(publicTrack, { fetchImpl: direct.fetchImpl });
+  assert.equal(result.kind, 'client-check');
+  assert.equal(result.secureUrl, undefined);
+  const fixture = publicFixture({ outer: () => new Response(new ReadableStream({
+    cancel() { cancelled = true; },
+  }), { status: 302, headers: { location: securePublicUrl } }) });
+  await resolveTrack(publicTrack, { fetchImpl: fixture.fetchImpl });
+  assert.equal(cancelled, true);
+});
+
+test('public media rejects untrusted redirect destinations and refuses non-audio or incomplete range headers', async () => {
+  for (const target of [
+    'https://outside.invalid/song.mp3',
+    'http://169.254.169.254/song.mp3',
+    'https://m801.music.126.net.outside.invalid/song.mp3',
+    'https://user:password@m801.music.126.net/song.mp3',
+    'https://m801.music.126.net:8443/song.mp3',
+    'https://m801.music.126.net/song.mp3#other',
+    'https://m801.music.126.net/not-a-song.html',
+  ]) {
+    const fixture = publicFixture({ outer: () => redirectTo(target), media: () => assert.fail('unsafe redirect must never be fetched') });
+    await assert.rejects(resolveTrack(publicTrack, { fetchImpl: fixture.fetchImpl }), error => error.code === 'AUDIO_UNAVAILABLE');
+    assert.equal(fixture.calls.at(-1).url.pathname, '/song/media/outer/url');
+  }
+  for (const headers of [
+    { 'content-type': 'text/html', 'content-range': 'bytes 0-0/3000' },
+    { 'content-type': 'audio/mpeg' },
+    { 'content-type': 'audio/mpeg', 'content-range': 'bytes 0-31/3000', 'content-length': '32' },
+    { 'content-type': 'audio/mpeg', 'content-range': 'bytes 0-0/3000', 'content-length': '0' },
+  ]) {
+    const fixture = publicFixture({ media: () => new Response(null, { status: 206, headers }) });
+    await assert.rejects(resolveTrack(publicTrack, { fetchImpl: fixture.fetchImpl }), error => error.code === 'AUDIO_UNAVAILABLE');
+  }
+  const loop = publicFixture({ media: () => redirectTo(securePublicUrl) });
+  await assert.rejects(resolveTrack(publicTrack, { fetchImpl: loop.fetchImpl }), error => error.code === 'AUDIO_UNAVAILABLE');
+  assert.equal(loop.calls.filter(call => call.url.hostname === 'm801.music.126.net').length, 4);
 });
 
 test('unverified client-check candidates are not cached with an invented lifetime', async () => {

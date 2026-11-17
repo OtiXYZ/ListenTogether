@@ -14,6 +14,8 @@ export class MemoryPresence {
   }
 
   touch({ sidHash, username, expiresAt }, now) {
+    // A slow request can finish after a newer heartbeat for this session.
+    if (this.sessions.get(sidHash)?.lastSeen > now) return;
     this.prune(now);
     // A visit belongs to the member's online window, including their other
     // sessions. Keeping the object also preserves a visit across a rename.

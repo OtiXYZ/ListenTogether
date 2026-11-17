@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { hash } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { networkInterfaces } from 'node:os';
@@ -17,9 +18,10 @@ import { MemoryPresence } from './memory-presence.js';
 import { SessionCache } from './session-cache.js';
 import { createDiagnosticLog } from './diagnostic-log.js';
 import { MAX_BATCH_BYTES, PLAYBACK_FEEDBACK_PATH } from './client-diagnostics.js';
+import { LEGACY_ROOM_ID } from './playback-spaces.js';
 
 const WEB_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
-const PRIVATE_CONFIG_KEYS = ['ALLOWED_USERNAMES', 'NETEASE_MUSIC_COOKIE', 'QQ_MUSIC_COOKIE', 'NETEASE_LOGIN_TRANSPORT', 'PUBLIC_ORIGIN', 'PUBLIC_DIRECT_ORIGIN', 'COOKIE_PATH', 'SESSION_COOKIE_NAME', 'HOMEPAGE', 'ROOM_ENTRY_CODE', 'ROOM_ACCESS_SIGNING_KEY', 'LISTEN_TOGETHER_XENO_TOKEN'];
+const PRIVATE_CONFIG_KEYS = ['ALLOWED_USERNAMES', 'NETEASE_MUSIC_COOKIE', 'QQ_MUSIC_COOKIE', 'NETEASE_LOGIN_TRANSPORT', 'PUBLIC_ORIGIN', 'PUBLIC_DIRECT_ORIGIN', 'COOKIE_PATH', 'SESSION_COOKIE_NAME', 'HOMEPAGE', 'LISTEN_TOGETHER_XENO_TOKEN'];
 
 /** Local operator configuration, never part of public/ or an API response. */
 export function localMusicEnvironment({ configPath = join(WEB_ROOT, '.local/music.env'), environment = process.env } = {}) {
@@ -31,9 +33,8 @@ export function localMusicEnvironment({ configPath = join(WEB_ROOT, '.local/musi
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
   }
-  // An explicitly empty room code is a configuration error, not an open room.
   return Object.fromEntries(PRIVATE_CONFIG_KEYS.map(key => [key, environment[key] ?? configured[key]])
-    .filter(([key, value]) => typeof value === 'string' && (value || key === 'ROOM_ENTRY_CODE' || key === 'ROOM_ACCESS_SIGNING_KEY')));
+    .filter(([, value]) => typeof value === 'string' && value));
 }
 const BODY_LIMIT = 12_000;
 const TYPES = {
@@ -46,6 +47,14 @@ const TYPES = {
   '.zip': 'application/zip',
 };
 
+function snapshotSpace(data) {
+  if (data.playbackScope === 'room' && typeof data.roomId === 'string') return data.roomId;
+  if (data.playbackScope === 'solo' && typeof data.user?.username === 'string') return `solo:${data.user.username}`;
+  return LEGACY_ROOM_ID;
+}
+
+const roomFingerprint = data => hash('sha256', JSON.stringify([data.user?.username, data.room]), 'base64url');
+
 function errorResponse(status, code, message) {
   return new Response(JSON.stringify({ error: { code, message } }), {
     status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
@@ -54,7 +63,11 @@ function errorResponse(status, code, message) {
 
 async function writeResponse(response, outgoing, head = false, stream = false) {
   outgoing.statusCode = response.status;
-  for (const [name, value] of response.headers) outgoing.setHeader(name, value);
+  for (const [name, value] of response.headers) {
+    if (name !== 'set-cookie') outgoing.setHeader(name, value);
+  }
+  const cookies = response.headers.getSetCookie();
+  if (cookies.length) outgoing.setHeader('set-cookie', cookies);
   outgoing.setHeader('x-content-type-options', 'nosniff');
   if (head) { await response.body?.cancel(); outgoing.end(); return; }
   if (stream && response.ok && response.body) {
@@ -188,58 +201,129 @@ export function createLocalServer({
   const diagnosticLog = extraEnv.CLIENT_DIAGNOSTICS || createDiagnosticLog({ directory: diagnosticsDirectory || join(dirname(databasePath), 'diagnostics') });
   const env = { ...extraEnv, DB: db, SESSION_CACHE: sessionCache, CLIENT_DIAGNOSTICS: diagnosticLog, PRESENCE: extraEnv.PRESENCE || new MemoryPresence(), PLAYLIST_IMPORT_JOBS: typeof handler.startPlaylistImports === 'function' };
   const connections = new Set();
+  const connectionsBySpace = new Map();
+  const pendingSpaces = new Set();
   let sequence = 0;
   let closing = false;
   let refreshQueue = Promise.resolve();
   let refreshScheduled = false;
+  let refreshEverything = false;
+  let maintenance = null;
+  let maintenanceAt = 0;
 
-  function disconnect(connection) {
-    if (!connections.delete(connection)) return;
-    connection.response.end();
+  function removeFromSpace(connection) {
+    const listeners = connectionsBySpace.get(connection.space);
+    listeners.delete(connection);
+    if (!listeners.size) connectionsBySpace.delete(connection.space);
+  }
+
+  function registerSpace(connection, space) {
+    if (space === connection.space) return;
+    if (connection.space !== undefined) removeFromSpace(connection);
+    if (!connectionsBySpace.has(space)) connectionsBySpace.set(space, new Set());
+    connectionsBySpace.get(space).add(connection);
+    connection.space = space;
+  }
+
+  function forgetConnection(connection) {
+    if (!connections.delete(connection)) return false;
+    removeFromSpace(connection);
+    return true;
+  }
+
+  function disconnect(connection, { force = false } = {}) {
+    if (!forgetConnection(connection)) return;
+    if (force || connection.response.writableNeedDrain) connection.response.destroy();
+    else connection.response.end();
   }
 
   async function snapshot(connection) {
-    return handler(new Request(new URL('/api/room', connection.origin), { headers: connection.headers }), env);
+    return handler(new Request(connection.snapshotURL, { headers: connection.headers }), env, { passivePresence: true });
   }
 
-  async function refresh(connection, force = false) {
-    if (!connections.has(connection) || connection.response.destroyed) return;
+  function readyConnection(connection, time) {
+    const { response } = connection;
+    if (!connections.has(connection) || response.destroyed) return false;
+    // Allow a single large playlist snapshot to drain. Skip intermediate frames
+    // for a slow peer and close its socket if it cannot drain for two keepalive periods.
+    if (response.writableNeedDrain) {
+      if (time - connection.lastSent >= 2 * keepaliveInterval) disconnect(connection, { force: true });
+      return false;
+    }
+    return true;
+  }
+
+  function sendSnapshot(connection, { payload, fingerprint, space, failed }) {
+    const time = Date.now();
+    if (!readyConnection(connection, time)) return;
+    const { response } = connection;
+    if (failed) {
+      response.write(`event: session-error\ndata: ${payload}\n\n`);
+      disconnect(connection);
+      return;
+    }
+    registerSpace(connection, space);
+    if (fingerprint !== connection.lastSnapshot) {
+      connection.lastSnapshot = fingerprint;
+      connection.lastSent = time;
+      response.write(`id: ${++sequence}\nevent: room\ndata: ${payload}\n\n`);
+    } else if (time - connection.lastSent >= keepaliveInterval) {
+      connection.lastSent = time;
+      response.write(': keepalive\n\n');
+    }
+  }
+
+  async function refresh(group) {
+    const time = Date.now();
+    const writable = group.filter(connection => readyConnection(connection, time));
+    const [representative] = writable;
+    if (!representative) return;
     try {
-      const result = await snapshot(connection);
-      if (!result.ok) {
-        // Expose only the original public error; cookies and session identifiers stay server-side.
-        const error = await result.json();
-        connection.response.write(`event: session-error\ndata: ${JSON.stringify(error)}\n\n`);
-        disconnect(connection);
-        return;
-      }
-      const data = await result.json();
-      const fingerprint = JSON.stringify(data.room);
-      if (force || fingerprint !== connection.lastSnapshot) {
-        connection.lastSnapshot = fingerprint;
-        connection.lastSent = Date.now();
-        connection.response.write(`id: ${++sequence}\nevent: room\ndata: ${JSON.stringify(data)}\n\n`);
-      } else if (Date.now() - connection.lastSent >= keepaliveInterval) {
-        connection.lastSent = Date.now();
-        connection.response.write(': keepalive\n\n');
-      }
-      if (connection.response.writableLength > 256 * 1024) disconnect(connection);
-    } catch { disconnect(connection); }
+      const result = await snapshot(representative);
+      const body = await result.text();
+      const data = JSON.parse(body);
+      const payload = /[\r\n]/.test(body) ? JSON.stringify(data) : body;
+      const packet = result.ok ? { payload, fingerprint: roomFingerprint(data), space: snapshotSpace(data) }
+        : { payload, failed: true };
+      for (const connection of writable) sendSnapshot(connection, packet);
+    } catch { for (const connection of writable) disconnect(connection); }
   }
 
-  function refreshAll() {
-    // Serialize and coalesce passes. A slow disk can leave at most one trailing
-    // pass queued, rather than accumulating a fresh pass on every timer tick.
+  function queueRefresh(space) {
+    if (closing || (space === undefined ? !connections.size : !connectionsBySpace.has(space))) return refreshQueue;
+    if (space === undefined) {
+      refreshEverything = true;
+      pendingSpaces.clear();
+    } else if (!refreshEverything) pendingSpaces.add(space);
+    // Coalesce updates arriving during a pass into one following pass.
     if (refreshScheduled) return refreshQueue;
     refreshScheduled = true;
     refreshQueue = refreshQueue.then(async () => {
+      const groups = new Map();
+      const collect = listeners => {
+        for (const connection of listeners) {
+          const group = groups.get(connection.requestKey);
+          if (group) group.push(connection);
+          else groups.set(connection.requestKey, [connection]);
+        }
+      };
+      if (refreshEverything) collect(connections);
+      else for (const id of pendingSpaces) collect(connectionsBySpace.get(id) || []);
       refreshScheduled = false;
-      for (const connection of connections) await refresh(connection);
+      refreshEverything = false;
+      pendingSpaces.clear();
+      // Only identical credentials, URL, and host share work in a pass.
+      for (const group of groups.values()) await refresh(group);
     }).catch(() => {});
     return refreshQueue;
   }
 
-  const timer = setInterval(() => { if (connections.size) void refreshAll(); }, Math.max(25, eventInterval));
+  const timer = setInterval(() => {
+    void queueRefresh();
+    if (!server.listening || !handler.cleanupPlaybackSpaces || maintenance || Date.now() < maintenanceAt) return;
+    maintenanceAt = Date.now() + 30_000;
+    maintenance = Promise.resolve().then(() => handler.cleanupPlaybackSpaces(env)).catch(() => {}).finally(() => { maintenance = null; });
+  }, Math.max(25, eventInterval));
   timer.unref();
 
   const server = createServer(async (incoming, outgoing) => {
@@ -261,7 +345,10 @@ export function createLocalServer({
         }
         const headers = new Headers();
         if (incoming.headers.cookie) headers.set('cookie', incoming.headers.cookie);
-        const connection = { response: outgoing, origin: url.origin, headers, lastSnapshot: '', lastSent: Date.now() };
+        const snapshotURL = new URL('/api/room', url.origin);
+        snapshotURL.search = url.search;
+        const requestKey = JSON.stringify([snapshotURL.href, headers.get('cookie')]);
+        const connection = { response: outgoing, snapshotURL, headers, requestKey, lastSnapshot: '', lastSent: Date.now() };
         const initial = await snapshot(connection);
         if (!initial.ok) return writeResponse(initial, outgoing);
         const data = await initial.json();
@@ -271,11 +358,12 @@ export function createLocalServer({
           connection: 'keep-alive', 'x-accel-buffering': 'no',
         });
         outgoing.write(`retry: 1000\nid: ${++sequence}\nevent: room\ndata: ${JSON.stringify(data)}\n\n`);
-        connection.lastSnapshot = JSON.stringify(data.room);
+        connection.lastSnapshot = roomFingerprint(data);
         connections.add(connection);
-        outgoing.on('close', () => connections.delete(connection));
+        registerSpace(connection, snapshotSpace(data));
+        outgoing.on('close', () => forgetConnection(connection));
         incoming.on('aborted', () => disconnect(connection));
-        void refreshAll();
+        void queueRefresh(connection.space);
         return;
       }
       if (pathname.startsWith('/api/')) {
@@ -293,12 +381,16 @@ export function createLocalServer({
           const bodyLimit = xenoBridge ? 1024 : diagnosticRequest ? MAX_BATCH_BYTES : pathname === '/api/profile/avatar' ? 25_000 : BODY_LIMIT;
           const payload = ['GET', 'HEAD'].includes(incoming.method) ? undefined : await readBody(incoming, bodyLimit);
           const request = new Request(url, { method: incoming.method, headers, signal: controller.signal, ...(payload === undefined ? {} : { body: payload }) });
-          const result = await handler(request, env, { directXenoBridge: xenoBridge });
-          if (controller.signal.aborted || outgoing.destroyed) { await result.body?.cancel(); return; }
-          const refreshNeeded = result.ok && ((['/api/room', '/api/xeno/request'].includes(pathname) && incoming.method === 'POST') || (pathname === '/api/profile/avatar' && incoming.method === 'PUT') || ['/api/login', '/api/logout'].includes(pathname));
-          await writeResponse(result, outgoing, incoming.method === 'HEAD', pathname.startsWith('/api/bilibili/media/'));
-          if (refreshNeeded) await refreshAll();
-          return;
+          let changedSpace;
+          const result = await handler(request, env, { directXenoBridge: xenoBridge, onPlaybackChange: ({ id }) => { changedSpace = id; } });
+          const refreshNeeded = result.ok && ((['/api/room', '/api/spaces', '/api/xeno/request'].includes(pathname) && incoming.method === 'POST') || (pathname === '/api/profile/avatar' && incoming.method === 'PUT') || ['/api/login', '/api/logout'].includes(pathname));
+          try {
+            if (controller.signal.aborted || outgoing.destroyed) { await result.body?.cancel(); return; }
+            await writeResponse(result, outgoing, incoming.method === 'HEAD', pathname.startsWith('/api/bilibili/media/'));
+            return;
+          } finally {
+            if (refreshNeeded) void queueRefresh(xenoBridge ? LEGACY_ROOM_ID : changedSpace);
+          }
         } finally {
           incoming.off('aborted', cancel);
           outgoing.off('close', cancel);
@@ -341,6 +433,7 @@ export function createLocalServer({
         env.MUSIC_ACCOUNTS?.close?.();
         if (server.listening) await new Promise((resolveClose, reject) => server.close(error => error ? reject(error) : resolveClose()));
         await refreshQueue;
+        await maintenance;
         await handler.stopPlaylistImports?.(db);
         if (!extraEnv.CLIENT_DIAGNOSTICS) await diagnosticLog.close();
         sessionCache?.invalidate();

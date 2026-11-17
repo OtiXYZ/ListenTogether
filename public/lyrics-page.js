@@ -13,6 +13,8 @@ const glyphs = {
   play: '<path d="m9 5 11 7-11 7z" fill="currentColor" stroke="none"/>',
   pause: '<path d="M7 5h4v14H7zM15 5h4v14h-4z" fill="currentColor" stroke="none"/>',
   next: '<path d="M19 5v14M5 5l11 7L5 19z" fill="currentColor"/>',
+  previous: '<path d="M5 5v14m14-14-11 7 11 7z" fill="currentColor"/>',
+  timer: '<circle cx="12" cy="13" r="8"/><path d="M10 2h4m-2 7v4l3 2"/>',
   volume: '<path d="m11 5-5 4H3v6h3l5 4zM15 8a6 6 0 0 1 0 8M18 5a10 10 0 0 1 0 14"/>',
   lyrics: '<path d="M5 5h14M5 10h10M5 15h14M5 20h10"/>',
   cover: '<rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="1"/>',
@@ -77,11 +79,12 @@ const previewLyrics = `[00:00.00]把窗外的风声调小
 
 /** A view of the existing player. Opening or switching panes never creates audio. */
 export class LyricsPage {
-  constructor({ onPlay, onSeek, onVolume, onNext, onUnlock, onFeedback, fetchLyrics, getAudio } = {}) {
-    this.callbacks = { onPlay, onSeek, onVolume, onNext, onUnlock, onFeedback };
+  constructor({ onPlay, onSeek, onVolume, onNext, onPrevious, onSleepTimer, onVersions, onUnlock, onFeedback, fetchLyrics, getAudio, playbackPath = path => path } = {}) {
+    this.callbacks = { onPlay, onSeek, onVolume, onNext, onPrevious, onSleepTimer, onVersions, onUnlock, onFeedback };
     this.getAudio = getAudio;
+    this.playbackPath = playbackPath;
     this.fetchLyrics = fetchLyrics || (async (id, signal) => {
-      const response = await fetch(appPath(`/api/lyrics?trackId=${encodeURIComponent(id)}`), { signal });
+      const response = await fetch(appPath(playbackPath(`/api/lyrics?trackId=${encodeURIComponent(id)}`)), { signal });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error?.message || '歌词暂时没有加载成功');
       return data;
@@ -113,11 +116,14 @@ export class LyricsPage {
                 <span class="lp-switch-to-lyrics" aria-hidden="true">${icon('lyrics')}</span>
                 <span class="lp-switch-to-cover" aria-hidden="true">${icon('cover')}</span>
               </button>
+              <button class="lp-icon" type="button" data-lp="previous" aria-label="上一首" title="上一首" hidden>${icon('previous')}</button>
               <button class="lp-play" data-lp="play" aria-label="播放">${icon('play')}</button>
               <button class="lp-icon" data-lp="next" aria-label="投票切换下一首" title="投票切歌">${icon('next')}</button>
+              <button class="lp-icon" type="button" data-lp="sleep" aria-label="睡眠定时" title="睡眠定时" aria-haspopup="dialog" hidden>${icon('timer')}</button>
             </div>
             <div class="lp-volume">${icon('volume')}<label class="lp-sr" for="lp-volume">本机音量</label><input id="lp-volume" class="lp-range" type="range" min="0" max="100" value="65"></div>
             <p class="lp-audio-note" role="status"></p>
+            ${onVersions ? '<button type="button" class="lp-feedback-link" data-lp="versions" aria-haspopup="dialog" hidden>切换音源</button>' : ''}
             ${onFeedback ? '<button type="button" class="lp-feedback-link" data-lp="feedback" hidden>前往「我的」使用 Bug 反馈</button>' : ''}
           </div>
         </div>
@@ -171,13 +177,6 @@ export class LyricsPage {
       event.preventDefault();
       this.dismiss();
     });
-    document.addEventListener('keydown', event => {
-      if (event.key !== 'Escape' || event.isComposing || !this.dialog.open) return;
-      const focusedDialog = document.activeElement?.closest('dialog[open]');
-      if (focusedDialog && focusedDialog !== this.dialog) return;
-      event.preventDefault();
-      this.dismiss();
-    }, true);
     this.dialog.addEventListener('close', () => {
       if (this.dialog.open) return;
       this.clearLyricSelection();
@@ -558,7 +557,7 @@ export class LyricsPage {
   }
 
   render() {
-    const { track, playing, preparationLabel = '', volume = .65, showVolumeSlider = false, connected = true, canSkip, members = 0, status = {} } = this.state;
+    const { track, playing, preparationLabel = '', volume = .65, showVolumeSlider = false, connected = true, canSkip, canPrevious, members = 0, solo = false, status = {} } = this.state;
     if (!track) { this.close(); return; }
     const presentation = this.playbackPresentation();
     if (this.loadedId !== track.id) {
@@ -577,31 +576,53 @@ export class LyricsPage {
       this.loadLyrics(track);
     }
     this.$('.lp-context').textContent = this.preview ? '设计预览 · 原创示例' : members ? `${members} 人正在同频` : '一起听，慢慢来';
+    if (solo && !this.preview) this.$('.lp-context').textContent = '独自听';
     this.$('.lp-kicker').textContent = preparationLabel || (this.preview || presentation.playing ? 'NOW PLAYING' : presentation.following ? '已暂停' : '本机未播放');
     const play = this.$('[data-lp="play"]');
     const blocked = ['blocked', 'error'].includes(status.state);
-    const showPause = !preparationLabel && playing && !blocked;
+    const takeover = this.state.soloNeedsTakeover;
+    const showPause = !takeover && !preparationLabel && playing && !blocked;
     const symbol = showPause ? 'pause' : 'play';
     if (play.dataset.symbol !== symbol) {
       play.dataset.symbol = symbol;
       play.innerHTML = icon(symbol);
     }
-    play.setAttribute('aria-label', preparationLabel || (blocked && playing ? '开始本机收听' : showPause ? '暂停' : '播放'));
+    play.setAttribute('aria-label', takeover ? '在这台继续听' : preparationLabel || (blocked && playing ? '开始本机收听' : showPause ? '暂停' : '播放'));
     play.setAttribute('aria-pressed', String(Boolean(showPause)));
-    play.disabled = !this.preview && (!connected || Boolean(preparationLabel));
+    play.disabled = !this.preview && (!connected || (!takeover && Boolean(preparationLabel)));
     this.$('[data-lp="next"]').disabled = this.preview || !connected || !canSkip;
-    this.$('.lp-progress').disabled = play.disabled || !(track.duration > 0);
+    const nextLabel=solo?'下一首':'投票切换下一首';
+    this.$('[data-lp="next"]').setAttribute('aria-label', nextLabel);
+    this.$('[data-lp="next"]').title=nextLabel;
+    const soloControls = solo && !this.preview;
+    this.$('.lp-transport').toggleAttribute('data-solo-controls', soloControls);
+    const previous = this.$('[data-lp="previous"]');
+    previous.hidden = !soloControls;
+    previous.disabled = !connected || !canPrevious;
+    this.$('[data-lp="sleep"]').hidden = !soloControls;
+    if (this.callbacks.onVersions) this.$('[data-lp="versions"]').hidden = !soloControls || !connected || takeover;
+    this.$('.lp-progress').disabled = play.disabled || takeover || !(track.duration > 0);
     this.$('.lp-volume').hidden = !showVolumeSlider;
     const slider = this.$('#lp-volume');
     if (document.activeElement !== slider) slider.value = volume * 100;
     slider.style.setProperty('--fill', `${volume * 100}%`);
     const detail = !connected ? '房间连接中断，正在等待重连' : status.state === 'blocked' ? '点一下播放，开始本机收听' : status.state === 'error' ? status.message || '这首歌暂时无法播放' : status.state === 'loading' ? '正在获取音源…' : '';
-    this.$('.lp-audio-note').textContent = this.preview ? '原创歌词 · 仅演示视觉与滚动，无音频' : preparationLabel ? '' : `${presentation.following ? '' : '本机未播放，歌词跟随已暂停。'}${detail}`;
+    this.$('.lp-audio-note').textContent = this.preview ? '原创歌词 · 仅演示视觉与滚动，无音频' : takeover ? '另一台设备 · 点播放可在这台继续听。' : preparationLabel ? '' : `${presentation.following ? '' : '本机未播放，歌词跟随已暂停。'}${detail}`;
     if (this.callbacks.onFeedback) {
       this.$('[data-lp="feedback"]').hidden = this.preview || Boolean(preparationLabel) || !hasPlaybackFailure(track.id, status);
     }
     this.dialog.dataset.playing = String(presentation.playing);
     this.renderProgress();
+  }
+
+  setSleepTimer({ mode = 'off', remainingMs = 0 } = {}) {
+    const button = this.$('[data-lp="sleep"]');
+    const minutes = Math.max(0, Math.ceil(remainingMs / 60_000));
+    const label = mode === 'track' ? '睡眠定时 · 这首播完后暂停'
+      : mode === 'minutes' ? `睡眠定时 · 剩余 ${minutes} 分钟` : '睡眠定时';
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    button.classList.toggle('is-active', mode !== 'off');
   }
 
   safeImage(value) {
@@ -621,7 +642,8 @@ export class LyricsPage {
     this.paletteAbort?.abort();
     this.paletteAbort = new AbortController();
     const controller = this.paletteAbort;
-    const source = this.preview ? this.safeImage(track.cover) : appPath(`/api/artwork?trackId=${encodeURIComponent(track.id)}`);
+    const path = `/api/artwork?trackId=${encodeURIComponent(track.id)}`;
+    const source = this.preview ? this.safeImage(track.cover) : appPath(this.playbackPath?.(path) || path);
     const palette = await extractArtworkPalette(source, { signal: controller.signal }).catch(() => null);
     if (!palette || controller.signal.aborted) return;
     const useTheme = !palette.sampled && document.documentElement.hasAttribute('data-theme');
@@ -844,6 +866,9 @@ export class LyricsPage {
     if (action === 'retry') this.loadLyrics(this.state.track, true);
     if (action === 'feedback') this.callbacks.onFeedback?.();
     if (action === 'next') this.callbacks.onNext?.();
+    if (action === 'previous') this.callbacks.onPrevious?.();
+    if (action === 'sleep') this.callbacks.onSleepTimer?.();
+    if (action === 'versions') this.callbacks.onVersions?.();
     if (action === 'play') {
       if (this.preview) {
         this.state.playing = !this.state.playing;

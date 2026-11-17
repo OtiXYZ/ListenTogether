@@ -1,27 +1,34 @@
 /**
  * Small, single-room listening API. Music sources normally use direct CDN URLs.
  * Bilibili uses an authenticated stream for its required referrer.
- * Username-only login is intentionally a shared-friends identity selector.
+ * Hosted accounts use device credentials. Loopback development can use test names.
  */
 import { timingSafeEqual } from 'node:crypto';
 import { ResolverCache } from './resolver-cache.js';
 import { MAX_IMPORT_TRACKS, MAX_QQ_IMPORT_TRACKS, normalizePlaylistImportInput, parseRequestedQuality, validateAudioUrl } from './music-providers.js';
+import { canRemovePlaylistDuplicates } from '../public/playlist-organization.js';
 import { MAX_SAVED_PLAYLISTS, createPlaylistImportJobs } from './playlist-import-jobs.js';
 import { createClientDiagnostics, MAX_BATCH_BYTES, PLAYBACK_FEEDBACK_PATH, playbackFeedback } from './client-diagnostics.js';
 import { BILIBILI_SOURCE_ID, bilibiliVideoURL, readBilibiliTrack, readBilibiliVideo, streamBilibiliAudio } from './bilibili.js';
 
+import { createPlaybackSpaces, LEGACY_ROOM_ID } from './playback-spaces.js';
+import { createTrackDiscovery, STARTER_TRACKS } from './recommendations.js';
+import { createHomeCharts } from './home-charts.js';
+import { createHomeDaily, QQ_DAILY_KEY_URL, validQQDailyKey } from './home-daily.js';
+import { sameRecording } from '../public/song-versions.js';
+import {
+  beginSoloPlaylist, boundSoloOrder, clearSoloQueue, forgetSoloQueueTrack, initialSoloPlayback,
+  playbackOrder, queueSoloTrack, rememberSoloTrack, reopenSoloLoop, updatePlaybackOrder,
+} from './solo-playback.js';
+
 const DEFAULT_WHITELIST = ['听众'];
 const COOKIE = 'tongpin_sid';
 const SESSION_AGE = 30 * 24 * 60 * 60 * 1000;
-const ROOM_ACCESS_COOKIE = 'tongpin_room_access';
-const ROOM_ACCESS_AGE = 30 * 24 * 60 * 60 * 1000;
-const ROOM_ENTRY_CODE_PATTERN = /^[A-Za-z0-9_-]{11,128}$/;
-const ROOM_ACCESS_SIGNING_KEY_PATTERN = /^[a-f0-9]{64}$/;
 const PRESENCE_AGE = 30_000;
 const BODY_LIMIT = 12_000;
 const PROFILE_BODY_LIMIT = 25_000;
 const AVATAR_IMAGE_LIMIT = 24_000;
-const ROOM_ID = 'shared';
+const ROOM_ID = LEGACY_ROOM_ID;
 const ROOM_ACTIVITY_LIMIT = 20;
 const DEFAULT_AVATAR_COLORS = [
   '#a34836', '#356d56', '#35649a', '#8d4a83', '#89651f', '#28737a', '#6755a0', '#934966', '#5f6731', '#4f6172', '#8a562d', '#497144',
@@ -42,7 +49,13 @@ const SEARCH_TTL = 10 * 60 * 1000;
 const SEARCH_SESSIONS = 64;
 const SEARCH_TRACKS = 160;
 const TRACK_VIP_CACHE_LIMIT = 4096;
-const MAX_CUSTOM_PLAYLIST_TRACKS = 500;
+const MAX_CUSTOM_PLAYLIST_TRACKS = MAX_QQ_IMPORT_TRACKS;
+const SHARED_QUEUE_LIMIT = 100;
+const SOLO_QUEUE_LIMIT = MAX_QQ_IMPORT_TRACKS;
+const SOLO_ACTIONS = new Set(['play-list', 'play-next', 'reorder', 'clear-queue', 'previous', 'playback-order', 'sleep-after-track', 'replace-source', 'takeover']);
+const PLAYBACK_INTENT_ACTIONS = new Set(['play', 'pause', 'seek', 'ended', 'next', 'play-list', 'play-next', 'previous', 'playback-order', 'sleep-after-track', 'replace-source', 'takeover']);
+// Native clients poll every three seconds. Let the old output see its loss of ownership first.
+const SOLO_TRANSFER_LEAD_MS = 3500;
 const PLAYLIST_NAME_MAX = 40;
 const PLAYLIST_REFRESH_TIMEOUT_MS = 12_000;
 const MAX_OPEN_PLAYLIST_REFRESHES = 8;
@@ -158,9 +171,17 @@ const cleanName = value => {
   if (length < 1 || length > NAME_MAX || /[\u0000-\u001f\u007f]/.test(name)) return '';
   return name;
 };
-const clientCookieToken = request => request.headers.get('cookie')?.split(';').map(part => part.trim()).find(part => part.startsWith(`${CLIENT_COOKIE}=`))?.slice(CLIENT_COOKIE.length + 1) || '';
+const clientCookieToken = request => {
+  const token = namedCookie(request, CLIENT_COOKIE);
+  return /^[a-f0-9]{64}$/.test(token) ? token : null;
+};
 const clientCookieValue = (request, value, env) => `${CLIENT_COOKIE}=${value}; Path=${sessionCookiePath(env)}; HttpOnly; SameSite=Lax; Max-Age=31536000${new URL(request.url).protocol === 'https:' ? '; Secure' : ''}`;
 const hoursUntil = (now, since) => Math.max(1, Math.ceil((NAME_WINDOW - (now - since)) / 3_600_000));
+
+async function signupClientHash(env, username) {
+  const account = await env.DB.prepare('SELECT signup_client_hash FROM user_accounts WHERE username = ?').bind(username).first();
+  return account?.signup_client_hash;
+}
 
 /** Configured names plus self-registered names, minus names a user has renamed away from. */
 async function nameRegistry(db) {
@@ -198,36 +219,22 @@ const cookieToken = (request, env) => namedCookie(request, sessionCookieName(env
 const privateCookie = (request, name, value, maxAge, env) => `${name}=${value}; Path=${sessionCookiePath(env)}; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${new URL(request.url).protocol === 'https:' ? '; Secure' : ''}`;
 const cookieValue = (request, value, maxAge, env) => privateCookie(request, sessionCookieName(env), value, maxAge, env);
 
-const entryCodeMessage = code => utf8.encode(`tongpin-room-entry-code:v1:${code}`);
-const roomAccessMessage = (origin, payload) => utf8.encode(`tongpin-room-access:v1:${origin}:${payload}`);
-
-async function roomAccessKey(code, signingKey) {
-  // Keep short human-entered codes out of the cookie's standalone signing key.
-  const material = signingKey === undefined ? code : `${signingKey}:${code}`;
-  const key = await crypto.subtle.importKey('raw', utf8.encode(material), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
-  const codeSignature = await crypto.subtle.sign('HMAC', key, entryCodeMessage(code));
-  return { key, codeSignature };
+function deviceHash(token) {
+  return tokenHash(`client:${token}`);
 }
 
-async function hasRoomAccess(request, origin, time, credentials) {
-  const token = namedCookie(request, ROOM_ACCESS_COOKIE);
-  const match = /^([1-9]\d{0,15})\.([a-f0-9]{64})\.([a-f0-9]{64})$/.exec(token);
-  if (!match || Number(match[1]) <= time || Number(match[1]) > time + ROOM_ACCESS_AGE) return false;
-  const { key } = await credentials;
-  const signature = Uint8Array.from(match[3].match(/../g), byte => Number.parseInt(byte, 16));
-  return crypto.subtle.verify('HMAC', key, signature, roomAccessMessage(origin, `${match[1]}.${match[2]}`));
+async function enrollAccountDevice(request, env, session, time) {
+  const existing = clientCookieToken(request);
+  const token = existing || randomToken();
+  await env.DB.prepare(`INSERT OR IGNORE INTO account_devices (username, client_hash)
+    SELECT username, ? FROM sessions WHERE sid_hash = ? AND username = ? AND expires_at > ?`)
+    .bind(await deviceHash(token), session.sidHash, session.username, time).run();
+  return existing ? {} : { 'set-cookie': clientCookieValue(request, token, env) };
 }
 
-async function unlockRoom(request, origin, time, env, credentials) {
-  const { code } = await body(request, 1024);
-  if (typeof code !== 'string' || !ROOM_ENTRY_CODE_PATTERN.test(code)) bad('invalid-room-entry-code', '房间口令不正确。', 403);
-  const { key, codeSignature } = await credentials;
-  if (!await crypto.subtle.verify('HMAC', key, codeSignature, entryCodeMessage(code))) {
-    bad('invalid-room-entry-code', '房间口令不正确。', 403);
-  }
-  const payload = `${time + ROOM_ACCESS_AGE}.${randomToken()}`;
-  const signature = hex(new Uint8Array(await crypto.subtle.sign('HMAC', key, roomAccessMessage(origin, payload))));
-  return privateCookie(request, ROOM_ACCESS_COOKIE, `${payload}.${signature}`, ROOM_ACCESS_AGE / 1000, env);
+async function recordPresence(env, session, time) {
+  if (env.PRESENCE) env.PRESENCE.touch(session, time);
+  else await env.DB.prepare('UPDATE sessions SET last_seen = ? WHERE sid_hash = ?').bind(time, session.sidHash).run();
 }
 
 async function body(request, limit = BODY_LIMIT, { checkOrigin = true } = {}) {
@@ -255,7 +262,7 @@ async function body(request, limit = BODY_LIMIT, { checkOrigin = true } = {}) {
   return result;
 }
 
-async function authenticate(request, env, now, { required = true, names = null, revisionChecked = false } = {}) {
+async function authenticate(request, env, now, { required = true, names = null, revisionChecked = false, touchPresence = true } = {}) {
   if (env.SESSION_CACHE && !revisionChecked) await env.DB.refreshAuthRevision?.();
   const token = cookieToken(request, env);
   const sidHash = /^[a-f0-9]{64}$/.test(token) ? await tokenHash(token) : '';
@@ -282,8 +289,9 @@ async function authenticate(request, env, now, { required = true, names = null, 
     return null;
   }
   const authenticated = { username: session.username, sidHash, expiresAt: session.expires_at, allowedNames: allowed };
-  if (env.PRESENCE) env.PRESENCE.touch(authenticated, now);
-  else await env.DB.prepare('UPDATE sessions SET last_seen = ? WHERE sid_hash = ?').bind(now, sidHash).run();
+  if (typeof touchPresence === 'function' ? touchPresence(sidHash) : touchPresence) {
+    await recordPresence(env, authenticated, now);
+  }
   return authenticated;
 }
 
@@ -305,7 +313,7 @@ function validAvatar(value) {
   return text && color ? { text, color } : null;
 }
 
-async function members(env, names, now) {
+async function members(env, names, now, roomId) {
   const activeIds = env.PRESENCE?.activeSessionIds?.(now);
   let onlineRows;
   let profiles;
@@ -324,10 +332,11 @@ async function members(env, names, now) {
         SELECT username, json_group_array(sid_hash) AS sid_hashes FROM sessions
         WHERE expires_at > ? AND ${env.PRESENCE ? 'sid_hash IN (SELECT value FROM json_each(?))' : 'last_seen >= ?'}
           AND username IN (SELECT value FROM json_each(?))
+          ${roomId ? 'AND EXISTS (SELECT 1 FROM private_room_sessions WHERE sid_hash = sessions.sid_hash AND room_id = ?)' : ''}
         GROUP BY username
       ) AS live LEFT JOIN user_profiles ON user_profiles.username = live.username`;
     const candidates = env.PRESENCE ? JSON.stringify(activeIds) : now - PRESENCE_AGE;
-    const valid = await env.DB.prepare(query).bind(now, candidates, JSON.stringify(names)).all();
+    const valid = await env.DB.prepare(query).bind(now, candidates, JSON.stringify(names), ...(roomId ? [roomId] : [])).all();
     profiles = valid.results || [];
     onlineRows = profiles.flatMap(row => JSON.parse(row.sid_hashes)
       .filter(sidHash => !env.PRESENCE || env.PRESENCE.isOnline(sidHash, now))
@@ -348,12 +357,15 @@ function initialRoom(now) {
   return { roomName: '把日子慢慢听', playbackVersion: 0, current: null, queue: [], playing: false, queueFinished: false, position: 0, updatedAt: now, votes: [], recent: [], activities: [] };
 }
 
-async function roomRow(db, now, { initialize = true } = {}) {
-  let row = await db.prepare('SELECT revision, state_json FROM room WHERE id = ?').bind(ROOM_ID).first();
+async function roomRow(db, now, { initialize = true, id = ROOM_ID } = {}) {
+  let row = await db.prepare('SELECT revision, state_json FROM room WHERE id = ?').bind(id).first();
   if (!row && !initialize) return { revision: 0, state: initialRoom(now) };
   if (!row) {
-    await db.prepare('INSERT OR IGNORE INTO room (id, revision, state_json) VALUES (?, ?, ?)').bind(ROOM_ID, 0, JSON.stringify(initialRoom(now))).run();
-    row = await db.prepare('SELECT revision, state_json FROM room WHERE id = ?').bind(ROOM_ID).first();
+    if (id !== ROOM_ID && !id.startsWith('solo:')) bad('space-room-unavailable', '这个房间已离开或已过期，请重新加入。', 409);
+    const state = initialRoom(now);
+    if (id.startsWith('solo:')) state.roomName = '独自听';
+    await db.prepare('INSERT OR IGNORE INTO room (id, revision, state_json) VALUES (?, ?, ?)').bind(id, 0, JSON.stringify(state)).run();
+    row = await db.prepare('SELECT revision, state_json FROM room WHERE id = ?').bind(id).first();
   }
   if (!row) bad('room-unavailable', '房间暂时不可用，请刷新重试。', 503);
   const state = parseJSON(row.state_json, initialRoom(now));
@@ -361,6 +373,7 @@ async function roomRow(db, now, { initialize = true } = {}) {
   state.activities = Array.isArray(state.activities) ? state.activities : [];
   // Older rooms recorded natural completion as paused at the track's duration.
   state.queueFinished ??= !state.playing && state.current?.duration > 0 && state.position === state.current.duration;
+  if (id.startsWith('solo:')) state.soloPlayback ??= initialSoloPlayback();
   return { revision: row.revision, state };
 }
 
@@ -369,8 +382,43 @@ function elapsed(state, now) {
   return Math.min(state.current.duration || 24 * 60 * 60, Math.max(0, state.position + (state.playing ? Math.max(0, now - state.updatedAt) / 1000 : 0)));
 }
 
-function advance(state, now, prepare = false) {
+function rememberCurrent(state, next) {
+  if (!state.current || state.current.id === next?.id) return;
+  state.recent = [state.current, ...(state.recent || []).filter(track => track.id !== state.current.id)].slice(0, 50);
+}
+
+function restartTrack(state, now, prepare = false) {
+  state.position = 0;
+  state.updatedAt = now;
+  state.queueFinished = false;
+  state.votes = [];
+  state.playbackVersion++;
+  delete state.transitionStartedAt;
+  if (prepare) {
+    state.playing = false;
+    state.transitionStartedAt = now;
+  }
+}
+
+function advance(state, now, prepare = false, natural = false) {
   const preparing = state.transitionStartedAt != null;
+  const solo = state.soloPlayback;
+  let reopened = false;
+  if (solo && state.current) {
+    delete solo.sleepAfter;
+    if (natural && solo.repeat === 'one') {
+      restartTrack(state, now, true);
+      return true;
+    }
+    if (!state.queue.length && solo.repeat === 'all') {
+      reopenSoloLoop(state);
+      reopened = true;
+      if (natural && !state.queue.length) {
+        restartTrack(state, now, true);
+        return true;
+      }
+    }
+  }
   delete state.transitionStartedAt;
   state.playbackVersion++;
   state.queueFinished = !state.queue.length;
@@ -380,8 +428,10 @@ function advance(state, now, prepare = false) {
     state.updatedAt = now;
     return false;
   }
-  if (state.current) state.recent = [state.current, ...(state.recent || []).filter(track => track.id !== state.current.id)].slice(0, 50);
+  rememberCurrent(state, state.queue[0]);
+  if (solo && !reopened) rememberSoloTrack(solo, state.current, SOLO_QUEUE_LIMIT);
   state.current = state.queue.shift();
+  if (solo) forgetSoloQueueTrack(solo, state.current.id);
   state.position = 0;
   state.updatedAt = now;
   state.votes = [];
@@ -408,7 +458,25 @@ function reconcilePlayback(state, now) {
     return advance(state, now, true);
   }
   if (!state.current?.duration || elapsed(state, now) < state.current.duration) return false;
-  advance(state, now, true);
+  if (state.soloPlayback?.sleepAfter?.trackId === state.current.id) {
+    delete state.soloPlayback.sleepAfter;
+    state.position = state.current.duration;
+    state.updatedAt = now;
+    state.playing = false;
+    state.queueFinished = false;
+    state.playbackVersion++;
+    return true;
+  }
+  advance(state, now, true, true);
+  return true;
+}
+
+function clearInactiveSleepTimer(state, online) {
+  online = playbackListeners(state, online);
+  const sleep = state.soloPlayback?.sleepAfter;
+  if (!sleep) return false;
+  if (sleep.trackId === state.current?.id && online.sessions.size === 1 && online.sessions.has(sleep.sidHash)) return false;
+  delete state.soloPlayback.sleepAfter;
   return true;
 }
 
@@ -420,7 +488,30 @@ function assertPlaybackIntent(data, state) {
   }
 }
 
+function playbackDevice(params) {
+  const values = params.getAll('device');
+  if (!values.length) return null;
+  if (values.length !== 1 || !/^[a-f0-9]{32}$/.test(values[0])) bad('invalid-device', '播放设备标识无效。');
+  return values[0];
+}
+
+function ownsSoloOutput(output, sidHash, device) {
+  return Boolean(device && output?.sidHash === sidHash && output.device === device);
+}
+
+function assertSoloOutput(state, sidHash, device) {
+  if (state.soloDevice && !ownsSoloOutput(state.soloDevice, sidHash, device)) {
+    bad('solo-output-remote', '正在另一台设备收听，请先选择「在这台继续听」。', 409);
+  }
+}
+
+function playbackListeners(state, online) {
+  const owner = state.soloDevice?.sidHash;
+  return owner ? { ...online, sessions: new Set(online.sessions.has(owner) ? [owner] : []) } : online;
+}
+
 function transitionStatus(db, state, online, readiness, report) {
+  online = playbackListeners(state, online);
   const startedAt = state.transitionStartedAt;
   if (!Number.isSafeInteger(startedAt) || !state.current?.id) {
     readiness.delete(db);
@@ -461,12 +552,13 @@ function settleTransition(state, transition, now) {
 }
 
 function snapshot(row, online, now, transition) {
-  const { recent, transitionStartedAt, queueFinished, activities, xenoRequests, xenoSkipVotes, ...publicState } = row.state;
+  const { recent, transitionStartedAt, queueFinished, activities, xenoRequests, xenoSkipVotes, soloPlayback, ...publicState } = row.state;
   return {
     ...clone(publicState), revision: row.revision, members: online.members, threshold: majority(online.members.length),
     activities: [...activities, ...online.joins].sort((a, b) => b.time - a.time).slice(0, ROOM_ACTIVITY_LIMIT),
     transition,
     startAt: row.state.playing && row.state.updatedAt > now ? row.state.updatedAt : null,
+    ...(soloPlayback ? { playbackOrder: playbackOrder(row.state), sleepAfterTrack: Boolean(soloPlayback.sleepAfter) } : {}),
   };
 }
 
@@ -475,14 +567,17 @@ function addRoomActivity(activities, entry) {
   activities.splice(ROOM_ACTIVITY_LIMIT);
 }
 
-async function saveCAS(db, revision, state) {
-  const result = await db.prepare('UPDATE room SET state_json = ?, revision = revision + 1 WHERE id = ? AND revision = ?').bind(JSON.stringify(state), ROOM_ID, revision).run();
+const playbackScopeReceipt = space => space.kind === 'legacy' ? {}
+  : space.kind === 'room' ? { playbackScope: 'room', roomId: space.id } : { playbackScope: 'solo' };
+
+async function saveCAS(db, revision, state, id = ROOM_ID) {
+  const result = await db.prepare('UPDATE room SET state_json = ?, revision = revision + 1 WHERE id = ? AND revision = ?').bind(JSON.stringify(state), id, revision).run();
   return Number(result.meta?.changes ?? result.changes ?? 0) > 0;
 }
 
-async function readRoom(db, online, clock, readiness, report) {
+async function readRoom(db, online, clock, readiness, report, { id = ROOM_ID, key = db } = {}) {
   for (let attempt = 0; attempt < 4; attempt++) {
-    const row = await roomRow(db, clock());
+    const row = await roomRow(db, clock(), { id });
     // Choose a future start after the SQL reads so slow storage cannot eat
     // the entire lead time before the scheduling CAS even begins.
     const now = clock();
@@ -490,15 +585,16 @@ async function readRoom(db, online, clock, readiness, report) {
     const votes = row.state.votes.filter(name => active.has(name));
     let changed = JSON.stringify(votes) !== JSON.stringify(row.state.votes);
     row.state.votes = votes;
-    const transition = transitionStatus(db, row.state, online, readiness, report);
+    const transition = transitionStatus(key, row.state, online, readiness, report);
+    changed = clearInactiveSleepTimer(row.state, online) || changed;
     changed = settleTransition(row.state, transition, now) || changed;
     changed = reconcilePlayback(row.state, now) || changed;
     const threshold = majority(online.members.length);
     const qualified = row.state.queue.length && row.state.votes.length >= threshold;
     if (!changed && !qualified) return snapshot(row, online, now, transition);
     if (qualified) advanceFromVote(row, now, threshold);
-    if (await saveCAS(db, row.revision, row.state)) {
-      return snapshot({ revision: row.revision + 1, state: row.state }, online, now, transitionStatus(db, row.state, online, readiness));
+    if (await saveCAS(db, row.revision, row.state, id)) {
+      return snapshot({ revision: row.revision + 1, state: row.state }, online, now, transitionStatus(key, row.state, online, readiness));
     }
   }
   bad('room-busy', '房间正在更新，请稍后再试。', 409);
@@ -597,6 +693,47 @@ async function setPlaylistRefresh(db, session, id, refreshOnOpen, time) {
   bad('unauthorized', '登录状态已更新，请重新登录。', 401);
 }
 
+function playlistVersion(value) {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
+function playlistCreationSource(source) {
+  if (source === undefined) return undefined;
+  if (source?.kind === 'queue' && (source.revision === undefined || playlistVersion(source.revision))) {
+    return { kind: 'queue' };
+  }
+  if (source?.kind === 'playlist' && typeof source.id === 'string' && source.id && source.id.length <= 100 &&
+    (source.updatedAt === undefined || playlistVersion(source.updatedAt))) {
+    return { kind: 'playlist', id: source.id };
+  }
+  bad('invalid-playlist-source', '请选择一张导入歌单或个人待播列表。');
+}
+
+async function snapshotPlaylistTracks(db, username, source, time) {
+  if (!source) return [];
+  let rows;
+  if (source.kind === 'queue') {
+    const row = await roomRow(db, time, { id: `solo:${username}`, initialize: false });
+    if (source.revision !== undefined && source.revision !== row.revision) {
+      bad('playlist-queue-changed', '个人待播列表已更新，请重新打开保存窗口。', 409);
+    }
+    rows = row.state.queue;
+    if (!rows?.length) bad('empty-playlist', '个人待播列表没有待保存的歌曲。', 409);
+  } else {
+    const row = await readImportedPlaylist(db, username, source.id);
+    if (source.updatedAt !== undefined && source.updatedAt !== row.updated_at) {
+      bad('playlist-stale', '原歌单已更新，请刷新后重新复制。', 409);
+    }
+    rows = savedPlaylist(row).tracks;
+  }
+  if (!Array.isArray(rows) || rows.length > MAX_CUSTOM_PLAYLIST_TRACKS) {
+    bad('playlist-track-limit', `自建歌单最多保存 ${MAX_CUSTOM_PLAYLIST_TRACKS} 首。`, 409);
+  }
+  const tracks = rows.map(normalizeTrack);
+  if (tracks.some(track => !track)) bad('invalid-playlist-tracks', '这张列表有无法保存的歌曲，请刷新后重试。', 409);
+  return tracks;
+}
+
 async function createCustomPlaylist(db, session, data, time) {
   const name = typeof data.name === 'string' ? data.name.trim() : '';
   if (!name || [...name].length > PLAYLIST_NAME_MAX || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(name)) {
@@ -605,7 +742,26 @@ async function createCustomPlaylist(db, session, data, time) {
   const sourceId = data.requestId === undefined ? randomToken().slice(0, 32) : data.requestId;
   if (typeof sourceId !== 'string' || !/^[a-f0-9]{32}$/.test(sourceId)) bad('invalid-request-id', '新建歌单的请求编号无效。');
   const { username, sidHash } = session;
-  const playlist = { id: crypto.randomUUID(), platform: 'custom', sourceId, name, tracks: [], total: 0, updatedAt: time };
+  const creationSource = playlistCreationSource(data.source);
+  const savedCreation = async () => {
+    const row = await db.prepare(`SELECT id, data_json, updated_at FROM user_playlists
+      WHERE username = ? AND platform = 'custom' AND source_id = ?
+        AND EXISTS (SELECT 1 FROM sessions WHERE sid_hash = ? AND username = ? AND expires_at > ?)`)
+      .bind(username, sourceId, sidHash, username, time).first();
+    if (!row) return null;
+    const previous = savedPlaylist(row);
+    if (previous.name !== name || previous.creationSource?.kind !== creationSource?.kind || previous.creationSource?.id !== creationSource?.id) {
+      bad('playlist-request-conflict', '这个请求编号已用于新建另一张歌单。', 409);
+    }
+    return { playlist: previous, created: false };
+  };
+  // A retry of an acknowledged snapshot must return the original creation
+  // even if the source queue or imported playlist has changed meanwhile.
+  const existing = await savedCreation();
+  if (existing) return existing;
+  const tracks = await snapshotPlaylistTracks(db, username, data.source, time);
+  const playlist = { id: crypto.randomUUID(), platform: 'custom', sourceId, name, tracks, total: tracks.length, updatedAt: time,
+    ...(creationSource ? { creationSource } : {}) };
   const saved = await db.prepare(`
     INSERT INTO user_playlists (id, username, platform, source_id, name, data_json, updated_at)
     SELECT ?, username, 'custom', ?, ?, ?, ? FROM sessions
@@ -616,13 +772,8 @@ async function createCustomPlaylist(db, session, data, time) {
   `).bind(playlist.id, sourceId, name, JSON.stringify(playlist), time, sidHash, username, time, username, MAX_SAVED_PLAYLISTS).first();
   if (saved) return { playlist, created: true };
 
-  const existing = await db.prepare("SELECT data_json FROM user_playlists WHERE username = ? AND platform = 'custom' AND source_id = ?")
-    .bind(username, sourceId).first();
-  if (existing) {
-    const previous = JSON.parse(existing.data_json);
-    if (previous.name !== name) bad('playlist-request-conflict', '这个请求编号已用于新建另一张歌单。', 409);
-    return { playlist: previous, created: false };
-  }
+  const concurrent = await savedCreation();
+  if (concurrent) return concurrent;
   const active = await db.prepare('SELECT 1 FROM sessions WHERE sid_hash = ? AND username = ? AND expires_at > ?').bind(sidHash, username, time).first();
   if (!active) bad('unauthorized', '登录状态已更新，请重新登录。', 401);
   bad('playlist-limit', '每位用户最多保存 20 个歌单。', 409);
@@ -660,6 +811,113 @@ async function editCustomPlaylist(db, session, id, trackId, { remove, readTrack,
   bad('playlist-busy', '歌单正在更新，请稍后再试。', 409);
 }
 
+async function editablePlaylistRow(db, username, id, updatedAt) {
+  if (typeof id !== 'string' || !id || id.length > 100 || !playlistVersion(updatedAt)) {
+    bad('invalid-playlist-edit', '请选择要整理的歌单。');
+  }
+  const row = await db.prepare('SELECT id, platform, data_json, updated_at FROM user_playlists WHERE id = ? AND username = ?')
+    .bind(id, username).first();
+  if (!row) bad('playlist-not-found', '找不到这个歌单。', 404);
+  if (row.platform !== 'custom') bad('playlist-read-only', '只能整理自建歌单。', 409);
+  if (row.updated_at !== updatedAt) bad('playlist-stale', '歌单已更新，请重新打开整理窗口。', 409);
+  return row;
+}
+
+function playlistIndices(indices, length) {
+  if (!Array.isArray(indices) || !indices.length || indices.length > length || new Set(indices).size !== indices.length ||
+    indices.some(index => !Number.isSafeInteger(index) || index < 0 || index >= length)) {
+    bad('invalid-playlist-selection', '选中的歌曲无效，请重新选择。');
+  }
+  return indices;
+}
+
+function organizedPlaylist(row, tracks, time) {
+  return { ...savedPlaylist(row), tracks, total: tracks.length, updatedAt: Math.max(time, row.updated_at + 1) };
+}
+
+async function organizeCustomPlaylist(db, session, id, data, now) {
+  const { username, sidHash } = session;
+  const row = await editablePlaylistRow(db, username, id, data.updatedAt);
+  const source = savedPlaylist(row);
+  const tracks = source.tracks;
+
+  if (data.action === 'move') {
+    if (data.targetId === id) bad('same-playlist-destination', '请选择另一张自建歌单。');
+    const indices = new Set(playlistIndices(data.indices, tracks.length));
+    const targetRow = await editablePlaylistRow(db, username, data.targetId, data.targetUpdatedAt);
+    const target = savedPlaylist(targetRow);
+    const present = new Set(target.tracks.map(track => track.id));
+    const moved = [];
+    const remaining = tracks.filter((track, index) => {
+      if (!indices.has(index) || present.has(track.id)) return true;
+      present.add(track.id);
+      moved.push(track);
+      return false;
+    });
+    const skipped = indices.size - moved.length;
+    if (!moved.length) return { playlist: source, targetPlaylist: target, moved: 0, skipped };
+    if (target.tracks.length + moved.length > MAX_CUSTOM_PLAYLIST_TRACKS) {
+      bad('playlist-track-limit', `目标歌单最多保存 ${MAX_CUSTOM_PLAYLIST_TRACKS} 首。`, 409);
+    }
+    const time = now();
+    const playlist = organizedPlaylist(row, remaining, time);
+    const targetPlaylist = organizedPlaylist(targetRow, [...target.tracks, ...moved], time);
+    // Materialize both version guards before updating either row. A single
+    // statement commits both changes or neither, including across workers.
+    const changed = await db.prepare(`
+      WITH ready AS MATERIALIZED (
+        SELECT COUNT(*) AS count FROM user_playlists
+        WHERE username = ?1 AND platform = 'custom' AND
+          ((id = ?2 AND updated_at = ?3 AND data_json = ?4) OR (id = ?5 AND updated_at = ?6 AND data_json = ?7))
+      )
+      UPDATE user_playlists SET
+        data_json = CASE id WHEN ?2 THEN ?8 ELSE ?9 END,
+        updated_at = CASE id WHEN ?2 THEN ?10 ELSE ?11 END
+      WHERE username = ?1 AND platform = 'custom' AND id IN (?2, ?5)
+        AND (SELECT count FROM ready) = 2
+        AND EXISTS (SELECT 1 FROM sessions WHERE sid_hash = ?12 AND username = ?1 AND expires_at > ?13)
+      RETURNING id
+    `).bind(username, id, row.updated_at, row.data_json, targetRow.id, targetRow.updated_at, targetRow.data_json,
+      JSON.stringify(playlist), JSON.stringify(targetPlaylist), playlist.updatedAt, targetPlaylist.updatedAt, sidHash, time).all();
+    if (changed.results?.length !== 2) await playlistEditConflict(db, session, time);
+    return { playlist, targetPlaylist, moved: moved.length, skipped };
+  }
+
+  let next;
+  if (data.action === 'reorder') {
+    if (Array.isArray(data.order) && !tracks.length && !data.order.length) return { playlist: source };
+    const order = playlistIndices(data.order, tracks.length);
+    if (order.length !== tracks.length) bad('invalid-playlist-order', '请保留歌单中的全部歌曲。');
+    if (order.every((index, position) => index === position)) return { playlist: source };
+    next = order.map(index => tracks[index]);
+  } else if (data.action === 'dedupe') {
+    const indices = playlistIndices(data.indices, tracks.length);
+    if (!canRemovePlaylistDuplicates(tracks, indices)) {
+      bad('invalid-playlist-duplicates', '只可移除有另一首完全匹配且会保留的重复歌曲。', 409);
+    }
+    const removed = new Set(indices);
+    next = tracks.filter((_, index) => !removed.has(index));
+  } else bad('invalid-playlist-edit', '未知的歌单整理操作。');
+
+  const time = now();
+  const playlist = organizedPlaylist(row, next, time);
+  const saved = await db.prepare(`
+    UPDATE user_playlists SET data_json = ?, updated_at = ?
+    WHERE id = ? AND username = ? AND platform = 'custom' AND updated_at = ? AND data_json = ?
+      AND EXISTS (SELECT 1 FROM sessions WHERE sid_hash = ? AND username = ? AND expires_at > ?)
+    RETURNING id
+  `).bind(JSON.stringify(playlist), playlist.updatedAt, id, username, row.updated_at, row.data_json, sidHash, username, time).first();
+  if (!saved) await playlistEditConflict(db, session, time);
+  return { playlist };
+}
+
+async function playlistEditConflict(db, { username, sidHash }, time) {
+  const valid = await db.prepare('SELECT 1 FROM sessions WHERE sid_hash = ? AND username = ? AND expires_at > ?')
+    .bind(sidHash, username, time).first();
+  if (!valid) bad('unauthorized', '登录状态已更新，请重新登录。', 401);
+  bad('playlist-stale', '歌单已更新，请重新打开整理窗口。', 409);
+}
+
 async function library(db, username) {
   let row = await db.prepare('SELECT favorites_json, history_json FROM user_library WHERE username = ?').bind(username).first();
   if (!row) {
@@ -669,14 +927,14 @@ async function library(db, username) {
   return { favorites: parseJSON(row?.favorites_json, []), history: parseJSON(row?.history_json, []) };
 }
 
-async function knownTrack(db, username, trackId, now, searchedTrack) {
+async function knownTrack(db, username, trackId, now, searchedTrack, id = ROOM_ID) {
   if (typeof trackId !== 'string' || trackId.length > 70) bad('invalid-track', '歌曲编号无效。');
   const playlists = await listPlaylists(db, username);
   for (const playlist of playlists) {
     const track = playlist.tracks?.find(track => track.id === trackId);
     if (track) return track;
   }
-  const row = await roomRow(db, now);
+  const row = await roomRow(db, now, { id });
   const shared = [row.state.current, ...row.state.queue, ...(row.state.recent || [])].find(track => track?.id === trackId);
   if (shared) return shared;
   const own = await library(db, username);
@@ -684,7 +942,154 @@ async function knownTrack(db, username, trackId, now, searchedTrack) {
   if (saved) return saved;
   const searched = await searchedTrack?.(trackId);
   if (searched) return clone(searched);
+  const starter = STARTER_TRACKS.find(track => track.id === trackId);
+  if (starter) return clone(starter);
   bad('unknown-track', '歌曲尚未载入或搜索结果已过期，请重新搜索，或从自己的歌单点歌。', 403);
+}
+
+async function soloPlaylistTracks(db, username, { playlistId, trackId }) {
+  if (typeof playlistId !== 'string' || !playlistId || playlistId.length > 100 ||
+      (trackId !== undefined && (typeof trackId !== 'string' || !trackId || trackId.length > 70))) {
+    bad('invalid-playlist', '请选择要播放的歌单或歌曲。');
+  }
+  let rows;
+  if (['favorites', 'history', 'bilibili', 'bilibili-favorites'].includes(playlistId)) {
+    const own = await library(db, username);
+    if (playlistId === 'history') rows = own.history;
+    else if (playlistId === 'favorites') rows = own.favorites;
+    else rows = Array.isArray(own.favorites) ? own.favorites.filter(track => track?.platform === 'bilibili') : [];
+  } else {
+    const row = await db.prepare('SELECT data_json FROM user_playlists WHERE id = ? AND username = ?')
+      .bind(playlistId, username).first();
+    if (!row) bad('playlist-not-found', '找不到这个歌单。', 404);
+    rows = parseJSON(row.data_json, {})?.tracks;
+  }
+  const seen = new Set();
+  const tracks = [];
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const track = normalizeTrack(row);
+    if (!track || seen.has(track.id)) continue;
+    seen.add(track.id);
+    tracks.push(track);
+  }
+  if (!tracks.length) bad('empty-playlist', '歌单还没有可以播放的歌曲。', 409);
+  const offset = trackId === undefined ? undefined : tracks.findIndex(track => track.id === trackId);
+  if (offset === -1) bad('playlist-track-not-found', '这首歌已不在歌单中，请刷新重试。', 404);
+  return { tracks, offset };
+}
+
+function stageSoloTrack(state, track, queue, time) {
+  rememberCurrent(state, track);
+  delete state.soloPlayback.sleepAfter;
+  Object.assign(state, {
+    current: track, queue, position: 0, updatedAt: time, playing: false, queueFinished: false,
+    votes: [], playbackVersion: state.playbackVersion + 1,
+  });
+  delete state.transitionStartedAt;
+  delete state.lastVoteSkip;
+}
+
+function assertQueueRevision(data, revision) {
+  if (!Number.isSafeInteger(data.revision) || data.revision !== revision) {
+    bad('stale-queue', '待播列表已更新，请刷新后重试。', 409);
+  }
+}
+
+function previousSoloTrack(state, time) {
+  if (!state.current) bad('empty-room', '先添加一首歌吧。', 409);
+  const solo = state.soloPlayback;
+  const previous = solo.played.at(-1);
+  const preparing = state.transitionStartedAt != null || (state.playing && state.updatedAt > time);
+  if (elapsed(state, time) > 3 || !previous) {
+    delete solo.sleepAfter;
+    restartTrack(state, time, preparing);
+    return true;
+  }
+  const pending = state.queue.filter(track => track.id !== previous.id);
+  if (pending.length >= SOLO_QUEUE_LIMIT) bad('queue-full', '待播列表已满，请移除一首歌曲后再切回上一首。', 409);
+  solo.played.pop();
+  solo.loopStart = Math.min(solo.loopStart, solo.played.length);
+  delete solo.sleepAfter;
+  rememberCurrent(state, previous);
+  forgetSoloQueueTrack(solo, previous.id);
+  queueSoloTrack(solo, state.current.id, { before: pending[0]?.id ?? null, priority: true });
+  state.queue = [state.current, ...pending];
+  state.current = previous;
+  restartTrack(state, time, state.playing || preparing);
+  return true;
+}
+
+function changeSoloPlayback(state, data, revision, time, { track, playlist, random, sidHash, online }) {
+  const solo = state.soloPlayback;
+  if (data.action === 'previous') return previousSoloTrack(state, time);
+  if (data.action === 'playback-order') {
+    if ((!Object.hasOwn(data, 'shuffle') && !Object.hasOwn(data, 'repeat')) ||
+      (Object.hasOwn(data, 'shuffle') && typeof data.shuffle !== 'boolean') ||
+      (Object.hasOwn(data, 'repeat') && !['off', 'one', 'all'].includes(data.repeat))) {
+      bad('invalid-playback-order', '请选择有效的播放顺序。');
+    }
+    return updatePlaybackOrder(state, data, random);
+  }
+  if (data.action === 'sleep-after-track') {
+    if (typeof data.enabled !== 'boolean') bad('invalid-sleep-timer', '请选择是否在本曲结束时停止。');
+    if (!data.enabled) {
+      if (!solo.sleepAfter) return false;
+      if (solo.sleepAfter.sidHash !== sidHash) bad('solo-sleep-other-device', '请在设置定时的设备上取消。', 409);
+      delete solo.sleepAfter;
+      return true;
+    }
+    if (!state.current?.duration || state.queueFinished || !sidHash) {
+      bad('solo-sleep-no-track', '这首歌没有可用的结束时间。', 409);
+    }
+    if (online.sessions.size !== 1 || !online.sessions.has(sidHash)) {
+      bad('solo-sleep-multiple-listeners', '检测到其他设备正在听，请先停止其他设备的播放。', 409);
+    }
+    if (solo.sleepAfter?.sidHash === sidHash && solo.sleepAfter.trackId === state.current.id) return false;
+    solo.sleepAfter = { sidHash, trackId: state.current.id };
+    return true;
+  }
+  if (data.action === 'play-list') {
+    const [current, ...pending] = beginSoloPlaylist(solo, playlist, random);
+    if (pending.length > SOLO_QUEUE_LIMIT) bad('queue-full', `待播列表最多容纳 ${SOLO_QUEUE_LIMIT} 首歌曲。`, 409);
+    stageSoloTrack(state, current, pending, time);
+    return true;
+  }
+  if (data.action === 'play-next') {
+    if (!state.current || state.queueFinished) {
+      if (state.current?.id !== track.id) rememberSoloTrack(solo, state.current, SOLO_QUEUE_LIMIT);
+      forgetSoloQueueTrack(solo, track.id);
+      stageSoloTrack(state, track, state.queue.filter(item => item.id !== track.id), time);
+      return true;
+    }
+    if (state.current.id === track.id) bad('already-current', '这首歌已是当前歌曲。', 409);
+    const index = state.queue.findIndex(item => item.id === track.id);
+    if (index === 0 && solo.priority[0] === track.id) return false;
+    if (index < 0 && state.queue.length >= SOLO_QUEUE_LIMIT) bad('queue-full', `待播列表最多容纳 ${SOLO_QUEUE_LIMIT} 首歌曲。`, 409);
+    queueSoloTrack(solo, track.id, { before: state.queue.find(item => item.id !== track.id)?.id ?? null, priority: true });
+    state.queue.unshift(index < 0 ? track : state.queue.splice(index, 1)[0]);
+    return true;
+  }
+  if (data.action === 'clear-queue') {
+    assertQueueRevision(data, revision);
+    if (!state.queue.length && solo.played.length === solo.loopStart) return false;
+    clearSoloQueue(state);
+    return true;
+  }
+  if (typeof data.trackId !== 'string' || !data.trackId || data.trackId.length > 70 ||
+      (data.beforeTrackId !== null && (typeof data.beforeTrackId !== 'string' || !data.beforeTrackId || data.beforeTrackId.length > 70))) {
+    bad('invalid-queue-order', '待播排序参数无效。');
+  }
+  assertQueueRevision(data, revision);
+  const before = data.beforeTrackId;
+  const sourceIndex = state.queue.findIndex(track => track.id === data.trackId);
+  const targetIndex = before === null ? state.queue.length : state.queue.findIndex(track => track.id === before);
+  if (sourceIndex === -1 || targetIndex === -1) bad('stale-queue', '待播列表已更新，请刷新后重新排序。', 409);
+  const insertionIndex = targetIndex > sourceIndex ? targetIndex - 1 : targetIndex;
+  if (sourceIndex === insertionIndex) return false;
+  const [moved] = state.queue.splice(sourceIndex, 1);
+  state.queue.splice(insertionIndex, 0, moved);
+  queueSoloTrack(solo, moved.id, { before });
+  return true;
 }
 
 async function mutateLibrary(db, username, key, transform) {
@@ -773,11 +1178,28 @@ async function xenoVoteEvents(db, params, now) {
   return { cursor, events };
 }
 
-async function mutateRoom(db, username, online, data, now, searchedTrack, readiness, withTrackVip, { bridge, recordXenoVotes = false } = {}) {
+async function mutateRoom(db, username, online, data, now, searchedTrack, readiness, withTrackVip, {
+  bridge, sidHash, device, verifiedReplacement, random = Math.random, recordXenoVotes = false, space = { kind: 'legacy', id: ROOM_ID, key: db },
+} = {}) {
+  const solo = space.kind === 'solo';
+  const soloAction = SOLO_ACTIONS.has(data.action);
+  if (soloAction && !solo) bad('unknown-action', '未知房间操作。');
+  if (['previous', 'playback-order', 'sleep-after-track', 'replace-source', 'takeover'].includes(data.action) &&
+      ((!Object.hasOwn(data, 'currentId') || (data.currentId !== null && typeof data.currentId !== 'string'))
+        || !Number.isSafeInteger(data.playbackVersion))) {
+    bad('missing-playback-intent', '请先同步最新播放状态。');
+  }
   const track = bridge ? bridge.track
-    : data.action === 'enqueue' ? await knownTrack(db, username, data.trackId, now, searchedTrack) : null;
+    : data.action === 'replace-source' ? verifiedReplacement
+    : data.action === 'enqueue' || (solo && ['select', 'play-next'].includes(data.action))
+      ? await knownTrack(db, username, data.trackId, now, searchedTrack, space.id) : null;
+  let playlist = null;
+  if (data.action === 'play-list') {
+    playlist = await soloPlaylistTracks(db, username, data);
+    playlist.tracks = playlist.tracks.map(track => ({ ...withTrackVip(track), requestedBy: username }));
+  }
   for (let attempt = 0; attempt < 4; attempt++) {
-    const row = await roomRow(db, now);
+    const row = await roomRow(db, now, { id: space.id });
     const state = row.state;
     if (bridge) {
       const receipt = xenoRecords(state, 'xenoRequests').find(entry => entry.requestId === bridge.requestId);
@@ -787,11 +1209,16 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
       }
       if (!track) bad('unknown-track', '搜索结果已过期，请重新点歌。', 403);
     }
+    const sleepChanged = clearInactiveSleepTimer(state, online);
     if (data.action !== 'ended' && reconcilePlayback(state, now)) {
-      await saveCAS(db, row.revision, state);
+      await saveCAS(db, row.revision, state, space.id);
       continue;
     }
-    if (['play', 'pause', 'seek', 'ended'].includes(data.action)) assertPlaybackIntent(data, state);
+    if (PLAYBACK_INTENT_ACTIONS.has(data.action)) assertPlaybackIntent(data, state);
+    if (solo && data.action !== 'takeover') {
+      assertSoloOutput(state, sidHash, device);
+      if (device && !state.soloDevice) state.soloDevice = { sidHash, device };
+    }
     const active = new Set(online.members.map(member => member.id));
     state.votes = state.votes.filter(name => active.has(name));
     if (['play', 'pause', 'seek'].includes(data.action)) {
@@ -799,20 +1226,58 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
       state.queueFinished = false;
     }
     let skipped = false;
-    if (data.action === 'enqueue') {
+    if (data.action === 'takeover') {
+      if (!device) bad('solo-transfer-unavailable', '此设备暂时无法接续播放。', 409);
+      if (!ownsSoloOutput(state.soloDevice, sidHash, device)) delete state.soloPlayback.sleepAfter;
+      state.soloDevice = { sidHash, device };
+      state.position = elapsed(state, now);
+      state.playing = Boolean(state.current && !state.queueFinished);
+      state.updatedAt = state.playing ? now + SOLO_TRANSFER_LEAD_MS : now;
+      state.playbackVersion++;
+      delete state.transitionStartedAt;
+    } else if (data.action === 'replace-source') {
+      if (!track || !sameRecording(state.current, track) || state.current.id === track.id) {
+        bad('invalid-song-version', '这首歌与正在播放的版本不匹配。', 409);
+      }
+      const active = state.playing || state.transitionStartedAt != null;
+      state.position = Math.min(elapsed(state, now), track.duration);
+      state.current = { ...withTrackVip(track), requestedBy: state.current.requestedBy ?? username };
+      state.playing = active && state.position < track.duration;
+      state.updatedAt = state.playing ? now + TRANSITION_LEAD_MS : now;
+      state.playbackVersion++;
+      delete state.transitionStartedAt;
+      if (state.soloPlayback.sleepAfter) state.soloPlayback.sleepAfter.trackId = track.id;
+    } else if (data.action === 'enqueue') {
       if (state.current?.id === track.id || state.queue.some(item => item.id === track.id)) bad('already-queued', '这首歌已经在房间播放列表中。', 409);
-      if (state.queue.length >= 100) bad('queue-full', '待播列表最多容纳 100 首歌曲。', 409);
+      const limit = solo ? SOLO_QUEUE_LIMIT : SHARED_QUEUE_LIMIT;
+      if (state.queue.length >= limit) bad('queue-full', `待播列表最多容纳 ${limit} 首歌曲。`, 409);
       const requested = { ...withTrackVip(track), requestedBy: username };
       if (!state.current) { state.current = requested; state.position = 0; state.updatedAt = now; state.playbackVersion++; }
       else {
         state.queue.push(requested);
+        if (solo) queueSoloTrack(state.soloPlayback, requested.id);
         if (state.queueFinished) reconcilePlayback(state, now);
       }
       addRoomActivity(state.activities, { type: 'request', time: now, memberId: username, trackTitle: track.title });
       if (bridge) addXenoRecord(state, 'xenoRequests', { requestId: bridge.requestId, track: xenoTrack(track) });
+    } else if (data.action === 'select' && solo) {
+      const requested = { ...withTrackVip(track), requestedBy: username };
+      if (state.current?.id !== requested.id) rememberSoloTrack(state.soloPlayback, state.current, SOLO_QUEUE_LIMIT);
+      forgetSoloQueueTrack(state.soloPlayback, requested.id);
+      stageSoloTrack(state, requested, state.queue.filter(item => item.id !== requested.id), now);
+    } else if (soloAction) {
+      const requested = track ? { ...withTrackVip(track), requestedBy: username } : null;
+      if (!changeSoloPlayback(state, data, row.revision, now, { track: requested, playlist, random, sidHash, online: playbackListeners(state, online) }) && !sleepChanged) {
+        const transition = transitionStatus(space.key, state, online, readiness);
+        return { room: snapshot(row, online, now, transition), skipped: false };
+      }
+    } else if (data.action === 'next' && solo) {
+      if (!playbackOrder(state).canNext) bad('empty-queue', '待播列表没有下一首歌曲。', 409);
+      skipped = advance(state, now, state.transitionStartedAt != null);
     } else if (data.action === 'remove') {
       if (!state.queue.some(track => track.id === data.trackId)) bad('not-queued', '这首歌已经不在待播列表中。', 404);
       state.queue = state.queue.filter(track => track.id !== data.trackId);
+      if (solo) forgetSoloQueueTrack(state.soloPlayback, data.trackId, true);
       if (!state.queue.length) state.votes = [];
     } else if (data.action === 'play') {
       if (!state.current) bad('empty-room', '先从你的歌单添加一首歌吧。', 409);
@@ -853,17 +1318,21 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
       if (typeof data.name !== 'string' || !data.name.trim() || [...data.name.trim()].length > 24) bad('invalid-name', '房间名称需要 1 到 24 个字。');
       state.roomName = data.name.trim();
     } else bad('unknown-action', '未知房间操作。');
-    if (await saveCAS(db, row.revision, state)) {
+    if (solo) boundSoloOrder(state, SOLO_QUEUE_LIMIT);
+    if (await saveCAS(db, row.revision, state, space.id)) {
       if (bridge) return { track: xenoTrack(track) };
-      const transition = transitionStatus(db, state, online, readiness);
+      const transition = transitionStatus(space.key, state, online, readiness);
       return { room: snapshot({ revision: row.revision + 1, state }, online, now, transition), skipped };
     }
   }
   bad('room-busy', '房间正在更新，请稍后再试。', 409);
 }
 
-export function createHandler({ importPlaylist = providerImport, resolveTrack = providerResolve, checkMembership = providerMembership, fetchLyrics = providerLyrics, fetchArtwork = providerArtwork, searchTracks = providerSearch, loadBilibiliLink = readBilibiliVideo, loadBilibiliTrack = readBilibiliTrack, fetchBilibiliAudio = streamBilibiliAudio, now = () => Date.now(), random = Math.random, resolverCache = new ResolverCache({ now }) } = {}) {
+export function createHandler({ importPlaylist = providerImport, resolveTrack = providerResolve, checkMembership = providerMembership, fetchLyrics = providerLyrics, fetchArtwork = providerArtwork, searchTracks = providerSearch, loadBilibiliLink = readBilibiliVideo, loadBilibiliTrack = readBilibiliTrack, fetchBilibiliAudio = streamBilibiliAudio, now = () => Date.now(), random = Math.random, resolverCache = new ResolverCache({ now }), homeCharts = createHomeCharts({ now }), homeDaily = createHomeDaily({ now }), requireAccountDevice } = {}) {
   const clientDiagnostics = createClientDiagnostics({ now });
+  const spaces = createPlaybackSpaces({ bad, initialRoom });
+  const discoverTracks = createTrackDiscovery({ searchTracks, now });
+  const qqDailyWrites = new Map();
   // Older stored tracks can pick up authoritative metadata from normal use
   // without a migration or background requests to the music platforms.
   const trackVip = new Map();
@@ -877,8 +1346,52 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
     const vip = track && trackVip.get(track.id);
     return typeof vip === 'boolean' && vip !== track.vip ? { ...track, vip } : track;
   }
+  const versionCookie = (env, owner, platform) => env.MUSIC_ACCOUNTS
+    ? env.MUSIC_ACCOUNTS.cookie(owner, platform)
+    : platform === 'netease' ? env.NETEASE_MUSIC_COOKIE : platform === 'qq' ? env.QQ_MUSIC_COOKIE : undefined;
+
+  async function versionAudio(env, owner, track, quality, signal, cookie = versionCookie(env, owner, track.platform)) {
+    const authFingerprint = await tokenHash(cookie || 'anonymous');
+    return resolverCache.resolve({ sidHash: owner.sidHash, platform: track.platform, trackId: track.id, quality, authFingerprint, signal },
+      ({ signal }) => resolveTrack(track, { signal, cookie, quality, allowLossyFallback: true,
+        onTrackVip: vip => rememberTrackVip(track.id, vip) }));
+  }
+
+  async function listRecordingVersions(env, owner, current, quality, signal, known = []) {
+    const query = [...`${current.title} ${current.artist}`].slice(0, 80).join('');
+    const searches = await Promise.allSettled(['all', 'bilibili'].map(platform => searchTracks(query, { platform, limit: 16, signal })));
+    if (signal.aborted) bad('request-cancelled', '已取消查询。', 499);
+    const tracks = new Map([[current.platform, current]]);
+    for (const track of known) if (track && !tracks.has(track.platform) && sameRecording(current, track)) tracks.set(track.platform, track);
+    for (const result of searches) {
+      if (result.status !== 'fulfilled') continue;
+      for (const item of Array.isArray(result.value?.tracks) ? result.value.tracks : []) {
+        const track = normalizeTrack(item);
+        if (track && !tracks.has(track.platform) && sameRecording(current, track)) tracks.set(track.platform, track);
+      }
+    }
+    const alternatives = [...tracks.values()];
+    searchCatalog.add(owner.sidHash, alternatives, now());
+    return Promise.all(alternatives.map(async track => {
+      let source;
+      try { source = await versionAudio(env, owner, track, quality, signal); }
+      catch (error) {
+        return { ...withTrackVip(track), availability: [403, 404, 422].includes(error?.status) ? 'unavailable' : 'unverified', quality: null };
+      }
+      return { ...withTrackVip(track), availability: source?.kind === 'full' ? 'available' : source?.kind === 'preview' ? 'unavailable' : 'unverified',
+        quality: source?.kind === 'full' ? source.quality ?? null : null };
+    }));
+  }
   const withPlaylistTrackVip = playlist => Array.isArray(playlist.tracks)
     ? { ...playlist, tracks: playlist.tracks.map(withTrackVip) } : playlist;
+  function homeMusicResponse(session, platform, result, extra = {}) {
+    const tracks = result.status === 'ready'
+      ? [...new Map(result.tracks.map(normalizeTrack).filter(track => track?.platform === platform).map(track => [track.id, track])).values()]
+      : [];
+    searchCatalog.add(session.sidHash, tracks, now());
+    for (const track of tracks) rememberTrackVip(track.id, track.vip);
+    return { status: result.status, tracks: tracks.map(withTrackVip), ...(result.updatedAt ? { updatedAt: result.updatedAt } : {}), ...extra };
+  }
   const readPlaylist = async (input, { allowEmpty = false, ...options } = {}) => {
     const playlist = normalizeImportedPlaylist(await importPlaylist(input, options), { allowEmpty });
     for (const track of playlist.tracks) rememberTrackVip(track.id, track.vip);
@@ -931,33 +1444,33 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
   const joinsByRoom = new WeakMap();
   const bilibiliMedia = new Map();
 
-  function issueBilibiliMedia(playback, session, track, offer) {
+  function issueBilibiliMedia(playback, session, track, space, offer) {
     const time = now();
     const expiresAt = Math.min(playback.expiresAt || time + 30 * 60_000, session.expiresAt);
     for (const [key, item] of bilibiliMedia) if (item.expiresAt <= time) bilibiliMedia.delete(key);
     const handle = randomToken().slice(0, 32);
     const { url, ...metadata } = playback;
-    bilibiliMedia.set(handle, { sidHash: session.sidHash, url, referer: bilibiliVideoURL(track.sourceId), expiresAt, trackId: track.id, offer });
+    bilibiliMedia.set(handle, { sidHash: session.sidHash, url, referer: bilibiliVideoURL(track.sourceId), expiresAt, trackId: track.id, space: { kind: space.kind, id: space.id }, offer });
     while (bilibiliMedia.size > 512) bilibiliMedia.delete(bilibiliMedia.keys().next().value);
     return { ...metadata, source: 'bilibili-media', mediaPath: '/api/bilibili/media/' + handle, expiresAt };
   }
-  let accessConfig;
   let membershipChecks = 0;
-  function shareOffers(env, roomProtected) {
-    if (!roomProtected || !env.MUSIC_ACCOUNTS || !env.PRESENCE?.isOnline) return null;
-    if (!sharingByRoom.has(env.DB)) sharingByRoom.set(env.DB, new Map());
-    return sharingByRoom.get(env.DB);
+  function shareOffers(env, enabled, key = env.DB) {
+    if (!enabled || !env.MUSIC_ACCOUNTS || !env.PRESENCE?.isOnline) return null;
+    if (!sharingByRoom.has(key)) sharingByRoom.set(key, new Map());
+    return sharingByRoom.get(key);
   }
 
-  async function donorStillOnline(env, offers, offer, cookie, time) {
+  async function donorStillOnline(env, offers, offer, cookie, time, space) {
     const { owner, platform } = offer;
     const saved = await env.DB.prepare('SELECT username, expires_at FROM sessions WHERE sid_hash = ?').bind(owner.sidHash).first();
     return saved?.username === owner.username && saved.expires_at > time
       && offers.get(owner.sidHash)?.get(platform) === offer && env.PRESENCE.isOnline(owner.sidHash, time)
-      && env.MUSIC_ACCOUNTS.cookie(owner, platform) === cookie;
+      && env.MUSIC_ACCOUNTS.cookie(owner, platform) === cookie
+      && (space?.kind !== 'room' || await spaces.membership(env.DB, owner, time, space.id));
   }
 
-  function checkOwnMembership(env, offers, owner) {
+  function checkOwnMembership(env, offers, owner, space) {
     if (!offers) return;
     const time = now();
     const mine = offers.get(owner.sidHash) || new Map();
@@ -980,7 +1493,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         try {
           const fingerprint = await tokenHash(cookie);
           const member = await checkMembership(platform, cookie, { signal: AbortSignal.timeout(7_000) });
-          if (!await donorStillOnline(env, offers, offer, cookie, now())) {
+          if (!await donorStillOnline(env, offers, offer, cookie, now(), space)) {
             if (mine.get(platform) === offer && offers.get(owner.sidHash) === mine) stopSharing(offers, owner.sidHash, platform);
             return;
           }
@@ -1002,20 +1515,20 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
       && !(room.state.playing && current.duration > 0 && elapsed(room.state, time) >= current.duration);
   }
 
-  async function findSharedPlayback(env, offers, names, session, track, quality, request, ownQuality) {
+  async function findSharedPlayback(env, offers, names, session, track, quality, request, ownQuality, space) {
     if (!offers?.size || request.signal.aborted) return null;
     const time = now();
     const donors = onlineOffers(env, offers, names, time)
       .filter(offer => offer.platform === track.platform && offer.owner.sidHash !== session.sidHash);
     if (!donors.length) return null;
-    const room = await roomRow(env.DB, time);
+    const room = await roomRow(env.DB, time, { id: space.id });
     if (!isCurrentTrack(room, track, time)) return null;
 
     // Bound upstream work even when several people have offered the same service.
     for (let attempt = 0; attempt < 2 && donors.length; attempt++) {
       const [offer] = donors.splice(Math.floor(random() * donors.length), 1);
       const cookie = env.MUSIC_ACCOUNTS.cookie(offer.owner, track.platform);
-      if (!cookie || await tokenHash(cookie) !== offer.fingerprint || !await donorStillOnline(env, offers, offer, cookie, now())) continue;
+      if (!cookie || await tokenHash(cookie) !== offer.fingerprint || !await donorStillOnline(env, offers, offer, cookie, now(), space)) continue;
       try {
         const source = await resolverCache.resolve({ sidHash: offer.owner.sidHash, platform: track.platform, trackId: track.id, quality, authFingerprint: offer.fingerprint, signal: request.signal },
           ({ signal }) => resolveTrack(room.state.current, { signal, cookie, quality, allowLossyFallback: true }));
@@ -1039,10 +1552,12 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
     finally { if (roomMutations.get(db) === pending) roomMutations.delete(db); }
   }
 
-  async function onlineRoom(env, names, time) {
-    const online = await members(env, names, time);
-    if (!joinsByRoom.has(env.DB)) joinsByRoom.set(env.DB, { entries: [], visits: new WeakSet(), names: new Set() });
-    const feed = joinsByRoom.get(env.DB);
+  async function onlineRoom(env, names, time, space = { key: env.DB }) {
+    const online = await members(env, names, time, space.kind === 'room' ? space.id : null);
+    if (space.kind === 'solo') return { ...online, joins: [] };
+    const { key } = space;
+    if (!joinsByRoom.has(key)) joinsByRoom.set(key, { entries: [], visits: new WeakSet(), names: new Set() });
+    const feed = joinsByRoom.get(key);
     for (const { id } of online.members) {
       const visit = online.visits.get(id);
       if (visit ? feed.visits.has(visit) : feed.names.has(id)) continue;
@@ -1053,15 +1568,41 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
     return { ...online, joins: feed.entries };
   }
 
-  function roomSnapshot(env, names) {
+  function roomSnapshot(env, scope) {
     return serializeRoom(env.DB, async () => {
       const time = now();
-      const online = await onlineRoom(env, names, time);
-      return readRoom(env.DB, online, now, readinessByRoom);
+      const { space, owner } = await scope(time);
+      const online = await onlineRoom(space.env, owner.allowedNames, time, space);
+      const room = await readRoom(env.DB, online, now, readinessByRoom, undefined, space);
+      return { room, space, owner };
     });
   }
+
+  async function pauseSoleSoloSession(env, session, time, device) {
+    const id = `solo:${session.username}`;
+    if (spaces.activeSpace(env, session.sidHash) !== id) return null;
+    const solo = spaces.existing(env, id);
+    const { revision, state } = await roomRow(env.DB, time, { id, initialize: false });
+    const timerOwned = state.soloPlayback?.sleepAfter?.sidHash === session.sidHash;
+    const lastOutput = state.soloDevice ? ownsSoloOutput(state.soloDevice, session.sidHash, device)
+      : !solo?.env.PRESENCE.activeSessionIds(time).some(sid => sid !== session.sidHash);
+    const muteCurrent = (state.playing || state.transitionStartedAt != null) && lastOutput;
+    if (timerOwned) delete state.soloPlayback.sleepAfter;
+    if (muteCurrent) {
+      state.position = elapsed(state, time);
+      state.updatedAt = time;
+      state.playing = false;
+      state.playbackVersion++;
+      delete state.transitionStartedAt;
+    }
+    if (!timerOwned && !muteCurrent) return null;
+    return env.DB.prepare(`UPDATE room SET state_json = ?, revision = revision + 1
+      WHERE id = ? AND revision = ? AND EXISTS (
+        SELECT 1 FROM sessions WHERE sid_hash = ? AND username = ? AND expires_at > ?
+      )`).bind(JSON.stringify(state), id, revision, session.sidHash, session.username, time);
+  }
   let searchCount = 0;
-  async function handle(request, env, { directXenoBridge = false } = {}) {
+  async function handle(request, env, { directXenoBridge = false, passivePresence = false, onPlaybackChange } = {}) {
     const receivedAt = now();
     const timedJson = (value, status = 200, headers = {}) => json({ ...value, serverReceivedAt: receivedAt, serverTime: now() }, status, headers);
     try {
@@ -1112,67 +1653,85 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         }
         bad('method-not-allowed', '不支持这个请求。', 405);
       }
-      const entryCode = env.ROOM_ENTRY_CODE;
-      const roomProtected = entryCode !== undefined;
-      if (roomProtected) {
-        const signingKey = env.ROOM_ACCESS_SIGNING_KEY;
-        const signingKeyValid = typeof signingKey === 'string' && ROOM_ACCESS_SIGNING_KEY_PATTERN.test(signingKey);
-        if (typeof entryCode !== 'string' || !ROOM_ENTRY_CODE_PATTERN.test(entryCode)
-          || (!signingKeyValid && (entryCode.length < 24 || signingKey !== undefined))) {
-          bad('room-access-unavailable', '房间入口暂时不可用，请联系房间主人。', 503);
-        }
-        if (accessConfig?.code !== entryCode || accessConfig.signingKey !== signingKey) {
-          accessConfig = { code: entryCode, signingKey, credentials: roomAccessKey(entryCode, signingKey) };
-        }
-        const { credentials } = accessConfig;
-        if (path === '/api/room/access' && request.method === 'POST') {
-          const cookie = await unlockRoom(request, url.origin, time, env, credentials);
-          return timedJson({ unlocked: true }, 200, { 'set-cookie': cookie });
-        }
-        if (!await hasRoomAccess(request, url.origin, time, credentials)) {
-          if (path === '/api/session' && request.method === 'GET') {
-            return timedJson({ user: null, whitelist: [], roomAccessRequired: true });
-          }
-          bad('room-access-required', '请先输入房间口令。', 401);
-        }
+      if (path === '/api/room/access' && request.method === 'POST') {
+        // Old clients need a successful response to leave a cached onboarding screen.
+        await body(request, 1024);
+        return timedJson({ unlocked: true });
       }
+      const deviceLogin = requireAccountDevice ?? Boolean(env.PUBLIC_ORIGIN);
+      const legacySharing = deviceLogin || env.LEGACY_ROOM_SHARING === '1';
+      const isSession = path === '/api/session' && request.method === 'GET';
+      const isRegistration = path === '/api/register' && request.method === 'POST';
+      const isLogin = path === '/api/login' && request.method === 'POST';
       if (env.SESSION_CACHE) await env.DB.refreshAuthRevision?.();
       const names = await allowedNames(env);
-      const offers = shareOffers(env, roomProtected);
-      if (path === '/api/register' && request.method === 'POST') {
+      const legacyOffers = shareOffers(env, legacySharing);
+      const scopedRequest = url.searchParams.has('space') || url.searchParams.has('roomId');
+      const device = scopedRequest || path === '/api/spaces' ? playbackDevice(url.searchParams) : null;
+      const mediaRequest = path.startsWith('/api/bilibili/media/');
+      const legacyPresence = !scopedRequest && !mediaRequest && path !== '/api/spaces' && !path.startsWith('/api/home-music');
+      let isolatedSignup = false;
+      const touchPresence = sidHash => legacyPresence && !isolatedSignup && !spaces.hasScopedSession(env, sidHash);
+      if (isRegistration) {
         const data = await body(request);
         const wanted = cleanName(data.username);
         if (!wanted) bad('invalid-username', `名字需要 1 到 ${NAME_MAX} 个字。`, 400);
-        const { registered, retired } = await nameRegistry(env.DB);
-        if (names.includes(wanted) || retired.has(wanted)) bad('username-taken', '这个名字已经有人用了，换一个吧。', 409);
-        if (registered.size >= MAX_ACCOUNTS) bad('registry-full', '可注册的名字已满，请联系房间主人。', 409);
-        const previousClient = clientCookieToken(request);
-        const clientToken = /^[a-f0-9]{64}$/.test(previousClient) ? previousClient : randomToken();
-        const clientHash = await tokenHash(`client:${clientToken}`);
-        const throttle = await env.DB.prepare('SELECT last_registered_at FROM registration_throttle WHERE client_hash = ?').bind(clientHash).first();
-        if (throttle && time - Number(throttle.last_registered_at) < NAME_WINDOW) {
-          bad('register-rate-limited', `这台设备 24 小时内只能注册一次，约 ${hoursUntil(time, Number(throttle.last_registered_at))} 小时后再试。`, 429);
-        }
-        await env.DB.batch([
-          env.DB.prepare('INSERT INTO user_accounts (username, created_at, last_renamed_at) VALUES (?, ?, 0)').bind(wanted, time),
-          env.DB.prepare('INSERT INTO registration_throttle (client_hash, last_registered_at) VALUES (?, ?) ON CONFLICT(client_hash) DO UPDATE SET last_registered_at = excluded.last_registered_at').bind(clientHash, time),
-        ]);
+        const clientToken = clientCookieToken(request) || randomToken();
+        const clientHash = await deviceHash(clientToken);
+        await serializeRoom(env.DB, async () => {
+          const { registered, retired } = await nameRegistry(env.DB);
+          if (whitelist(env).includes(wanted) || registered.has(wanted) || retired.has(wanted)) {
+            bad('username-taken', '这个名字已经有人用了，换一个吧。', 409);
+          }
+          if (registered.size >= MAX_ACCOUNTS) bad('registry-full', '可注册的名字已满，请联系房间主人。', 409);
+          const throttle = await env.DB.prepare('SELECT last_registered_at FROM registration_throttle WHERE client_hash = ?').bind(clientHash).first();
+          if (throttle && time - Number(throttle.last_registered_at) < NAME_WINDOW) {
+            bad('register-rate-limited', `这台设备 24 小时内只能注册一次，约 ${hoursUntil(time, Number(throttle.last_registered_at))} 小时后再试。`, 429);
+          }
+          await env.DB.batch([
+            env.DB.prepare('INSERT INTO user_accounts (username, created_at, last_renamed_at, signup_client_hash) VALUES (?, ?, 0, ?)')
+              .bind(wanted, time, clientHash),
+            env.DB.prepare('INSERT INTO registration_throttle (client_hash, last_registered_at) VALUES (?, ?) ON CONFLICT(client_hash) DO UPDATE SET last_registered_at = excluded.last_registered_at').bind(clientHash, time),
+          ]);
+        });
         return timedJson({ username: wanted }, 200, { 'set-cookie': clientCookieValue(request, clientToken, env) });
       }
-      if (path === '/api/session' && request.method === 'GET') {
-        const session = await authenticate(request, env, time, { required: false, names, revisionChecked: true });
+      if (isSession) {
+        const session = await authenticate(request, env, time, { required: false, names, revisionChecked: true, touchPresence: !deviceLogin && touchPresence });
+        let headers = {};
+        if (session && deviceLogin && !await signupClientHash(env, session.username)) {
+          if (touchPresence(session.sidHash)) await recordPresence(env, session, time);
+          headers = await enrollAccountDevice(request, env, session, time);
+        }
         const profile = session ? await env.DB.prepare('SELECT avatar_json FROM user_profiles WHERE username = ?').bind(session.username).first() : null;
-        return timedJson({ user: session ? { username: session.username, avatar: profile ? parseJSON(profile.avatar_json, null) : null } : null, whitelist: session?.allowedNames ?? names });
+        const visibleNames = deviceLogin ? (session ? [session.username] : []) : session?.allowedNames ?? names;
+        return timedJson({ user: session ? { username: session.username, avatar: profile ? parseJSON(profile.avatar_json, null) : null } : null, whitelist: visibleNames }, 200, headers);
       }
-      if (path === '/api/login' && request.method === 'POST') {
+      if (isLogin) {
         const data = await body(request);
         const username = typeof data.username === 'string' ? data.username.trim() : '';
         if (!names.includes(username)) bad('not-whitelisted', '没有找到这个名字，请先注册，或检查有没有输入正确。', 403);
+        const ownerHash = await signupClientHash(env, username);
+        const clientToken = clientCookieToken(request);
+        if (deviceLogin || ownerHash) {
+          const clientHash = clientToken && await deviceHash(clientToken);
+          const recognized = ownerHash ? clientHash === ownerHash : clientHash
+            && await env.DB.prepare('SELECT 1 FROM account_devices WHERE username = ? AND client_hash = ?').bind(username, clientHash).first();
+          if (!recognized) {
+            const existing = await authenticate(request, env, time, { required: false, names, revisionChecked: true, touchPresence: false });
+            if (existing?.username === username) {
+              const headers = ownerHash ? {} : await enrollAccountDevice(request, env, existing, time);
+              return timedJson({ user: { username } }, 200, headers);
+            }
+            bad('account-device-required', '请在注册或已登录过此账号的设备上继续。', 403);
+          }
+        }
         const previous = cookieToken(request, env);
         const previousHash = /^[a-f0-9]{64}$/.test(previous) ? await tokenHash(previous) : null;
         if (previousHash) {
           const sidHash = previousHash;
-          stopSharing(offers, sidHash);
+          stopSharing(legacyOffers, sidHash);
+          spaces.forget(env, sidHash);
           resolverCache.invalidate(sidHash);
           searchCatalog.clear(sidHash);
           activeSearches.get(sidHash)?.abort();
@@ -1182,35 +1741,163 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         const token = randomToken();
         const sidHash = await tokenHash(token);
         await env.DB.batch([
-          env.DB.prepare('INSERT INTO sessions (sid_hash, username, expires_at, last_seen) VALUES (?, ?, ?, ?)').bind(sidHash, username, time + SESSION_AGE, time),
+          env.DB.prepare('INSERT INTO sessions (sid_hash, username, expires_at, last_seen) VALUES (?, ?, ?, ?)').bind(sidHash, username, time + SESSION_AGE, legacyPresence && !(deviceLogin && ownerHash) ? time : 0),
           env.DB.prepare('INSERT OR IGNORE INTO user_library (username, favorites_json, history_json) VALUES (?, ?, ?)').bind(username, '[]', '[]'),
           env.DB.prepare('DELETE FROM sessions WHERE expires_at <= ?').bind(time),
         ]);
-        env.PRESENCE?.touch({ sidHash, username, expiresAt: time + SESSION_AGE }, time);
+        if (legacyPresence && !(deviceLogin && ownerHash)) env.PRESENCE?.touch({ sidHash, username, expiresAt: time + SESSION_AGE }, time);
         if (previousHash) env.PRESENCE?.forget(previousHash);
-        return timedJson({ user: { username } }, 200, { 'set-cookie': cookieValue(request, token, SESSION_AGE / 1000, env) });
+        const response = timedJson({ user: { username } }, 200, { 'set-cookie': cookieValue(request, token, SESSION_AGE / 1000, env) });
+        if (clientToken && (deviceLogin || ownerHash)) response.headers.append('set-cookie', clientCookieValue(request, clientToken, env));
+        return response;
       }
-      const session = await authenticate(request, env, time, { names, revisionChecked: true });
+      const session = await authenticate(request, env, time, { names, revisionChecked: true, touchPresence: !deviceLogin && touchPresence });
+      const ownerHash = deviceLogin && (!scopedRequest || path === '/api/bootstrap') ? await signupClientHash(env, session.username) : null;
+      isolatedSignup = deviceLogin && !scopedRequest && Boolean(ownerHash);
+      if (deviceLogin && touchPresence(session.sidHash)) await recordPresence(env, session, time);
       const { username } = session;
-      if (path.startsWith('/api/bilibili/media/') && ['GET', 'HEAD'].includes(request.method)) {
+      if (path === '/api/home-music' && request.method === 'GET') {
+        const platforms = url.searchParams.getAll('platform');
+        const kinds = url.searchParams.getAll('kind');
+        const [platform] = platforms;
+        const [kind] = kinds;
+        if (platforms.length !== 1 || !MUSIC_PLATFORMS.includes(platform) || kinds.length !== 1 || !['daily', 'chart'].includes(kind)) {
+          bad('invalid-home-music', '请选择 QQ 音乐或网易云的每日推荐或热歌榜。');
+        }
+        if (kind === 'chart') {
+          const result = await homeCharts(platform).then(tracks => ({ status: 'ready', tracks }), () => ({ status: 'unavailable', tracks: [] }));
+          if (request.signal.aborted) bad('request-cancelled', '请求已取消。', 499);
+          const owner = await authenticate(request, env, now(), { touchPresence: false });
+          return timedJson(homeMusicResponse(owner, platform, result));
+        }
+        const account = env.MUSIC_ACCOUNTS;
+        const credential = owner => platform === 'qq' ? account?.qqDailyKey?.(owner) : account?.cookie(owner, 'netease');
+        const accessRequired = { status: 'authorization-required', tracks: [] };
+        const active = credential(session);
+        let result = active ? await homeDaily(platform, session.sidHash, active) : accessRequired;
+        if (request.signal.aborted) bad('request-cancelled', '请求已取消。', 499);
+        const owner = await authenticate(request, env, now(), { touchPresence: false });
+        const current = credential(owner);
+        if (owner.sidHash !== session.sidHash || current !== active) result = accessRequired;
+        return timedJson(homeMusicResponse(owner, platform, result, {
+          authorized: Boolean(current) && result.status !== 'authorization-required',
+          ...(platform === 'qq' ? { credentialStored: Boolean(current), authorizationUrl: QQ_DAILY_KEY_URL } : {}),
+        }));
+      }
+      if (path === '/api/home-music/qq/credential' && ['POST', 'DELETE'].includes(request.method)) {
+        const data = await body(request, 1024);
+        const accounts = env.MUSIC_ACCOUNTS;
+        if (!accounts?.setQQDailyKey) bad('home-qq-authorization-unavailable', '服务端暂未启用 QQ 音乐每日推荐授权。', 503);
+        if (request.method === 'DELETE') {
+          qqDailyWrites.delete(session.sidHash);
+          accounts.removeQQDailyKey(session);
+          return timedJson({ ok: true });
+        }
+        const apiKey = typeof data.apiKey === 'string' ? data.apiKey.trim() : '';
+        if (!validQQDailyKey(apiKey)) bad('invalid-qq-daily-key', '请输入 QQ 音乐提供的 API Key。');
+        if (qqDailyWrites.has(session.sidHash)) bad('qq-daily-key-in-progress', '正在验证 QQ 音乐授权，请稍后再试。', 409);
+        const operation = {};
+        qqDailyWrites.set(session.sidHash, operation);
+        try {
+          const result = await homeDaily('qq', session.sidHash, apiKey);
+          if (request.signal.aborted || qqDailyWrites.get(session.sidHash) !== operation) bad('request-cancelled', '授权已取消。', 409);
+          if (result.status === 'authorization-required') bad('qq-daily-key-rejected', 'QQ 音乐拒绝了这个 API Key，请核对或重新生成。', 422);
+          if (result.status !== 'ready') bad('qq-daily-unavailable', 'QQ 音乐暂时无法返回每日推荐，请稍后再试。', 502);
+          const latest = await authenticate(request, env, now(), { touchPresence: false });
+          if (latest.sidHash !== session.sidHash || qqDailyWrites.get(session.sidHash) !== operation) bad('request-cancelled', '授权已取消。', 409);
+          accounts.setQQDailyKey(latest, apiKey);
+          return timedJson(homeMusicResponse(latest, 'qq', result, { authorized: true, credentialStored: true, authorizationUrl: QQ_DAILY_KEY_URL }));
+        } finally {
+          if (qqDailyWrites.get(session.sidHash) === operation) qqDailyWrites.delete(session.sidHash);
+        }
+      }
+      if (path === '/api/spaces' && request.method === 'GET') {
+        return timedJson({ room: await spaces.current(env.DB, session, time) });
+      }
+      if (path === '/api/spaces' && request.method === 'POST') {
+        const data = await body(request);
+        const room = await serializeRoom(env.DB, async () => {
+          const time = now();
+          const current = await authenticate(request, env, time, { touchPresence: false });
+          return spaces.change(env, current, data, time, () => pauseSoleSoloSession(env, current, time, device));
+        });
+        return timedJson({ room }, data.action === 'create' ? 201 : 200);
+      }
+      if (path === '/api/recommendations' && request.method === 'GET') {
+        const artists = url.searchParams.getAll('artist');
+        if (!artists.length) return timedJson({ tracks: STARTER_TRACKS });
+        const artist = artists[0].trim();
+        if (artists.length !== 1 || !artist || [...artist].length > 80 || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(artists[0])) {
+          bad('invalid-recommendation-artist', '请输入 1 到 80 个字的歌手名称。');
+        }
+        const result = await discoverTracks(artist);
+        if (request.signal.aborted) bad('request-cancelled', '推荐请求已取消。', 499);
+        const owner = await authenticate(request, env, now(), { touchPresence });
+        const tracks = [...new Map(result.map(normalizeTrack).filter(track => track && MUSIC_PLATFORMS.includes(track.platform))
+          .map(track => [track.id, track])).values()].slice(0, 12);
+        searchCatalog.add(owner.sidHash, tracks, now());
+        for (const track of tracks) rememberTrackVip(track.id, track.vip);
+        return timedJson({ tracks: tracks.map(withTrackVip) });
+      }
+      const serializedPlayback = ['/api/bootstrap', '/api/room'].includes(path);
+      const resolveSpace = async (time, owner = session, options = {}) => {
+        let params = url.searchParams;
+        if (isolatedSignup) {
+          // Unscoped catalog and account calls follow the current player. Old
+          // transport calls still use the room the session joined.
+          const inSolo = !serializedPlayback && spaces.activeSpace(env, owner.sidHash) === `solo:${owner.username}`;
+          const room = inSolo ? null : await spaces.current(env.DB, owner, time);
+          params = new URLSearchParams(room ? { space: 'room', roomId: room.id } : { space: 'solo' });
+        }
+        return spaces.scope(env, owner, params, time, {
+          passivePresence: passivePresence || (path === '/api/room' && (request.method === 'POST' || url.searchParams.get('observe') === '1')),
+          ...options,
+        });
+      };
+      const snapshotScope = async time => {
+        const owner = scopedRequest ? await authenticate(request, env, time, { touchPresence: false }) : session;
+        return { owner, space: await resolveSpace(time, owner) };
+      };
+      if (mediaRequest && ['GET', 'HEAD'].includes(request.method)) {
         const handle = path.slice('/api/bilibili/media/'.length);
         const source = /^[a-f0-9]{32}$/.test(handle) ? bilibiliMedia.get(handle) : null;
         if (!source || source.sidHash !== session.sidHash || source.expiresAt <= now()) {
           bad('bilibili-audio-expired', '音频地址已失效，请重新加载。', 404);
         }
+        const playbackSpace = source.space;
+        const currentTime = now();
+        const activeSpace = spaces.activeSpace(env, session.sidHash);
+        if (activeSpace && activeSpace !== playbackSpace.id) {
+          bad('bilibili-audio-expired', '音频地址已失效，请重新加载。', 404);
+        }
+        if (scopedRequest && (await resolveSpace(currentTime, session, { touchPresence: false })).id !== playbackSpace.id) {
+          bad('bilibili-audio-expired', '音频地址已失效，请重新加载。', 404);
+        }
+        if (playbackSpace.kind === 'room' && !await spaces.membership(env.DB, session, currentTime, playbackSpace.id)) {
+          bad('bilibili-audio-expired', '音频地址已失效，请重新加载。', 404);
+        }
         if (source.offer) {
           const offer = source.offer;
+          const scope = spaces.existing(env, playbackSpace.id);
+          const offers = scope && shareOffers(scope.env, playbackSpace.kind === 'room' || legacySharing, scope.key);
           const active = offers?.get(offer.owner.sidHash)?.get('bilibili') === offer && offer.member
-            && env.PRESENCE.isOnline(offer.owner.sidHash, now());
+            && scope.env.PRESENCE.isOnline(offer.owner.sidHash, now());
           const cookie = active && env.MUSIC_ACCOUNTS.cookie(offer.owner, 'bilibili');
-          const room = cookie && await roomRow(env.DB, now());
+          const room = cookie && await roomRow(env.DB, now(), { id: playbackSpace.id });
           if (!room || !isCurrentTrack(room, { id: source.trackId }, now()) || await tokenHash(cookie) !== offer.fingerprint
-            || !await donorStillOnline(env, offers, offer, cookie, now())) {
+            || !await donorStillOnline(scope.env, offers, offer, cookie, now(), playbackSpace)) {
             bad('bilibili-shared-audio-ended', '本次会员音源共享已结束，请重新加载。', 404);
           }
         }
         return await fetchBilibiliAudio(source, request);
       }
+      const scope = serializedPlayback ? null : await resolveSpace(time, session, { passivePresence: true });
+      const recheckMediaScope = async () => {
+        const current = await resolveSpace(now(), session, { touchPresence: false, passivePresence: true });
+        if (current.id !== scope.id) bad('space-active-elsewhere', '播放空间已切换，请刷新重试。', 409);
+      };
+      const offersFor = space => space.kind === 'solo' ? null : shareOffers(space.env, space.kind === 'room' || legacySharing, space.key);
+      const offers = scope ? offersFor(scope) : null;
       if (path === '/api/diagnostics' && request.method === 'POST') {
         return clientDiagnostics(await body(request, MAX_BATCH_BYTES), { session, sink: env.CLIENT_DIAGNOSTICS });
       }
@@ -1233,35 +1920,57 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         const data = await body(request);
         const wanted = cleanName(data.username);
         if (!wanted) bad('invalid-username', `名字需要 1 到 ${NAME_MAX} 个字。`, 400);
-        if (wanted === username) bad('same-username', '这就是你现在的名字。', 400);
-        const { retired } = await nameRegistry(env.DB);
-        if (names.includes(wanted) || retired.has(wanted)) bad('username-taken', '这个名字已经有人用了，换一个吧。', 409);
-        const account = await env.DB.prepare('SELECT last_renamed_at FROM user_accounts WHERE username = ?').bind(username).first();
-        const lastRenamed = Number(account?.last_renamed_at) || 0;
-        if (lastRenamed && time - lastRenamed < NAME_WINDOW) {
-          bad('rename-rate-limited', `每个账号 24 小时内只能改一次名字，约 ${hoursUntil(time, lastRenamed)} 小时后再试。`, 429);
-        }
-        await env.DB.batch([
-          env.DB.prepare('INSERT INTO retired_names (username, retired_at) VALUES (?, ?) ON CONFLICT(username) DO UPDATE SET retired_at = excluded.retired_at').bind(username, time),
-          env.DB.prepare('DELETE FROM user_accounts WHERE username = ?').bind(username),
-          env.DB.prepare('INSERT INTO user_accounts (username, created_at, last_renamed_at) VALUES (?, ?, ?) ON CONFLICT(username) DO UPDATE SET last_renamed_at = excluded.last_renamed_at').bind(wanted, time, time),
-          env.DB.prepare('UPDATE sessions SET username = ? WHERE username = ?').bind(wanted, username),
-          env.DB.prepare('UPDATE user_library SET username = ? WHERE username = ?').bind(wanted, username),
-          env.DB.prepare('UPDATE user_playlists SET username = ? WHERE username = ?').bind(wanted, username),
-          env.DB.prepare('UPDATE user_profiles SET username = ? WHERE username = ?').bind(wanted, username),
-          ...(env.PLAYLIST_IMPORT_JOBS ? [env.DB.prepare('UPDATE playlist_import_jobs SET username = ? WHERE username = ?').bind(wanted, username)] : []),
-        ]);
+        await serializeRoom(env.DB, async () => {
+          const time = now();
+          const { username, allowedNames } = await authenticate(request, env, time, { touchPresence });
+          if (wanted === username) bad('same-username', '这就是你现在的名字。', 400);
+          const { retired } = await nameRegistry(env.DB);
+          if (allowedNames.includes(wanted) || retired.has(wanted)) bad('username-taken', '这个名字已经有人用了，换一个吧。', 409);
+          const account = await env.DB.prepare('SELECT last_renamed_at, signup_client_hash FROM user_accounts WHERE username = ?').bind(username).first();
+          const lastRenamed = Number(account?.last_renamed_at) || 0;
+          if (lastRenamed && time - lastRenamed < NAME_WINDOW) {
+            bad('rename-rate-limited', `每个账号 24 小时内只能改一次名字，约 ${hoursUntil(time, lastRenamed)} 小时后再试。`, 429);
+          }
+          await env.DB.batch([
+            env.DB.prepare('INSERT INTO retired_names (username, retired_at) VALUES (?, ?) ON CONFLICT(username) DO UPDATE SET retired_at = excluded.retired_at').bind(username, time),
+            env.DB.prepare('DELETE FROM user_accounts WHERE username = ?').bind(username),
+            env.DB.prepare('INSERT INTO user_accounts (username, created_at, last_renamed_at, signup_client_hash) VALUES (?, ?, ?, ?)').bind(wanted, time, time, account?.signup_client_hash ?? null),
+            env.DB.prepare('UPDATE sessions SET username = ? WHERE username = ?').bind(wanted, username),
+            ...(deviceLogin ? [env.DB.prepare('UPDATE account_devices SET username = ? WHERE username = ?').bind(wanted, username)] : []),
+            env.DB.prepare('UPDATE user_library SET username = ? WHERE username = ?').bind(wanted, username),
+            env.DB.prepare('UPDATE room SET id = ? WHERE id = ?').bind(`solo:${wanted}`, `solo:${username}`),
+            env.DB.prepare('UPDATE user_playlists SET username = ? WHERE username = ?').bind(wanted, username),
+            env.DB.prepare('UPDATE user_profiles SET username = ? WHERE username = ?').bind(wanted, username),
+            ...(env.PLAYLIST_IMPORT_JOBS ? [env.DB.prepare('UPDATE playlist_import_jobs SET username = ? WHERE username = ?').bind(wanted, username)] : []),
+          ]);
+          spaces.renameSolo(env, username, wanted);
+        });
         return timedJson({ user: { username: wanted } });
       }
-      const withSharing = room => {
-        checkOwnMembership(env, offers, session);
+      const withSharing = (room, space, owner = session) => {
+        const scopedOffers = offersFor(space);
+        checkOwnMembership(space.env, scopedOffers, owner, space);
+        const { soloDevice, ...publicRoom } = room;
+        const soloOutput = space.kind === 'solo' ? { soloOutput: !soloDevice ? 'idle'
+          : ownsSoloOutput(soloDevice, owner.sidHash, device) ? 'local' : 'remote' } : {};
         return roomWithSharing({
-          ...room, current: withTrackVip(room.current), queue: room.queue.map(withTrackVip),
-        }, env, offers, names, session, now());
+          ...publicRoom, ...soloOutput, current: withTrackVip(room.current), queue: room.queue.map(withTrackVip),
+        }, space.env, scopedOffers, owner.allowedNames, owner, now());
       };
       const searchedTrack = trackId => searchCatalog.get(session.sidHash, trackId, now());
+      if (path === '/api/versions' && request.method === 'GET') {
+        const quality = parseRequestedQuality(url.searchParams.get('quality') || undefined);
+        const track = await knownTrack(env.DB, username, url.searchParams.get('trackId'), time, searchedTrack, scope.id);
+        const known = url.searchParams.getAll('candidate').slice(0, 6).map(searchedTrack);
+        const tracks = await listRecordingVersions(env, session, track, quality, request.signal, known);
+        if (request.signal.aborted) bad('request-cancelled', '已取消查询。', 499);
+        await authenticate(request, env, now(), { touchPresence: false });
+        return timedJson({ tracks });
+      }
       if (path === '/api/logout' && request.method === 'POST') {
         await body(request);
+        const deviceHeaders = deviceLogin && !await signupClientHash(env, session.username)
+          ? await enrollAccountDevice(request, env, session, time) : {};
         stopSharing(offers, session.sidHash);
         resolverCache.invalidate(session.sidHash);
         searchCatalog.clear(session.sidHash);
@@ -1269,7 +1978,10 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         await env.MUSIC_ACCOUNTS?.clearSession(session);
         await env.DB.prepare('DELETE FROM sessions WHERE sid_hash = ?').bind(session.sidHash).run();
         env.PRESENCE?.forget(session.sidHash);
-        return timedJson({ ok: true }, 200, { 'set-cookie': cookieValue(request, '', 0, env) });
+        spaces.forget(env, session.sidHash);
+        const response = timedJson({ ok: true }, 200, { 'set-cookie': cookieValue(request, '', 0, env) });
+        if (deviceHeaders['set-cookie']) response.headers.append('set-cookie', deviceHeaders['set-cookie']);
+        return response;
       }
       if (path === '/api/search' && request.method === 'GET') {
         for (const key of ['q', 'platform', 'limit']) if (url.searchParams.getAll(key).length > 1) bad('INVALID_SEARCH_QUERY', '搜索参数重复，请重新搜索。');
@@ -1292,7 +2004,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         try {
           const result = await searchTracks(query, { platform, limit, signal: controller.signal });
           if (controller.signal.aborted || activeSearches.get(session.sidHash) !== controller) bad('SEARCH_CANCELLED', '搜索已取消。', 499);
-          if (!await authenticate(request, env, now(), { required: false })) { searchCatalog.clear(session.sidHash); bad('unauthorized', '请先输入名字登录。', 401); }
+          if (!await authenticate(request, env, now(), { required: false, touchPresence })) { searchCatalog.clear(session.sidHash); bad('unauthorized', '请先输入名字登录。', 401); }
           if (controller.signal.aborted || activeSearches.get(session.sidHash) !== controller) bad('SEARCH_CANCELLED', '搜索已取消。', 499);
           if (!result || !Array.isArray(result.tracks) || !Array.isArray(result.platforms)) bad('INVALID_SEARCH_RESPONSE', '平台暂时没有返回有效搜索结果，请重试。', 502);
           const tracks = [...new Map(result.tracks.map(normalizeTrack).filter(track => track && (platform === 'all' ? MUSIC_PLATFORMS.includes(track.platform) : track.platform === platform)).map(track => [track.id, track])).values()].slice(0, limit * (platform === 'all' ? 2 : 1));
@@ -1320,7 +2032,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         if (!accounts) bad('music-login-unavailable', '此运行环境尚未启用平台登录。', 503);
         if (path.endsWith('/start')) return timedJson(await accounts.browserStart(session, { origin: url.origin }));
         const result = await accounts.browserComplete(session, data, { origin: url.origin, signal: request.signal, validateOwner: async () => {
-          const latest = await authenticate(request, env, now(), { required: false });
+          const latest = await authenticate(request, env, now(), { required: false, touchPresence });
           return latest?.sidHash === session.sidHash;
         } });
         if (result.state === 'authorized') {
@@ -1360,32 +2072,70 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         bad('method-not-allowed', '不支持这个音乐账号操作。', 405);
       }
       if (path === '/api/bootstrap' && request.method === 'GET') {
-        const [room, playlists, own, profile] = await Promise.all([roomSnapshot(env, names), listPlaylists(env.DB, username), library(env.DB, username), env.DB.prepare('SELECT avatar_json FROM user_profiles WHERE username = ?').bind(username).first()]);
+        const snapshot = await roomSnapshot(env, snapshotScope);
+        const { room, space, owner } = snapshot;
+        const [playlists, own, profile] = await Promise.all([listPlaylists(env.DB, owner.username), library(env.DB, owner.username), env.DB.prepare('SELECT avatar_json FROM user_profiles WHERE username = ?').bind(owner.username).first()]);
+        const headers = deviceLogin && !await signupClientHash(env, owner.username) ? await enrollAccountDevice(request, env, owner, now()) : {};
         return timedJson({
-          user: { username, avatar: profile ? parseJSON(profile.avatar_json, null) : null },
-          room: withSharing(room), playlists: playlists.map(withPlaylistTrackVip),
+          ...playbackScopeReceipt(space),
+          user: { username: owner.username, avatar: profile ? parseJSON(profile.avatar_json, null) : null },
+          room: withSharing(room, space, owner), playlists: playlists.map(withPlaylistTrackVip),
           favorites: own.favorites.map(withTrackVip), history: own.history.map(withTrackVip), serverTime: time,
-        });
+        }, 200, headers);
       }
       if (path === '/api/room' && request.method === 'GET') {
-        return timedJson({ user: { username }, room: withSharing(await roomSnapshot(env, names)), serverTime: time });
+        const { room, space, owner } = await roomSnapshot(env, snapshotScope);
+        return timedJson({ ...playbackScopeReceipt(space), user: { username: owner.username }, room: withSharing(room, space, owner), serverTime: time });
       }
       if (path === '/api/room' && request.method === 'POST') {
         const data = await body(request);
+        let verifiedReplacement, replacementCookie;
+        if (data.action === 'replace-source') {
+          const space = await resolveSpace(time, session, { touchPresence: false, passivePresence: true });
+          if (space.kind !== 'solo') bad('invalid-song-version', '一起听的歌曲来源由房间共同选择。', 409);
+          const { state } = await roomRow(env.DB, time, { id: space.id });
+          assertSoloOutput(state, session.sidHash, device);
+          assertPlaybackIntent(data, state);
+          verifiedReplacement = await knownTrack(env.DB, username, data.trackId, time, searchedTrack, space.id);
+          if (!sameRecording(state.current, verifiedReplacement) || state.current.id === verifiedReplacement.id) {
+            bad('invalid-song-version', '这首歌与正在播放的版本不匹配。', 409);
+          }
+          replacementCookie = versionCookie(env, session, verifiedReplacement.platform);
+          const source = await versionAudio(env, session, verifiedReplacement, parseRequestedQuality(data.quality), request.signal, replacementCookie);
+          if (source?.kind !== 'full') bad('song-version-unavailable', '这个来源暂时没有完整音源。', 422);
+        }
         // One writer per process avoids a burst of listeners exhausting CAS
         // retries. CAS still protects against an external writer. Recheck the
         // session and presence when this operation actually reaches the queue.
         const result = await serializeRoom(env.DB, async () => {
           const currentTime = now();
-          const currentSession = await authenticate(request, env, currentTime);
-          const online = await onlineRoom(env, names, currentTime);
-          if (data.action === 'ready') {
-            const report = { currentId: data.currentId, playbackVersion: data.playbackVersion, sidHash: currentSession.sidHash };
-            return { room: await readRoom(env.DB, online, now, readinessByRoom, report), skipped: false };
+          const currentSession = await authenticate(request, env, currentTime, { touchPresence });
+          const space = await resolveSpace(currentTime, currentSession);
+          if (verifiedReplacement && (request.signal.aborted || currentSession.sidHash !== session.sidHash ||
+            versionCookie(env, currentSession, verifiedReplacement.platform) !== replacementCookie)) {
+            bad('song-version-stale', '登录或音乐授权已变更，请重新查询音源。', 409);
           }
-          return mutateRoom(env.DB, currentSession.username, online, data, currentTime, searchedTrack, readinessByRoom, withTrackVip, { recordXenoVotes: xenoBridgeConfigured(env) });
+          const online = await onlineRoom(space.env, currentSession.allowedNames, currentTime, space);
+          let result;
+          if (data.action === 'ready') {
+            if (space.kind === 'solo') {
+              const { state } = await roomRow(env.DB, currentTime, { id: space.id });
+              assertSoloOutput(state, currentSession.sidHash, device);
+            }
+            const report = { currentId: data.currentId, playbackVersion: data.playbackVersion, sidHash: currentSession.sidHash };
+            const room = await readRoom(env.DB, online, now, readinessByRoom, report, space);
+            result = { room, skipped: false };
+          } else {
+            result = await mutateRoom(env.DB, currentSession.username, online, data, currentTime, searchedTrack, readinessByRoom, withTrackVip, {
+              space, random, sidHash: currentSession.sidHash, device, verifiedReplacement,
+              recordXenoVotes: space.kind === 'legacy' && xenoBridgeConfigured(env),
+            });
+          }
+          try { onPlaybackChange?.({ kind: space.kind, id: space.id, username: currentSession.username }); }
+          catch { /* Refresh failures do not undo a committed room operation. */ }
+          return { ...result, ...playbackScopeReceipt(space), room: withSharing(result.room, space, currentSession), serverTime: currentTime };
         });
-        return timedJson({ ...result, room: withSharing(result.room) });
+        return timedJson(result);
       }
       if (path === '/api/playlists' && request.method === 'GET') return timedJson({ playlists: (await listPlaylists(env.DB, username)).map(withPlaylistTrackVip) });
       if (path === '/api/playlists' && request.method === 'POST') {
@@ -1418,6 +2168,12 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         return timedJson({ ...result, playlist: withPlaylistTrackVip(result.playlist) });
       }
       const playlistTracksPath = /^\/api\/playlists\/([^/]+)\/tracks$/.exec(path);
+      const playlistOrganizePath = /^\/api\/playlists\/([^/]+)\/organize$/.exec(path);
+      if (playlistOrganizePath && request.method === 'POST') {
+        const result = await organizeCustomPlaylist(env.DB, session, decodeURIComponent(playlistOrganizePath[1]), await body(request), now);
+        return timedJson({ ...result, playlist: withPlaylistTrackVip(result.playlist),
+          ...(result.targetPlaylist ? { targetPlaylist: withPlaylistTrackVip(result.targetPlaylist) } : {}) });
+      }
       if (playlistTracksPath && ['POST', 'DELETE'].includes(request.method)) {
         const { trackId } = await body(request);
         const id = decodeURIComponent(playlistTracksPath[1]);
@@ -1427,7 +2183,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
             if (candidate?.platform !== 'bilibili') return candidate;
             const cookie = await env.MUSIC_ACCOUNTS?.cookie(session, 'bilibili');
             return loadBilibiliTrack(candidate.sourceId, { signal: request.signal, cookie });
-          });
+          }, scope.id);
           const track = normalizeTrack(source);
           if (track?.id !== id || (track.platform === 'bilibili' && !track.duration)) {
             bad('invalid-provider-response', '没有收到有效的歌曲信息，请重新搜索。', 502);
@@ -1467,20 +2223,20 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         }
         const track = normalizeTrack(video);
         if (track?.platform !== 'bilibili' || track.duration <= 0) bad('invalid-provider-response', 'B 站返回的视频信息无效。', 502);
-        const owner = await authenticate(request, env, now());
+        const owner = await authenticate(request, env, now(), { touchPresence });
         const favorites = await mutateLibrary(env.DB, owner.username, 'favorites',
           list => list.some(item => item.id === track.id) ? list : [track, ...list].slice(0, 500));
         return timedJson({ track, favorites });
       }
       if (path === '/api/favorites' && request.method === 'POST') {
         const data = await body(request);
-        const track = withTrackVip(await knownTrack(env.DB, username, data.trackId, time, searchedTrack));
+        const track = withTrackVip(await knownTrack(env.DB, username, data.trackId, time, searchedTrack, scope.id));
         const favorites = await mutateLibrary(env.DB, username, 'favorites', list => list.some(item => item.id === track.id) ? list.filter(item => item.id !== track.id) : [track, ...list].slice(0, 500));
         return timedJson({ favorites });
       }
       if (path === '/api/history' && request.method === 'POST') {
         const data = await body(request);
-        const track = withTrackVip(await knownTrack(env.DB, username, data.trackId, time, searchedTrack));
+        const track = withTrackVip(await knownTrack(env.DB, username, data.trackId, time, searchedTrack, scope.id));
         const history = await mutateLibrary(env.DB, username, 'history', list => [track, ...list.filter(item => item.id !== track.id)].slice(0, 100));
         return timedJson({ history });
       }
@@ -1489,7 +2245,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         const quality = parseRequestedQuality(url.searchParams.get('quality') ?? undefined);
         const metadataOnly = url.searchParams.get('metadata') === '1';
         const trackId = url.searchParams.get('trackId');
-        const track = (metadataOnly && searchedTrack(trackId)) || await knownTrack(env.DB, username, trackId, time, searchedTrack);
+        const track = (metadataOnly && searchedTrack(trackId)) || await knownTrack(env.DB, username, trackId, time, searchedTrack, scope.id);
         if (metadataOnly && track.platform !== 'bilibili') bad('INVALID_AUDIO_METADATA', '此音质查询仅适用于 B 站视频。');
         const shareAllowed = !metadataOnly && url.searchParams.get('preview') !== '1';
         const accountCookie = () => env.MUSIC_ACCOUNTS ? env.MUSIC_ACCOUNTS.cookie(session, track.platform) : track.platform === 'netease' ? env.NETEASE_MUSIC_COOKIE : track.platform === 'qq' ? env.QQ_MUSIC_COOKIE : undefined;
@@ -1508,38 +2264,42 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         }
         const bilibiliUpgrade = track.platform === 'bilibili' && ['auto', 'hires', 'lossless', 'high'].includes(quality) && playback?.quality?.level !== 'hires';
         const shared = shareAllowed && (!playback || ['preview', 'unknown', 'client-check'].includes(playback.kind) || bilibiliUpgrade)
-          ? await findSharedPlayback(env, offers, session.allowedNames ?? names, session, track, quality, request, playback?.quality) : null;
-        const validDonor = shared && await donorStillOnline(env, offers, shared.offer, shared.cookie, now());
-        if (!await authenticate(request, env, now(), { required: false })) {
+          ? await findSharedPlayback(scope.env, offers, session.allowedNames ?? names, session, track, quality, request, playback?.quality, scope) : null;
+        const validDonor = shared && await donorStillOnline(scope.env, offers, shared.offer, shared.cookie, now(), scope);
+        if (!await authenticate(request, env, now(), { required: false, touchPresence })) {
           resolverCache.invalidate(session.sidHash);
           bad('unauthorized', '请先输入名字登录。', 401);
         }
+        await recheckMediaScope();
         if (session.expiresAt <= now() || await tokenHash((await accountCookie()) || 'anonymous') !== authFingerprint) {
           resolverCache.invalidate(session.sidHash, track.platform);
           bad('RESOLVE_AUTH_CHANGED', '音乐账号已更改，请重新加载音源。', 409);
         }
         if (validDonor) {
           const currentTime = now();
-          const room = await roomRow(env.DB, currentTime);
+          const room = await roomRow(env.DB, currentTime, { id: scope.id });
           const { offer, playbackVersion } = shared;
           const current = isCurrentTrack(room, track, now()) && room.state.playbackVersion === playbackVersion;
           const validOffer = offer.member && offers.get(offer.owner.sidHash)?.get(track.platform) === offer
-            && env.PRESENCE.isOnline(offer.owner.sidHash, now()) && env.MUSIC_ACCOUNTS.cookie(offer.owner, track.platform) === shared.cookie;
+            && scope.env.PRESENCE.isOnline(offer.owner.sidHash, now()) && env.MUSIC_ACCOUNTS.cookie(offer.owner, track.platform) === shared.cookie;
           if (current && validOffer && !request.signal.aborted && (shared.playback.expiresAt == null || shared.playback.expiresAt > now())) {
-            return timedJson(track.platform === 'bilibili' ? issueBilibiliMedia(shared.playback, session, track, offer) : shared.playback);
+            return timedJson(track.platform === 'bilibili' ? issueBilibiliMedia(shared.playback, session, track, scope, offer) : shared.playback);
           }
         }
         if (ownError) throw ownError;
         if (metadataOnly) return timedJson({ quality: playback.quality ?? null });
-        return timedJson(track.platform === 'bilibili' ? issueBilibiliMedia(playback, session, track) : playback);
+        return timedJson(track.platform === 'bilibili' ? issueBilibiliMedia(playback, session, track, scope) : playback);
       }
       if (path === '/api/lyrics' && request.method === 'GET') {
-        const track = await knownTrack(env.DB, username, url.searchParams.get('trackId'), time, searchedTrack);
-        return timedJson(await fetchLyrics(track, { signal: request.signal }));
+        const track = await knownTrack(env.DB, username, url.searchParams.get('trackId'), time, searchedTrack, scope.id);
+        const lyrics = await fetchLyrics(track, { signal: request.signal });
+        await recheckMediaScope();
+        return timedJson(lyrics);
       }
       if (path === '/api/artwork' && request.method === 'GET') {
-        const track = await knownTrack(env.DB, username, url.searchParams.get('trackId'), time, searchedTrack);
+        const track = await knownTrack(env.DB, username, url.searchParams.get('trackId'), time, searchedTrack, scope.id);
         const artwork = await fetchArtwork(track, { signal: request.signal });
+        await recheckMediaScope();
         return new Response(artwork.bytes, { headers: { 'content-type': artwork.contentType, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; sandbox" } });
       }
       bad('not-found', '没有这个接口。', 404);
@@ -1553,7 +2313,8 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
   }
   handle.startPlaylistImports = playlistImports.start;
   handle.stopPlaylistImports = playlistImports.stop;
+  handle.cleanupPlaybackSpaces = env => serializeRoom(env.DB, () => spaces.cleanup(env.DB, now()));
   return handle;
 }
 
-export const handleApi = createHandler();
+export const handleApi = createHandler({ requireAccountDevice: true });

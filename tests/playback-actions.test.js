@@ -86,10 +86,11 @@ test('a failed or browser-blocked device retries locally without pausing other l
   }
 });
 
-test('a delayed successful unlock cannot restart a changed track, seek, session or disconnected room', async () => {
+test('a delayed successful unlock cannot restart a changed track, seek, session, space or disconnected room', async () => {
   for (const change of [
     state => { state.currentId = 'qq:2'; },
     state => { state.playbackVersion++; },
+    state => { state.scopeVersion = 2; },
     state => { state.user = { username: '验收乙' }; },
     state => { state.connected = false; },
     state => { state.playing = true; },

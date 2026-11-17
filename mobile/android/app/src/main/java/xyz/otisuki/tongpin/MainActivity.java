@@ -157,6 +157,10 @@ public final class MainActivity extends Activity {
             assets = new BundledWebAssets(getAssets(), SITE_HOST, SITE_PATH, selectedWeb);
             bundledAssets = assets;
             web = ShellUi.newBrowser(surface);
+            if (Build.VERSION.SDK_INT >= 35) {
+                // Vote for the high rate while the WebView draws; Android can still idle the display.
+                web.setRequestedFrameRate(View.REQUESTED_FRAME_RATE_CATEGORY_HIGH);
+            }
         } catch (IOException | RuntimeException unavailable) {
             diagnostic(null, "webview-unavailable", 0);
             if (!rollbackUnreadyWebBundle()) loading.failed("网页组件暂时无法启动，请重试。");
