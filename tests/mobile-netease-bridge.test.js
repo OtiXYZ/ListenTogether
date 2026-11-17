@@ -51,6 +51,24 @@ test('the Android bridge uses only the selected direct origin and exact music pa
   }
 });
 
+test('only Android can resolve a fixed public track and ignore cancelled replies', async () => {
+  assert.equal(load().window.TongpinResolveNetEasePublicAudio, undefined);
+  const client = load({ android: true });
+  const resolve = client.window.TongpinResolveNetEasePublicAudio;
+  assert.equal(await resolve('https://invalid.test'), null);
+  assert.deepEqual(client.calls, []);
+  const controller = new AbortController();
+  const cancelled = resolve('22774556', controller.signal);
+  assert.deepEqual(client.calls[0], { type: 'TONGPIN_RESOLVE_NETEASE_PUBLIC_AUDIO', version: 1, requestId, trackId: '22774556' });
+  controller.abort();
+  assert.equal(await cancelled, null);
+  client.reply({ type: 'TONGPIN_NETEASE_PUBLIC_AUDIO_RESULT', requestId, url: 'https://m801.music.126.net/old.mp3' });
+  const active = resolve('22774556');
+  const url = 'https://m801.music.126.net/current.mp3';
+  client.reply({ type: 'TONGPIN_NETEASE_PUBLIC_AUDIO_RESULT', requestId, url });
+  assert.equal(await active, url);
+});
+
 test('the mobile transport forwards only the bounded production connector request', () => {
   const client = load();
   const results = [];

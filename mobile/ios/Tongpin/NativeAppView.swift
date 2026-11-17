@@ -2,6 +2,62 @@ import AVFoundation
 import SwiftUI
 
 
+private final class NetEaseRedirectDelegate: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+enum NativeNetEasePublicAudio {
+    static func secureCDN(_ url: URL, upgradingRedirect: Bool = false) -> URL? {
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: true),
+              parts.scheme == "https" || (upgradingRedirect && parts.scheme == "http"),
+              parts.host?.lowercased().hasSuffix(".music.126.net") == true,
+              parts.user == nil, parts.password == nil, parts.port == nil || parts.port == 443,
+              parts.fragment == nil, url.pathExtension.lowercased() == "mp3" else { return nil }
+        parts.scheme = "https"
+        return parts.url
+    }
+
+    static func resolve(_ outerURL: URL) async throws -> URL? {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.urlCredentialStorage = nil
+        configuration.urlCache = nil
+        configuration.timeoutIntervalForResource = 5
+        let session = URLSession(configuration: configuration, delegate: NetEaseRedirectDelegate(), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+
+        let deadline = ContinuousClock.now + .seconds(5)
+        var destination = outerURL
+        var visited = Set<URL>()
+        // Inspect the response header without downloading an entire recording.
+        for _ in 0..<4 {
+            let remaining = ContinuousClock.now.duration(to: deadline).components
+            let timeout = min(3, Double(remaining.seconds) + Double(remaining.attoseconds) / 1e18)
+            guard timeout > 0, visited.insert(destination).inserted else { return nil }
+            var request = URLRequest(url: destination, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+            request.httpShouldHandleCookies = false
+            request.setValue("bytes=0-4095", forHTTPHeaderField: "Range")
+            request.setValue("audio/mpeg, audio/mp3", forHTTPHeaderField: "Accept")
+            let (body, response) = try await session.bytes(for: request)
+            body.task.cancel()
+            guard let http = response as? HTTPURLResponse, http.url == destination else { return nil }
+            if [200, 206].contains(http.statusCode), ["audio/mpeg", "audio/mp3"].contains(http.mimeType ?? "") {
+                return destination
+            }
+            guard [301, 302, 303, 307, 308].contains(http.statusCode),
+                  let location = http.value(forHTTPHeaderField: "Location"),
+                  let redirect = URL(string: location, relativeTo: destination)?.absoluteURL,
+                  let secure = secureCDN(redirect, upgradingRedirect: true) else { return nil }
+            destination = secure
+        }
+        return nil
+    }
+}
+
 struct MusicTrack: Identifiable, Hashable {
     let id: String
     let title: String
@@ -956,8 +1012,14 @@ final class NativeAppModel: ObservableObject {
             let result = try await request(scoped("/api/resolve?trackId=\(query(track.id))&quality=\(query(quality))"))
             guard generation == playbackGeneration, current?.id == track.id, announce || isPlaying || roomTransitionPending else { return }
             let kind = result["kind"] as? String
-            guard let source = playbackURL(result, track: track), kind == "full" || kind == "client-check",
+            guard let candidate = playbackURL(result, track: track), kind == "full" || kind == "client-check",
                   !(result["preview"] is [String: Any]), result["preview"] as? Bool != true else { throw URLError(.resourceUnavailable) }
+            let source: URL
+            if kind == "client-check", result["secureUrl"] == nil {
+                guard let verified = try await NativeNetEasePublicAudio.resolve(candidate) else { throw URLError(.resourceUnavailable) }
+                guard generation == playbackGeneration, current?.id == track.id else { return }
+                source = verified
+            } else { source = candidate }
             let item = AVPlayerItem(url: source)
             player.replaceCurrentItem(with: item)
             player.volume = Float(UserDefaults.standard.object(forKey: "tongpin.player.defaultVolume") as? Double ?? 1)
@@ -1032,13 +1094,11 @@ final class NativeAppModel: ObservableObject {
            url.host != nil, url.user == nil, url.password == nil {
             if result["kind"] as? String == "client-check" {
                 guard let track, track.platform == "netease", let id = track.id.split(separator: ":").last,
+                      id.range(of: "^[0-9]{1,20}$", options: .regularExpression) != nil,
                       value == "https://music.163.com/song/media/outer/url?id=\(id).mp3" else { return nil }
                 guard let secureField = result["secureUrl"] else { return url }
-                guard let secureValue = secureField as? String, let secure = URL(string: secureValue),
-                      secure.scheme == "https", secure.host?.lowercased().hasSuffix(".music.126.net") == true,
-                      secure.user == nil, secure.password == nil, secure.port == nil, secure.fragment == nil,
-                      secure.pathExtension.lowercased() == "mp3" else { return nil }
-                return secure
+                guard let secureValue = secureField as? String, let secure = URL(string: secureValue) else { return nil }
+                return NativeNetEasePublicAudio.secureCDN(secure)
             }
             return url
         }
