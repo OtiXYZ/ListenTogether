@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
+import { readFileSync } from 'node:fs';
 import { createHandler } from '../server/api.js';
 
 class Statement {
@@ -24,6 +25,7 @@ function fixture() {
     CREATE TABLE retired_names(username TEXT PRIMARY KEY, retired_at INTEGER NOT NULL);
     CREATE TABLE registration_throttle(client_hash TEXT PRIMARY KEY, last_registered_at INTEGER NOT NULL);
     CREATE TABLE room(id TEXT PRIMARY KEY, revision INTEGER NOT NULL, state_json TEXT NOT NULL);`);
+  db.exec(readFileSync(new URL('../drizzle/0008_account_listening.sql', import.meta.url), 'utf8'));
   const DB = {
     prepare: sql => new Statement(db, sql),
     batch: async statements => {

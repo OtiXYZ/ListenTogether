@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { check, sqliteTable, text, integer, uniqueIndex, index } from "drizzle-orm/sqlite-core";
+import { check, sqliteTable, text, integer, uniqueIndex, index, primaryKey } from "drizzle-orm/sqlite-core";
 
 export const sessions = sqliteTable("sessions", {
   sidHash: text("sid_hash").primaryKey(),
@@ -75,6 +75,24 @@ export const userLibrary = sqliteTable("user_library", {
   favoritesJson: text("favorites_json").notNull().default("[]"),
   historyJson: text("history_json").notNull().default("[]"),
 });
+
+export const accountListeningStats = sqliteTable("account_listening_stats", {
+  username: text("username").primaryKey(),
+  legacyMs: integer("legacy_ms").notNull().default(0),
+  archivedMs: integer("archived_ms").notNull().default(0),
+  retainedFrom: integer("retained_from").notNull().default(0),
+});
+
+export const accountListeningMinutes = sqliteTable("account_listening_minutes", {
+  username: text("username").notNull(),
+  minute: integer("minute").notNull(),
+  intervalsJson: text("intervals_json").notNull(),
+  listenedMs: integer("listened_ms").notNull(),
+}, table => [
+  primaryKey({ columns: [table.username, table.minute] }),
+  index("account_listening_minutes_age_idx").on(table.minute),
+  check("account_listening_minutes_duration_check", sql`${table.listenedMs} >= 0 AND ${table.listenedMs} <= 60000`),
+]);
 
 export const room = sqliteTable("room", {
   id: text("id").primaryKey(),

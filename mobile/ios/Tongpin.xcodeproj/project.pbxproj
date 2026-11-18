@@ -42,6 +42,7 @@
         A3000000000000000000000A,
         A3000000000000000000000B,
         A3000000000000000000000C,
+        A3000000000000000000000D,
       );
       sourceTree = "<group>";
     };
@@ -81,7 +82,7 @@
     A20000000000000000000003 = {
       isa = PBXSourcesBuildPhase;
       buildActionMask = 2147483647;
-      files = (A40000000000000000000001, A40000000000000000000002, A40000000000000000000005, A40000000000000000000006, A40000000000000000000007, A40000000000000000000008, A40000000000000000000009);
+      files = (A40000000000000000000001, A40000000000000000000002, A40000000000000000000005, A40000000000000000000006, A40000000000000000000007, A40000000000000000000008, A40000000000000000000009, A4000000000000000000000A);
       runOnlyForDeploymentPostprocessing = 0;
     };
     A20000000000000000000004 = {
@@ -92,6 +93,7 @@
     };
     A20000000000000000000008 = {
       isa = PBXShellScriptBuildPhase;
+      alwaysOutOfDate = 1;
       buildActionMask = 2147483647;
       files = ();
       inputPaths = ("$(SRCROOT)/../../scripts/build-folia.mjs", "$(SRCROOT)/../../scripts/package-ios-web-assets.mjs", "$(SRCROOT)/../../public/lyrics-embed.html");
@@ -124,6 +126,7 @@
     A3000000000000000000000A = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeListeningView.swift; sourceTree = "<group>"; };
     A3000000000000000000000B = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeLibraryView.swift; sourceTree = "<group>"; };
     A3000000000000000000000C = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativePlaybackView.swift; sourceTree = "<group>"; };
+    A3000000000000000000000D = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeListeningTime.swift; sourceTree = "<group>"; };
     A40000000000000000000001 = { isa = PBXBuildFile; fileRef = A30000000000000000000001; };
     A40000000000000000000002 = { isa = PBXBuildFile; fileRef = A30000000000000000000002; };
     A40000000000000000000004 = { isa = PBXBuildFile; fileRef = A30000000000000000000005; };
@@ -132,6 +135,7 @@
     A40000000000000000000007 = { isa = PBXBuildFile; fileRef = A3000000000000000000000A; };
     A40000000000000000000008 = { isa = PBXBuildFile; fileRef = A3000000000000000000000B; };
     A40000000000000000000009 = { isa = PBXBuildFile; fileRef = A3000000000000000000000C; };
+    A4000000000000000000000A = { isa = PBXBuildFile; fileRef = A3000000000000000000000D; };
   };
   rootObject = A10000000000000000000001;
 }
