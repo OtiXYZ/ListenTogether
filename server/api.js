@@ -16,6 +16,7 @@ import { createTrackDiscovery, STARTER_TRACKS } from './recommendations.js';
 import { createHomeCharts } from './home-charts.js';
 import { createHomeDaily, QQ_DAILY_KEY_URL, validQQDailyKey } from './home-daily.js';
 import { sameRecording } from '../public/song-versions.js';
+import { normalizeListeningReport, readAccountListening, recordAccountListening, renameAccountListening, pruneAccountListening } from './listening-stats.js';
 import {
   beginSoloPlaylist, boundSoloOrder, clearSoloQueue, forgetSoloQueueTrack, initialSoloPlayback,
   playbackOrder, queueSoloTrack, rememberSoloTrack, reopenSoloLoop, updatePlaybackOrder,
@@ -1669,7 +1670,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
       const scopedRequest = url.searchParams.has('space') || url.searchParams.has('roomId');
       const device = scopedRequest || path === '/api/spaces' ? playbackDevice(url.searchParams) : null;
       const mediaRequest = path.startsWith('/api/bilibili/media/');
-      const legacyPresence = !scopedRequest && !mediaRequest && path !== '/api/spaces' && !path.startsWith('/api/home-music');
+      const legacyPresence = !scopedRequest && !mediaRequest && path !== '/api/spaces' && path !== '/api/listening-stats' && !path.startsWith('/api/home-music');
       let isolatedSignup = false;
       const touchPresence = sidHash => legacyPresence && !isolatedSignup && !spaces.hasScopedSession(env, sidHash);
       if (isRegistration) {
@@ -1811,6 +1812,21 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
           if (qqDailyWrites.get(session.sidHash) === operation) qqDailyWrites.delete(session.sidHash);
         }
       }
+      if (path === '/api/listening-stats' && request.method === 'GET') {
+        return timedJson(await readAccountListening(env.DB, session.username));
+      }
+      if (path === '/api/listening-stats' && request.method === 'POST') {
+        const data = await body(request);
+        const result = await serializeRoom(env.DB, async () => {
+          const time = now();
+          const owner = await authenticate(request, env, time, { touchPresence: false });
+          if (data.username !== owner.username) bad('listening-account-changed', '账号已更新，请重新同步收听时长。', 409);
+          const report = normalizeListeningReport(data, time);
+          if (!report) bad('invalid-listening-report', '收听时长记录无效。');
+          return recordAccountListening(env.DB, owner.username, report);
+        });
+        return timedJson(result);
+      }
       if (path === '/api/spaces' && request.method === 'GET') {
         return timedJson({ room: await spaces.current(env.DB, session, time) });
       }
@@ -1941,6 +1957,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
             env.DB.prepare('UPDATE room SET id = ? WHERE id = ?').bind(`solo:${wanted}`, `solo:${username}`),
             env.DB.prepare('UPDATE user_playlists SET username = ? WHERE username = ?').bind(wanted, username),
             env.DB.prepare('UPDATE user_profiles SET username = ? WHERE username = ?').bind(wanted, username),
+            ...renameAccountListening(env.DB, username, wanted),
             ...(env.PLAYLIST_IMPORT_JOBS ? [env.DB.prepare('UPDATE playlist_import_jobs SET username = ? WHERE username = ?').bind(wanted, username)] : []),
           ]);
           spaces.renameSolo(env, username, wanted);
@@ -2313,7 +2330,11 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
   }
   handle.startPlaylistImports = playlistImports.start;
   handle.stopPlaylistImports = playlistImports.stop;
-  handle.cleanupPlaybackSpaces = env => serializeRoom(env.DB, () => spaces.cleanup(env.DB, now()));
+  handle.cleanupPlaybackSpaces = env => serializeRoom(env.DB, async () => {
+    const result = await spaces.cleanup(env.DB, now());
+    await pruneAccountListening(env.DB, now());
+    return result;
+  });
   return handle;
 }
 
