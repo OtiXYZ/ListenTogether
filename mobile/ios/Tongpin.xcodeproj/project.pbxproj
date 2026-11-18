@@ -93,6 +93,7 @@
     };
     A20000000000000000000008 = {
       isa = PBXShellScriptBuildPhase;
+      alwaysOutOfDate = 1;
       buildActionMask = 2147483647;
       files = ();
       inputPaths = ("$(SRCROOT)/../../scripts/build-folia.mjs", "$(SRCROOT)/../../scripts/package-ios-web-assets.mjs", "$(SRCROOT)/../../public/lyrics-embed.html");
