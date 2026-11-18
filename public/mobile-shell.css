@@ -147,6 +147,9 @@
   font-size: 13px;
   animation: ms-invite-arrive 250ms cubic-bezier(.22,.72,.24,1) both;
 }
+.mobile-shell .ms-invite-actions { display: flex; align-items: center; gap: 5px; }
+.mobile-shell .ms-invite-actions .ms-icon-button:hover { background: var(--theme-soft); }
+.mobile-shell .ms-invite-closing { overflow: hidden; animation: none; }
 @keyframes ms-invite-arrive {
   from { opacity: 0; transform: translateY(-6px); }
   to { opacity: 1; transform: translateY(0); }
@@ -158,15 +161,54 @@
   padding-bottom: 0;
   overflow: hidden;
 }
-.mobile-shell .ms-room-queue {
+.mobile-shell .ms-room-info-page {
+  display: grid;
+  grid-template-rows: max-content minmax(0, 1fr);
+  padding-bottom: 0;
+  overflow: hidden;
+}
+.mobile-shell .ms-room-page-combined {
+  display: block;
+  overflow: visible;
+}
+.mobile-shell .ms-room-overview .room-source-sharing { margin: 20px 0 24px; }
+.mobile-shell .ms-room-overview .room-source-sharing-title { margin-bottom: 9px; font-size: 17px; }
+.mobile-shell .ms-room-overview .room-source-sharing-row { gap: 8px; }
+.mobile-shell .ms-room-overview .room-source-sharing-platform { min-height: 44px; font-size: 13px; }
+.mobile-shell .ms-room-page-combined > .ms-section-title { margin-top: 16px; }
+.mobile-shell :is(.ms-room-queue, .ms-room-info) {
   overflow: hidden auto;
   overscroll-behavior: contain;
   padding-bottom: 24px;
+}
+.mobile-shell .ms-room-info {
+  margin-inline: -4px;
+  padding: 16px 4px 24px;
 }
 .mobile-shell .ms-room-queue:has(> .ms-empty) {
   display: flex;
   flex-direction: column;
   padding-bottom: 0;
+}
+@media (width < 1050px) {
+  .mobile-shell .ms-page:has(> .ms-room-page-combined) {
+    display: block;
+    overflow: hidden auto;
+    overscroll-behavior: none;
+  }
+  .mobile-shell .ms-page:has(> .ms-room-page-combined) > .ms-room-header {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 2;
+    background: var(--theme-canvas);
+  }
+  .mobile-shell .ms-room-page-combined > .ms-room-queue {
+    overflow: visible;
+    overscroll-behavior: auto;
+  }
+  .mobile-shell .ms-room-page-combined > .ms-room-queue:has(> .ms-empty) {
+    min-block-size: min(30dvh, 280px);
+  }
 }
 .mobile-shell .ms-room-queue .ms-track-action { margin-right: 0; }
 .mobile-shell .ms-room-hero {
@@ -813,8 +855,32 @@
   .mobile-shell .ms-current-artist { font-size: 13px; }
   .mobile-shell .ms-room-page > .ms-section-title { padding-block: 8px 0; }
 }
+@media (max-width: 720px) and (max-height: 660px) {
+  [data-tongpin-android] .mobile-shell:has(.ms-room-tabs) {
+    --ms-mini-height: 54px;
+    --ms-dock-gap: 6px;
+  }
+  [data-tongpin-android] .mobile-shell .ms-room-header .ms-header {
+    padding-block: calc(6px + var(--tp-safe-top, 0px)) 6px;
+  }
+  [data-tongpin-android] .mobile-shell .ms-room-header h1 { font-size: 22px; }
+  [data-tongpin-android] .mobile-shell .ms-room-header p { margin-top: 3px; }
+  [data-tongpin-android] .mobile-shell .ms-room-tabs { margin-bottom: 6px; }
+  [data-tongpin-android] .mobile-shell .ms-room-hero {
+    --ms-current-cover-size: 46px;
+    gap: 5px;
+    padding-block: 6px;
+  }
+  [data-tongpin-android] .mobile-shell .ms-room-actions { margin-block-start: 0; }
+  [data-tongpin-android] .mobile-shell .ms-room-page > .ms-section-title { padding-block: 0; }
+}
 @media (max-height: 600px) {
   .mobile-shell .ms-room-queue { padding-bottom: 8px; }
+}
+@media (max-width: 720px) and (max-height: 600px) {
+  [data-tongpin-android] .mobile-shell .ms-room-header .ms-header { padding-block: var(--tp-safe-top, 0px) 0; }
+  [data-tongpin-android] .mobile-shell .ms-room-tabs { margin-bottom: 4px; }
+  [data-tongpin-android] .mobile-shell .ms-room-hero { padding-block: 3px; }
 }
 @media (min-width: 521px) and (max-width: 1000px) and (max-height: 500px) and (orientation: landscape) {
   .compact-music-ui .mobile-shell { --ms-mini-height: 54px; --ms-tabs-height: 50px; --ms-dock-gap: 7px; }
@@ -981,17 +1047,47 @@
   }
 }
 @media (min-width: 1050px) {
+  .responsive-listening-ui:not(.compact-music-ui) .mobile-shell .ms-page:has(> .ms-room-page-combined) {
+    max-width: 1320px;
+  }
   .responsive-listening-ui:not(.compact-music-ui) .mobile-shell .ms-room-page {
     grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr);
     grid-template-rows: auto minmax(0, 1fr);
     column-gap: 32px;
   }
-  .responsive-listening-ui:not(.compact-music-ui) .mobile-shell .ms-room-hero {
+  .responsive-listening-ui:not(.compact-music-ui) .mobile-shell .ms-room-page-combined {
+    display: grid;
+    overflow: hidden;
+    grid-template-columns: minmax(0, .96fr) minmax(0, 1.04fr);
+    column-gap: clamp(28px, 2.65vw, 40px);
+  }
+  .responsive-listening-ui:not(.compact-music-ui) .mobile-shell .ms-room-page > :is(.ms-room-hero, .ms-room-overview) {
     grid-area: 1 / 1 / 3;
+  }
+  .responsive-listening-ui:not(.compact-music-ui) .mobile-shell .ms-room-page > .ms-room-hero {
     align-self: start;
+  }
+  .responsive-listening-ui:not(.compact-music-ui) .mobile-shell .ms-room-overview {
+    min-height: 0;
+    overflow: hidden auto;
+    overscroll-behavior: contain;
+    padding-bottom: 24px;
+    scrollbar-width: none;
+  }
+  .responsive-listening-ui:not(.compact-music-ui) .mobile-shell .ms-room-overview::-webkit-scrollbar { display: none; }
+  .responsive-listening-ui:not(.compact-music-ui) .mobile-shell .ms-room-pinned {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 1;
+    padding-bottom: 20px;
+    background: var(--theme-canvas);
+  }
+  .responsive-listening-ui:not(.compact-music-ui) .mobile-shell .ms-room-overview .room-source-sharing {
+    margin-top: 0;
   }
   .responsive-listening-ui:not(.compact-music-ui) .mobile-shell .ms-room-page > .ms-section-title {
     grid-area: 1 / 2;
+    margin-top: 0;
     padding-block: 0 8px;
   }
   .responsive-listening-ui:not(.compact-music-ui) .mobile-shell .ms-room-queue { grid-area: 2 / 2; }
@@ -1017,6 +1113,20 @@
     margin-top: 0;
     padding-top: 0;
   }
+}
+@media (min-width: 1050px) and (max-height: 540px) {
+  .responsive-listening-ui .mobile-shell .ms-room-page-combined .ms-room-pinned { padding-bottom: 10px; }
+  .mobile-shell .ms-room-page-combined .ms-room-pinned .ms-room-hero {
+    --ms-current-cover-size: 50px;
+    grid-template-columns: minmax(0, 1fr) max-content;
+    gap: 6px 12px;
+    padding: 8px 14px 10px;
+  }
+  .mobile-shell .ms-room-pinned .ms-room-topline { grid-column: 1 / -1; min-height: 22px; }
+  .mobile-shell .ms-room-page-combined .ms-room-pinned .ms-current { gap: 10px; }
+  .mobile-shell .ms-room-pinned .ms-current-title { font-size: 17px; }
+  .mobile-shell .ms-room-pinned .ms-room-actions { grid-template-columns: 1fr; gap: 4px; margin-block-start: 0; }
+  .mobile-shell .ms-room-page-combined .ms-room-pinned .ms-room-hero .ms-room-actions > button { min-height: 30px; font-size: 11px; }
 }
 @media (min-width: 980px) {
   .responsive-listening-ui:not(.compact-music-ui) .mobile-shell {
@@ -1061,7 +1171,10 @@
   .responsive-listening-ui:not(.compact-music-ui) .mobile-shell[data-queue-open] .ms-room-page {
     grid-template: max-content / minmax(0, 1fr);
   }
-  .responsive-listening-ui:not(.compact-music-ui) .mobile-shell[data-queue-open] .ms-room-page > .ms-room-hero { grid-area: auto; }
+  .responsive-listening-ui:not(.compact-music-ui) .mobile-shell[data-queue-open] .ms-room-page-combined {
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .responsive-listening-ui:not(.compact-music-ui) .mobile-shell[data-queue-open] .ms-room-page > :is(.ms-room-hero, .ms-room-overview) { grid-area: auto; }
   .responsive-listening-ui:not(.compact-music-ui) .mobile-shell[data-queue-open] .ms-room-page > :is(.ms-section-title, .ms-room-queue) { display: none; }
   .ms-queue-rail > header { padding-block: 22px 14px; }
   .ms-queue-rail .ms-sheet-queue {
@@ -1101,6 +1214,53 @@
   }
   .ms-queue-rail .ms-queue-grip:active { cursor: grabbing; }
   .ms-queue-rail .ms-queue-grip .ms-icon { width: 17px; height: 17px; }
+}
+.responsive-listening-ui:not(.compact-music-ui) .ms-sheet[data-player-queue] {
+  inset-inline: 0;
+  width: min(600px, calc(100% - 32px));
+  margin-inline: auto;
+}
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  :where(html:not([data-tongpin-android]):not([data-tongpin-ios])) .mobile-shell .ms-page > :is(.ms-header, .ms-room-header) {
+    --ms-header-fade: clamp(32px, 6dvh, 56px);
+    position: relative;
+    z-index: 2;
+    background: transparent;
+  }
+  :where(html:not([data-tongpin-android]):not([data-tongpin-ios])) .mobile-shell .ms-room-header .ms-header {
+    background: transparent;
+  }
+  :where(html:not([data-tongpin-android]):not([data-tongpin-ios])) .mobile-shell .ms-page > :is(.ms-header, .ms-room-header)::before {
+    --ms-header-mask: linear-gradient(to bottom,
+      #000 calc(100% - var(--ms-header-fade)),
+      rgb(0 0 0 / .9) calc(100% - var(--ms-header-fade) * .65),
+      rgb(0 0 0 / .35) calc(100% - var(--ms-header-fade) * .2), transparent);
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background: linear-gradient(to bottom,
+      var(--theme-canvas) calc(100% - var(--ms-header-fade)),
+      color-mix(in srgb, var(--theme-canvas) 70%, transparent) calc(100% - var(--ms-header-fade) * .5),
+      color-mix(in srgb, var(--theme-canvas) 20%, transparent));
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+    -webkit-mask-image: var(--ms-header-mask);
+    mask-image: var(--ms-header-mask);
+  }
+  /* Let scrolled content pass behind the fade while keeping its starting position. */
+  :where(html:not([data-tongpin-android]):not([data-tongpin-ios])) .mobile-shell .ms-page > .ms-header + .ms-main {
+    --ms-header-overlap: clamp(32px, 6dvh, 56px);
+    margin-block-start: calc(-1 * var(--ms-header-overlap));
+    padding-block-start: var(--ms-header-overlap);
+    scroll-padding-block-start: var(--ms-header-overlap);
+  }
+  @media (width < 1050px) {
+    :where(html:not([data-tongpin-android]):not([data-tongpin-ios])) .mobile-shell .ms-page:has(> .ms-room-page-combined) > .ms-room-header {
+      background: transparent;
+    }
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .mobile-shell, .mobile-shell *, :is(.ms-sheet, .ms-queue-rail) * { animation: none !important; transition: none !important; }

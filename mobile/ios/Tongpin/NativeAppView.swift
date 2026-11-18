@@ -1,4 +1,5 @@
 import AVFoundation
+import MediaPlayer
 import SwiftUI
 
 
@@ -248,6 +249,7 @@ final class NativeAppModel: ObservableObject {
     @Published var roomMembers: [[String: Any]] = []
     @Published var roomId: String?
     @Published var isPlaying = false
+    @Published private(set) var localAudioPlaying = false
     @Published private(set) var playsElsewhere = false
     @Published var position: Double = 0
     @Published var errorMessage: String?
@@ -259,13 +261,15 @@ final class NativeAppModel: ObservableObject {
     @Published var tab = 0
 
     let baseURL: URL
+    private let recoverLocalServer: (@Sendable () async throws -> Void)?
     private let soloDevice: String
     let player = AVPlayer()
     private let previewPlayer = AVPlayer()
     private var previewGeneration = 0
     private var previewSuppressesMain = false
     private var timer: Timer?
-    private var positionTimer: Timer?
+    private var positionObserver: Any?
+    private var pendingNativeSeek: (id: UUID, settledAt: Double?)?
     private var currentPlaybackVersion = 0
     private var loadedTrackId: String?
     private var playbackGeneration = 0
@@ -313,9 +317,21 @@ final class NativeAppModel: ObservableObject {
     private(set) var lastPlaybackIssue: (trackId: String, currentTime: Double, date: Date)?
     private var playerObserver: NSObjectProtocol?
     private var playerFailureObserver: NSObjectProtocol?
+    private var playerStatusObserver: NSKeyValueObservation?
+    private var nowPlayingTrack: MusicTrack?
+    private var nowPlayingRate: Double?
+    private var nowPlayingArtwork: MPMediaItemArtwork?
+    private var nowPlayingArtworkTask: Task<Void, Never>?
+    private var remoteCommandTargets: [(MPRemoteCommand, Any)] = []
 
-    init(baseURL: URL) {
+    private enum RemotePlaybackAction: Sendable {
+        case play, pause, toggle, previous, next
+        case seek(Double)
+    }
+
+    init(baseURL: URL, recoverLocalServer: (@Sendable () async throws -> Void)? = nil) {
         self.baseURL = baseURL
+        self.recoverLocalServer = recoverLocalServer
         let preferences = UserDefaults.standard
         if let saved = preferences.string(forKey: "tongpin.solo.device"),
            saved.range(of: "^[0-9a-f]{32}$", options: .regularExpression) != nil {
@@ -357,6 +373,15 @@ final class NativeAppModel: ObservableObject {
                 if self.roomId == nil { try? await self.mutate("pause"); try? await self.refresh(sync: false) }
             }
         }
+        playerStatusObserver = player.observe(\.timeControlStatus, options: [.new]) { @Sendable [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                self?.sampleLocalPlayback()
+                self?.updateNowPlaying()
+            }
+        }
+        positionObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 4), queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.sampleLocalPlayback() }
+        }
     }
 
     private var roomPath: String { scoped("/api/room") }
@@ -373,6 +398,21 @@ final class NativeAppModel: ObservableObject {
     private var scope: String { roomId == nil ? "solo" : "room" }
     private func endpoint(_ path: String) -> URL { URL(string: baseURL.absoluteString + String(path.dropFirst()))! }
 
+    private func withLocalConnection<Result>(_ operation: () async throws -> Result) async throws -> Result {
+        let generation = scopeGeneration
+        do {
+            return try await operation()
+        } catch let error as URLError where error.code == .cannotConnectToHost {
+            guard let recoverLocalServer else { throw error }
+            // No request reached the loopback listener. A second connect cannot replay a completed mutation.
+            try Task.checkCancellation()
+            try await recoverLocalServer()
+            try Task.checkCancellation()
+            guard generation == scopeGeneration else { throw CancellationError() }
+            return try await operation()
+        }
+    }
+
     func request(_ path: String, method: String = "GET", body: [String: Any]? = nil) async throws -> [String: Any] {
         var request = URLRequest(url: endpoint(path), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25)
         request.httpMethod = method
@@ -381,7 +421,7 @@ final class NativeAppModel: ObservableObject {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await withLocalConnection { try await URLSession.shared.data(for: request) }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         let value = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
         guard (200..<300).contains(status) else {
@@ -464,6 +504,7 @@ final class NativeAppModel: ObservableObject {
     }
 
     private func applyRoom(_ room: [String: Any], serverTime: Double, sync: Bool) {
+        defer { updateNowPlaying() }
         let track = MusicTrack(room["current"])
         let version = (room["playbackVersion"] as? NSNumber)?.intValue ?? 0
         let trackChanged = current?.id != track?.id
@@ -509,7 +550,7 @@ final class NativeAppModel: ObservableObject {
         isWaitingForRoomStart = roomTransitionPending || (localPlaying && startAt.map { $0 > .now } == true)
         playTime = ((room["position"] as? NSNumber)?.doubleValue ?? 0) + (playing && updatedAt > 0 ? max(0, (serverTime - updatedAt) / 1000) : 0)
         if let track, track.duration > 0 { playTime = min(playTime, track.duration) }
-        if loadedTrackId != track?.id || playbackChanged || changedPlaying || remote { position = playTime }
+        if loadedTrackId != track?.id || player.currentItem?.status != .readyToPlay || remote { position = playTime }
         if remote {
             cancelPreparation()
             if player.currentItem != nil || isPreparing { resetTransport() }
@@ -691,6 +732,7 @@ final class NativeAppModel: ObservableObject {
             previewPlayer.volume = player.volume
             try? AVAudioSession.sharedInstance().setActive(true)
             previewPlayer.play()
+            updateNowPlaying()
         } catch {
             guard generation == previewGeneration else { return }
             stopPreview()
@@ -700,6 +742,7 @@ final class NativeAppModel: ObservableObject {
 
     func stopPreview(restore: Bool = true) {
         guard previewTrack != nil else { return }
+        defer { if restore { updateNowPlaying() } }
         let resume = restore && previewSuppressesMain && isPlaying
         previewGeneration += 1
         previewPlayer.pause()
@@ -819,6 +862,7 @@ final class NativeAppModel: ObservableObject {
     private func resetTransport() {
         saveListeningTime()
         lastAudioTime = nil
+        pendingNativeSeek = nil
         playbackGeneration += 1
         playbackSyncTask?.cancel()
         playbackSyncTask = nil
@@ -829,11 +873,13 @@ final class NativeAppModel: ObservableObject {
         player.currentItem?.cancelPendingSeeks()
         player.replaceCurrentItem(with: nil)
         loadedTrackId = nil
+        localAudioPlaying = false
         playbackQuality = nil
         playbackUsesSharedSource = false
         historyRecorded = false
         preparingToAnnounce = false
         isPreparing = false
+        clearNowPlaying()
     }
 
     private func cancelReadyTask() {
@@ -923,7 +969,18 @@ final class NativeAppModel: ObservableObject {
             if loadedTrackId == track.id, reposition {
                 lastAudioTime = nil
                 player.currentItem?.cancelPendingSeeks()
-                player.seek(to: CMTime(seconds: playTime, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+                let generation = playbackGeneration
+                let seekID = holdNativeSeekClock()
+                player.seek(to: CMTime(seconds: playTime, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { @Sendable [weak self] finished in
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        self.releaseCompletedNativeSeek(seekID)
+                        if finished, self.playbackGeneration == generation, self.currentIntent == intent {
+                            self.sampleLocalPlayback()
+                            self.updateNowPlaying(force: true)
+                        }
+                    }
+                }
             }
             return
         }
@@ -985,18 +1042,26 @@ final class NativeAppModel: ObservableObject {
             let mediaPosition = self.player.currentTime().seconds
             if !mediaPosition.isFinite || abs(mediaPosition - position) > 0.15 {
                 self.lastAudioTime = nil
+                let seekID = self.holdNativeSeekClock()
                 _ = await self.player.seek(to: CMTime(seconds: position, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+                self.releaseCompletedNativeSeek(seekID)
             }
             guard !Task.isCancelled, self.playbackGeneration == generation,
                   self.currentIntent == intent, self.isPlaying, !self.roomTransitionPending,
                   !self.previewSuppressesMain, !self.playsElsewhere else { return }
             self.player.play()
-            self.startPositionUpdates()
+            self.sampleLocalPlayback()
+            self.updateNowPlaying(force: true)
         }
     }
 
     private func prepare(_ track: MusicTrack, announce: Bool) async throws {
-        guard let requested = currentIntent, track.id == requested.trackId, !playsElsewhere, !isPreparing else { return }
+        guard let requested = currentIntent, track.id == requested.trackId, !playsElsewhere else { return }
+        if isPreparing {
+            guard announce, roomId == nil, !preparingToAnnounce else { return }
+            // A solo play tap takes precedence over the automatic load from the restored session.
+            cancelPreparation()
+        }
         resetTransport()
         let generation = playbackGeneration
         isPreparing = true
@@ -1005,6 +1070,7 @@ final class NativeAppModel: ObservableObject {
             if generation == playbackGeneration {
                 isPreparing = false
                 preparingToAnnounce = false
+                updateNowPlaying()
             }
         }
         do {
@@ -1076,7 +1142,16 @@ final class NativeAppModel: ObservableObject {
             resetTransport()
             failedIntent = currentIntent
             canRetryPlayback = failedIntent != nil
-            let message = "这首歌暂时无法播放。可以去「我的」提交 Bug 反馈。"
+            let failure = error as NSError
+            let message: String
+            if failure.domain == "TongpinAPI", [401, 502, 503, 504].contains(failure.code) {
+                message = failure.localizedDescription
+            } else if let urlError = error as? URLError,
+                      [.cannotConnectToHost, .notConnectedToInternet, .networkConnectionLost].contains(urlError.code) {
+                message = "连接中断。\(urlError.localizedDescription)"
+            } else {
+                message = "这首歌暂时无法播放。可以去「我的」提交 Bug 反馈。"
+            }
             errorMessage = message
             throw NSError(domain: "TongpinPlayback", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
         }
@@ -1110,6 +1185,132 @@ final class NativeAppModel: ObservableObject {
         if let current { lastPlaybackIssue = (current.id, position.isFinite ? position : 0, Date()) }
     }
 
+    private var localNowPlayingTrack: MusicTrack? {
+        guard let current, loadedTrackId == current.id, player.currentItem?.status == .readyToPlay,
+              !playsElsewhere, !previewSuppressesMain, !roomConnectionLost else { return nil }
+        return current
+    }
+
+    var canSeekFromLyrics: Bool {
+        localNowPlayingTrack != nil && !isWaitingForRoomStart && !isPreparing
+    }
+
+    private func updateNowPlaying(force: Bool = false) {
+        guard let track = localNowPlayingTrack else { clearNowPlaying(); return }
+        if nowPlayingTrack?.id != track.id {
+            clearNowPlaying()
+            installRemoteCommands(trackId: track.id)
+        }
+        let trackChanged = nowPlayingTrack != track
+        let coverChanged = nowPlayingTrack?.cover != track.cover
+        nowPlayingTrack = track
+        if coverChanged { loadNowPlayingArtwork(track.cover) }
+
+        let commands = MPRemoteCommandCenter.shared()
+        let available = !isPreparing && !isWaitingForRoomStart
+        let duration = player.currentItem?.duration.seconds ?? 0
+        let length = duration.isFinite && duration > 0 ? duration : track.duration
+        commands.playCommand.isEnabled = available
+        commands.pauseCommand.isEnabled = available
+        commands.togglePlayPauseCommand.isEnabled = available
+        commands.nextTrackCommand.isEnabled = available && canNext
+        commands.previousTrackCommand.isEnabled = available && roomId == nil
+        commands.changePlaybackPositionCommand.isEnabled = available && length > 0
+
+        let rate = player.timeControlStatus == .playing ? Double(player.rate) : 0
+        guard force || trackChanged || nowPlayingRate != rate else { return }
+        let time = player.currentTime().seconds
+        let elapsed = max(0, time.isFinite ? time : position)
+        nowPlayingRate = rate
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: track.title,
+            MPMediaItemPropertyArtist: track.artist,
+            MPMediaItemPropertyAlbumTitle: track.album,
+            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: length > 0 ? min(length, elapsed) : elapsed,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1,
+            MPNowPlayingInfoPropertyPlaybackRate: rate,
+        ]
+        if length > 0 { info[MPMediaItemPropertyPlaybackDuration] = length }
+        if let nowPlayingArtwork { info[MPMediaItemPropertyArtwork] = nowPlayingArtwork }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    private func loadNowPlayingArtwork(_ cover: String) {
+        nowPlayingArtworkTask?.cancel()
+        nowPlayingArtwork = nil
+        guard let url = NativeArtwork.url(from: cover) else { return }
+        nowPlayingArtworkTask = Task { [weak self] in
+            guard let thumbnail = await NativeArtwork.load(from: url, maxPixelSize: 512), !Task.isCancelled,
+                  let self, self.localNowPlayingTrack?.cover == cover else { return }
+            let image = UIImage(cgImage: thumbnail)
+            self.nowPlayingArtwork = MPMediaItemArtwork(boundsSize: image.size) { @Sendable _ in image }
+            self.updateNowPlaying(force: true)
+        }
+    }
+
+    private func clearNowPlaying() {
+        guard nowPlayingTrack != nil else { return }
+        nowPlayingArtworkTask?.cancel()
+        nowPlayingArtworkTask = nil
+        nowPlayingArtwork = nil
+        nowPlayingRate = nil
+        nowPlayingTrack = nil
+        for (command, target) in remoteCommandTargets {
+            command.isEnabled = false
+            command.removeTarget(target)
+        }
+        remoteCommandTargets = []
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+    }
+
+    private func installRemoteCommands(trackId: String) {
+        let playbackScope = scopeGeneration
+        let generation = playbackGeneration
+        let commands = MPRemoteCommandCenter.shared()
+        func register(_ command: MPRemoteCommand, action: @escaping @Sendable (MPRemoteCommandEvent) -> RemotePlaybackAction?) {
+            let handler: @Sendable (MPRemoteCommandEvent) -> MPRemoteCommandHandlerStatus = { [weak self] event in
+                guard event.command.isEnabled else { return .noActionableNowPlayingItem }
+                guard let action = action(event) else { return .commandFailed }
+                Task { @MainActor [weak self] in
+                    guard let self, self.scopeGeneration == playbackScope, self.playbackGeneration == generation,
+                          let track = self.localNowPlayingTrack, track.id == trackId,
+                          !self.isPreparing, !self.isWaitingForRoomStart else { return }
+                    await self.performRemotePlayback(action, track: track)
+                }
+                return .success
+            }
+            remoteCommandTargets.append((command, command.addTarget(handler: handler)))
+        }
+        register(commands.playCommand) { _ in .play }
+        register(commands.pauseCommand) { _ in .pause }
+        register(commands.togglePlayPauseCommand) { _ in .toggle }
+        register(commands.nextTrackCommand) { _ in .next }
+        register(commands.previousTrackCommand) { _ in .previous }
+        register(commands.changePlaybackPositionCommand) { event in
+            guard let change = event as? MPChangePlaybackPositionCommandEvent, change.positionTime.isFinite else { return nil }
+            return .seek(change.positionTime)
+        }
+    }
+
+    private func performRemotePlayback(_ action: RemotePlaybackAction, track: MusicTrack) async {
+        switch action {
+        case .play:
+            if isPlaying { synchronizeTransport(track) }
+            else { await togglePlayback() }
+        case .pause:
+            if isPlaying { await togglePlayback() }
+        case .toggle:
+            await togglePlayback()
+        case .next:
+            if canNext { await next() }
+        case .previous:
+            if roomId == nil { await previous() }
+        case .seek(let seconds):
+            seek(seconds)
+        }
+    }
+
     func togglePlayback() async {
         if playsElsewhere { await continueHere(); return }
         guard let current, !isLoading, !isPreparing, !isWaitingForRoomStart, toggleScope == nil else { return }
@@ -1124,7 +1325,6 @@ final class NativeAppModel: ObservableObject {
                 try await mutate("pause")
             } else if loadedTrackId == current.id {
                 try await mutate("play")
-                startPositionUpdates()
             } else {
                 try await prepare(current, announce: true)
             }
@@ -1144,7 +1344,13 @@ final class NativeAppModel: ObservableObject {
             try await mutate("previous", sync: !wasPlaying)
             if wasPlaying, let current {
                 if loadedTrackId == current.id {
-                    await player.seek(to: CMTime(seconds: position, preferredTimescale: 600))
+                    let generation = playbackGeneration
+                    let intent = currentIntent
+                    let finished = await player.seek(to: CMTime(seconds: playTime, preferredTimescale: 600))
+                    if finished, generation == playbackGeneration, intent == currentIntent {
+                        sampleLocalPlayback()
+                        updateNowPlaying(force: true)
+                    }
                 } else {
                     try await prepare(current, announce: !isPlaying)
                 }
@@ -1257,7 +1463,6 @@ final class NativeAppModel: ObservableObject {
             cancelSleepTimer()
             setPlaybackRoom(nil, force: true)
             timer?.invalidate()
-            positionTimer?.invalidate()
             current = nil
             playsElsewhere = false
             username = nil
@@ -1280,12 +1485,13 @@ final class NativeAppModel: ObservableObject {
         } catch { errorMessage = error.localizedDescription }
     }
 
-    func loadLyricDocument() async -> NativeLyricsDocument {
-        guard let current else { return NativeLyricsDocument(lrc: "") }
-        do {
-            let result = try await request(scoped("/api/lyrics?trackId=\(query(current.id))"))
-            return NativeLyricsDocument(lrc: result["lrc"] as? String ?? result["lyrics"] as? String ?? "", translation: result["translation"] as? String ?? "", instrumental: result["instrumental"] as? Bool ?? false, wordLyrics: result["wordLyrics"] as? [String: String])
-        } catch { return NativeLyricsDocument(lrc: "") }
+    func loadLyricDocument() async throws -> NativeLyricsDocument {
+        guard let current else { return NativeLyricsDocument() }
+        let result = try await request(scoped("/api/lyrics?trackId=\(query(current.id))"))
+        return NativeLyricsDocument(lrc: result["lrc"] as? String ?? result["lyrics"] as? String ?? "",
+                                    translation: result["translation"] as? String ?? "",
+                                    instrumental: result["instrumental"] as? Bool ?? false,
+                                    wordLyrics: result["wordLyrics"] as? [String: String])
     }
 
     private func setPlaybackRoom(_ id: String?, force: Bool = false) {
@@ -1331,7 +1537,10 @@ final class NativeAppModel: ObservableObject {
             var retrySeconds = 1.0
             while !Task.isCancelled, self?.scopeGeneration == playbackScope {
                 do {
-                    let (bytes, response) = try await URLSession.shared.bytes(for: request)
+                    guard let stream = try await self?.withLocalConnection({
+                        try await URLSession.shared.bytes(for: request)
+                    }) else { return }
+                    let (bytes, response) = stream
                     guard let http = response as? HTTPURLResponse, http.statusCode == 200,
                           http.mimeType == "text/event-stream" else { throw URLError(.badServerResponse) }
                     var event = ""
@@ -1380,44 +1589,68 @@ final class NativeAppModel: ObservableObject {
                     self.cancelReadyTask()
                     self.player.pause()
                     self.isPlaying = false
+                    self.updateNowPlaying()
                 }
             }
         }
     }
 
-    private func startPositionUpdates() {
-        positionTimer?.invalidate()
-        positionTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                guard let self else { return }
-                guard self.isPlaying, self.player.timeControlStatus == .playing else {
-                    self.lastAudioTime = nil
-                    self.saveListeningTime()
-                    return
-                }
-                let value = self.player.currentTime().seconds
-                if value.isFinite {
-                    self.position = max(0, value)
-                    if !self.historyRecorded, let track = self.current, self.loadedTrackId == track.id {
-                        self.historyRecorded = true
-                        let scope = self.scopeGeneration
-                        let generation = self.playbackGeneration
-                        let path = self.scoped("/api/history")
-                        Task {
-                            if let result = try? await self.request(path, method: "POST", body: ["trackId": track.id]),
-                               self.scopeGeneration == scope, self.playbackGeneration == generation {
-                                self.history = (result["history"] as? [Any] ?? []).compactMap(MusicTrack.init)
-                            }
-                        }
-                    }
-                    if let previous = self.lastAudioTime, (0...1.5).contains(value - previous) {
-                        self.listenedSeconds += value - previous
-                        if self.listenedSeconds - self.lastSavedListenedSeconds >= 5 { self.saveListeningTime() }
-                    }
-                    self.lastAudioTime = value
+    private func holdNativeSeekClock() -> UUID {
+        let id = UUID()
+        pendingNativeSeek = (id, nil)
+        if localAudioPlaying { localAudioPlaying = false }
+        return id
+    }
+
+    private func releaseCompletedNativeSeek(_ id: UUID) {
+        guard pendingNativeSeek?.id == id else { return }
+        let observed = player.currentTime().seconds
+        if isPlaying, observed.isFinite {
+            pendingNativeSeek?.settledAt = observed
+        } else {
+            pendingNativeSeek = nil
+        }
+    }
+
+    private func sampleLocalPlayback() {
+        let track = localNowPlayingTrack
+        // Read the current item on the main actor instead of forwarding a queued sample from an old item.
+        let value = player.currentTime().seconds
+        let clockPlaying = track != nil && value.isFinite && isPlaying && !isWaitingForRoomStart
+            && player.timeControlStatus == .playing
+        // A remote asset can move its reported playhead before it has decoded the seek target.
+        if let settledAt = pendingNativeSeek?.settledAt, !isPlaying || (clockPlaying && value > settledAt + 0.02) {
+            pendingNativeSeek = nil
+        }
+        let clockAvailable = pendingNativeSeek == nil
+        let playing = clockPlaying && clockAvailable
+        if localAudioPlaying != playing { localAudioPlaying = playing }
+        if clockAvailable, track != nil, value.isFinite {
+            let observed = max(0, value)
+            if position != observed { position = observed }
+        }
+        guard playing, let track else {
+            lastAudioTime = nil
+            saveListeningTime()
+            return
+        }
+        if !historyRecorded {
+            historyRecorded = true
+            let scope = scopeGeneration
+            let generation = playbackGeneration
+            let path = scoped("/api/history")
+            Task {
+                if let result = try? await request(path, method: "POST", body: ["trackId": track.id]),
+                   scopeGeneration == scope, playbackGeneration == generation {
+                    history = (result["history"] as? [Any] ?? []).compactMap(MusicTrack.init)
                 }
             }
         }
+        if let previous = lastAudioTime, (0...1.5).contains(value - previous) {
+            listenedSeconds += value - previous
+            if listenedSeconds - lastSavedListenedSeconds >= 5 { saveListeningTime() }
+        }
+        lastAudioTime = value
     }
 
     private func restoreListeningTime(for username: String) {
@@ -1433,7 +1666,7 @@ final class NativeAppModel: ObservableObject {
 
     deinit {
         timer?.invalidate()
-        positionTimer?.invalidate()
+        if let positionObserver { player.removeTimeObserver(positionObserver) }
         sleepTask?.cancel()
         qualityTask?.cancel()
         roomStreamTask?.cancel()
@@ -1441,6 +1674,12 @@ final class NativeAppModel: ObservableObject {
         preparingTask?.cancel()
         readyTask?.cancel()
         seekTask?.cancel()
+        nowPlayingArtworkTask?.cancel()
+        for (command, target) in remoteCommandTargets {
+            command.isEnabled = false
+            command.removeTarget(target)
+        }
+        if nowPlayingTrack != nil { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil }
         if let playerObserver { NotificationCenter.default.removeObserver(playerObserver) }
         if let playerFailureObserver { NotificationCenter.default.removeObserver(playerFailureObserver) }
     }

@@ -1,11 +1,11 @@
 import { appPath, appURL } from './app-path.js';
-import { extractArtworkPalette } from './artwork-palette.js';
+import { extractArtworkPalette, NEUTRAL_ARTWORK_COLORS } from './artwork-palette.js';
 import { FoliaLyrics } from './folia-lyrics.js';
-import { neteaseArtworkPath } from './track-artwork.js';
 import { KineticLyrics } from './kinetic-lyrics.js';
 import { LyricBeat } from './lyric-beat.js';
 import { desktopEffectsMedia, readPlaybackEffects, watchPlaybackEffects } from './playback-effects.js';
 import { hasPlaybackFailure } from './playback-actions.js';
+import { dismissDialog, openSlidingDialog } from './dialog-slide.js';
 
 const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const glyphs = {
@@ -15,6 +15,12 @@ const glyphs = {
   next: '<path d="M19 5v14M5 5l11 7L5 19z" fill="currentColor"/>',
   previous: '<path d="M5 5v14m14-14-11 7 11 7z" fill="currentColor"/>',
   timer: '<circle cx="12" cy="13" r="8"/><path d="M10 2h4m-2 7v4l3 2"/>',
+  list: '<path d="M8 6h13M8 12h13M8 18h9M3 6h.01M3 12h.01M3 18h.01"/>',
+  more: '<circle cx="5" cy="12" r="1" fill="currentColor"/><circle cx="12" cy="12" r="1" fill="currentColor"/><circle cx="19" cy="12" r="1" fill="currentColor"/>',
+  close: '<path d="m6 6 12 12M18 6 6 18"/>',
+  source: '<path d="M4 8h16m-4-4 4 4-4 4M20 16H4m4-4-4 4 4 4"/>',
+  quality: '<path d="M4 10v4M8 6v12M12 3v18M16 6v12M20 10v4"/>',
+  feedback: '<path d="M20 15a2 2 0 0 1-2 2H9l-5 4V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2zM12 8v3m0 2.5v.01"/>',
   volume: '<path d="m11 5-5 4H3v6h3l5 4zM15 8a6 6 0 0 1 0 8M18 5a10 10 0 0 1 0 14"/>',
   lyrics: '<path d="M5 5h14M5 10h10M5 15h14M5 20h10"/>',
   cover: '<rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="1"/>',
@@ -79,8 +85,8 @@ const previewLyrics = `[00:00.00]把窗外的风声调小
 
 /** A view of the existing player. Opening or switching panes never creates audio. */
 export class LyricsPage {
-  constructor({ onPlay, onSeek, onVolume, onNext, onPrevious, onSleepTimer, onVersions, onUnlock, onFeedback, fetchLyrics, getAudio, playbackPath = path => path } = {}) {
-    this.callbacks = { onPlay, onSeek, onVolume, onNext, onPrevious, onSleepTimer, onVersions, onUnlock, onFeedback };
+  constructor({ onPlay, onSeek, onVolume, onNext, onPrevious, onQueue, onSleepTimer, onVersions, onQuality, onUnlock, onFeedback, fetchLyrics, getAudio, playbackPath = path => path } = {}) {
+    this.callbacks = { onPlay, onSeek, onVolume, onNext, onPrevious, onQueue, onSleepTimer, onVersions, onQuality, onUnlock, onFeedback };
     this.getAudio = getAudio;
     this.playbackPath = playbackPath;
     this.fetchLyrics = fetchLyrics || (async (id, signal) => {
@@ -92,6 +98,7 @@ export class LyricsPage {
     this.state = {};
     this.lines = [];
     this.active = -1;
+    this.followingLyrics = false;
     this.progressTrackId = null;
     this.displayedElapsed = 0;
     this.hasObservedProgress = false;
@@ -119,12 +126,13 @@ export class LyricsPage {
               <button class="lp-icon" type="button" data-lp="previous" aria-label="上一首" title="上一首" hidden>${icon('previous')}</button>
               <button class="lp-play" data-lp="play" aria-label="播放">${icon('play')}</button>
               <button class="lp-icon" data-lp="next" aria-label="投票切换下一首" title="投票切歌">${icon('next')}</button>
-              <button class="lp-icon" type="button" data-lp="sleep" aria-label="睡眠定时" title="睡眠定时" aria-haspopup="dialog" hidden>${icon('timer')}</button>
+              <button class="lp-icon" type="button" data-lp="queue" aria-label="播放列表" title="播放列表" aria-haspopup="dialog"${onQueue ? '' : ' hidden'}>${icon('list')}</button>
             </div>
             <div class="lp-volume">${icon('volume')}<label class="lp-sr" for="lp-volume">本机音量</label><input id="lp-volume" class="lp-range" type="range" min="0" max="100" value="65"></div>
-            <p class="lp-audio-note" role="status"></p>
-            ${onVersions ? '<button type="button" class="lp-feedback-link" data-lp="versions" aria-haspopup="dialog" hidden>切换音源</button>' : ''}
-            ${onFeedback ? '<button type="button" class="lp-feedback-link" data-lp="feedback" hidden>前往「我的」使用 Bug 反馈</button>' : ''}
+            <div class="lp-tools">
+              <p class="lp-audio-note" role="status"></p>
+              <button type="button" class="lp-icon lp-more-toggle" data-lp="more" aria-label="更多" title="更多" aria-haspopup="dialog" aria-controls="lp-more-dialog" aria-expanded="false">${icon('more')}</button>
+            </div>
           </div>
         </div>
       </section>
@@ -141,6 +149,21 @@ export class LyricsPage {
       </div>`;
     document.body.append(this.dialog);
     this.$ = selector => this.dialog.querySelector(selector);
+    this.moreDialog = document.createElement('dialog');
+    this.moreDialog.id = 'lp-more-dialog';
+    this.moreDialog.className = 'lp-more-dialog';
+    this.moreDialog.setAttribute('aria-labelledby', 'lp-more-title');
+    this.moreDialog.innerHTML = `
+      <header><h2 id="lp-more-title">更多</h2><button type="button" data-lp-more="close" aria-label="关闭更多">${icon('close')}</button></header>
+      <div class="lp-more-actions">
+        <button type="button" data-lp-more="sleep" hidden>${icon('timer')}<span>睡眠定时<small class="lp-timer-state">未开启</small></span></button>
+        <button type="button" data-lp-more="versions" hidden>${icon('source')}<span>切换音源</span></button>
+        <button type="button" data-lp-more="quality" hidden>${icon('quality')}<span>本机播放音质</span></button>
+        <button type="button" data-lp-more="feedback" hidden>${icon('feedback')}<span>Bug 反馈</span></button>
+      </div>`;
+    document.body.append(this.moreDialog);
+    this.moreDialog.addEventListener('click', event => { void this.handleMoreClick(event); });
+    this.moreDialog.addEventListener('close', () => this.$('[data-lp="more"]').setAttribute('aria-expanded', 'false'));
     this.dialog.dataset.mode = this.mode;
     this.kinetic = new KineticLyrics(this.$('.lp-motion-decor'), this.$('.lp-motion-words'));
     this.foliaBackdrop = new FoliaLyrics(this.$('.lp-folia-backdrop'), state => {
@@ -179,6 +202,7 @@ export class LyricsPage {
     });
     this.dialog.addEventListener('close', () => {
       if (this.dialog.open) return;
+      this.moreDialog.close();
       this.clearLyricSelection();
       document.documentElement.classList.remove('lyrics-open', 'lyrics-entering');
       this.resetExit();
@@ -196,7 +220,9 @@ export class LyricsPage {
       if (this.liveState) { this.state = this.liveState; this.liveState = null; }
       this.opener?.focus({ preventScroll: true });
     });
-    this.$('.lp-art').addEventListener('error', event => this.recoverArtwork(event.currentTarget));
+    for (const image of [this.$('.lp-art'), this.$('.lp-art-haze')]) {
+      image?.addEventListener('error', event => this.recoverArtwork(event.currentTarget));
+    }
     this.$('.lp-progress').addEventListener('input', event => {
       this.seeking = true;
       this.$('.lp-elapsed').textContent = formatTime(event.target.value);
@@ -226,12 +252,7 @@ export class LyricsPage {
       else this.callbacks.onVolume?.(volume);
       event.target.style.setProperty('--fill', `${volume * 100}%`);
     });
-    const pauseFollow = () => {
-      this.browsing = true;
-      this.$('.lp-follow').hidden = !this.lines.some(line => line.time !== null);
-      clearTimeout(this.followTimer);
-      this.followTimer = setTimeout(() => { if (this.playbackPresentation().following) this.follow(); }, 6000);
-    };
+    const pauseFollow = () => this.browseLyrics();
     this.$('.lp-scroll').addEventListener('wheel', pauseFollow, { passive: true });
     this.$('.lp-scroll').addEventListener('touchstart', pauseFollow, { passive: true });
     this.$('.lp-scroll').addEventListener('pointerdown', pauseFollow);
@@ -239,6 +260,7 @@ export class LyricsPage {
     this.resize = new ResizeObserver(() => { if (this.dialog.open && !this.browsing && this.playbackPresentation().following) this.scrollCurrent(false); });
     this.resize.observe(this.$('.lp-scroll'));
     this.pendoloResize = new ResizeObserver(() => {
+      if (this.moreDialog.open) this.positionMore();
       if (!this.dialog.open || this.foliaBackdrop.track?.mode !== 'pendolo') return;
       this.foliaBackdrop.setWheelCenterY(this.pendoloWheelCenterY());
     });
@@ -422,17 +444,8 @@ export class LyricsPage {
   }
 
   foliaColors(colors) {
-    const style = colors ? null : getComputedStyle(this.dialog);
-    this.foliaColorContext ??= document.createElement('canvas').getContext('2d');
-    const context = this.foliaColorContext;
-    const color = (index, fallback) => {
-      if (!context) return fallback;
-      context.fillStyle = fallback;
-      context.fillStyle = colors ? colors[index - 1] : style.getPropertyValue(`--lp-color-${index}`).trim();
-      return context.fillStyle;
-    };
-    return { backgroundColor: color(3, '#493e36'), primaryColor: '#fff9ef',
-      accentColor: color(1, '#93472e'), secondaryColor: color(2, '#b1814e') };
+    const [accentColor, secondaryColor, backgroundColor] = colors ?? this.artworkColors ?? NEUTRAL_ARTWORK_COLORS;
+    return { backgroundColor, primaryColor: '#fff9ef', accentColor, secondaryColor };
   }
 
   refreshEffects(presentation, stamp = performance.now()) {
@@ -514,7 +527,9 @@ export class LyricsPage {
       this.coverMotionTime = undefined;
       this.coverPose = undefined;
     }
-    if (state.track?.id !== this.state.track?.id || state.connected === false || state.preparationLabel) this.clearLyricSelection();
+    if (this.pendingLyric && (state.track?.id !== this.state.track?.id || state.connected === false || state.preparationLabel)) {
+      this.follow({ scroll: false });
+    }
     const previousUser = this.state.user;
     const previousColor = this.state.userColor;
     this.state = state;
@@ -541,7 +556,7 @@ export class LyricsPage {
     const statusMatches = !status.currentId || status.currentId === track?.id;
     const playableStatus = connected && !this.state.preparationLabel && statusMatches && status.kind === 'full' && ['playing', 'paused'].includes(status.state);
     const nativeObserved = localAudio && localAudio.trackId === track?.id && localAudio.readyState >= 1
-      && !localAudio.error && Number.isFinite(localAudio.currentTime) && localAudio.currentTime >= 0;
+      && !localAudio.error && !this.getAudio?.()?.seeking && Number.isFinite(localAudio.currentTime) && localAudio.currentTime >= 0;
     const nativeMatchesStatus = status.state === 'playing' ? localAudio?.paused === false : localAudio?.paused === true;
     // Legacy callers can report a successful play event, but ready/paused alone
     // does not establish native metadata or a valid local timeline.
@@ -560,21 +575,30 @@ export class LyricsPage {
     const { track, playing, preparationLabel = '', volume = .65, showVolumeSlider = false, connected = true, canSkip, canPrevious, members = 0, solo = false, status = {} } = this.state;
     if (!track) { this.close(); return; }
     const presentation = this.playbackPresentation();
-    if (this.loadedId !== track.id) {
+    const trackChanged = this.loadedId !== track.id;
+    if (trackChanged) {
       this.loadedId = track.id;
       this.$('.lp-title').textContent = track.title;
       this.$('.lp-artist').textContent = track.artist;
-      const cover = this.safeImage(track.cover || neteaseArtworkPath(track.id));
+    }
+    const cover = this.safeImage(track.cover);
+    const proxy = this.preview ? '' : this.artworkProxy(track.id);
+    if (trackChanged || this.loadedCover !== cover || this.loadedArtworkProxy !== proxy) {
+      this.loadedCover = cover;
+      this.loadedArtworkProxy = proxy;
       const art = this.$('.lp-art');
       art.alt = `${track.album || track.title} 专辑封面`;
+      const placeholder = appURL('assets/orange-sea.svg');
+      const source = cover || proxy || placeholder;
       for (const image of [art, this.$('.lp-art-haze')]) {
         if (!image) continue;
-        image.dataset.artworkTrack = track.id;
-        image.src = cover;
+        image.dataset.artworkProxy = proxy;
+        if (image !== art) image.hidden = source === placeholder;
+        image.src = source;
       }
-      this.applyArtwork(track);
-      this.loadLyrics(track);
+      void this.applyArtwork(cover, proxy);
     }
+    if (trackChanged) this.loadLyrics(track);
     this.$('.lp-context').textContent = this.preview ? '设计预览 · 原创示例' : members ? `${members} 人正在同频` : '一起听，慢慢来';
     if (solo && !this.preview) this.$('.lp-context').textContent = '独自听';
     this.$('.lp-kicker').textContent = preparationLabel || (this.preview || presentation.playing ? 'NOW PLAYING' : presentation.following ? '已暂停' : '本机未播放');
@@ -599,8 +623,15 @@ export class LyricsPage {
     const previous = this.$('[data-lp="previous"]');
     previous.hidden = !soloControls;
     previous.disabled = !connected || !canPrevious;
-    this.$('[data-lp="sleep"]').hidden = !soloControls;
-    if (this.callbacks.onVersions) this.$('[data-lp="versions"]').hidden = !soloControls || !connected || takeover;
+    this.$('[data-lp="queue"]').disabled = this.preview;
+    this.moreDialog.querySelector('[data-lp-more="sleep"]').hidden = !soloControls || !this.callbacks.onSleepTimer;
+    const versions = this.moreDialog.querySelector('[data-lp-more="versions"]');
+    versions.hidden = !soloControls || !this.callbacks.onVersions;
+    versions.disabled = !connected || takeover || Boolean(preparationLabel);
+    this.moreDialog.querySelector('[data-lp-more="quality"]').hidden = this.preview || !this.callbacks.onQuality;
+    this.moreDialog.querySelector('[data-lp-more="feedback"]').hidden = this.preview || !this.callbacks.onFeedback
+      || Boolean(preparationLabel) || !hasPlaybackFailure(track.id, status);
+    this.$('[data-lp="more"]').hidden = !this.moreDialog.querySelector('.lp-more-actions button:not([hidden])');
     this.$('.lp-progress').disabled = play.disabled || takeover || !(track.duration > 0);
     this.$('.lp-volume').hidden = !showVolumeSlider;
     const slider = this.$('#lp-volume');
@@ -608,56 +639,108 @@ export class LyricsPage {
     slider.style.setProperty('--fill', `${volume * 100}%`);
     const detail = !connected ? '房间连接中断，正在等待重连' : status.state === 'blocked' ? '点一下播放，开始本机收听' : status.state === 'error' ? status.message || '这首歌暂时无法播放' : status.state === 'loading' ? '正在获取音源…' : '';
     this.$('.lp-audio-note').textContent = this.preview ? '原创歌词 · 仅演示视觉与滚动，无音频' : takeover ? '另一台设备 · 点播放可在这台继续听。' : preparationLabel ? '' : `${presentation.following ? '' : '本机未播放，歌词跟随已暂停。'}${detail}`;
-    if (this.callbacks.onFeedback) {
-      this.$('[data-lp="feedback"]').hidden = this.preview || Boolean(preparationLabel) || !hasPlaybackFailure(track.id, status);
-    }
     this.dialog.dataset.playing = String(presentation.playing);
     this.renderProgress();
   }
 
   setSleepTimer({ mode = 'off', remainingMs = 0 } = {}) {
-    const button = this.$('[data-lp="sleep"]');
+    const button = this.moreDialog.querySelector('[data-lp-more="sleep"]');
     const minutes = Math.max(0, Math.ceil(remainingMs / 60_000));
     const label = mode === 'track' ? '睡眠定时 · 这首播完后暂停'
       : mode === 'minutes' ? `睡眠定时 · 剩余 ${minutes} 分钟` : '睡眠定时';
     button.title = label;
     button.setAttribute('aria-label', label);
-    button.classList.toggle('is-active', mode !== 'off');
+    button.querySelector('.lp-timer-state').textContent = mode === 'track' ? '这首播完'
+      : mode === 'minutes' ? `剩余 ${minutes} 分钟` : '未开启';
+    this.$('[data-lp="more"]').toggleAttribute('data-timer-active', mode !== 'off');
+  }
+
+  showMore() {
+    if (!this.dialog.open || this.moreDialog.open || this.preview) return;
+    this.positionMore();
+    openSlidingDialog(this.moreDialog, 'up');
+    this.$('[data-lp="more"]').setAttribute('aria-expanded', 'true');
+  }
+
+  positionMore() {
+    const button = this.$('[data-lp="more"]');
+    const rect = button.getBoundingClientRect();
+    const right = Math.max(12, innerWidth - rect.right);
+    this.moreDialog.style.right = `${right}px`;
+    this.moreDialog.style.bottom = `${Math.max(12, innerHeight - rect.top + 8)}px`;
+    this.moreDialog.style.maxWidth = `${Math.max(0, innerWidth - right - 12)}px`;
+    this.moreDialog.style.maxHeight = `${Math.max(0, rect.top - 20)}px`;
+  }
+
+  async handleMoreClick(event) {
+    if (!this.moreDialog.classList.contains('dialog-slide-visible')) return;
+    const button = event.target.closest('[data-lp-more]');
+    if (!button) {
+      if (event.target === this.moreDialog) {
+        const rect = this.moreDialog.getBoundingClientRect();
+        if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) {
+          await dismissDialog(this.moreDialog);
+        }
+      }
+      return;
+    }
+    if (button.hidden || button.disabled) return;
+    const action = button.dataset.lpMore;
+    await dismissDialog(this.moreDialog);
+    if (!this.dialog.open || button.hidden || button.disabled) return;
+    const callback = { sleep: 'onSleepTimer', versions: 'onVersions', quality: 'onQuality', feedback: 'onFeedback' }[action];
+    this.callbacks[callback]?.();
   }
 
   safeImage(value) {
-    try { const source = String(value || '').startsWith('/assets/') ? appPath(value) : value; const url = new URL(source, appURL('')); return ['http:', 'https:'].includes(url.protocol) ? url.href : appPath('assets/orange-sea.svg'); }
-    catch { return appPath('assets/orange-sea.svg'); }
+    if (!value) return '';
+    try {
+      const source = String(value).startsWith('/assets/') ? appPath(value) : value;
+      const url = new URL(source, appURL(''));
+      return ['http:', 'https:'].includes(url.protocol) ? url.href : '';
+    } catch { return ''; }
+  }
+
+  artworkProxy(trackId) {
+    const path = `/api/artwork?trackId=${encodeURIComponent(trackId)}`;
+    return appURL(this.playbackPath(path));
   }
 
   recoverArtwork(image) {
     const placeholder = appURL('assets/orange-sea.svg');
     if (image.src === placeholder) return;
-    const proxyPath = this.preview ? '' : neteaseArtworkPath(image.dataset.artworkTrack);
-    const proxy = proxyPath ? appURL(proxyPath) : '';
-    image.src = proxy && image.src !== proxy ? proxy : placeholder;
+    const proxy = image.dataset.artworkProxy;
+    const source = proxy && image.src !== proxy ? proxy : placeholder;
+    if (image.classList.contains('lp-art-haze')) image.hidden = source === placeholder;
+    image.src = source;
   }
 
-  async applyArtwork(track) {
+  async applyArtwork(cover, proxy) {
     this.paletteAbort?.abort();
-    this.paletteAbort = new AbortController();
-    const controller = this.paletteAbort;
-    const path = `/api/artwork?trackId=${encodeURIComponent(track.id)}`;
-    const source = this.preview ? this.safeImage(track.cover) : appPath(this.playbackPath?.(path) || path);
-    const palette = await extractArtworkPalette(source, { signal: controller.signal }).catch(() => null);
-    if (!palette || controller.signal.aborted) return;
-    const useTheme = !palette.sampled && document.documentElement.hasAttribute('data-theme');
-    palette.colors.forEach((color, index) => {
-      const property = `--lp-color-${index + 1}`;
-      if (useTheme) this.dialog.style.removeProperty(property);
-      else this.dialog.style.setProperty(property, color);
-    });
-    this.dialog.dataset.sampled = String(palette.sampled);
-    if (this.folia.frame || this.foliaBackdrop.frame) {
-      const colors = useTheme ? this.foliaColors() : this.foliaColors(palette.colors);
-      this.folia.setColors(colors);
-      this.foliaBackdrop.setColors(colors);
+    const controller = this.paletteAbort = new AbortController();
+    this.setArtworkPalette(NEUTRAL_ARTWORK_COLORS, false);
+    for (const source of new Set([cover, proxy])) {
+      if (!source) continue;
+      const palette = await extractArtworkPalette(source, {
+        signal: controller.signal,
+        timeoutMs: proxy && source !== proxy ? 1800 : undefined,
+        cacheKey: source === proxy ? `${proxy}\n${cover}` : source,
+      }).catch(() => null);
+      if (controller.signal.aborted) return;
+      if (palette?.sampled) {
+        this.setArtworkPalette(palette.colors, true);
+        return;
+      }
     }
+  }
+
+  setArtworkPalette(colors, sampled) {
+    this.artworkColors = colors;
+    colors.forEach((color, index) => this.dialog.style.setProperty(`--lp-color-${index + 1}`, color));
+    this.dialog.dataset.sampled = String(sampled);
+    const theme = this.foliaColors(colors);
+    this.folia.setColors(theme);
+    this.foliaBackdrop.setColors(theme);
   }
 
   async loadLyrics(track, force = false) {
@@ -714,6 +797,7 @@ export class LyricsPage {
 
   renderLyrics() {
     this.clearLyricSelection();
+    this.lyricSeekAvailable = undefined;
     this.browsing = false;
     this.$('.lp-follow').hidden = true;
     clearTimeout(this.followTimer);
@@ -764,9 +848,22 @@ export class LyricsPage {
     }
     this.$('.lp-duration').textContent = formatTime(track.duration);
     this.$('.lp-progress').setAttribute('aria-valuetext', `${formatTime(elapsed)}，共 ${formatTime(track.duration)}`);
+    const resumedFollowing = presentation.following && !this.followingLyrics;
+    this.followingLyrics = presentation.following;
     if (['kinetic', 'folia'].includes(this.effects?.style)) return;
+    const canSeek = this.canSeekLyrics(presentation);
+    if (!canSeek && this.pendingLyric) this.follow({ scroll: false });
+    if (canSeek !== this.lyricSeekAvailable) {
+      this.lyricSeekAvailable = canSeek;
+      this.dialog.querySelectorAll('.lp-line').forEach((button, i) => {
+        button.disabled = !canSeek || !this.validLyricTime(this.lines[i]?.time);
+      });
+    }
     const index = presentation.observed ? currentLyricIndex(this.lines, elapsed) : -1;
-    if (index === this.active) return;
+    if (index === this.active) {
+      if (resumedFollowing && !this.browsing && index >= 0) this.scrollCurrent(false);
+      return;
+    }
     this.active = index;
     this.dialog.querySelectorAll('.lp-line').forEach((line, i) => {
       line.classList.toggle('is-current', i === index);
@@ -785,12 +882,24 @@ export class LyricsPage {
     scroller.scrollTo({ top, behavior: smooth && !matchMedia('(prefers-reduced-motion:reduce)').matches ? 'smooth' : 'instant' });
   }
 
-  follow() {
+  browseLyrics() {
+    this.browsing = true;
+    this.$('.lp-follow').hidden = !this.lines.some(line => line.time !== null);
+    clearTimeout(this.followTimer);
+    this.followTimer = setTimeout(() => {
+      if (this.pendingLyric) return;
+      this.browsing = false;
+      this.$('.lp-follow').hidden = true;
+      if (this.playbackPresentation().following) this.scrollCurrent();
+    }, 6000);
+  }
+
+  follow({ scroll = true } = {}) {
     this.clearLyricSelection();
     this.browsing = false;
     clearTimeout(this.followTimer);
     this.$('.lp-follow').hidden = true;
-    this.scrollCurrent();
+    if (scroll) this.scrollCurrent();
   }
 
   seek(time) {
@@ -810,10 +919,20 @@ export class LyricsPage {
     });
   }
 
+  canSeekLyrics(presentation = this.playbackPresentation()) {
+    const { track, connected, preparationLabel, soloNeedsTakeover } = this.state;
+    return this.preview || Boolean(this.callbacks.onSeek && track?.duration > 0 && connected !== false
+      && !preparationLabel && !soloNeedsTakeover && presentation.following);
+  }
+
+  validLyricTime(time) {
+    return Number.isFinite(time) && time >= 0 && time <= this.state.track?.duration;
+  }
+
   selectLyric(index) {
     const line = this.lines[index];
-    if (!Number.isInteger(index) || !line || !Number.isFinite(line.time) || line.time < 0 || (!this.preview && (this.state.connected === false || this.state.preparationLabel))) {
-      this.clearLyricSelection();
+    if (!Number.isInteger(index) || !this.validLyricTime(line?.time) || !this.canSeekLyrics()) {
+      if (this.pendingLyric) this.follow({ scroll: false });
       return;
     }
     const trackId = this.state.track?.id;
@@ -864,11 +983,10 @@ export class LyricsPage {
     }
     if (action === 'follow') this.follow();
     if (action === 'retry') this.loadLyrics(this.state.track, true);
-    if (action === 'feedback') this.callbacks.onFeedback?.();
     if (action === 'next') this.callbacks.onNext?.();
     if (action === 'previous') this.callbacks.onPrevious?.();
-    if (action === 'sleep') this.callbacks.onSleepTimer?.();
-    if (action === 'versions') this.callbacks.onVersions?.();
+    if (action === 'queue') this.callbacks.onQueue?.();
+    if (action === 'more') this.showMore();
     if (action === 'play') {
       if (this.preview) {
         this.state.playing = !this.state.playing;

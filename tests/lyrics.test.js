@@ -187,6 +187,53 @@ test('artwork proxy only fetches HTTPS official cover hosts and validates every 
   assert.equal(calls, 1, 'forbidden redirect destination is not fetched');
 });
 
+test('artwork proxy fetches a known Bilibili track cover from the official image CDN', async () => {
+  const artwork = {
+    id: 'bilibili:BV1xx411c7mD-p2', platform: 'bilibili', sourceId: 'BV1xx411c7mD-p2',
+    cover: 'https://i0.hdslb.com/bfs/archive/cover.jpg',
+  };
+  const redirectedCover = 'https://i2.hdslb.com/bfs/archive/cover.webp';
+  const fetched = [];
+  const result = await fetchArtwork(artwork, { fetchImpl: async (url, request) => {
+    fetched.push(url);
+    assert.equal(request.redirect, 'manual');
+    assert.equal(request.headers.Referer, 'https://www.bilibili.com/');
+    assert.equal(request.headers.Cookie, undefined);
+    if (fetched.length === 1) {
+      return new Response(null, { status: 302, headers: { location: redirectedCover } });
+    }
+    return new Response(new Uint8Array([1, 2, 3]), { headers: { 'content-type': 'image/webp' } });
+  } });
+  assert.deepEqual(fetched, [artwork.cover, redirectedCover]);
+  assert.equal(result.contentType, 'image/webp');
+  assert.deepEqual(result.bytes, new Uint8Array([1, 2, 3]));
+});
+
+test('Bilibili artwork requires a matching track ID and never follows links outside the HTTPS image CDN', async () => {
+  const artwork = {
+    id: 'bilibili:BV1xx411c7mD', platform: 'bilibili', sourceId: 'BV1xx411c7mD',
+    cover: 'https://i0.hdslb.com/bfs/archive/cover.jpg',
+  };
+  const invalidCovers = ['http://i1.hdslb.com/cover.jpg', 'https://user@i1.hdslb.com/cover.jpg',
+    'https://i1.hdslb.com:444/cover.jpg', 'https://i1.hdslb.com.example.test/cover.jpg',
+    'https://api.hdslb.com/cover.jpg', 'https://y.gtimg.cn/cover.jpg'];
+  const invalid = [
+    { platform: 'qq' }, { id: 'bilibili:BV1xx411c7mD-p3' }, { id: 'bilibili:invalid', sourceId: 'invalid' },
+    ...invalidCovers.map(cover => ({ cover })),
+  ];
+  for (const overrides of invalid) {
+    await assert.rejects(fetchArtwork({ ...artwork, ...overrides }, { fetchImpl: () => {
+      assert.fail('must not make an outbound request');
+    } }), { code: 'INVALID_ARTWORK_URL' });
+  }
+  const fetched = [];
+  await assert.rejects(fetchArtwork(artwork, { fetchImpl: async url => {
+    fetched.push(url);
+    return new Response(null, { status: 302, headers: { location: 'https://y.gtimg.cn/cover.jpg' } });
+  } }), { code: 'INVALID_ARTWORK_URL' });
+  assert.deepEqual(fetched, [artwork.cover]);
+});
+
 test('artwork proxy rejects SVG/HTML, oversized headers and oversized streams', async () => {
   const artwork = { cover: 'https://y.gtimg.cn/cover.jpg' };
   for (const type of ['image/svg+xml', 'text/html', 'application/octet-stream']) {
