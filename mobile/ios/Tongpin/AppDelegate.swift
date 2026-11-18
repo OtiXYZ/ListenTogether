@@ -41,10 +41,12 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
                 guard let assets = Bundle.main.url(forResource: "WebAssets", withExtension: nil) else {
                     throw URLError(.fileDoesNotExist)
                 }
-                let server = try LocalAppServer(assetsURL: assets, remoteBaseURL: AppServer.remoteURL)
+                let server = LocalAppServer(assetsURL: assets, remoteBaseURL: AppServer.remoteURL)
                 let localURL = try await server.start()
                 self.localAppServer = server
-                window.rootViewController = UIHostingController(rootView: NativeAppView(baseURL: localURL))
+                window.rootViewController = UIHostingController(rootView: NativeAppView(baseURL: localURL) {
+                    try await server.recover()
+                })
             } catch {
                 let failure = UILabel()
                 failure.text = "同频暂时无法启动，请重新打开 App。"

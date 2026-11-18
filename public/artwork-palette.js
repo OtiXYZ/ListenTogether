@@ -1,18 +1,14 @@
-const DEFAULT_COLORS = ['#665044', '#384547', '#2d2c35'];
+export const NEUTRAL_ARTWORK_COLORS = Object.freeze(['#494c54', '#3c3f46', '#25272b']);
 const paletteCache = new Map();
-const fallback = () => ({ colors: [...DEFAULT_COLORS], sampled: false });
+const fallback = () => ({ colors: [...NEUTRAL_ARTWORK_COLORS], sampled: false });
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
-function rgbToHsl(red, green, blue) {
+function rgbTone(red, green, blue) {
   const r = red / 255, g = green / 255, b = blue / 255;
   const max = Math.max(r, g, b), min = Math.min(r, g, b);
   const delta = max - min;
   const lightness = (max + min) / 2;
-  if (!delta) return { hue: 0, saturation: 0, lightness };
-  let hue = max === r ? (g - b) / delta + (g < b ? 6 : 0)
-    : max === g ? (b - r) / delta + 2 : (r - g) / delta + 4;
-  hue *= 60;
-  return { hue, saturation: delta / (1 - Math.abs(2 * lightness - 1)), lightness };
+  return { chroma: delta, saturation: delta ? delta / (1 - Math.abs(2 * lightness - 1)) : 0, lightness };
 }
 
 function distance(first, second) {
@@ -27,7 +23,7 @@ export function paletteFromPixels(pixels) {
     const red = Number(pixels[index]), green = Number(pixels[index + 1]);
     const blue = Number(pixels[index + 2]), alpha = Number(pixels[index + 3]) / 255;
     if (![red, green, blue, alpha].every(Number.isFinite) || alpha < .15 || red < 0 || red > 255 || green < 0 || green > 255 || blue < 0 || blue > 255 || alpha > 1) continue;
-    const { saturation, lightness } = rgbToHsl(red, green, blue);
+    const { saturation, lightness } = rgbTone(red, green, blue);
     // Printed borders and black letterboxing should not drown out artwork colors.
     // Keep a small weight so monochrome covers still produce a neutral palette.
     const toneWeight = lightness < .08 ? .035 : lightness > .94 ? .025 : .45 + .55 * (1 - Math.abs(lightness - .5) * 2);
@@ -60,11 +56,15 @@ export function paletteFromPixels(pixels) {
   }
   while (selected.length < 3) selected.push(selected[0]);
   const colors = selected.map((color, index) => {
-    const { hue, saturation, lightness } = rgbToHsl(color.red, color.green, color.blue);
+    const { chroma, saturation, lightness } = rgbTone(color.red, color.green, color.blue);
     // Dark, softened pigments leave room for the view's dark overlay and white type.
     const softenedSaturation = clamp(saturation * .72, 0, .62);
     const softenedLightness = clamp(.23 + lightness * .2 - index * .035, .19, .37);
-    return `hsl(${Math.round(hue)} ${Math.round(softenedSaturation * 100)}% ${Math.round(softenedLightness * 100)}%)`;
+    const softenedChroma = (1 - Math.abs(2 * softenedLightness - 1)) * softenedSaturation;
+    const scale = chroma ? softenedChroma / chroma : 0;
+    const channels = [color.red, color.green, color.blue].map(channel =>
+      Math.round(clamp(softenedLightness + (channel / 255 - lightness) * scale, 0, 1) * 255).toString(16).padStart(2, '0'));
+    return `#${channels.join('')}`;
   });
   return { colors, sampled: true };
 }
@@ -78,14 +78,14 @@ function abortError() {
 
 /**
  * Extract three dark gradient colors from a small CORS-safe artwork sample.
- * Unavailable/cross-origin artwork returns a warm fallback; cancellation rejects
+ * Unavailable or inaccessible artwork returns a neutral fallback. Cancellation rejects
  * with AbortError. Displaying the original blurred image can still work when its
  * server does not grant canvas access.
  */
-export async function extractArtworkPalette(src, { signal } = {}) {
+export async function extractArtworkPalette(src, { signal, timeoutMs = 7000, cacheKey = src } = {}) {
   if (signal?.aborted) throw abortError();
   if (typeof src !== 'string' || !src.trim() || typeof Image !== 'function' || typeof document === 'undefined') return fallback();
-  const cached = paletteCache.get(src);
+  const cached = paletteCache.get(cacheKey);
   if (cached) return { colors: [...cached], sampled: true };
   return new Promise((resolve, reject) => {
     const image = new Image();
@@ -119,7 +119,7 @@ export async function extractArtworkPalette(src, { signal } = {}) {
         context.drawImage(image, 0, 0, canvas.width, canvas.height);
         const palette = paletteFromPixels(context.getImageData(0, 0, canvas.width, canvas.height).data);
         if (palette.sampled) {
-          paletteCache.set(src, [...palette.colors]);
+          paletteCache.set(cacheKey, [...palette.colors]);
           if (paletteCache.size > 32) paletteCache.delete(paletteCache.keys().next().value);
         }
         finish(palette);
@@ -127,7 +127,7 @@ export async function extractArtworkPalette(src, { signal } = {}) {
     };
     signal?.addEventListener('abort', onAbort, { once: true });
     if (signal?.aborted) return onAbort();
-    timer = setTimeout(() => finish(fallback()), 7000);
+    timer = setTimeout(() => finish(fallback()), timeoutMs);
     try { image.src = src; }
     catch { finish(fallback()); }
   });

@@ -106,8 +106,10 @@ const lyricsPage=new LyricsPage({
   onVolume:volume=>store?.setVolume(volume),
   onNext:()=>voteRoom().catch(report),
   onPrevious:()=>previousSoloTrack().catch(report),
+  onQueue:()=>mobileShell?.openQueue({ modal: true }),
   onSleepTimer:openSleepTimer,
   onVersions:()=>openSongVersions(state?.current, { replace: true }),
+  onQuality:openQuality,
   playbackPath:path=>store?.playbackPath(path) || path,
   onFeedback:()=>{
     lyricsPage.dialog.addEventListener('close', openFeedbackLocation, { once: true });

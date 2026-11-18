@@ -425,6 +425,45 @@ test('audio uses a direct CDN src, observed media time and drift correction', as
   player.destroy();
 });
 
+test('a slow seek resumes buffered audio before catching up to the moving room clock', async t => {
+  const client = new FakeClient({ playing: true, playbackVersion: 1 });
+  const audio = new FakeAudio();
+  audio.readyState = 4;
+  let bufferedEnd = 42;
+  audio.buffered = { length: 1, start: () => 40, end: () => bufferedEnd };
+  const player = new AudioPlayer(client, { audio, syncInterval: 0 });
+  t.after(() => player.destroy());
+  await flush();
+
+  client.emit({ playbackVersion: 2, expectedPosition: 40 });
+  assert.equal(audio.currentTime, 40);
+  audio.seeking = true;
+  audio.readyState = 1;
+  audio.dispatchEvent(new Event('waiting'));
+  client.emit({ expectedPosition: 45 });
+  assert.equal(player.getStatus().state, 'loading');
+
+  audio.seeking = false;
+  audio.readyState = 4;
+  audio.dispatchEvent(new Event('canplay'));
+  audio.dispatchEvent(new Event('playing'));
+  client.emit({ expectedPosition: 46 });
+  assert.equal(player.getStatus().state, 'playing');
+  assert.equal(audio.currentTime, 40, 'an unbuffered automatic correction cannot restart the wait');
+  assert.equal(audio.playbackRate, 1.02);
+
+  bufferedEnd = 50;
+  client.emit({ expectedPosition: 47 });
+  assert.equal(audio.currentTime, 47, 'the room clock wins once buffered locally');
+  assert.equal(audio.playbackRate, 1);
+
+  audio.seeking = true;
+  audio.dispatchEvent(new Event('waiting'));
+  audio.seeking = false;
+  client.emit({ playbackVersion: 3, expectedPosition: 81 });
+  assert.equal(audio.currentTime, 81, 'a new explicit seek is never delayed by recovery');
+});
+
 test('autoplay rejection is blocked, never playing, until an explicit unlock succeeds', async () => {
   const client = new FakeClient({ playing: true });
   const audio = new FakeAudio();

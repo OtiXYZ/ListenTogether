@@ -22,6 +22,7 @@ const LINK_HOSTS = new Set([
   'y.qq.com', 'i.y.qq.com', 'i2.y.qq.com', 'c.y.qq.com', 'c6.y.qq.com', 'c7.y.qq.com', 'c8.y.qq.com',
 ]);
 const SHORT_HOSTS = new Set(['163cn.tv', 'www.163cn.tv', 'c.y.qq.com', 'c6.y.qq.com', 'c7.y.qq.com', 'c8.y.qq.com']);
+const BILIBILI_ARTWORK_HOSTS = new Set(['i0.hdslb.com', 'i1.hdslb.com', 'i2.hdslb.com']);
 const numericId = value => typeof value === 'string' && /^[1-9]\d{0,19}$/.test(value);
 const qqSongId = value => typeof value === 'string' && /^[A-Za-z0-9]{10,24}$/.test(value);
 const safeText = (value, max = 250) => typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, max).trim() : '';
@@ -471,17 +472,26 @@ export async function fetchLyrics(track, options = {}) {
 export async function fetchArtwork(track, { fetchImpl = fetch, signal } = {}) {
   const limit = 2 * 1024 * 1024;
   const types = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/avif', 'image/gif']);
+  const bilibili = track?.platform === 'bilibili';
+  const sourceId = track?.sourceId;
+  if (bilibili) {
+    const { BILIBILI_SOURCE_ID } = await import('./bilibili.js');
+    if (typeof sourceId !== 'string' || !BILIBILI_SOURCE_ID.test(sourceId) || track.id !== `bilibili:${sourceId}`) {
+      throw new ProviderError('INVALID_ARTWORK_URL', '这首歌暂时没有可用的封面。');
+    }
+  }
   const validURL = value => {
     let url;
     try { url = new URL(value); } catch { throw new ProviderError('INVALID_ARTWORK_URL', '这首歌暂时没有可用的封面。'); }
     const host = url.hostname;
-    if (url.protocol !== 'https:' || url.username || url.password || url.port || !(host === 'music.126.net' || host.endsWith('.music.126.net') || host === 'y.gtimg.cn')) {
+    const allowedHost = bilibili ? BILIBILI_ARTWORK_HOSTS.has(host)
+      : host === 'music.126.net' || host.endsWith('.music.126.net') || host === 'y.gtimg.cn';
+    if (url.protocol !== 'https:' || url.username || url.password || url.port || !allowedHost) {
       throw new ProviderError('INVALID_ARTWORK_URL', '这首歌暂时没有可用的封面。');
     }
     return url;
   };
   let cover = track?.cover;
-  const sourceId = track?.sourceId;
   if (!cover && track?.platform === 'netease' && numericId(sourceId) && track.id === `netease:${sourceId}`) {
     // Older search results may be stored without a cover. Recover from official
     // song metadata without changing their saved track or asking for audio.
@@ -502,9 +512,10 @@ export async function fetchArtwork(track, { fetchImpl = fetch, signal } = {}) {
   try {
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
       if (signal?.aborted) throw new ProviderError('REQUEST_ABORTED', '请求已取消。', 499);
+      const referer = bilibili ? 'https://www.bilibili.com/' : url.hostname === 'y.gtimg.cn' ? 'https://y.qq.com/' : 'https://music.163.com/';
       const response = await fetchImpl(url.href, {
         method: 'GET', redirect: 'manual', signal: controller.signal,
-        headers: { Accept: [...types].join(', '), 'User-Agent': 'Mozilla/5.0', Referer: url.hostname === 'y.gtimg.cn' ? 'https://y.qq.com/' : 'https://music.163.com/' },
+        headers: { Accept: [...types].join(', '), 'User-Agent': 'Mozilla/5.0', Referer: referer },
       });
       if (response.status >= 300 && response.status < 400 && response.headers.get('location')) {
         response.body?.cancel?.().catch(() => {});
