@@ -102,7 +102,9 @@ export function renderHomeMusicPage({ activeFeed, chartPlatform, feeds = {}, ...
   else if (feed.status === 'ready') content = feed.tracks?.length ? rows(feed.tracks, { ranked: isChart })
     : '<p class="listening-empty">暂时没有歌曲。</p>';
   else content = '<p class="listening-empty listening-discovery-progress" role="status"><span class="playlist-spinner" aria-hidden="true"></span>正在加载…</p>';
-  return `${tabs}<div class="listening-platform-results">${content}</div>`;
+  const results = `<div class="listening-platform-results">${content}</div>`;
+  return isChart ? `${tabs}<div class="listening-chart-viewport" data-chart-platform="${section.platform}">${results}</div>`
+    : results;
 }
 
 export function renderListeningHome({

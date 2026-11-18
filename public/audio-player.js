@@ -218,6 +218,7 @@ export class AudioPlayer {
     this._wasConnected = true;
     this._buffering = false;
     this._needsAlignment = false;
+    this._recoveringSeek = false;
     this._eventTarget = eventTarget;
     this._visibilityTarget = visibilityTarget;
     this._resume = () => {
@@ -248,6 +249,7 @@ export class AudioPlayer {
         this._listeningSample = null;
         this._finishAudioFade();
         this._buffering = true;
+        if (this.audio.seeking) this._recoveringSeek = true;
         this._bufferingSince ??= Date.now();
         if (this._alternate?.tier === 'lossless') this._discardAlternate(ALTERNATE_RETRY);
         this._releasePreload(this._next);
@@ -1118,6 +1120,15 @@ export class AudioPlayer {
     const correction = driftCorrection(this.currentTime, target, {
       force: this._needsAlignment, playing: state.playing, playbackRate: this.audio.playbackRate,
     });
+    // Slow seeks can finish behind the moving room clock. Resume the decoded
+    // audio while the current room position loads, then realign within the buffer.
+    // A new playback intent still takes priority over this recovery.
+    if (this._recoveringSeek && !this._needsAlignment && state.playing && correction.seek !== null
+      && bufferedAhead(this.audio, correction.seek) < .25) {
+      this._setRate(target > this.currentTime ? 1.02 : .98);
+      return;
+    }
+    this._recoveringSeek = false;
     if (correction.seek !== null || correction.playbackRate !== this.audio.playbackRate) {
       this._reportDiagnostic('drift-correction', { drift: target - this.currentTime, action: correction.seek !== null ? 'seek' : 'rate', playbackRate: correction.playbackRate });
     }

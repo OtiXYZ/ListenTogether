@@ -27,7 +27,9 @@ struct NativeAppView: View {
     }
     private var homeFeedCards: [NativeHomeFeed] { authorizedHomeDailyFeeds + [.qqChart] }
 
-    init(baseURL: URL) { _model = StateObject(wrappedValue: NativeAppModel(baseURL: baseURL)) }
+    init(baseURL: URL, recoverLocalServer: (@Sendable () async throws -> Void)? = nil) {
+        _model = StateObject(wrappedValue: NativeAppModel(baseURL: baseURL, recoverLocalServer: recoverLocalServer))
+    }
 
     var body: some View {
         Group {
@@ -266,7 +268,7 @@ struct NativeAppView: View {
         let provider = isChart ? "QQ · 网易云" : feed.platformTitle
         let summary = isChart ? "QQ 音乐和网易云" : homeFeedSummary(feed)
         let report = isChart ? nil : model.homeFeeds[feed]
-        let cover = HomeFeedTile.coverURL(report?.tracks.first?.cover)
+        let cover = NativeArtwork.url(from: report?.tracks.first?.cover)
         return NavigationLink(value: feed) {
             HomeFeedTile(motif: HomeFeedMotif(feed: feed), title: feed.kindTitle, provider: provider,
                          date: report?.updatedAt ?? .now, coverURL: cover, dark: palette.dark)
@@ -349,7 +351,13 @@ struct NativeAppView: View {
                             sectionTitle("一起听的人")
                             ForEach(Array(model.roomMembers.enumerated()), id: \.offset) { _, item in
                                 let name = item["name"] as? String ?? item["id"] as? String ?? "听众"
-                                Label(name, systemImage: "person.crop.circle.fill").padding(10)
+                                HStack(spacing: 12) {
+                                    NativeProfileAvatar(avatar: roomAvatar(for: item, name: name), name: name,
+                                                        theme: palette, size: 38)
+                                    Text(name).font(.subheadline)
+                                }
+                                .padding(.vertical, 6)
+                                .accessibilityElement(children: .combine)
                             }
                             if let code = model.createdRoomCode {
                                 ShareLink(item: "来同频和我一起听，房间口令：\(code)") { Label("分享房间口令", systemImage: "square.and.arrow.up") }
@@ -363,8 +371,27 @@ struct NativeAppView: View {
                                 let song = activity["trackTitle"] as? String ?? ""
                                 let kind = activity["type"] as? String
                                 let detail = kind == "request" ? "\(member) 点了《\(song)》" : kind == "skip" ? "发起了切歌投票" : "\(member) 加入房间"
-                                HStack { Text(detail); Spacer(); Text(relativeTime(activity["time"] as? Double)).foregroundStyle(palette.muted) }
-                                    .font(.subheadline).padding(.vertical, 5)
+                                let person = model.roomMembers.first { $0["id"] as? String == member }
+                                HStack(alignment: .top, spacing: 10) {
+                                    if kind == "skip" {
+                                        Image(systemName: "forward.end.fill")
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundStyle(palette.accent)
+                                            .frame(width: 32, height: 32)
+                                            .background(palette.tint, in: Circle())
+                                            .accessibilityHidden(true)
+                                    } else {
+                                        NativeProfileAvatar(avatar: roomAvatar(for: person, name: member), name: member,
+                                                            theme: palette, size: 32)
+                                    }
+                                    VStack(alignment: .leading, spacing: 5) {
+                                        Text(detail).font(.subheadline)
+                                        Text(relativeTime(activity["time"] as? Double))
+                                            .font(.caption).foregroundStyle(palette.muted)
+                                    }.frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                .padding(.vertical, 5)
+                                .accessibilityElement(children: .combine)
                             }
                         } else {
                             VStack(alignment: .leading, spacing: 14) {
@@ -463,6 +490,14 @@ struct NativeAppView: View {
         }
     }
 
+    private func roomAvatar(for member: [String: Any]?, name: String) -> [String: Any] {
+        if let avatar = member?["avatar"] as? [String: Any] { return avatar }
+        if member?["avatar"] == nil, (member?["id"] as? String ?? name) == model.username,
+           let avatar = model.profileAvatar { return avatar }
+        return ["text": member?["initials"] as? String ?? String(name.prefix(1)),
+                "color": member?["color"] as? String ?? "#a3ae97"]
+    }
+
     private func relativeTime(_ milliseconds: Double?) -> String {
         guard let milliseconds, milliseconds.isFinite, milliseconds > 0 else { return "" }
         let age = max(0, Date().timeIntervalSince1970 - milliseconds / 1_000)
@@ -503,12 +538,6 @@ private struct HomeFeedTile: View {
         formatter.dateFormat = "MM.dd"
         return formatter
     }()
-
-    static func coverURL(_ value: String?) -> URL? {
-        guard let value, let url = URL(string: value), url.host != nil,
-              let scheme = url.scheme?.lowercased(), ["https", "http"].contains(scheme) else { return nil }
-        return url
-    }
 
     var body: some View {
         tile(cover: artwork?.url == coverURL ? artwork : nil)
@@ -612,35 +641,36 @@ private struct HomeFeedArtwork: Sendable {
     let luminance: HomeFeedLuminance?
 
     static func load(from url: URL) async -> HomeFeedArtwork? {
-        guard let (data, response) = try? await URLSession.shared.data(from: url),
-              let response = response as? HTTPURLResponse, (200...299).contains(response.statusCode),
-              !Task.isCancelled,
-              let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceShouldCacheImmediately: true,
-                kCGImageSourceThumbnailMaxPixelSize: 640
-              ] as CFDictionary) else { return nil }
-
-        return HomeFeedArtwork(url: url, image: thumbnail, luminance: HomeFeedLuminance(image: thumbnail))
+        guard let image = await NativeArtwork.load(from: url, maxPixelSize: 640) else { return nil }
+        return HomeFeedArtwork(url: url, image: image, luminance: HomeFeedLuminance(image: image))
     }
 }
 
-private struct HomeFeedLuminance: Sendable {
-    let imageSize: CGSize
-    let width: Int
-    let height: Int
-    private let sums: [SIMD2<Float>]
+enum NativeArtwork {
+    static func url(from value: String?) -> URL? {
+        guard let value, let url = URL(string: value), url.host != nil,
+              let scheme = url.scheme?.lowercased(), ["https", "http"].contains(scheme) else { return nil }
+        return url
+    }
 
-    init?(image: CGImage) {
-        imageSize = CGSize(width: image.width, height: image.height)
-        let scale = min(1, 48 / max(imageSize.width, imageSize.height))
-        let width = max(1, Int((imageSize.width * scale).rounded()))
-        let height = max(1, Int((imageSize.height * scale).rounded()))
-        self.width = width
-        self.height = height
+    static func load(from url: URL, maxPixelSize: Int) async -> CGImage? {
+        guard let (data, response) = try? await URLSession.shared.data(from: url),
+              let response = response as? HTTPURLResponse, (200...299).contains(response.statusCode),
+              !Task.isCancelled,
+              let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+        ] as CFDictionary)
+    }
 
+    // Small sRGB sample in premultiplied RGBA order.
+    static func sample(_ image: CGImage) -> (width: Int, height: Int, pixels: [UInt8])? {
+        let scale = min(1, 48 / Double(max(image.width, image.height)))
+        let width = max(1, Int((Double(image.width) * scale).rounded()))
+        let height = max(1, Int((Double(image.height) * scale).rounded()))
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
         let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
             guard let space = CGColorSpace(name: CGColorSpace.sRGB),
@@ -652,7 +682,21 @@ private struct HomeFeedLuminance: Sendable {
             context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
             return true
         }
-        guard drawn else { return nil }
+        return drawn ? (width, height, pixels) : nil
+    }
+}
+
+private struct HomeFeedLuminance: Sendable {
+    let imageSize: CGSize
+    let width: Int
+    let height: Int
+    private let sums: [SIMD2<Float>]
+
+    init?(image: CGImage) {
+        guard let (width, height, pixels) = NativeArtwork.sample(image) else { return nil }
+        imageSize = CGSize(width: image.width, height: image.height)
+        self.width = width
+        self.height = height
 
         // Prefix sums let each label sample its rectangle without resampling the image on redraw.
         let columns = width + 1

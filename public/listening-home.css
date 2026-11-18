@@ -368,6 +368,15 @@
   .listening-platform-photo, .listening-platform-art { display: none; }
   .listening-platform-grid .listening-platform-card { border: 1px solid ButtonText; }
 }
+.listening-chart-viewport {
+  position: relative;
+  overflow: hidden;
+}
+.listening-chart-viewport > .listening-chart-outgoing {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
 .ms-home-feed-page .listening-track {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 75px;

@@ -1189,7 +1189,6 @@ struct NativeProfileView: View {
             VStack(alignment: .leading, spacing: 20) {
                 HStack(spacing: 16) {
                     NativeProfileAvatar(avatar: model.profileAvatar, name: model.username ?? "", theme: theme)
-                        .frame(width: 66, height: 66)
                     Text(model.username ?? "我的")
                         .font(.title2.weight(.semibold))
                         .accessibilityAddTraits(.isHeader)
@@ -1578,10 +1577,11 @@ private struct NativeLyricsStyleView: View {
     }
 }
 
-private struct NativeProfileAvatar: View {
+struct NativeProfileAvatar: View {
     let avatar: [String: Any]?
     let name: String
     let theme: NativeTheme
+    var size: CGFloat = 66
 
     var body: some View {
         ZStack {
@@ -1592,11 +1592,13 @@ private struct NativeProfileAvatar: View {
                 let rgb = (avatar?["color"] as? String).flatMap { UInt($0.dropFirst(), radix: 16) }
                 (rgb.map { Color(hex: $0) } ?? theme.accent)
                 Text(avatar?["text"] as? String ?? String(name.prefix(2)))
-                    .font(.title2.weight(.semibold)).foregroundStyle(theme.onAccent)
+                    .font(size < 50 ? .system(size: size * 0.42, weight: .semibold) : .title2.weight(.semibold))
+                    .foregroundStyle(theme.onAccent)
             }
         }
+        .frame(width: size, height: size)
         .clipShape(Circle())
-        .overlay { Circle().strokeBorder(theme.line, lineWidth: 3) }
+        .overlay { Circle().strokeBorder(theme.line, lineWidth: size < 50 ? 1 : 3) }
         .accessibilityHidden(true)
     }
 }
@@ -1623,8 +1625,7 @@ private struct NativeAvatarSettingsView: View {
     var body: some View {
         Form {
             Section {
-                NativeProfileAvatar(avatar: draft, name: model.username ?? "", theme: theme)
-                    .frame(width: 76, height: 76)
+                NativeProfileAvatar(avatar: draft, name: model.username ?? "", theme: theme, size: 76)
                     .frame(maxWidth: .infinity)
                     .padding(8)
                 PhotosPicker(selection: $photo, matching: .images) {
