@@ -43,8 +43,37 @@
     }
     .embed .line.active { color: var(--lp-white); transform: scale(1.025); }
     .embed .line small { display: block; margin-top: 5px; font-size: .65em; font-weight: 450; color: rgb(255 249 239 / .63); }
+    .lyrics-page.embed .lp-line {
+      margin: 0;
+      width: calc(100% / var(--lp-current-line-scale));
+      -webkit-appearance: none;
+      appearance: none;
+      filter: none;
+    }
+    /* Paint softened text without filtering the interactive row's layer. */
+    .embed .lp-line-text {
+      color: transparent;
+      text-shadow: 0 0 1.1px rgb(255 255 255 / .33);
+      transition: color .55s, text-shadow .55s;
+    }
+    .embed .lp-line.is-near .lp-line-text {
+      text-shadow: 0 0 .3px rgb(255 255 255 / .5);
+    }
+    .embed .lp-line:is(.is-current, .is-pending) .lp-line-text,
+    .embed .lines[data-timed="false"] .lp-line-text {
+      color: inherit;
+      text-shadow: inherit;
+    }
+    .embed .lp-line[data-index] {
+      touch-action: manipulation;
+      -webkit-user-select: none;
+      user-select: none;
+    }
+    .embed .lp-line[data-index]:disabled { cursor: default; }
+    .embed .lp-line[data-index].is-pending:not(.is-current) { color: rgb(255 255 255 / .63); }
+    .embed[data-reduced-motion] :is(.lp-line, .lp-line-text, .line) { transition: none; }
     .embed .lines[data-timed="false"] { padding-block: 20px 45px; }
-    .embed .lines[data-timed="false"] .line { color: var(--lp-white); }
+    .embed .lines[data-timed="false"] :is(.lp-line, .line) { color: var(--lp-white); filter: none; }
     .embed .message {
       position: absolute;
       inset: 0;
@@ -83,8 +112,12 @@
       let queuedTrack;
       let queuedClock;
       let renderer;
+      const isStale = clock => Number.isSafeInteger(clock?.sequence)
+        && Number.isSafeInteger(queuedClock?.sequence)
+        && clock.sequence <= queuedClock.sequence;
       window.tongpinLyrics = {
         setTrack(track, clock) {
+          if (isStale(clock)) return;
           queuedTrack = track;
           queuedClock = clock;
           if (renderer) renderer.setTrack(track, clock);
@@ -95,8 +128,14 @@
           }
         },
         updateClock(clock) {
+          if (!queuedTrack || (clock.trackId && clock.trackId !== queuedTrack.track.id) || isStale(clock)) return;
           queuedClock = clock;
           renderer?.updateClock(clock);
+        },
+        setPalette(update) {
+          if (!queuedTrack || queuedTrack.track.id !== update?.trackId || !isArtworkPalette(update.colors)) return;
+          queuedTrack = { ...queuedTrack, palette: update.colors };
+          renderer?.setPalette(update.colors);
         },
         attach(readyRenderer) {
           renderer = readyRenderer;
@@ -104,12 +143,17 @@
         }
       };
     })();
+
+    function isArtworkPalette(colors) {
+      return Array.isArray(colors) && colors.length === 3
+        && colors.every(color => typeof color === 'string' && /^#[a-f\d]{6}$/i.test(color));
+    }
   </script>
   <script type="module">
-    import { extractArtworkPalette } from './artwork-palette.js';
     import { FoliaLyrics } from './folia-lyrics.js';
     import { KineticLyrics } from './kinetic-lyrics.js';
     import { parseLrc, currentLyricIndex } from './lyrics-page.js';
+    import { formatTime } from './room-client.js';
     import { foliaModes } from './playback-effects.js';
 
     const page = document.querySelector('main');
@@ -122,9 +166,10 @@
     const kinetic = new KineticLyrics(decor, words);
     const folia = new FoliaLyrics(page.querySelector('.folio'), applyFoliaState);
     const availableModes = new Set(foliaModes.map(([id]) => id));
-    // AVPlayer time is sampled every 500 ms. Let Folia render between samples,
+    const defaultPalette = ['#505866', '#363d48', '#20242b'];
+    // AVPlayer time is sampled every 250 ms. Let Folia render between samples,
     // with a finite timeout if the native player stops sending progress.
-    const nativeSampleHorizon = 0.8;
+    const nativeSampleHorizon = 0.5;
     const themeAvatars = {
       green: { icon: 'headphones', label: '薄荷绿耳机', color: '#cbded0', ink: '#31553c' },
       blue: { icon: 'disc', label: '雾蓝唱片', color: '#cbdced', ink: '#2e4f73' },
@@ -140,8 +185,10 @@
     let layer;
     let active = -1;
     let browsing = false;
+    let followTimer;
+    const seekBridge = window.webkit?.messageHandlers?.lyricSeek;
+    let pendingLine;
     let motionFrame = 0;
-    let artworkRequest;
     let kineticEnabled = false;
 
     function showMessage(text) {
@@ -161,14 +208,31 @@
       showMessage('');
       scroller.hidden = false;
       scroller.dataset.timed = String(Number.isFinite(lines[0].time));
+      const classic = mode === 'scroll';
       scroller.replaceChildren(...lines.map((line, index) => {
-        const node = document.createElement('p');
-        node.className = 'line';
-        node.textContent = line.text;
+        const seekable = classic && seekBridge && Number.isFinite(line.time) && line.time >= 0
+          && (track.duration <= 0 || line.time <= track.duration);
+        const node = document.createElement(seekable ? 'button' : 'p');
+        node.className = classic ? 'lp-line' : 'line';
+        const text = document.createElement('span');
+        if (classic) text.className = 'lp-line-text';
+        text.textContent = line.text;
         if (translations[index]) {
           const translation = document.createElement('small');
           translation.textContent = translations[index];
-          node.append(translation);
+          text.append(translation);
+        }
+        node.append(text);
+        if (seekable) {
+          node.type = 'button';
+          node.dataset.index = String(index);
+          node.disabled = clock?.canSeek !== true;
+          node.setAttribute('aria-pressed', 'false');
+          const stamp = document.createElement('span');
+          stamp.className = 'lp-line-time';
+          stamp.hidden = true;
+          stamp.textContent = formatTime(line.time);
+          node.append(stamp);
         }
         return node;
       }));
@@ -187,8 +251,18 @@
     function highlight(seconds, force = false) {
       const index = currentLyricIndex(lines, seconds);
       if (!force && active === index) return;
-      scroller.children[active]?.classList.remove('active');
-      scroller.children[index]?.classList.add('active');
+      if (!scroller.hidden) {
+        const classic = mode === 'scroll';
+        const currentClass = classic ? 'is-current' : 'active';
+        for (const i of new Set([active - 1, active, active + 1, index - 1, index, index + 1])) {
+          const row = scroller.children[i];
+          if (!row) continue;
+          row.classList.toggle(currentClass, i === index);
+          if (classic) row.classList.toggle('is-near', index >= 0 && Math.abs(i - index) === 1);
+          if (i === index) row.setAttribute('aria-current', 'true');
+          else row.removeAttribute('aria-current');
+        }
+      }
       active = index;
       if (layer === 'lyrics' && scroller.hidden) caption.textContent = lines[index]?.text ?? '';
       centerLine(index, force);
@@ -198,18 +272,59 @@
       if (scroller.dataset.timed !== 'true') return;
       browsing = true;
       follow.hidden = false;
+      clearTimeout(followTimer);
+      followTimer = setTimeout(resumeFollowing, 6000);
     }
-    scroller.addEventListener('touchmove', suspendFollowing, { passive: true });
-    scroller.addEventListener('wheel', suspendFollowing, { passive: true });
-    follow.addEventListener('click', () => {
+    function clearPendingLine() {
+      if (!pendingLine) return;
+      pendingLine.classList.remove('is-pending');
+      pendingLine.setAttribute('aria-pressed', 'false');
+      pendingLine.removeAttribute('aria-label');
+      pendingLine.querySelector('.lp-line-time').hidden = true;
+      pendingLine = undefined;
+    }
+    function resumeFollowing() {
+      clearTimeout(followTimer);
+      clearPendingLine();
       browsing = false;
       follow.hidden = true;
       centerLine(active);
+    }
+    function browse() {
+      clearPendingLine();
+      suspendFollowing();
+    }
+    scroller.addEventListener('touchmove', browse, { passive: true });
+    scroller.addEventListener('wheel', browse, { passive: true });
+    scroller.addEventListener('click', event => {
+      const button = event.target.closest('button[data-index]');
+      if (!button || button.disabled || !clock?.canSeek) return;
+      const line = lines[Number(button.dataset.index)];
+      if (!line) return;
+      if (pendingLine === button) {
+        resumeFollowing();
+        seekBridge.postMessage({ trackId: track.id, seconds: line.time });
+        return;
+      }
+      clearPendingLine();
+      pendingLine = button;
+      button.classList.add('is-pending');
+      button.setAttribute('aria-pressed', 'true');
+      button.setAttribute('aria-label', `${line.text}，${formatTime(line.time)}，再次点击跳转`);
+      button.querySelector('.lp-line-time').hidden = false;
+      suspendFollowing();
+    });
+    follow.addEventListener('click', resumeFollowing);
+    const scrollerResize = new ResizeObserver(() => centerLine(active, true));
+    scrollerResize.observe(scroller);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) centerLine(active, true);
     });
 
     function renderMotion(stamp) {
       if (!clock || !kineticEnabled) return;
-      const seconds = clock.seconds + (clock.playing ? (stamp - clock.received) / 1000 : 0);
+      const elapsed = Math.min(nativeSampleHorizon, Math.max(0, (stamp - clock.received) / 1000));
+      const seconds = clock.seconds + (clock.playing && !clock.reducedMotion ? elapsed : 0);
       highlight(seconds);
       kinetic.render(seconds, active, track.duration, 0, clock.reducedMotion);
       if (clock.playing && !clock.reducedMotion) motionFrame = requestAnimationFrame(renderMotion);
@@ -219,7 +334,12 @@
     function updateClock(data) {
       if (!track || !Number.isFinite(data.seconds)) return;
       const stamp = performance.now();
+      if (clock?.canSeek !== data.canSeek) {
+        if (!data.canSeek) clearPendingLine();
+        for (const button of scroller.querySelectorAll('button[data-index]')) button.disabled = data.canSeek !== true;
+      }
       clock = { ...data, received: stamp };
+      page.toggleAttribute('data-reduced-motion', data.reducedMotion === true);
       if (folia.track) {
         if (Number.isFinite(clock.wheelCenterY) && layer === 'background' && mode === 'pendolo') {
           folia.setWheelCenterY(clock.wheelCenterY);
@@ -238,6 +358,11 @@
       return { accentColor: colors[0], secondaryColor: colors[1], backgroundColor: colors[2], primaryColor: '#fff9ef' };
     }
 
+    function setPalette(colors) {
+      colors.forEach((color, index) => page.style.setProperty(`--lp-color-${index + 1}`, color));
+      folia.setColors(stageColors(colors));
+    }
+
     function cappellaAvatars(theme, avatar = {}) {
       const first = Object.hasOwn(themeAvatars, theme) ? theme : 'green';
       const left = [themeAvatars[first], ...Object.keys(themeAvatars).filter(key => key !== first).map(key => themeAvatars[key])];
@@ -247,7 +372,6 @@
     }
 
     function setTrack(data, initialClock) {
-      artworkRequest?.abort();
       cancelAnimationFrame(motionFrame);
       motionFrame = 0;
       folia.hide();
@@ -257,6 +381,8 @@
       mode = data.style;
       page.dataset.foliaMode = mode;
       page.dataset.folia = '';
+      const colors = isArtworkPalette(data.palette) ? data.palette : defaultPalette;
+      setPalette(colors);
       lines = data.instrumental ? [] : parseLrc(data.lrc);
       const translated = data.showTranslation ? parseLrc(data.translation) : [];
       translations = lines.map(line => {
@@ -267,12 +393,15 @@
       const timed = Number.isFinite(lines[0]?.time);
       active = -1;
       browsing = false;
+      clearTimeout(followTimer);
+      clearPendingLine();
       follow.hidden = true;
       scroller.hidden = true;
       decorateKinetic(false);
       caption.textContent = '';
       showMessage(data.loading ? '正在加载歌词…' : '');
       clock = { ...initialClock, received: performance.now() };
+      page.toggleAttribute('data-reduced-motion', initialClock?.reducedMotion === true);
       if (data.loading) return;
       if (layer === 'lyrics' && !lines.length) {
         showMessage(data.instrumental ? '此刻，让旋律说话。' : '这首歌暂时没有歌词');
@@ -283,21 +412,14 @@
         kinetic.setLines(lines, translations);
       } else if (availableModes.has(mode) && (timed || layer === 'background')) {
         if (layer === 'lyrics') showMessage('正在加载歌词动效…');
-        const defaults = ['#93472e', '#b1814e', '#493e36'];
         const foliaLines = timed ? lines.map((line, index) => ({ ...line, translation: translations[index] })) : [];
         const coverUrl = /^https?:\/\//i.test(track.coverUrl) ? track.coverUrl : '';
         folia.show({ mode, track: { ...track, coverUrl }, lines: foliaLines, layer,
           showTranslation: data.showTranslation,
           wordLyrics: timed ? data.wordLyrics : undefined,
-          colors: stageColors(defaults), wheelCenterY: clock.wheelCenterY ?? undefined,
+          colors: stageColors(colors), wheelCenterY: clock.wheelCenterY ?? undefined,
           smoothPendolo: true, pendoloDensity: 0.5, cappellaStickers: false,
           cappellaAvatars: mode === 'cappella' && layer === 'lyrics' ? cappellaAvatars(data.theme, data.avatar) : undefined });
-        artworkRequest = new AbortController();
-        extractArtworkPalette(coverUrl, { signal: artworkRequest.signal }).then(palette => {
-          if (!palette.sampled) return;
-          folia.setColors(stageColors(palette.colors));
-          palette.colors.forEach((color, index) => page.style.setProperty(`--lp-color-${index + 1}`, color));
-        }).catch(() => {});
       } else if (layer === 'lyrics') showScroll();
       updateClock(initialClock);
     }
@@ -309,7 +431,7 @@
       words.hidden = !enabled;
     }
 
-    window.tongpinLyrics.attach({ setTrack, updateClock });
+    window.tongpinLyrics.attach({ setTrack, updateClock, setPalette });
   </script>
 </body>
 </html>

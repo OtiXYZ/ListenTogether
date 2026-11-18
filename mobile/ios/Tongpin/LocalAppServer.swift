@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import OSLog
 
 /// Serves the bundled interface on loopback and proxies JSON/media API calls.
 /// The native URLSession owns the server's HttpOnly login cookie; page scripts
@@ -19,22 +20,25 @@ final class LocalAppServer: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         init(connection: NWConnection) { self.connection = connection }
     }
 
-    private let listener: NWListener
+    private enum ListenerPhase { case idle, starting, ready, waiting, stopping, restarting }
+
     private let queue = DispatchQueue(label: "xyz.otisuki.tongpin.local-http")
+    private let logger = Logger(subsystem: "xyz.otisuki.tongpin", category: "LocalAppServer")
     private let assetsURL: URL
     private let remoteBaseURL: URL
     private var session: URLSession!
-    private var readyContinuation: CheckedContinuation<URL, Error>?
+    // Listener state is confined to queue. The session and cookies survive a rebind.
+    private var listener: NWListener?
+    private var boundPort: NWEndpoint.Port?
+    private var listenerPhase = ListenerPhase.idle
+    private var readyWaiters: [CheckedContinuation<URL, Error>] = []
     private var clients: [Int: ProxyClient] = [:]
     private var taskByConnection: [ObjectIdentifier: URLSessionDataTask] = [:]
     private let clientsLock = NSLock()
 
-    init(assetsURL: URL, remoteBaseURL: URL) throws {
+    init(assetsURL: URL, remoteBaseURL: URL) {
         self.assetsURL = assetsURL
         self.remoteBaseURL = remoteBaseURL
-        let parameters = NWParameters.tcp
-        parameters.requiredInterfaceType = .loopback
-        self.listener = try NWListener(using: parameters, on: .any)
         super.init()
         let delegateConfiguration = URLSessionConfiguration.default
         delegateConfiguration.httpShouldSetCookies = true
@@ -46,30 +50,93 @@ final class LocalAppServer: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     }
 
     func start() async throws -> URL {
+        try await ensureListener(rebind: false)
+    }
+
+    func recover() async throws {
+        _ = try await ensureListener(rebind: true)
+    }
+
+    private func ensureListener(rebind: Bool) async throws -> URL {
         try await withCheckedThrowingContinuation { continuation in
-            readyContinuation = continuation
-            listener.stateUpdateHandler = { [weak self] state in
-                guard let self else { return }
-                switch state {
-                case .ready:
-                    guard let port = self.listener.port?.rawValue else {
-                        self.finishStart(.failure(URLError(.cannotCreateFile)))
-                        return
-                    }
-                    self.finishStart(.success(URL(string: "http://localhost:\(port)/music/")!))
-                case .failed(let error): self.finishStart(.failure(error))
-                default: break
+            queue.async {
+                if !rebind, self.listenerPhase == .ready, let port = self.boundPort {
+                    continuation.resume(returning: self.localURL(port))
+                    return
+                }
+                self.readyWaiters.append(continuation)
+                guard self.readyWaiters.count == 1 else { return }
+                if let listener = self.listener {
+                    self.listenerPhase = .restarting
+                    listener.cancel()
+                } else {
+                    self.bindListener()
                 }
             }
-            listener.newConnectionHandler = { [weak self] connection in self?.accept(connection) }
-            listener.start(queue: queue)
         }
     }
 
-    private func finishStart(_ result: Result<URL, Error>) {
-        guard let continuation = readyContinuation else { return }
-        readyContinuation = nil
-        continuation.resume(with: result)
+    private func localURL(_ port: NWEndpoint.Port) -> URL {
+        URL(string: "http://127.0.0.1:\(port.rawValue)/music/")!
+    }
+
+    private func bindListener() {
+        let parameters = NWParameters.tcp
+        parameters.requiredInterfaceType = .loopback
+        parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: boundPort ?? .any)
+        do {
+            let listener = try NWListener(using: parameters)
+            self.listener = listener
+            listenerPhase = .starting
+            listener.stateUpdateHandler = { [weak self, weak listener] state in
+                guard let self, let listener, self.listener === listener else { return }
+                self.listenerStateChanged(state, listener: listener)
+            }
+            listener.newConnectionHandler = { [weak self] connection in self?.accept(connection) }
+            listener.start(queue: queue)
+            queue.asyncAfter(deadline: .now() + .seconds(5)) { [weak self, weak listener] in
+                guard let self, let listener, self.listener === listener,
+                      self.listenerPhase == .starting else { return }
+                self.listenerPhase = .stopping
+                self.finishListening(.failure(URLError(.timedOut)))
+                listener.cancel()
+            }
+        } catch {
+            finishListening(.failure(error))
+        }
+    }
+
+    private func listenerStateChanged(_ state: NWListener.State, listener: NWListener) {
+        switch state {
+        case .ready:
+            guard listenerPhase == .starting || listenerPhase == .waiting,
+                  let port = listener.port else { return }
+            boundPort = port
+            listenerPhase = .ready
+            finishListening(.success(localURL(port)))
+        case .waiting:
+            if listenerPhase == .ready { listenerPhase = .waiting }
+        case .failed(let error):
+            logger.error("Loopback listener failed")
+            if listenerPhase != .restarting {
+                listenerPhase = .stopping
+                finishListening(.failure(error))
+            }
+            listener.cancel()
+        case .cancelled:
+            let restart = listenerPhase == .restarting
+            self.listener = nil
+            listenerPhase = .idle
+            if restart { bindListener() }
+            else { finishListening(.failure(URLError(.cannotConnectToHost))) }
+        default: break
+        }
+    }
+
+    private func finishListening(_ result: Result<URL, Error>) {
+        let waiters = readyWaiters
+        readyWaiters.removeAll()
+        for waiter in waiters { waiter.resume(with: result) }
     }
 
     private func accept(_ connection: NWConnection) {
@@ -234,9 +301,18 @@ final class LocalAppServer: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         clientsLock.unlock()
         guard let client else { return }
         if !client.responseStarted {
-            reply(status: 502, contentType: "application/json", body: Data("{\"error\":\"upstream-unavailable\"}".utf8), over: client.connection)
+            let code = (error as? URLError)?.code
+            logger.error("Upstream request failed before response (URL error \(code?.rawValue ?? 0, privacy: .public))")
+            let failure: (status: Int, code: String, message: String)
+            switch code {
+            case .timedOut: failure = (504, "upstream-timeout", "同频服务器响应超时，请稍后重试。")
+            case .notConnectedToInternet: failure = (503, "offline", "当前没有网络连接。请检查网络后重试。")
+            default: failure = (502, "upstream-unavailable", "暂时无法连接同频服务器，请稍后重试。")
+            }
+            let body = (try? JSONSerialization.data(withJSONObject: ["error": ["code": failure.code, "message": failure.message]])) ?? Data()
+            reply(status: failure.status, contentType: "application/json", body: body, over: client.connection)
         } else if error == nil {
-            send(Data("0\r\n\r\n".utf8), to: client.connection)
+            client.connection.send(content: Data("0\r\n\r\n".utf8), completion: .contentProcessed { _ in client.connection.cancel() })
         } else {
             client.connection.cancel()
         }
@@ -281,7 +357,7 @@ final class LocalAppServer: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         case 401: return "Unauthorized"; case 403: return "Forbidden"; case 404: return "Not Found"
         case 405: return "Method Not Allowed"; case 409: return "Conflict"; case 413: return "Payload Too Large"
         case 429: return "Too Many Requests"; case 500: return "Internal Server Error"; case 502: return "Bad Gateway"
-        case 503: return "Service Unavailable"; default: return "Response"
+        case 503: return "Service Unavailable"; case 504: return "Gateway Timeout"; default: return "Response"
         }
     }
 

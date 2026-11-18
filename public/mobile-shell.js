@@ -8,7 +8,7 @@ import { dismissDialog, openSlidingDialog } from './dialog-slide.js';
 import { VoteProgress, voteProgressMarkup } from './vote-progress.js';
 import { homeMusicSections, homeMusicTitle, renderHomeMusicPage, renderListeningHome, renderPrivateRoomGate } from './listening-home.js';
 
-export const TONGPIN_VERSION = '1.3.2';
+export const TONGPIN_VERSION = '1.3.3';
 export const ANDROID_DOWNLOAD_URL = 'https://music-direct.otisuki.xyz/music/downloads/Tongpin-Android-latest.apk';
 
 const GLYPHS = {
@@ -98,7 +98,11 @@ const badge = platform => {
 };
 const time = seconds => `${Math.floor(Math.max(0, Number(seconds) || 0) / 60)}:${String(Math.floor(Math.max(0, Number(seconds) || 0) % 60)).padStart(2, '0')}`;
 const countLabel = count => count > 999 ? `${(count / 1000).toFixed(1)}k` : String(count);
-const PAGE_SCROLL_AREA = '.ms-room-queue, .ms-library-scroll, .ms-main:not(.ms-room-page, .ms-library-page)';
+const PAGE_SCROLL_AREA = [
+  '.ms-room-page-combined', '.ms-room-overview', '.ms-room-queue', '.ms-room-info', '.ms-library-scroll',
+  '.ms-main:not(.ms-room-page, .ms-room-info-page, .ms-library-page)',
+].join(', ');
+const pageScrollAreas = page => [page, ...page.querySelectorAll(PAGE_SCROLL_AREA)];
 const TITLE_SCROLL_PIXELS_PER_SECOND = 30;
 const COLLECTION_SEARCH = '.ms-collection-filter input';
 const REPEAT_LABELS = { off: '播完停止', all: '列表循环', one: '单曲循环' };
@@ -143,6 +147,7 @@ export class MobileShell {
   constructor(callbacks = {}) {
     this.callbacks = callbacks;
     this.tab = 'home';
+    this.roomTabs = document.documentElement.hasAttribute('data-tongpin-android');
     this.roomTab = 'listen';
     this.libraryMode = 'overview';
     this.state = null;
@@ -167,7 +172,7 @@ export class MobileShell {
       if (this.queueRailOpen && !this.wideQueue) {
         this.setQueueRail(false, false);
         if (this.visible) this.openQueue();
-      } else if (this.sheet?.open && (!this.visible || this.wideQueue)) {
+      } else if (this.sheet?.open && !this.sheet.hasAttribute('data-player-queue') && (!this.visible || this.wideQueue)) {
         this.sheet.close();
         if (this.wideQueue) this.openQueue();
       }
@@ -259,7 +264,10 @@ export class MobileShell {
     this.sheet.className = 'ms-sheet';
     this.sheet.setAttribute('aria-labelledby', 'ms-queue-title');
     this.sheet.addEventListener('click', this.onClick);
-    this.sheet.addEventListener('close', () => this.updateQueueToggle());
+    this.sheet.addEventListener('close', () => {
+      this.sheet.removeAttribute('data-player-queue');
+      this.updateQueueToggle();
+    });
     this.sheet.addEventListener('click', event => {
       if (event.target !== this.sheet) return;
       const rect = this.sheet.getBoundingClientRect();
@@ -287,6 +295,7 @@ export class MobileShell {
     this.titleResize.disconnect();
     this.libraryAnimation?.cancel();
     this.homePageAnimation?.cancel();
+    this.cancelHomeChartTransition();
     this.clearHomeFeedHistory();
     window.removeEventListener('popstate', this.onHomeFeedPopState);
     document.removeEventListener('keydown', this.onHomeFeedEscape);
@@ -325,7 +334,7 @@ export class MobileShell {
     const image = thumbnail ? `<img src="${thumbnail}" alt="" referrerpolicy="no-referrer" loading="lazy">` : '';
     return `<span class="ms-bilibili-art" aria-hidden="true">${icon('video')}${image}</span>`;
   }
-  header(title, { backLabel = '', subtitle = '', importButton = false, showSearch = true, settings = false, searchScope = 'global', playlistId = '', bilibili = false, collectionFilter = false } = {}) {
+  header(title, { backLabel = '', subtitle = '', importButton = false, showSearch = true, settings = false, extraActions = '', searchScope = 'global', playlistId = '', bilibili = false, collectionFilter = false } = {}) {
     const leading = backLabel
       ? `<button type="button" class="ms-icon-button" data-ms-action="back" aria-label="${escape(backLabel)}">${icon('back')}</button>`
       : '';
@@ -333,7 +342,7 @@ export class MobileShell {
     const label = importButton ? '导入歌单' : bilibili ? '搜索 B 站视频'
       : collectionFilter || playlistId ? '搜索当前歌单' : searchScope === 'local' ? '搜索我的音乐' : '全平台搜索歌曲';
     const primary = importButton || showSearch ? `<button class="ms-icon-button" data-ms-action="${action}" data-ms-search-scope="${searchScope}" data-ms-playlist-id="${escape(playlistId)}"${action === 'focus-collection-search' ? '' : ' aria-haspopup="dialog"'} aria-label="${label}">${icon(importButton ? 'plus' : 'search')}</button>` : '';
-    return `<header class="ms-header ${backLabel ? 'ms-detail-header' : 'ms-tab-header'}">${leading}<div><h1>${escape(title)}</h1>${subtitle ? `<p>${escape(subtitle)}</p>` : ''}</div><div class="ms-header-actions">${primary}${settings ? `<button class="ms-icon-button" data-ms-action="settings" aria-label="房间设置">${icon('settings')}</button>` : ''}</div></header>`;
+    return `<header class="ms-header ${backLabel ? 'ms-detail-header' : 'ms-tab-header'}">${leading}<div><h1>${escape(title)}</h1>${subtitle ? `<p>${escape(subtitle)}</p>` : ''}</div><div class="ms-header-actions">${extraActions}${primary}${settings ? `<button class="ms-icon-button" data-ms-action="settings" aria-label="房间设置">${icon('settings')}</button>` : ''}</div></header>`;
   }
 
   update(state, status = {}) {
@@ -378,7 +387,7 @@ export class MobileShell {
         room: state.roomName, current: state.current, queue: state.queue, queueVip: state.queueVip, liked: state.liked, connected: state.connected,
         history: state.history, members: state.members,
         canCopyInvite: this.copyInviteAvailable, newRoomId: this.newRoomId,
-        activities: roomVisible && this.roomTab === 'info' ? state.activities : undefined,
+        activities: roomVisible && (!this.roomTabs || this.roomTab === 'info') ? state.activities : undefined,
         playlistOpening: state.playlistOpening, playlistOpenFailed: state.playlistOpenFailed,
         playlists: state.playlists.map(p => [p.id, p.name, p.updatedAt, p.cover, p.tracks.length, p.refreshOnOpen]),
       }),
@@ -392,10 +401,11 @@ export class MobileShell {
     const onlyHomeFeedChanged = samePage && this.tab === 'home' && !this.activeHomeFeed && this.homeLayoutSignature === layoutSignature;
     if (signature !== this.signature && (!this.collectionComposing || !samePage)) {
       if (!samePage) {
+        this.cancelHomeChartTransition();
         this.collectionFilter = '';
         this.collectionComposing = false;
       }
-      const scrollTop = samePage ? page.querySelector(PAGE_SCROLL_AREA)?.scrollTop : 0;
+      const scrollPositions = samePage ? pageScrollAreas(page).map(area => area.scrollTop) : [];
       const sharing = page.querySelector('.room-source-sharing');
       const importStatus = samePage ? page.querySelector('.playlist-import-status') : null;
       const inviteBanner = samePage ? page.querySelector('.ms-invite-banner') : null;
@@ -412,6 +422,14 @@ export class MobileShell {
       const voteButton = samePage ? page.querySelector('.ms-vote') : null;
       const content = document.createElement('template');
       content.innerHTML = this.renderTab();
+      const chartViewport = samePage && page.querySelector('.listening-chart-viewport');
+      const nextChartViewport = content.content.querySelector('.listening-chart-viewport');
+      if (chartViewport && nextChartViewport?.dataset.chartPlatform === chartViewport.dataset.chartPlatform) {
+        chartViewport.querySelector('.listening-platform-results').replaceChildren(
+          ...nextChartViewport.querySelector('.listening-platform-results').childNodes,
+        );
+        nextChartViewport.replaceWith(chartViewport);
+      }
       if (voteButton) content.content.querySelector('.ms-vote')?.replaceWith(voteButton);
       if (importStatus) content.content.querySelector('.playlist-import-status')?.replaceWith(importStatus);
       if (inviteBanner) content.content.querySelector('.ms-invite-banner')?.replaceWith(inviteBanner);
@@ -430,7 +448,10 @@ export class MobileShell {
       const nextSharing = page.querySelector('.room-source-sharing');
       if (nextSharing && sharing) nextSharing.replaceWith(sharing);
       else if (nextSharing) this.callbacks.onSourceSharingRender?.(nextSharing);
-      if (Number.isFinite(scrollTop)) page.querySelector(PAGE_SCROLL_AREA).scrollTop = scrollTop;
+      pageScrollAreas(page).forEach((area, index) => {
+        const scrollTop = scrollPositions[index] ?? 0;
+        if (area.scrollTop !== scrollTop) area.scrollTop = scrollTop;
+      });
       if (previousDiscoveries) animateDiscoveries(page, previousDiscoveries);
       for (const button of this.root.querySelectorAll('.ms-tabs button')) {
         const active = button.dataset.msTab === this.tab;
@@ -527,6 +548,51 @@ export class MobileShell {
     ], { duration: 180, easing: 'cubic-bezier(.22,.7,.2,1)' });
   }
 
+  cancelHomeChartTransition() {
+    const transition = this.homeChartTransition;
+    if (!transition) return;
+    this.homeChartTransition = null;
+    transition.animations.forEach(animation => animation.cancel());
+    transition.outgoing.remove();
+    transition.viewport.style.removeProperty('min-height');
+  }
+
+  selectHomeChart(platform) {
+    const charts = homeMusicSections.filter(section => section.kind === 'chart');
+    const from = charts.findIndex(section => section.platform === this.homeChartPlatform);
+    const to = charts.findIndex(section => section.platform === platform);
+    if (this.activeHomeFeed !== 'chart' || to < 0 || from === to) return;
+    this.cancelHomeChartTransition();
+    const outgoing = this.root.querySelector('.listening-chart-viewport > .listening-platform-results');
+    const outgoingHeight = outgoing?.getBoundingClientRect().height ?? 0;
+    this.homeChartPlatform = platform;
+    this.update(this.state, this.status);
+    this.scrollTop();
+
+    const viewport = this.root.querySelector('.listening-chart-viewport');
+    if (outgoing && viewport && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      const incoming = viewport.querySelector('.listening-platform-results');
+      outgoing.classList.add('listening-chart-outgoing');
+      outgoing.inert = true;
+      outgoing.setAttribute('aria-hidden', 'true');
+      viewport.style.minHeight = `${Math.min(outgoingHeight, viewport.parentElement.clientHeight)}px`;
+      viewport.append(outgoing);
+      const direction = to > from ? 1 : -1;
+      const options = { duration: 320, easing: 'cubic-bezier(.22,.7,.2,1)' };
+      const transition = { viewport, outgoing, animations: [
+        outgoing.animate([{ transform: 'translateX(0)' }, { transform: `translateX(${-direction * 100}%)` }], options),
+        incoming.animate([{ transform: `translateX(${direction * 100}%)` }, { transform: 'translateX(0)' }], options),
+      ] };
+      this.homeChartTransition = transition;
+      void Promise.allSettled(transition.animations.map(animation => animation.finished)).then(() => {
+        outgoing.remove();
+        viewport.style.removeProperty('min-height');
+        if (this.homeChartTransition === transition) this.homeChartTransition = null;
+      });
+    }
+    this.callbacks.onHomeMusicLoad?.(`${platform}-chart`);
+  }
+
   animateCollectionNavigation(page) {
     this.libraryAnimation?.cancel();
     if (this.tab !== 'library' || !this.visible) return;
@@ -540,14 +606,16 @@ export class MobileShell {
 
     // Keep the outgoing page visible without rebuilding its track list.
     const outgoing = page.querySelector(PAGE_SCROLL_AREA);
-    const scrollTop = outgoing.scrollTop;
+    const scrollTop = page.scrollTop;
+    const outgoingScrollTop = outgoing?.scrollTop ?? 0;
     const snapshot = document.createElement('div');
     snapshot.className = 'ms-page ms-page-snapshot';
     snapshot.inert = true;
     snapshot.append(...page.children);
     snapshot.querySelectorAll('[id]').forEach(node => node.removeAttribute('id'));
     this.root.append(snapshot);
-    outgoing.scrollTop = scrollTop;
+    snapshot.scrollTop = scrollTop;
+    if (outgoing) outgoing.scrollTop = outgoingScrollTop;
     const from = { transform: 'translateX(100%)', zIndex: 2 };
     const to = { transform: 'translateX(0)', zIndex: 2 };
     const animated = entering ? page : snapshot;
@@ -597,7 +665,7 @@ export class MobileShell {
     if (this.tab === 'library') return this.renderLibrary();
     if (this.tab === 'me') return this.renderMe();
     if (!this.inRoom) return this.renderRoomGate();
-    return this.roomTab === 'info' ? this.renderRoomInfo() : this.renderRoom();
+    return this.roomTabs && this.roomTab === 'info' ? this.renderRoomInfo() : this.renderRoom();
   }
 
   renderHome() {
@@ -628,39 +696,83 @@ export class MobileShell {
   }
 
   renderRoomHeader(title, subtitle) {
-    const invite = this.newRoomId && this.copyInviteAvailable && this.roomTab === 'listen'
-      ? `<div class="ms-invite-banner"><span role="status">房间已创建</span>${this.inviteButton()}</div>` : '';
-    return `<div class="ms-room-header">${this.header(title, { subtitle, settings: true })}
-      <nav class="ms-room-tabs" aria-label="一起听页面">
+    const invite = this.newRoomId && this.copyInviteAvailable && (!this.roomTabs || this.roomTab === 'listen')
+      ? `<div class="ms-invite-banner"><span role="status">房间已创建</span>${this.roomTabs ? this.inviteButton() : `
+        <div class="ms-invite-actions">${this.inviteButton()}
+          <button type="button" class="ms-icon-button" data-ms-action="dismiss-room-invite" aria-label="关闭房间已创建提示">${icon('close')}</button>
+        </div>`}</div>` : '';
+    const extraActions = this.roomTabs ? '' : `${this.copyInviteAvailable ? this.inviteButton(true) : ''}${this.leaveRoomButton(true)}`;
+    const tabs = this.roomTabs ? `<nav class="ms-room-tabs" aria-label="一起听页面">
       <button type="button" data-ms-action="room-tab" data-ms-tab="listen"${this.roomTab === 'listen' ? ' aria-current="page"' : ''}>一起听</button>
       <button type="button" data-ms-action="room-tab" data-ms-tab="info"${this.roomTab === 'info' ? ' aria-current="page"' : ''}>房间</button>
-    </nav>${invite}</div>`;
+    </nav>` : '';
+    return `<div class="ms-room-header">${this.header(title, { subtitle, settings: true, extraActions })}${tabs}${invite}</div>`;
   }
 
-  inviteButton() {
-    return `<button type="button" class="ms-room-command" data-ms-action="copy-invite">${icon('copy')}复制邀请</button>`;
+  async dismissRoomInvite() {
+    const roomId = this.newRoomId;
+    const banner = this.root.querySelector('.ms-invite-banner');
+    if (!roomId || banner?.inert) return;
+    if (banner?.contains(document.activeElement)) {
+      this.root.querySelector('.ms-room-header .ms-header [data-ms-action="copy-invite"]')?.focus({ preventScroll: true });
+    }
+    if (banner?.animate && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      const { height } = banner.getBoundingClientRect();
+      const { marginBottom, paddingTop, paddingBottom, opacity } = getComputedStyle(banner);
+      banner.inert = true;
+      banner.classList.add('ms-invite-closing');
+      const animation = banner.animate([
+        { height: `${height}px`, marginBottom, paddingTop, paddingBottom, opacity },
+        { height: '0px', marginBottom: '0px', paddingTop: '0px', paddingBottom: '0px', opacity: 0 },
+      ], { duration: 280, easing: 'cubic-bezier(.22,.72,.24,1)', fill: 'forwards' });
+      await animation.finished.catch(() => {});
+    }
+    if (this.newRoomId !== roomId) return;
+    this.newRoomId = null;
+    this.update(this.state, this.status);
+  }
+
+  inviteButton(iconOnly = false) {
+    return this.roomCommand('copy-invite', 'copy', '复制邀请', iconOnly);
+  }
+
+  leaveRoomButton(iconOnly = false) {
+    return this.roomCommand('room-leave', 'logout', '离开房间', iconOnly);
+  }
+
+  roomCommand(action, glyph, label, iconOnly) {
+    return `<button type="button" class="${iconOnly ? 'ms-icon-button' : 'ms-room-command'}" data-ms-action="${action}"${iconOnly ? ` aria-label="${label}" title="${label}"` : ''}>${icon(glyph)}${iconOnly ? '' : label}</button>`;
   }
 
   renderRoomInfo() {
-    const members = this.getMembers();
-    const connected = this.state.connected !== false;
     return `${this.renderRoomHeader('房间', this.state.roomName)}
-      <main class="ms-main ms-room-info">
-        ${this.callbacks.sourceSharingPanel?.() || ''}
-        <section aria-labelledby="ms-members-title">
-          <div class="ms-room-info-heading"><h2 id="ms-members-title">${icon('users')}一起听的人</h2><span class="ms-room-presence">${connected ? `${members.length} 人在线` : '正在重连…'}</span></div>
-          <ul class="ms-room-info-list">${members.length ? members.map(member => {
-            const self = member.id === this.state.user.username;
-            return `<li class="ms-room-member">${this.avatar(member)}<div><strong>${escape(member.name || member.id)}${self ? '<span class="ms-room-self">你</span>' : ''}</strong>${connected ? memberVipBadges(member) : ''}<p>${self ? '已经在同一个房间' : '音乐让我们待在一起'}</p></div></li>`;
-          }).join('') : '<li class="ms-room-info-empty">暂时没有在线成员</li>'}</ul>
-        </section>
-        <div class="ms-room-controls">${this.copyInviteAvailable ? this.inviteButton() : ''}
-          <button type="button" class="ms-room-command ms-leave-room" data-ms-action="room-leave">${icon('logout')}离开房间</button></div>
-        <section class="ms-room-activity" aria-labelledby="ms-activities-title">
-          <div class="ms-room-info-heading"><h2 id="ms-activities-title">最近动态</h2>${icon('clock')}</div>
-          <ol class="ms-room-info-list ms-room-activity-list">${this.renderRoomActivities()}</ol>
-        </section>
+      <main class="ms-main ms-room-info-page">
+        ${this.renderRoomHero()}
+        <div class="ms-room-info">
+          ${this.callbacks.sourceSharingPanel?.() || ''}
+          ${this.renderRoomMembers()}
+          <div class="ms-room-controls">${this.copyInviteAvailable ? this.inviteButton() : ''}${this.leaveRoomButton()}</div>
+          ${this.renderRoomActivity()}
+        </div>
       </main>`;
+  }
+
+  renderRoomMembers(members = this.getMembers()) {
+    const connected = this.state.connected !== false;
+    return `<section aria-labelledby="ms-members-title">
+      <div class="ms-room-info-heading"><h2 id="ms-members-title">${icon('users')}一起听的人</h2><span class="ms-room-presence">${connected ? `${members.length} 人在线` : '正在重连…'}</span></div>
+      <ul class="ms-room-info-list">${members.length ? members.map(member => {
+        const self = member.id === this.state.user.username;
+        return `<li class="ms-room-member">${this.avatar(member)}<div><strong>${escape(member.name || member.id)}${self ? '<span class="ms-room-self">你</span>' : ''}</strong>${connected ? memberVipBadges(member) : ''}<p>${self ? '已经在同一个房间' : '音乐让我们待在一起'}</p></div></li>`;
+      }).join('') : '<li class="ms-room-info-empty">暂时没有在线成员</li>'}</ul>
+    </section>`;
+  }
+
+  renderRoomActivity() {
+    return `<section class="ms-room-activity" aria-labelledby="ms-activities-title">
+      <div class="ms-room-info-heading"><h2 id="ms-activities-title">最近动态</h2>${icon('clock')}</div>
+      <ol class="ms-room-info-list ms-room-activity-list">${this.renderRoomActivities()}</ol>
+    </section>`;
   }
 
   renderRoomActivities() {
@@ -675,11 +787,9 @@ export class MobileShell {
     }).join('') || '<li class="ms-room-info-empty">还没有新动态。</li>';
   }
 
-  renderRoom() {
+  renderRoomHero(members = this.getMembers()) {
     const state = this.state;
     const track = state.current || this.getTrack(state.currentId);
-    const members = this.getMembers();
-    const hasPlaylists = state.playlists.length > 0;
     const requesterId = track?.requestedBy;
     const requester = requesterId && (members.find(member => member.id === requesterId) || { id: requesterId });
     const requesterName = escape(requester?.name || requesterId);
@@ -697,11 +807,25 @@ export class MobileShell {
         </span>
         ${track?.artist ? `<span class="ms-current-artist">${escape(track.artist)}</span>` : ''}
       </span>`;
-    return `${this.renderRoomHeader('一起听', '同一首歌，同一个此刻')}
-      <main class="ms-main ms-room-page"><section class="ms-room-hero" aria-label="当前收听房间"><div class="ms-room-topline">${attribution}<span class="ms-room-online">${members.length} 人在线</span></div>
+    return `<section class="ms-room-hero" aria-label="当前收听房间"><div class="ms-room-topline">${attribution}<span class="ms-room-online">${members.length} 人在线</span></div>
       ${track ? `<button type="button" class="ms-current" data-ms-action="player" aria-label="打开完整播放器：${escape(track.title)}">${current}</button>` : `<div class="ms-current">${current}</div>`}
       <div class="ms-room-actions"><button class="ms-primary" data-ms-action="search" aria-haspopup="dialog">${icon('plus')}点一首歌</button><button type="button" class="ms-vote vote-progress" data-ms-action="vote">${voteProgressMarkup()}</button></div>
-      <button type="button" class="feedback-link ms-playback-feedback" data-ms-action="feedback-location" hidden>播放失败 · 前往「我的」使用 Bug 反馈</button></section>
+      <button type="button" class="feedback-link ms-playback-feedback" data-ms-action="feedback-location" hidden>播放失败 · 前往「我的」使用 Bug 反馈</button></section>`;
+  }
+
+  renderRoom() {
+    const state = this.state;
+    const members = this.getMembers();
+    const hasPlaylists = state.playlists.length > 0;
+    const hero = this.renderRoomHero(members);
+    return `${this.renderRoomHeader('一起听', this.roomTabs ? '同一首歌，同一个此刻' : state.roomName)}
+      <main class="ms-main ms-room-page${this.roomTabs ? '' : ' ms-room-page-combined'}">
+      ${this.roomTabs ? hero : `<div class="ms-room-overview">
+        <div class="ms-room-pinned">${hero}</div>
+        ${this.callbacks.sourceSharingPanel?.() || ''}
+        ${this.renderRoomMembers(members)}
+        ${this.renderRoomActivity()}
+      </div>`}
       <div class="ms-section-title"><h2 id="ms-room-queue-title">接下来播放 <span>${state.queue.length}</span></h2><button class="ms-text-button" data-ms-action="search" aria-haspopup="dialog">点歌 ${icon('plus')}</button></div>
       <section class="ms-room-queue" aria-labelledby="ms-room-queue-title">
         ${state.queue.length ? `<div class="ms-tracks">${state.queue.map((id, index) => this.trackRow(id, index, { queued: true })).join('')}</div>` : this.empty(
@@ -1131,12 +1255,13 @@ export class MobileShell {
     repeat.setAttribute('title', `切换为${REPEAT_LABELS[NEXT_REPEAT[mode]]}`);
   }
 
-  openQueue() {
-    if (this.wideQueue) {
+  openQueue({ modal = false } = {}) {
+    if (this.wideQueue && !modal) {
       this.setQueueRail(!this.queueRailOpen);
       return;
     }
     if (this.sheet.open) return;
+    this.sheet.toggleAttribute('data-player-queue', modal);
     this.renderQueue(this.sheet);
     openSlidingDialog(this.sheet, 'bottom');
     this.updateQueueToggle();
@@ -1162,7 +1287,7 @@ export class MobileShell {
     if (!button || !this.state) return;
     const open = this.queueRailOpen || this.sheet?.open;
     button.setAttribute('aria-expanded', String(Boolean(open)));
-    button.setAttribute('aria-controls', this.wideQueue ? 'ms-queue-rail' : 'ms-queue-sheet');
+    button.setAttribute('aria-controls', this.wideQueue && !this.sheet?.open ? 'ms-queue-rail' : 'ms-queue-sheet');
     button.setAttribute('aria-label', `${open ? '关闭' : '打开'}待播列表，${this.state.queue.length}首`);
   }
 
@@ -1238,8 +1363,8 @@ export class MobileShell {
     finally { this.pending.delete('queue-order'); }
   }
   scrollTop() {
-    const content = this.root?.querySelector(PAGE_SCROLL_AREA);
-    if (content) content.scrollTop = 0;
+    const page = this.root?.querySelector('.ms-page');
+    if (page) pageScrollAreas(page).forEach(area => { area.scrollTop = 0; });
   }
 
   async selectTab(tab) {
@@ -1297,7 +1422,7 @@ export class MobileShell {
   }
 
   showRoomTab(tab) {
-    if (!this.inRoom || !['listen', 'info'].includes(tab) || this.roomTab === tab) return;
+    if (!this.roomTabs || !this.inRoom || !['listen', 'info'].includes(tab) || this.roomTab === tab) return;
     this.roomTab = tab;
     this.update(this.state, this.status);
     this.root.querySelector(`.ms-room-tabs [data-ms-tab="${tab}"]`)?.focus({ preventScroll: true });
@@ -1354,6 +1479,7 @@ export class MobileShell {
       return;
     }
     if (action === 'room-tab') { this.showRoomTab(button.dataset.msTab); return; }
+    if (action === 'dismiss-room-invite') { void this.dismissRoomInvite(); return; }
     if (action === 'personal-settings' || action === 'about') {
       this.openProfileDialog(action);
       return;
@@ -1410,11 +1536,7 @@ export class MobileShell {
       return;
     }
     if (action === 'home-music-chart-tab') {
-      if (this.activeHomeFeed !== 'chart' || this.homeChartPlatform === id || !homeMusicSections.some(item => item.kind === 'chart' && item.platform === id)) return;
-      this.homeChartPlatform = id;
-      this.update(this.state, this.status);
-      this.scrollTop();
-      this.callbacks.onHomeMusicLoad?.(`${id}-chart`);
+      this.selectHomeChart(id);
       return;
     }
     if (action === 'home-music-retry') {
@@ -1452,7 +1574,8 @@ export class MobileShell {
       else if (action === 'shuffle-queue') await this.callbacks[callback]?.({ shuffle: this.state.playbackOrder?.shuffle !== true });
       else if (action === 'repeat-queue') await this.callbacks[callback]?.({ repeat: NEXT_REPEAT[button.dataset.mode] });
       else await this.callbacks[callback]?.(id, button.dataset.msPlaylistId);
-      if (action === 'copy-invite' && this.newRoomId) {
+      if (action === 'copy-invite' && !this.roomTabs) await this.dismissRoomInvite();
+      else if (action === 'copy-invite' && this.newRoomId) {
         this.newRoomId = null;
         this.update(this.state, this.status);
         if (!button.isConnected) this.root.querySelector('.ms-room-actions button')?.focus({ preventScroll: true });

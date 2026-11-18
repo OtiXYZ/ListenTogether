@@ -12,6 +12,73 @@ struct NativeLyricsDocument: Equatable {
 private let playerPaper = Color(red: 1, green: 0.978, blue: 0.943)
 private let playerAccent = Color(red: 0.26, green: 0.42, blue: 0.57)
 
+private struct PlayerCover {
+    let url: URL
+    let image: CGImage
+    let palette: PlayerPalette
+
+    static func load(from url: URL) async -> PlayerCover? {
+        guard let image = await NativeArtwork.load(from: url, maxPixelSize: 1024), !Task.isCancelled else { return nil }
+        return PlayerCover(url: url, image: image, palette: PlayerPalette.sample(image))
+    }
+}
+
+private struct PlayerPalette: Equatable {
+    let accent: UInt
+    let secondary: UInt
+    let background: UInt
+
+    static let neutral = Self(accent: 0x494C54, secondary: 0x3C3F46, background: 0x25272B)
+
+    var webColors: [String] {
+        [accent, secondary, background].map { String(format: "#%06X", Int($0)) }
+    }
+
+    static func sample(_ image: CGImage) -> Self {
+        guard let pixels = NativeArtwork.sample(image)?.pixels else { return .neutral }
+        var buckets: [Int: (sum: SIMD3<Double>, weight: Double)] = [:]
+        for index in stride(from: 0, to: pixels.count, by: 4) {
+            let alpha = Double(pixels[index + 3])
+            guard alpha >= 38 else { continue }
+            let rgb = SIMD3(Double(pixels[index]), Double(pixels[index + 1]), Double(pixels[index + 2])) / alpha
+            let lightness = (rgb.min() + rgb.max()) / 2
+            let saturation = (rgb.max() - rgb.min()) / max(0.01, 1 - abs(2 * lightness - 1))
+            // Keep borders and lettering from dominating the color of the artwork.
+            let toneWeight = (lightness < 0.08 || lightness > 0.94) ? 0.04 : 1 - abs(lightness - 0.5)
+            let weight = alpha / 255 * toneWeight * (0.2 + 1.8 * saturation)
+            let bin = SIMD3<Int>(rgb * 15)
+            let key = (bin.x << 8) | (bin.y << 4) | bin.z
+            buckets[key, default: (.zero, 0)].sum += rgb * weight
+            buckets[key, default: (.zero, 0)].weight += weight
+        }
+
+        let ranked = buckets.sorted {
+            $0.value.weight == $1.value.weight ? $0.key < $1.key : $0.value.weight > $1.value.weight
+        }
+        guard let first = ranked.first?.value else { return .neutral }
+        let dominant = first.sum / first.weight
+        func score(_ bucket: (sum: SIMD3<Double>, weight: Double)) -> Double {
+            let offset = bucket.sum / bucket.weight - dominant
+            return pow(bucket.weight, 0.75) * (0.06 + (offset * offset).sum() / 3)
+        }
+        let second = ranked.dropFirst().prefix(47).max { score($0.value) < score($1.value) }?.value
+        let secondary = second.map { $0.sum / $0.weight } ?? dominant
+        return Self(accent: tone(dominant, lightness: 0.36),
+                    secondary: tone(secondary, lightness: 0.30),
+                    background: tone(dominant, lightness: 0.20))
+    }
+
+    private static func tone(_ rgb: SIMD3<Double>, lightness: Double) -> UInt {
+        let originalLightness = (rgb.min() + rgb.max()) / 2
+        let chroma = rgb.max() - rgb.min()
+        let saturation = chroma / max(0.01, 1 - abs(2 * originalLightness - 1))
+        let softenedChroma = min(0.64, saturation * 0.78) * 2 * lightness
+        let tinted = (rgb - originalLightness) * (softenedChroma / max(0.01, chroma)) + lightness
+        let channels = SIMD3<UInt>((tinted * 255).rounded(.toNearestOrAwayFromZero))
+        return (channels.x << 16) | (channels.y << 8) | channels.z
+    }
+}
+
 private extension NativeAppModel {
     var showsSharedPlayback: Bool { roomId != nil && playbackUsesSharedSource && isPlaying }
 
@@ -144,8 +211,10 @@ struct NativePlaybackView: View {
     @State private var showQueue = false
     @State private var songToSwitch: MusicTrack?
     @State private var lyrics: NativeLyricsDocument?
-    @State private var lyricsTrackID: String?
-    @State private var coverImage: UIImage?
+    @State private var loadedLyricRequest: LyricRequest?
+    @State private var lyricError: String?
+    @State private var lyricRetry = 0
+    @State private var cover: PlayerCover?
     @State private var sliderValue = 0.0
     @State private var editingSlider = false
     @State private var volume = 0.65
@@ -157,9 +226,9 @@ struct NativePlaybackView: View {
             if let track = model.current {
                 if showsLyrics, let lyrics = lyricDocument(for: track), lyricStyle != "scroll", lyricStyle != "kinetic" {
                     NativeEmbeddedLyrics(url: model.baseURL.appending(path: "lyrics-embed.html"), track: track,
-                                         document: lyrics, position: model.position, playing: model.isPlaying,
+                                         document: lyrics, position: model.position, playing: model.localAudioPlaying,
                                          style: lyricStyle, showTranslation: false, reduceMotion: reduceMotion,
-                                         layer: "background", wheelCenterY: wheelCenterY)
+                                         layer: "background", wheelCenterY: wheelCenterY, palette: palette.webColors)
                         .opacity(0.7)
                         .ignoresSafeArea()
                         .allowsHitTesting(false)
@@ -212,33 +281,53 @@ struct NativePlaybackView: View {
         .onChange(of: model.position) { _, value in
             if !editingSlider { sliderValue = value }
         }
-        .task(id: model.current?.id) {
-            coverImage = nil
-            guard let cover = model.current?.cover, let url = URL(string: cover), url.scheme == "https" || url.scheme == "http" else { return }
-            if let (data, _) = try? await URLSession.shared.data(from: url), !Task.isCancelled {
-                coverImage = UIImage(data: data)
+        .task(id: coverURL) {
+            guard let url = coverURL else {
+                cover = nil
+                return
             }
+            guard cover?.url != url else { return }
+            let loaded = await PlayerCover.load(from: url)
+            if !Task.isCancelled, url == coverURL { cover = loaded }
         }
         .task(id: lyricTaskKey) {
             lyrics = nil
-            lyricsTrackID = nil
-            guard let trackID = lyricTaskKey else { return }
-            let document = await model.loadLyricDocument()
-            if !Task.isCancelled && trackID == lyricTaskKey {
+            loadedLyricRequest = nil
+            lyricError = nil
+            guard let request = lyricTaskKey else { return }
+            do {
+                let document = try await model.loadLyricDocument()
+                guard !Task.isCancelled, request == lyricTaskKey else { return }
                 lyrics = document
-                lyricsTrackID = trackID
+                loadedLyricRequest = request
+            } catch {
+                guard !Task.isCancelled, request == lyricTaskKey, !(error is CancellationError) else { return }
+                lyricError = error.localizedDescription
+                loadedLyricRequest = request
             }
         }
         .sheet(isPresented: $showQueue) { NativePlaybackQueue(model: model) }
         .sheet(item: $songToSwitch) { song in NativeTrackVersionsView(model: model, song: song) }
     }
 
-    private var lyricTaskKey: String? {
-        showsLyrics ? model.current?.id : nil
+    private var coverURL: URL? { NativeArtwork.url(from: model.current?.cover) }
+    private var currentCover: PlayerCover? { cover?.url == coverURL ? cover : nil }
+    private var palette: PlayerPalette { currentCover?.palette ?? .neutral }
+
+    private struct LyricRequest: Equatable {
+        let trackID: String
+        let roomID: String?
+        let retry: Int
+    }
+
+    private var lyricTaskKey: LyricRequest? {
+        guard showsLyrics, let trackID = model.current?.id else { return nil }
+        return LyricRequest(trackID: trackID, roomID: model.roomId, retry: lyricRetry)
     }
 
     private func lyricDocument(for track: MusicTrack) -> NativeLyricsDocument? {
-        lyricsTrackID == track.id ? lyrics : nil
+        guard loadedLyricRequest?.trackID == track.id, loadedLyricRequest == lyricTaskKey else { return nil }
+        return lyrics
     }
 
     private var lyricAvatar: NativeLyricAvatar? {
@@ -252,21 +341,24 @@ struct NativePlaybackView: View {
     private var backdrop: some View {
         GeometryReader { geometry in
             ZStack {
-                Color(red: 0.20, green: 0.17, blue: 0.15)
-                if let coverImage {
-                    Image(uiImage: coverImage).resizable().scaledToFill()
+                LinearGradient(colors: [Color(hex: palette.accent), Color(hex: palette.secondary), Color(hex: palette.background)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                if let currentCover {
+                    Image(decorative: currentCover.image, scale: 1).resizable().scaledToFill()
                         .frame(width: geometry.size.width + 120, height: geometry.size.height + 120)
                         .clipped().blur(radius: 63).saturation(0.92)
-                        .opacity(0.76)
+                        .opacity(0.45)
+                        .transition(.opacity)
                 }
                 LinearGradient(stops: [
-                    .init(color: Color(red: 0.24, green: 0.18, blue: 0.16).opacity(0.35), location: 0),
-                    .init(color: .black.opacity(0.27), location: 0.54),
-                    .init(color: .black.opacity(0.60), location: 1)
+                    .init(color: .black.opacity(0.18), location: 0),
+                    .init(color: .black.opacity(0.36), location: 0.54),
+                    .init(color: .black.opacity(0.58), location: 1)
                 ], startPoint: .topLeading, endPoint: .bottomTrailing)
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
             .clipped()
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.28), value: palette)
         }
         .ignoresSafeArea()
         .accessibilityHidden(true)
@@ -298,18 +390,42 @@ struct NativePlaybackView: View {
     }
 
     private func mediaPane(_ track: MusicTrack, square: CGFloat) -> some View {
-        ZStack {
-            if showsLyrics {
+        let roomId = model.roomId
+        return ZStack {
+            if showsLyrics, let lyrics = lyricDocument(for: track) {
                 NativeEmbeddedLyrics(url: model.baseURL.appending(path: "lyrics-embed.html"), track: track,
-                                     document: lyricDocument(for: track), position: model.position, playing: model.isPlaying,
+                                     document: lyrics, position: model.position, playing: model.localAudioPlaying,
                                      style: lyricStyle, showTranslation: showTranslation, reduceMotion: reduceMotion,
-                                     theme: appTheme.rawValue, avatar: lyricAvatar)
+                                     palette: palette.webColors, theme: appTheme.rawValue, avatar: lyricAvatar,
+                                     canSeek: model.canSeekFromLyrics) { seconds in
+                    guard model.roomId == roomId, model.current?.id == track.id, model.canSeekFromLyrics else { return }
+                    model.seek(seconds)
+                }
                     .accessibilityIdentifier("player.lyricsPane")
                     .transition(.opacity)
+            } else if showsLyrics {
+                VStack(spacing: 12) {
+                    if let lyricError, loadedLyricRequest == lyricTaskKey {
+                        Text("歌词暂时加载失败").font(.subheadline.weight(.semibold))
+                        Text(lyricError).font(.caption).foregroundStyle(playerPaper.opacity(0.7))
+                        Button("重试") { lyricRetry += 1 }
+                            .buttonStyle(.bordered)
+                            .accessibilityIdentifier("player.lyricsRetry")
+                    } else {
+                        ProgressView("正在加载歌词…").font(.subheadline)
+                    }
+                }
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 28)
             } else {
                 Group {
-                    if let coverImage { Image(uiImage: coverImage).resizable().scaledToFill() }
-                    else { PlayerArtwork(url: track.cover) }
+                    if let currentCover {
+                        Image(decorative: currentCover.image, scale: 1).resizable().scaledToFill()
+                    } else {
+                        Image(systemName: "music.note").font(.title3)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(Color(hex: palette.secondary))
+                    }
                 }
                 .frame(width: max(50, square), height: max(50, square))
                 .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -329,6 +445,7 @@ struct NativePlaybackView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(playbackStatus)
                         .font(.system(size: 8, weight: .semibold)).tracking(2.4)
+                        .lineLimit(1, reservesSpace: true)
                         .foregroundStyle(playerPaper.opacity(0.58))
                     Text(track.title).font(.system(size: 27, weight: .semibold)).lineLimit(1)
                     Text(track.artist).font(.system(size: 13)).lineLimit(1)
@@ -376,20 +493,28 @@ struct NativePlaybackView: View {
                 .foregroundStyle(playerPaper.opacity(0.64))
                 .padding(.horizontal, 35)
             }
-            if model.roomId == nil || model.playbackQuality != nil {
-                HStack(spacing: 16) {
-                    if let quality = model.playbackQuality, !quality.isEmpty { Text(quality).font(.caption2) }
-                    if model.roomId == nil {
-                        Button { songToSwitch = track } label: {
-                            Label("切换版本", systemImage: "arrow.left.arrow.right").font(.caption2.weight(.semibold))
+            // The audio quality clears while a new track is resolving. Keep the controls anchored.
+            Text("音质")
+                .font(.caption2)
+                .hidden()
+                .frame(maxWidth: .infinity)
+                .overlay {
+                    HStack(spacing: 16) {
+                        if let quality = model.playbackQuality, !quality.isEmpty {
+                            Text(quality).font(.caption2).lineLimit(1)
                         }
-                        .buttonStyle(.plain)
-                        .disabled(model.playsElsewhere)
-                        .accessibilityIdentifier("player.versions")
+                        if model.roomId == nil {
+                            Button { songToSwitch = track } label: {
+                                Label("切换版本", systemImage: "arrow.left.arrow.right").font(.caption2.weight(.semibold))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(model.playsElsewhere)
+                            .accessibilityIdentifier("player.versions")
+                        }
                     }
+                    .foregroundStyle(playerPaper.opacity(0.68))
                 }
-                .foregroundStyle(playerPaper.opacity(0.68)).padding(.top, 10)
-            }
+                .padding(.top, 10)
         }
     }
 
@@ -735,14 +860,18 @@ private struct NativeEmbeddedLyrics: UIViewRepresentable {
     let reduceMotion: Bool
     var layer = "lyrics"
     var wheelCenterY: Double? = nil
+    let palette: [String]
     var theme = "green"
     var avatar: NativeLyricAvatar? = nil
+    var canSeek = false
+    var onSeek: ((Double) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(page: self) }
 
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
+        if onSeek != nil { configuration.userContentController.add(context.coordinator, name: "lyricSeek") }
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = context.coordinator
         view.isOpaque = false
@@ -759,13 +888,19 @@ private struct NativeEmbeddedLyrics: UIViewRepresentable {
         context.coordinator.update(view)
     }
 
+    static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
+        view.configuration.userContentController.removeScriptMessageHandler(forName: "lyricSeek")
+    }
+
     @MainActor
-    final class Coordinator: NSObject, WKNavigationDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         private let logger = Logger(subsystem: "xyz.otisuki.tongpin", category: "EmbeddedLyrics")
         var page: NativeEmbeddedLyrics
         private var ready = false
         private var previousPayload: Payload?
         private var previousClock: Clock?
+        private var previousPalette: [String]?
+        private var clockSequence = 0
 
         private struct Payload: Equatable {
             let track: MusicTrack
@@ -782,6 +917,7 @@ private struct NativeEmbeddedLyrics: UIViewRepresentable {
             let playing: Bool
             let reducedMotion: Bool
             let wheelCenterY: Double?
+            let canSeek: Bool
         }
 
         init(page: NativeEmbeddedLyrics) { self.page = page }
@@ -789,11 +925,13 @@ private struct NativeEmbeddedLyrics: UIViewRepresentable {
         func update(_ view: WKWebView) {
             guard ready else { return }
             let clock = Clock(seconds: page.position.isFinite ? page.position : 0, playing: page.playing,
-                              reducedMotion: page.reduceMotion, wheelCenterY: page.wheelCenterY)
+                              reducedMotion: page.reduceMotion, wheelCenterY: page.wheelCenterY, canSeek: page.canSeek)
             let payload = Payload(track: page.track, document: page.document, style: page.style,
                                   showTranslation: page.showTranslation, layer: page.layer, theme: page.theme, avatar: page.avatar)
+            clockSequence += 1
             var clockArguments: [String: Any] = ["seconds": clock.seconds, "playing": clock.playing,
-                                                 "reducedMotion": clock.reducedMotion]
+                                                 "reducedMotion": clock.reducedMotion, "trackId": page.track.id,
+                                                 "sequence": clockSequence, "canSeek": clock.canSeek]
             if let center = clock.wheelCenterY { clockArguments["wheelCenterY"] = center }
             guard let clockJSON = encode(clockArguments) else { return }
             if previousPayload != payload {
@@ -804,7 +942,8 @@ private struct NativeEmbeddedLyrics: UIViewRepresentable {
                                            "translation": page.document?.translation ?? "",
                                            "instrumental": page.document?.instrumental ?? false,
                                            "loading": page.document == nil, "style": payload.style,
-                                           "showTranslation": payload.showTranslation, "layer": payload.layer, "theme": payload.theme]
+                                           "showTranslation": payload.showTranslation, "layer": payload.layer,
+                                           "theme": payload.theme, "palette": page.palette]
                 if let avatar = payload.avatar {
                     data["avatar"] = ["label": avatar.label, "initials": avatar.initials, "color": avatar.color,
                                        "url": avatar.url ?? ""]
@@ -817,10 +956,17 @@ private struct NativeEmbeddedLyrics: UIViewRepresentable {
                     self.logger.error("Initial lyric bridge failed: \(error.localizedDescription, privacy: .public)")
                     self.previousPayload = nil
                 }
-            } else if previousClock != clock {
-                view.evaluateJavaScript("window.tongpinLyrics.updateClock(\(clockJSON))")
+            } else {
+                if previousClock != clock {
+                    view.evaluateJavaScript("window.tongpinLyrics.updateClock(\(clockJSON))")
+                }
+                if previousPalette != page.palette,
+                   let paletteJSON = encode(["trackId": page.track.id, "colors": page.palette]) {
+                    view.evaluateJavaScript("window.tongpinLyrics.setPalette(\(paletteJSON))")
+                }
             }
             previousClock = clock
+            previousPalette = page.palette
         }
 
         private func encode(_ payload: [String: Any]) -> String? {
@@ -828,10 +974,19 @@ private struct NativeEmbeddedLyrics: UIViewRepresentable {
             return String(data: data, encoding: .utf8)
         }
 
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard message.name == "lyricSeek", message.frameInfo.isMainFrame, message.frameInfo.request.url == page.url,
+                  page.layer == "lyrics", page.canSeek, let data = message.body as? [String: Any],
+                  data["trackId"] as? String == page.track.id, let seconds = data["seconds"] as? Double,
+                  seconds.isFinite, seconds >= 0, page.track.duration <= 0 || seconds <= page.track.duration else { return }
+            page.onSeek?(seconds)
+        }
+
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             ready = true
             previousPayload = nil
             previousClock = nil
+            previousPalette = nil
             update(webView)
         }
 

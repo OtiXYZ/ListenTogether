@@ -126,27 +126,35 @@ test('untimed text stays readable without offering a false seek position', () =>
   assert.equal(currentLyricIndex([], 10), -1);
 });
 
-test('immersive NetEase artwork falls back to its own proxy and stops after the placeholder', () => {
+test('immersive artwork falls back to the scoped proxy and stops after the placeholder', () => {
   const page = Object.create(LyricsPage.prototype);
-  const image = { src: 'https://p1.music.126.net/unavailable.jpg', dataset: { artworkTrack: 'netease:13' } };
+  page.playbackPath = path => `${path}&space=room&roomId=private-room`;
+  const proxy = page.artworkProxy('bilibili:BV1abc123456');
+  assert.equal(proxy, appURL('api/artwork?trackId=bilibili%3ABV1abc123456&space=room&roomId=private-room'));
+  const image = {
+    src: 'https://i0.hdslb.com/unavailable.jpg', dataset: { artworkProxy: proxy },
+    classList: { contains: () => true },
+  };
   page.recoverArtwork(image);
-  assert.equal(image.src, appURL('api/artwork?trackId=netease%3A13'));
+  assert.equal(image.src, proxy);
+  assert.equal(image.hidden, false);
   page.recoverArtwork(image);
   assert.equal(image.src, appURL('assets/orange-sea.svg'));
+  assert.equal(image.hidden, true);
   Object.freeze(image);
   page.recoverArtwork(image);
 });
 
-test('immersive preview and QQ artwork fall back to the placeholder directly', () => {
+test('immersive artwork with no proxy falls back to the placeholder', () => {
   const page = Object.create(LyricsPage.prototype);
-  const image = { src: 'https://example.com/unavailable.jpg', dataset: { artworkTrack: 'qq:abcdefghijklmn' } };
+  const image = {
+    src: 'https://example.com/unavailable.jpg', dataset: {},
+    classList: { contains: () => false },
+  };
   page.recoverArtwork(image);
   assert.equal(image.src, appURL('assets/orange-sea.svg'));
-  page.preview = true;
-  image.dataset.artworkTrack = 'netease:13';
-  image.src = 'https://example.com/unavailable.jpg';
-  page.recoverArtwork(image);
-  assert.equal(image.src, appURL('assets/orange-sea.svg'));
+  assert.equal(page.safeImage(''), '');
+  assert.equal(page.safeImage('javascript:alert(1)'), '');
 });
 
 function lyricPageFixture() {
@@ -173,7 +181,11 @@ function lyricPageFixture() {
   const follow = { hidden: true };
   const page = Object.create(LyricsPage.prototype);
   Object.assign(page, {
-    state: { track: { id: 'track-a' }, connected: true, elapsed: 7 },
+    state: {
+      track: { id: 'track-a', duration: 100 }, connected: true, elapsed: 7,
+      status: { kind: 'full', state: 'playing', currentId: 'track-a' },
+      localAudio: { trackId: 'track-a', readyState: 4, currentTime: 7, paused: false },
+    },
     lines: rows, pendingLyric: null, browsing: false, preview: false,
     callbacks: { onSeek: seconds => calls.push(seconds) },
     dialog: {
@@ -219,14 +231,18 @@ test('choosing another lyric replaces the preview and requires its own confirmat
 
 test('a changed track or lost connection cannot reuse a previous lyric confirmation', () => {
   const { page, calls, click } = lyricPageFixture();
+  const newTrack = id => ({
+    ...page.state, track: { ...page.state.track, id }, connected: true,
+    status: { ...page.state.status, currentId: id }, localAudio: { ...page.state.localAudio, trackId: id },
+  });
   click(0);
   page.update({ ...page.state, connected: false });
   assert.equal(page.pendingLyric, null);
   click(0);
   assert.deepEqual(calls, []);
-  page.update({ ...page.state, track: { id: 'track-b' }, connected: true });
+  page.update(newTrack('track-b'));
   click(0);
-  page.update({ ...page.state, track: { id: 'track-c' } });
+  page.update(newTrack('track-c'));
   click(0);
   assert.deepEqual(calls, []);
   click(0);
@@ -338,6 +354,8 @@ function renderedLyricFixture(t) {
   };
   page.dialog.open = true;
   page.dialog.dataset = {};
+  page.moreDialog = { querySelector: node };
+  page.playbackPath = path => path;
   page.applyArtwork = () => {};
   page.loadLyrics = () => {};
   delete page.renderProgress;
@@ -356,6 +374,54 @@ function renderedLyricFixture(t) {
   });
   return { ...fixture, node, state, scrolls };
 }
+
+test('player list stays available across solo takeover and room playback while more actions respect their scope', t => {
+  const { page, node, state } = renderedLyricFixture(t);
+  page.callbacks.onQueue = () => {};
+  page.callbacks.onSleepTimer = () => {};
+  page.callbacks.onVersions = () => {};
+  page.callbacks.onQuality = () => {};
+  page.update(state(7, 'playing', { solo: true }));
+  assert.equal(node('[data-lp-more="sleep"]').hidden, false);
+  assert.equal(node('[data-lp-more="versions"]').hidden, false);
+  assert.equal(node('[data-lp-more="versions"]').disabled, false);
+
+  page.update(state(8, 'paused', { solo: true, soloNeedsTakeover: true }));
+  assert.equal(node('[data-lp="queue"]').disabled, false);
+  assert.equal(node('[data-lp-more="versions"]').disabled, true);
+
+  page.update(state(9, 'playing', { solo: false }));
+  assert.equal(node('[data-lp="queue"]').disabled, false);
+  assert.equal(node('[data-lp-more="sleep"]').hidden, true);
+  assert.equal(node('[data-lp-more="versions"]').hidden, true);
+  assert.equal(node('[data-lp-more="quality"]').hidden, false);
+});
+
+test('immersive artwork refreshes when the URL or playback scope changes on the same track', t => {
+  const { page, node, state } = renderedLyricFixture(t);
+  const artwork = [];
+  const lyrics = [];
+  page.applyArtwork = (cover, proxy) => artwork.push([cover, proxy]);
+  page.loadLyrics = track => lyrics.push(track.id);
+  const withCover = cover => {
+    const next = state(0);
+    return { ...next, track: { ...next.track, cover } };
+  };
+
+  page.update(withCover('https://example.com/blue.png'));
+  page.update(withCover('https://example.com/pink.png'));
+  page.playbackPath = path => `${path}&space=room&roomId=room-a`;
+  page.update(withCover('https://example.com/pink.png'));
+  page.update(withCover('https://example.com/pink.png'));
+
+  assert.deepEqual(artwork, [
+    ['https://example.com/blue.png', appURL('api/artwork?trackId=track-a')],
+    ['https://example.com/pink.png', appURL('api/artwork?trackId=track-a')],
+    ['https://example.com/pink.png', appURL('api/artwork?trackId=track-a&space=room&roomId=room-a')],
+  ]);
+  assert.deepEqual(lyrics, ['track-a']);
+  assert.equal(node('.lp-art').src, 'https://example.com/pink.png');
+});
 
 test('a failed local player freezes lyric progress while the supplied room clock keeps advancing', t => {
   const f = renderedLyricFixture(t);
@@ -434,17 +500,89 @@ test('observed native recovery follows its time, resets on a new song, and respe
   assert.deepEqual(f.calls, []);
 });
 
-test('a frozen lyric view still requires two deliberate activations for a shared seek', t => {
+test('manual lyric browsing ends during buffering and recenters after local playback returns', t => {
   const f = renderedLyricFixture(t);
-  f.page.update(f.state(70, 'error'));
-  f.click(1);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  f.page.update(f.state(10));
+  f.page.browseLyrics();
+  f.page.update(f.state(50, 'loading'));
+  const scrollCount = f.scrolls.length;
+  t.mock.timers.tick(6000);
+  assert.equal(f.page.browsing, false);
+  assert.equal(f.node('.lp-follow').hidden, true);
+  assert.equal(f.node('.lp-progress').value, 10, 'a buffering room snapshot cannot advance the local timeline');
+  assert.equal(f.scrolls.length, scrollCount, 'buffering does not scroll to a stale lyric');
+
+  f.page.update(f.state(52, 'playing', { localAudio: { trackId: 'track-a', readyState: 4, currentTime: 12, paused: false } }));
+  assert.equal(f.node('.lp-progress').value, 12);
+  assert.equal(f.page.active, 0, 'the resumed audio may still be within the same lyric');
+  assert.deepEqual(f.scrolls.slice(scrollCount), [false]);
+
+  f.page.update(f.state(53, 'playing', { localAudio: { trackId: 'track-a', readyState: 4, currentTime: 26, paused: false } }));
+  assert.equal(f.page.active, 1);
+  assert.deepEqual(f.scrolls.slice(scrollCount), [false, true]);
   assert.deepEqual(f.calls, []);
+});
+
+test('browsing timeout preserves a deliberately selected lyric until a second activation', t => {
+  const f = renderedLyricFixture(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  f.page.update(f.state(10));
+  f.click(1);
+  f.page.browseLyrics();
+  t.mock.timers.tick(6000);
+  assert.equal(f.page.browsing, true);
+  assert.equal(f.page.pendingLyric.index, 1);
   assert.equal(f.buttons[1].timestamp.hidden, false);
-  assert.match(f.buttons[1].getAttribute('aria-label'), /0:24/);
-  assert.equal(f.node('.lp-progress').value, 0);
+  assert.deepEqual(f.calls, []);
   f.click(1);
   assert.deepEqual(f.calls, [24]);
+});
+
+test('a frozen lyric view cannot select a false target or send a seek until local playback is available', t => {
+  const f = renderedLyricFixture(t);
+  f.page.update(f.state(70, 'error'));
+  assert.equal(f.buttons[1].disabled, true);
+  f.page.selectLyric(1);
+  f.click(1);
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.page.pendingLyric, null);
   assert.equal(f.buttons[1].timestamp.hidden, true);
-  f.page.update(f.state(80, 'error'));
-  assert.equal(f.node('.lp-progress').value, 0, 'a requested room seek cannot masquerade as local audio recovery');
+  assert.equal(f.node('.lp-progress').value, 0);
+
+  f.page.update(f.state(8, 'playing'));
+  f.click(1);
+  assert.equal(f.buttons[1].timestamp.hidden, false);
+  assert.match(f.buttons[1].getAttribute('aria-label'), /0:24/);
+  assert.equal(f.node('.lp-progress').value, 8);
+  f.page.update(f.state(80, 'playing', { soloNeedsTakeover: true }));
+  assert.equal(f.page.pendingLyric, null);
+  assert.equal(f.page.browsing, false);
+  assert.equal(f.buttons[1].timestamp.hidden, true);
+  f.click(1);
+  assert.deepEqual(f.calls, []);
+
+  f.page.update(f.state(9, 'paused'));
+  f.click(1);
+  assert.deepEqual(f.calls, []);
+  f.click(1);
+  assert.deepEqual(f.calls, [24]);
+  assert.equal(f.node('.lp-progress').value, 9, 'selecting a lyric does not advance the local cursor');
+});
+
+test('a pending media seek keeps the current lyric on the preceding observed audio cursor', t => {
+  const f = renderedLyricFixture(t);
+  const audio = { seeking: false };
+  f.page.getAudio = () => audio;
+  f.page.update(f.state(9, 'paused'));
+  audio.seeking = true;
+  f.page.update(f.state(24, 'paused'));
+  assert.equal(f.node('.lp-progress').value, 9);
+  assert.equal(f.page.active, 0);
+  assert.equal(f.buttons[1].disabled, true);
+  audio.seeking = false;
+  f.page.update(f.state(24, 'paused'));
+  assert.equal(f.node('.lp-progress').value, 24);
+  assert.equal(f.page.active, 1);
+  assert.equal(f.buttons[1].disabled, false);
 });
