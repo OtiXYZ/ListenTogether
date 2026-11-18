@@ -313,6 +313,14 @@ final class NativeAppModel: ObservableObject {
     private var sleepTask: Task<Void, Never>?
     private var lastAudioTime: Double?
     private var lastSavedListenedSeconds = 0.0
+    private var localListenedSeconds = 0.0
+    private lazy var listeningTime: NativeListeningTime = NativeListeningTime(request: { [weak self] method, body in
+        guard let self else { throw CancellationError() }
+        return try await self.request("/api/listening-stats", method: method, body: body)
+    }, onChange: { [weak self] in
+        guard let self else { return }
+        self.listenedSeconds = self.listeningTime.totalSeconds
+    })
     private var polling = false
     private(set) var lastPlaybackIssue: (trackId: String, currentTime: Double, date: Date)?
     private var playerObserver: NSObjectProtocol?
@@ -482,7 +490,7 @@ final class NativeAppModel: ObservableObject {
             favorites = (result["favorites"] as? [Any] ?? []).compactMap(MusicTrack.init)
             history = (result["history"] as? [Any] ?? []).compactMap(MusicTrack.init)
             if let user = result["user"] as? [String: Any] {
-                username = user["username"] as? String ?? username
+                if let name = user["username"] as? String, name != username { renameListeningUser(to: name) }
                 profileAvatar = user["avatar"] as? [String: Any]
             }
         }
@@ -504,6 +512,7 @@ final class NativeAppModel: ObservableObject {
     }
 
     private func applyRoom(_ room: [String: Any], serverTime: Double, sync: Bool) {
+        listeningTime.updateClock(serverTime)
         defer { updateNowPlaying() }
         let track = MusicTrack(room["current"])
         let version = (room["playbackVersion"] as? NSNumber)?.intValue ?? 0
@@ -1457,6 +1466,7 @@ final class NativeAppModel: ObservableObject {
     }
 
     func logout() async {
+        saveListeningTime()
         do {
             _ = try await request("/api/logout", method: "POST", body: [:])
             stopPreview(restore: false)
@@ -1469,6 +1479,8 @@ final class NativeAppModel: ObservableObject {
             profileAvatar = nil
             lastPlaybackIssue = nil
             listenedSeconds = 0
+            localListenedSeconds = 0
+            listeningTime.setUser(nil)
             lastSavedListenedSeconds = 0
             discoveryArtist = nil
             discoveryTracks = []
@@ -1575,6 +1587,7 @@ final class NativeAppModel: ObservableObject {
         timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.username != nil, !self.polling, !self.isLoading else { return }
+                self.listeningTime.tick()
                 if self.roomStreamHealthy, !self.isWaitingForRoomStart, self.lastRoomStreamData.duration(to: .now) < .seconds(30) { return }
                 self.polling = true
                 defer { self.polling = false }
@@ -1646,22 +1659,44 @@ final class NativeAppModel: ObservableObject {
                 }
             }
         }
+        guard player.volume > 0, !player.isMuted else {
+            lastAudioTime = nil
+            saveListeningTime()
+            return
+        }
         if let previous = lastAudioTime, (0...1.5).contains(value - previous) {
-            listenedSeconds += value - previous
-            if listenedSeconds - lastSavedListenedSeconds >= 5 { saveListeningTime() }
+            localListenedSeconds += value - previous
+            listeningTime.record(value - previous)
+            listenedSeconds = listeningTime.totalSeconds
+            if localListenedSeconds - lastSavedListenedSeconds >= 5 { saveListeningTime() }
         }
         lastAudioTime = value
     }
 
     private func restoreListeningTime(for username: String) {
-        listenedSeconds = UserDefaults.standard.double(forKey: "tongpin.listened.\(username)")
-        lastSavedListenedSeconds = listenedSeconds
+        localListenedSeconds = UserDefaults.standard.double(forKey: "tongpin.listened.\(username)")
+        lastSavedListenedSeconds = localListenedSeconds
+        listeningTime.setUser(username, legacy: localListenedSeconds)
+        listenedSeconds = listeningTime.totalSeconds
+        listeningTime.tick(force: true)
     }
 
     private func saveListeningTime() {
-        guard let username, listenedSeconds > lastSavedListenedSeconds else { return }
-        UserDefaults.standard.set(listenedSeconds, forKey: "tongpin.listened.\(username)")
-        lastSavedListenedSeconds = listenedSeconds
+        guard let username, localListenedSeconds > lastSavedListenedSeconds else { return }
+        listeningTime.persist()
+        UserDefaults.standard.set(localListenedSeconds, forKey: "tongpin.listened.\(username)")
+        lastSavedListenedSeconds = localListenedSeconds
+    }
+
+    func renameListeningUser(to name: String) {
+        if let previous = username, previous != name {
+            saveListeningTime()
+            listeningTime.rename(name)
+            UserDefaults.standard.set(localListenedSeconds, forKey: "tongpin.listened.\(name)")
+            UserDefaults.standard.removeObject(forKey: "tongpin.listened.\(previous)")
+        }
+        username = name
+        listenedSeconds = listeningTime.totalSeconds
     }
 
     deinit {

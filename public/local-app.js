@@ -230,7 +230,7 @@ async function enterRoom() {
   const version = ++sessionVersion;
   try {
     leaveRoom();
-    const currentClient = new RoomClient({ onError: report });
+    const currentClient = new RoomClient({ onError: report, syncListeningStats: true });
     client = currentClient;
     currentClient.subscribe(render);
     await currentClient.connect();
