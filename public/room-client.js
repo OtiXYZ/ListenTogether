@@ -2,6 +2,7 @@ import { appPath, appURL } from './app-path.js';
 import { PlaybackDiagnostics } from './playback-diagnostics.js';
 import { ServerClock } from './playback-sync.js';
 import { resolveQQPublicSource } from './qq-public-source.js';
+import { AccountListeningTime } from './listening-stats.js';
 
 /** Browser state adapter. Music metadata is fetched here; audio bytes never are. */
 export const CATALOG = [];
@@ -139,7 +140,7 @@ export class ApiError extends Error {
 }
 
 /** Same-origin JSON only. A resolve response contains a CDN URL, never audio. */
-export async function apiRequest(path, { method = 'GET', body, signal, fetchImpl = globalThis.fetch } = {}) {
+export async function apiRequest(path, { method = 'GET', body, signal, keepalive = false, fetchImpl = globalThis.fetch } = {}) {
   if (!path.startsWith('/api/')) throw new ApiError('无效的请求地址。', { code: 'INVALID_PATH' });
   // The API requires JSON even for body-less mutations such as logout/DELETE.
   if (!['GET', 'HEAD'].includes(method.toUpperCase()) && body === undefined) body = {};
@@ -151,6 +152,7 @@ export async function apiRequest(path, { method = 'GET', body, signal, fetchImpl
       headers: body === undefined ? { Accept: 'application/json' } : { Accept: 'application/json', 'Content-Type': 'application/json' },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       cache: 'no-store',
+      ...(keepalive ? { keepalive: true } : {}),
       signal,
     });
   } catch (cause) {
@@ -181,7 +183,7 @@ export class RoomClient {
     eventSourceFactory = typeof globalThis.EventSource === 'function' ? url => new EventSource(url) : null,
     eventTarget = typeof window !== 'undefined' ? window : null,
     visibilityTarget = typeof document !== 'undefined' ? document : null,
-    resolvePublicQQ = resolveQQPublicSource, diagnostics, soloFirst = false, deviceId = null,
+    resolvePublicQQ = resolveQQPublicSource, diagnostics, soloFirst = false, deviceId = null, syncListeningStats = false,
   } = {}) {
     this._diagnostics = diagnostics === undefined ? new PlaybackDiagnostics({ fetchImpl, storage, sessionStorage, clock, monotonicClock, eventTarget, visibilityTarget }) : diagnostics;
     this._fetch = fetchImpl;
@@ -200,6 +202,7 @@ export class RoomClient {
     this._resolvePublicQQ = resolvePublicQQ;
     this._soloFirst = soloFirst;
     this._deviceId = deviceId;
+    this._syncListeningStats = syncListeningStats;
     this._joinedRoom = null;
     this._scopeChanging = false;
     this._scopeSuspended = false;
@@ -216,6 +219,11 @@ export class RoomClient {
     this._savedListeningSeconds = 0;
     this._pendingListeningSeconds = 0;
     this._pendingListeningWith = new Map();
+    this._accountListening = new AccountListeningTime({
+      request: (path, options) => apiRequest(path, { ...options, fetchImpl: this._fetch }),
+      storage, now: () => this._serverClock.now(), clock,
+      onChange: () => { if (this._active) this._emit(); },
+    });
     this._view = 'queue';
     this._avatar = null;
     this._roomServerTime = -Infinity;
@@ -245,7 +253,10 @@ export class RoomClient {
       void this._pollPlaylistImports();
     };
     this._saveListeningOnHide = () => {
-      if (this._visibilityTarget?.hidden) this._saveListeningTime();
+      if (this._visibilityTarget?.hidden) {
+        this._saveListeningTime();
+        void this._accountListening.sync({ force: true, keepalive: true });
+      }
     };
     this._offline = () => {
       if (!this._active) return;
@@ -378,7 +389,7 @@ export class RoomClient {
       defaultVolume: this._defaultVolume,
       showVolumeSlider: this._showVolumeSlider,
       showDockGradient: this._showDockGradient,
-      listenedSeconds: this._savedListeningSeconds + this._pendingListeningSeconds,
+      listenedSeconds: this._syncListeningStats ? this._accountListening.totalSeconds : this._savedListeningSeconds + this._pendingListeningSeconds,
       votes: room.votes || [],
       lastVoteSkip: room.lastVoteSkip || null,
       liked: this._library.favorites.map(track => track.id),
@@ -420,12 +431,20 @@ export class RoomClient {
   }
 
   _setListeningUser(username) {
-    if (username === this._listeningUsername) return;
+    if (username === this._listeningUsername) {
+      if (this._syncListeningStats && username && this._accountListening.username !== username) {
+        this._accountListening.setUser(username, this._savedListeningSeconds + this._pendingListeningSeconds);
+        this._accountListening.tick();
+      }
+      return;
+    }
     this._saveListeningTime();
     this._listeningUsername = username;
     this._savedListeningSeconds = username ? this._readListeningStats().totalSeconds : 0;
     this._pendingListeningSeconds = 0;
     this._pendingListeningWith.clear();
+    this._accountListening.setUser(this._syncListeningStats ? username : null, this._savedListeningSeconds);
+    if (username) this._accountListening.tick();
   }
 
   _readListeningStats() {
@@ -464,6 +483,7 @@ export class RoomClient {
   addListeningTime(seconds, members = []) {
     if (!this._active || !this._listeningUsername || !Number.isFinite(seconds) || seconds <= 0) return;
     this._pendingListeningSeconds += seconds;
+    this._accountListening.record(seconds);
     for (const member of members) {
       if (member && member !== this._listeningUsername) {
         this._pendingListeningWith.set(member, (this._pendingListeningWith.get(member) || 0) + seconds);
@@ -742,6 +762,8 @@ export class RoomClient {
 
   disconnect() {
     this._saveListeningTime();
+    this._accountListening.persist();
+    this._accountListening.setUser(null);
     try { this._diagnostics?.stop(); } catch { /* Session teardown still owns the room and media lifecycle. */ }
     ++this._generation;
     if (this._soloFirst) ++this._scopeGeneration;
@@ -907,7 +929,7 @@ export class RoomClient {
     return operation;
   }
 
-  tick() { this._emit(); }
+  tick() { if (this._active) this._accountListening.tick(); this._emit(); }
 
   async setAvatar(avatar) {
     if (!this._active || !this._user) throw new ApiError('请先登录。', { code: 'UNAUTHORIZED', status: 401 });
@@ -936,6 +958,7 @@ export class RoomClient {
 
   _renameLocalUser(username) {
     const previous = this._listeningUsername;
+    this._accountListening.rename(username);
     if (previous && previous !== username) {
       const stats = this._readListeningStats();
       this._listeningUsername = username;

@@ -299,6 +299,14 @@
     mask-image: var(--tile-blur-mask);
   }
   .listening-platform-frost img { filter: blur(clamp(5px, 1.3vw, 9px)); }
+  @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+    .listening-platform-frost {
+      /* Blur the cover behind the mask without fading the blurred image's edges. */
+      -webkit-backdrop-filter: blur(clamp(5px, 1.3vw, 9px));
+      backdrop-filter: blur(clamp(5px, 1.3vw, 9px));
+    }
+    .listening-platform-frost img { visibility: hidden; filter: none; }
+  }
 }
 .listening-platform-grid .listening-platform-card[data-has-cover] {
   border-color: #0002;

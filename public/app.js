@@ -440,7 +440,7 @@ async function startSession(){
   if (usageExiting || !hasAcceptedUsage()) return;
   if (androidShell) renderAndroidConnection();
   else $('#app').innerHTML='<div class="boot-screen">同频 · 正在连接房间…</div>';
-  const client = new RoomClient({ soloFirst: true, deviceId: playerDevice, onError: error => { if (store === client) report(error); } });
+  const client = new RoomClient({ soloFirst: true, deviceId: playerDevice, syncListeningStats: true, onError: error => { if (store === client) report(error); } });
   connectingClient=client;
   try {
     await client.connect({ retry: androidShell });

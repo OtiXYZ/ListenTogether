@@ -1754,7 +1754,7 @@ private struct NativeRenameView: View {
         defer { saving = false }
         do {
             let result = try await model.request("/api/profile/name", method: "POST", body: ["username": trimmed])
-            model.username = (result["user"] as? [String: Any])?["username"] as? String ?? trimmed
+            model.renameListeningUser(to: (result["user"] as? [String: Any])?["username"] as? String ?? trimmed)
             dismiss()
         } catch { self.error = error.localizedDescription }
     }
