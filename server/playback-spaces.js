@@ -81,10 +81,11 @@ export function createPlaybackSpaces({ bad, initialRoom }) {
     return db.prepare(`SELECT p.id, p.last_active_at${withName ? ", json_extract(r.state_json, '$.roomName') AS name" : ''}
       FROM private_room_sessions AS b
       JOIN private_rooms AS p ON p.id = b.room_id
-      ${withName ? 'JOIN room AS r ON r.id = p.id' : ''}
+      JOIN room AS r ON r.id = p.id
       JOIN sessions AS s ON s.sid_hash = b.sid_hash
       WHERE b.sid_hash = ? AND s.username = ? AND s.expires_at > ?
-        AND p.last_active_at > ? AND (? IS NULL OR p.id = ?)`)
+        AND (json_extract(r.state_json, '$.fixedRoom') = 1 OR p.last_active_at > ?)
+        AND (? IS NULL OR p.id = ?)`)
       .bind(session.sidHash, session.username, time, time - ROOM_ABSENCE_LIMIT, roomId, roomId).first();
   }
 
@@ -134,9 +135,13 @@ export function createPlaybackSpaces({ bad, initialRoom }) {
     if (!force && state.cleanedAt > time - PRESENCE_WRITE_INTERVAL) return;
     state.cleanedAt = time;
     const cutoff = time - ROOM_ABSENCE_LIMIT;
-    const expired = await db.prepare('SELECT id FROM private_rooms WHERE last_active_at <= ? LIMIT 1').bind(cutoff).first();
+    const expired = await db.prepare(`SELECT p.id FROM private_rooms AS p JOIN room AS r ON r.id = p.id
+      WHERE p.last_active_at <= ? AND json_extract(r.state_json, '$.fixedRoom') IS NOT 1 LIMIT 1`).bind(cutoff).first();
     if (expired) {
-      await db.prepare('DELETE FROM room WHERE id IN (SELECT id FROM private_rooms WHERE last_active_at <= ?)').bind(cutoff).run();
+      await db.prepare(`DELETE FROM room WHERE id IN (
+        SELECT p.id FROM private_rooms AS p JOIN room AS r ON r.id = p.id
+        WHERE p.last_active_at <= ? AND json_extract(r.state_json, '$.fixedRoom') IS NOT 1
+      )`).bind(cutoff).run();
     }
     const { runtimes, misses, fingers } = state;
     for (const [id, entry] of runtimes) if (entry.usedAt <= time - 60_000) runtimes.delete(id);
@@ -166,8 +171,10 @@ export function createPlaybackSpaces({ bad, initialRoom }) {
   function bind(db, session, id, time) {
     return db.prepare(`INSERT INTO private_room_sessions(sid_hash, room_id)
       SELECT s.sid_hash, p.id FROM sessions AS s
-      JOIN private_rooms AS p ON p.id = ? AND p.last_active_at > ?
-      WHERE s.sid_hash = ? AND s.username = ? AND s.expires_at > ?
+      JOIN private_rooms AS p ON p.id = ?
+      JOIN room AS r ON r.id = p.id
+      WHERE (json_extract(r.state_json, '$.fixedRoom') = 1 OR p.last_active_at > ?)
+        AND s.sid_hash = ? AND s.username = ? AND s.expires_at > ?
       ON CONFLICT(sid_hash) DO UPDATE SET room_id = excluded.room_id`)
       .bind(id, time - ROOM_ABSENCE_LIMIT, session.sidHash, session.username, time);
   }
@@ -215,7 +222,8 @@ export function createPlaybackSpaces({ bad, initialRoom }) {
       }
     } else {
       room = await db.prepare(`SELECT p.id, json_extract(r.state_json, '$.roomName') AS name, p.last_active_at
-        FROM private_rooms AS p JOIN room AS r ON r.id = p.id WHERE p.code_hash = ? AND p.last_active_at > ?`)
+        FROM private_rooms AS p JOIN room AS r ON r.id = p.id
+        WHERE p.code_hash = ? AND (json_extract(r.state_json, '$.fixedRoom') = 1 OR p.last_active_at > ?)`)
         .bind(codeHash, time - ROOM_ABSENCE_LIMIT).first();
       if (!room) {
         recordCodeMiss(db, session.username, time);
