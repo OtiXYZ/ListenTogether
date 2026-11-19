@@ -9,13 +9,15 @@ export const homeMusicSections = [
   { id: 'netease-chart', platform: 'netease', kind: 'chart', source: '网易云', label: '热歌榜' },
 ];
 
+export const homeDailyVisible = feed => feed?.connected === true;
+
 const platformDate = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
 });
 function renderHomeMusic({ feeds, attr, scope, icon, image }) {
   const chartCard = { id: 'chart', kind: 'chart', label: '热歌榜' };
   const visible = [
-    ...homeMusicSections.filter(item => item.kind === 'daily' && feeds[item.id]?.authorized === true),
+    ...homeMusicSections.filter(item => item.kind === 'daily' && homeDailyVisible(feeds[item.id])),
     chartCard,
   ];
   const { year, month, day } = Object.fromEntries(platformDate.formatToParts(new Date()).map(({ type, value }) => [type, value]));
@@ -23,7 +25,7 @@ function renderHomeMusic({ feeds, attr, scope, icon, image }) {
     const source = item.source || 'QQ · 网易云';
     const look = item.platform || 'chart';
     const glyph = { qq: 'disc', netease: 'wave', chart: 'chart' }[look];
-    const track = item.kind === 'daily' ? feeds[item.id].tracks?.[0] : null;
+    const track = item.kind === 'daily' ? feeds[item.id]?.tracks?.[0] : null;
     const cover = track?.cover ? image(track) : '';
     const decoration = {
       qq: '', netease: '<i></i><i></i><i></i><i></i><i></i>', chart: '<i></i><i></i><i></i>',
@@ -52,7 +54,7 @@ export function homeMusicTitle(id) {
   return feed ? `${feed.source} · ${feed.label}` : '热歌榜';
 }
 
-function trackRows({ attr, image, icon, badge, currentId, queue = [], connected = true, saveTrack = false }) {
+function trackRows({ attr, image, icon, badge, currentId, queue = [], connected = true, saveTrack = false, inRoom = false }) {
   const queued = new Set(queue);
   return (items, { discovery = false, ranked = false } = {}) => {
     const tag = ranked ? 'ol' : 'ul';
@@ -63,17 +65,17 @@ function trackRows({ attr, image, icon, badge, currentId, queue = [], connected 
     const added = current || queued.has(track.id);
     return `<li class="listening-track" data-listening-track="${id}">
       ${ranked ? `<span class="listening-track-rank" aria-label="第 ${index + 1} 名">${index + 1}</span>` : ''}
-      <button type="button" class="listening-track-play" ${attr}-action="solo-play" ${attr}-id="${id}"
-        aria-label="播放：${title}" ${connected === false ? 'disabled' : ''}>
+      <button type="button" class="listening-track-play" ${attr}-action="${inRoom ? 'add' : 'solo-play'}" ${attr}-id="${id}"
+        aria-label="${inRoom ? '点歌' : '播放'}：${title}" ${connected === false || (inRoom && added) ? 'disabled' : ''}>
         <span class="listening-art">${image(track)}<span>${icon(current ? 'wave' : 'play')}</span></span>
         <span class="listening-copy"><strong>${title}</strong><small><span class="listening-artist">${escape(track.artist)}</span>${badge(track.platform)}</small></span>
       </button>
       <div class="listening-track-meta">
-        <button type="button" class="listening-queue-add" ${attr}-action="solo-add" ${attr}-id="${id}"
-          aria-label="${added ? '已在播放列表' : '加入个人待播列表'}：${title}" title="${added ? '已在播放列表' : '加入待播'}"
+        <button type="button" class="listening-queue-add" ${attr}-action="${inRoom ? 'add' : 'solo-add'}" ${attr}-id="${id}"
+          aria-label="${added ? '已在播放列表' : inRoom ? '加入房间待播列表' : '加入个人待播列表'}：${title}" title="${added ? '已在播放列表' : '加入待播'}"
           ${added || connected === false ? 'disabled' : ''}>${icon(added ? 'check' : 'plus')}</button>
-        <button type="button" class="listening-queue-add" ${attr}-action="play-next" ${attr}-id="${id}"
-          aria-label="下一首播放：${title}" title="下一首播放" ${current || connected === false ? 'disabled' : ''}>${icon('play-next')}</button>
+        ${inRoom ? '' : `<button type="button" class="listening-queue-add" ${attr}-action="play-next" ${attr}-id="${id}"
+          aria-label="下一首播放：${title}" title="下一首播放" ${current || connected === false ? 'disabled' : ''}>${icon('play-next')}</button>`}
         ${saveTrack ? `<button type="button" class="listening-queue-add" ${attr}-action="save-track" ${attr}-id="${id}"
           aria-label="存到歌单：${title}" title="存到歌单" aria-haspopup="dialog" ${connected === false ? 'disabled' : ''}>${icon('save')}</button>` : ''}
         ${discovery ? `<button type="button" class="listening-queue-add" ${attr}-action="suppress-discovery" ${attr}-id="${id}"
@@ -98,7 +100,8 @@ export function renderHomeMusicPage({ activeFeed, chartPlatform, feeds = {}, ...
   const retry = `<button type="button" class="listening-platform-action" data-ms-action="home-music-retry"
     data-ms-id="${section.id}" ${controls.connected ? '' : 'disabled'}>重试</button>`;
   let content;
-  if (feed.status === 'unavailable') content = `<p class="listening-empty">暂时无法加载，请稍后重试。</p>${retry}`;
+  if (feed.status === 'authorization-required') content = `<p class="listening-empty">${section.platform === 'qq' ? '请在音乐账号中配置 QQ 音乐每日推荐授权。' : '请在音乐账号中重新连接网易云。'}</p><button type="button" class="listening-platform-action" data-ms-action="accounts">音乐账号</button>${retry}`;
+  else if (feed.status === 'unavailable') content = `<p class="listening-empty">暂时无法加载，请稍后重试。</p>${retry}`;
   else if (feed.status === 'ready') content = feed.tracks?.length ? rows(feed.tracks, { ranked: isChart })
     : '<p class="listening-empty">暂时没有歌曲。</p>';
   else content = '<p class="listening-empty listening-discovery-progress" role="status"><span class="playlist-spinner" aria-hidden="true"></span>正在加载…</p>';
@@ -109,10 +112,10 @@ export function renderHomeMusicPage({ activeFeed, chartPlatform, feeds = {}, ...
 
 export function renderListeningHome({
   tracks, continuation, takeover, remoteTrack, discoveries = {}, feeds = {}, image, icon, badge, currentId, queue,
-  connected = true, scope = 'desktop', saveTrack = false,
+  connected = true, scope = 'desktop', saveTrack = false, inRoom = false,
 }) {
   const attr = scope === 'mobile' ? 'data-ms' : 'data';
-  const rows = trackRows({ attr, image, icon, badge, currentId, queue, connected, saveTrack });
+  const rows = trackRows({ attr, image, icon, badge, currentId, queue, connected, saveTrack, inRoom });
   const continuedTrack = continuation?.track;
   const continuedSeconds = Number.isFinite(continuation?.elapsed) && continuation.elapsed > 0 ? Math.floor(continuation.elapsed) : 0;
   const continuedTime = `${Math.floor(continuedSeconds / 60)}:${String(continuedSeconds % 60).padStart(2, '0')}`;
