@@ -10,7 +10,7 @@ def siteHost = providers.gradleProperty('tongpinDirect').getOrElse('false') == '
     'music-direct.otisuki.xyz' : 'otisuki.xyz'
 def webUpdateKey = rootProject.file('web-update-public-key.txt')
 if (!webUpdateKey.isFile()) throw new GradleException('Missing web update public key')
-def webBaseline = providers.gradleProperty('tongpinWebBaselineRevision').getOrElse('17')
+def webBaseline = providers.gradleProperty('tongpinWebBaselineRevision').getOrElse('18')
 if (!(webBaseline ==~ /[1-9][0-9]{0,8}/)) throw new GradleException('Invalid bundled web revision')
 
 android {
@@ -22,9 +22,9 @@ android {
         applicationId 'xyz.otisuki.tongpin'
         minSdk 28
         targetSdk 36
-        versionCode 53
+        versionCode 54
         // The 1.2.x updater requires at least three components in the APK version name.
-        versionName '1.3.4'
+        versionName '1.3.5'
         manifestPlaceholders.tongpinSiteHost = siteHost
         buildConfigField 'String', 'SITE_HOST', "\"${siteHost}\""
         buildConfigField 'String', 'SITE_ORIGIN', "\"https://${siteHost}\""
