@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { RoomClient, CATALOG, MEMBERS, ApiError, apiRequest, clearSessionVolume } from '../public/room-client.js';
 import { AudioPlayer, formatAudioQuality, audioQualityExplanation, updateAudioQualitySelect, AUDIO_QUALITY_STORAGE_KEY } from '../public/audio-player.js';
+import { MobileShell } from '../public/mobile-shell.js';
 
 const track = { id: 'netease:1', platform: 'netease', sourceId: '1', title: 'Test', artist: 'Artist', duration: 100 };
 const track2 = { ...track, id: 'qq:second', platform: 'qq', sourceId: 'second', title: 'Second' };
@@ -181,7 +182,7 @@ test('solo-first playback resets the audio source across explicit room navigatio
   let pendingPoll;
   let pendingHistory;
   let staleRoomResolve;
-  let soloRoom = room({ playbackVersion: 1, members: [] });
+  let soloRoom = room({ playbackVersion: 1, members: [], queue: [] });
   const roomSnapshot = () => room({ roomName: membership.name, playbackVersion: 1 });
   const client = new RoomClient({ soloFirst: true, storage: null, pollInterval: 0, clock: () => 100_000,
     fetchImpl: (path, options) => {
@@ -263,12 +264,56 @@ test('solo-first playback resets the audio source across explicit room navigatio
     assert.equal(client.getState().currentId, track.id);
     assert.equal(audio.src, 'https://m10.music.126.net/room.mp3');
 
+    const shell = Object.assign(Object.create(MobileShell.prototype), {
+      tab: 'room', media: { matches: true }, state: client.getState(), pending: new Set(),
+      root: { isConnected: true, querySelector: () => null },
+      sheet: { contains: () => false },
+      callbacks: {
+        onSoloHome: () => client.goSolo(),
+        onRoomResume: () => client.resumeRoom(),
+        onRoomLeave: () => client.leaveRoom(),
+        onError: assert.fail,
+      },
+      update(state) { this.state = state; },
+      scrollTop() {}, animateHomePage() {}, ownsHomeFeedHistory: () => false,
+    });
+    client.subscribe(state => shell.update(state));
+    const requestCount = paths.length;
+    const assertRoomPlayback = () => {
+      assert.equal(shell.state.playbackScope, 'room');
+      assert.equal(shell.state.scopeVersion, joined.scopeVersion);
+      assert.equal(shell.state.currentId, track.id);
+      assert.deepEqual(shell.state.queue, [track2.id]);
+      assert.equal(audio.src, 'https://m10.music.126.net/room.mp3');
+      assert.equal(paths.length, requestCount, 'navigation must not open another playback scope');
+      assert.equal(streams.length, 2, 'navigation must keep the room event stream');
+      assert.notEqual(streams[1].closed, true);
+    };
+    for (const tab of ['home', 'library', 'me', 'room', 'home']) {
+      await shell.selectTab(tab);
+      assert.equal(shell.tab, tab);
+      assertRoomPlayback();
+    }
+    shell.openHomeFeed('chart', false);
+    assert.equal(shell.activeHomeFeed, 'chart');
+    assertRoomPlayback();
+    assert.equal(shell.goBack(), true);
+    assert.equal(shell.activeHomeFeed, null);
+    assertRoomPlayback();
+
     assert.equal((await client.goSolo()).playbackScope, 'solo');
     let settleResolve;
     staleRoomResolve = new Promise(resolve => { settleResolve = resolve; });
     assert.equal((await client.resumeRoom()).roomJoined, true);
     assert.equal(audio.src, '');
-    assert.equal((await client.leaveRoom()).roomJoined, false);
+    await shell.selectTab('room');
+    const leaveButton = { dataset: { msAction: 'room-leave' }, setAttribute() {}, removeAttribute() {} };
+    await shell.handleClick({ target: { closest: () => leaveButton }, stopPropagation() {} });
+    assert.equal(shell.state.roomJoined, false);
+    assert.equal(shell.state.playbackScope, 'solo');
+    assert.equal(shell.state.currentId, initial.currentId);
+    assert.deepEqual(shell.state.queue, initial.queue, 'explicit leave restores the personal queue');
+    assert.equal(shell.state.elapsed, initial.elapsed);
     settleResolve(json({ url: 'https://m10.music.126.net/stale-private-source.mp3', kind: 'full' }));
     await flush();
     assert.equal(audio.src, 'https://m10.music.126.net/solo.mp3');

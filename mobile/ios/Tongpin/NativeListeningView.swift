@@ -8,7 +8,6 @@ struct NativeAppView: View {
     @AppStorage("tongpin.player.miniGradient") private var miniGradient = true
     @AppStorage("tongpin.agreementAccepted") private var consent = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
     @State private var showPlayer = false
     @State private var showSearch = false
@@ -19,13 +18,10 @@ struct NativeAppView: View {
     @State private var homeFeedPath: [NativeHomeFeed] = []
 
     private var palette: NativeTheme { .palette(themeName) }
-    private var authorizedHomeDailyFeeds: [NativeHomeFeed] {
-        [.qqDaily, .neteaseDaily].filter {
-            guard let result = model.homeFeeds[$0] else { return false }
-            return result.authorized && result.status != .authorizationRequired
-        }
+    private var connectedHomeDailyFeeds: [NativeHomeFeed] {
+        [.qqDaily, .neteaseDaily].filter { model.homeFeeds[$0]?.connected == true }
     }
-    private var homeFeedCards: [NativeHomeFeed] { authorizedHomeDailyFeeds + [.qqChart] }
+    private var homeFeedCards: [NativeHomeFeed] { connectedHomeDailyFeeds + [.qqChart] }
 
     init(baseURL: URL, recoverLocalServer: (@Sendable () async throws -> Void)? = nil) {
         _model = StateObject(wrappedValue: NativeAppModel(baseURL: baseURL, recoverLocalServer: recoverLocalServer))
@@ -245,20 +241,11 @@ struct NativeAppView: View {
 
     private var platformMusic: some View {
         Group {
-            if !authorizedHomeDailyFeeds.isEmpty { sectionTitle("平台推荐") }
-            if dynamicTypeSize.isAccessibilitySize {
-                ScrollView(.horizontal) {
-                    HStack(spacing: 8) {
-                        ForEach(homeFeedCards) { feed in homeFeedCard(feed).frame(width: 188) }
-                    }
-                }
-                .padding(.top, authorizedHomeDailyFeeds.isEmpty ? 20 : 0)
-            } else {
-                HStack(spacing: 8) {
-                    ForEach(homeFeedCards) { feed in homeFeedCard(feed) }
-                }
-                .padding(.top, authorizedHomeDailyFeeds.isEmpty ? 20 : 0)
+            if !connectedHomeDailyFeeds.isEmpty { sectionTitle("平台推荐") }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: homeFeedCards.count), spacing: 8) {
+                ForEach(homeFeedCards) { feed in homeFeedCard(feed) }
             }
+            .padding(.top, connectedHomeDailyFeeds.isEmpty ? 20 : 0)
         }
     }
 
