@@ -151,6 +151,7 @@ function storeHomeMusicResult(section, result, prior = {}) {
   const status=['ready','authorization-required','unavailable'].includes(result?.status) ? result.status : 'unavailable';
   homeMusic.feeds[section.id]={
     status, authorized:status!=='authorization-required' && (result?.authorized ?? prior.authorized ?? false),
+    connected:result?.connected ?? prior.connected ?? false,
     tracks:status==='ready' && Array.isArray(result.tracks) ? result.tracks : [],
     expiresAt:Date.now() + (status==='ready' ? 5 * 60_000 : 45_000),
   };
@@ -159,7 +160,7 @@ function storeHomeMusicResult(section, result, prior = {}) {
 
 async function loadHomeMusic(id) {
   const client=store;
-  if (!client || !state?.user || !state.connected || mobileShell?.tab!=='home' || inSharedRoom() || document.hidden) return;
+  if (!client || !state?.user || !state.connected || mobileShell?.tab!=='home' || document.hidden) return;
   const openedChart=mobileShell.activeHomeFeed==='chart' ? `${mobileShell.homeChartPlatform}-chart` : null;
   const sections=homeMusicSections.filter(section=>id ? section.id===id : section.kind==='daily' || section.id===openedChart);
   await Promise.all(sections.map(async section=>{
@@ -183,7 +184,7 @@ async function loadHomeMusic(id) {
 function qqHomeAuthorizationChanged(result) {
   if (!store || !state?.user) return;
   const section=homeMusicSections.find(item=>item.id==='qq-daily');
-  storeHomeMusicResult(section,result || { status:'authorization-required', authorized:false });
+  storeHomeMusicResult(section,result || { status:'authorization-required', authorized:false },homeMusic.feeds[section.id]);
 }
 
 document.addEventListener('visibilitychange', ()=>{
@@ -201,7 +202,7 @@ function mutedDiscoveryArtists() {
 
 async function loadDiscoveries() {
   const client=store;
-  if(!client || !state?.user || mobileShell?.tab!=='home' || inSharedRoom() || document.hidden
+  if(!client || !state?.user || mobileShell?.tab!=='home' || document.hidden
     || discovery.loading || Date.now()<discovery.expiresAt) return;
   const candidates=[...state.history.slice(0, 12).map(trackById), ...state.liked.slice(0, 12).map(trackById),
     ...state.playlists.flatMap(list=>list.tracks.slice(0, 4)), ...starterTracks];
@@ -692,12 +693,6 @@ async function playSoloTrack(id, playlistId=null) {
   }
 }
 
-async function showSoloHome() {
-  soloPlayIntent=null;
-  cancelSearch();
-  await store.goSolo();
-}
-
 async function enterTogether(action, code) {
   soloPlayIntent=null;
   cancelSearch();
@@ -874,7 +869,6 @@ function mountMobileShell() {
     onSuppressDiscovery:suppressDiscovery,
     onHome:()=>{ void loadDiscoveries(); void loadHomeMusic(); },
     onAddSolo:addTrackToRoom,
-    onSoloHome:showSoloHome,
     onRoomResume:()=>store.resumeRoom(),
     onRoomJoin:code=>enterTogether(()=>store.joinRoom(code),code),
     onRoomCreate:details=>enterTogether(()=>store.createRoom(details),details.code),
@@ -1434,9 +1428,9 @@ function openQuality() {
 async function changeAudioQuality(value){try{await audio?.setQualityPreference(value);}catch(error){report(error);}finally{refreshQualityDialog();}}
 async function musicAccountChanged(platform, connected) {
   notify(`${platformName(platform)}${connected ? '已连接' : '已断开连接'}`);
-  if (platform==='netease') {
+  if (platform==='netease' || platform==='qq') {
     const id=`${platform}-daily`;
-    delete homeMusic.feeds[id];
+    homeMusic.feeds[id]={ connected, status:'loading', tracks:[] };
     updateHomeMusic();
     void loadHomeMusic(id);
   }
