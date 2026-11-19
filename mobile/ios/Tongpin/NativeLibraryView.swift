@@ -1910,7 +1910,11 @@ struct NativeMusicAccountsView: View {
                 Task {
                     do {
                         _ = try await model.request("/api/music-accounts/\(option.rawValue)", method: "DELETE", body: [:])
-                        if option == .netease { await model.refreshHomeAuthorization(.neteaseDaily) }
+                        switch option {
+                        case .qq: await model.refreshHomeAuthorization(.qqDaily)
+                        case .netease: await model.refreshHomeAuthorization(.neteaseDaily)
+                        case .bilibili: break
+                        }
                         await load()
                     } catch { self.error = error.localizedDescription }
                 }

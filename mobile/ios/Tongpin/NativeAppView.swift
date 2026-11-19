@@ -115,9 +115,10 @@ struct NativeHomeFeedResult {
     let authorizationURL: URL?
     let credentialStored: Bool
     let authorized: Bool
+    let connected: Bool
     let fetchedAt = Date()
 
-    init(_ value: [String: Any], feed: NativeHomeFeed) {
+    init(_ value: [String: Any], feed: NativeHomeFeed, previous: NativeHomeFeedResult? = nil) {
         status = Status(rawValue: value["status"] as? String ?? "") ?? .unavailable
         var seen = Set<String>()
         tracks = status == .ready ? (value["tracks"] as? [Any] ?? []).compactMap(MusicTrack.init).filter {
@@ -127,8 +128,9 @@ struct NativeHomeFeedResult {
         updatedAt = timestamp.isFinite && timestamp > 0 && timestamp < 253_402_300_800_000
             ? Date(timeIntervalSince1970: timestamp / 1_000) : nil
         authorizationURL = Self.authorizationLink(value["authorizationUrl"], platform: feed.platform)
-        credentialStored = value["credentialStored"] as? Bool ?? false
-        authorized = value["authorized"] as? Bool ?? (status == .ready)
+        credentialStored = value["credentialStored"] as? Bool ?? previous?.credentialStored ?? false
+        authorized = value["authorized"] as? Bool ?? previous?.authorized ?? (status == .ready)
+        connected = value["connected"] as? Bool ?? previous?.connected ?? false
     }
 
     private static func authorizationLink(_ rawValue: Any?, platform: String) -> URL? {
@@ -608,15 +610,16 @@ final class NativeAppModel: ObservableObject {
         do {
             let value = try await request(feed.path)
             guard homeFeedRequests[feed] == requestID, !Task.isCancelled else { return }
-            homeFeeds[feed] = NativeHomeFeedResult(value, feed: feed)
+            homeFeeds[feed] = NativeHomeFeedResult(value, feed: feed, previous: homeFeeds[feed])
         } catch {
             guard homeFeedRequests[feed] == requestID, !Task.isCancelled else { return }
             let previous = homeFeeds[feed]
             homeFeeds[feed] = NativeHomeFeedResult([
                 "authorizationUrl": previous?.authorizationURL?.absoluteString as Any,
                 "credentialStored": previous?.credentialStored ?? false,
-                "authorized": previous?.authorized ?? false
-            ], feed: feed)
+                "authorized": previous?.authorized ?? false,
+                "connected": previous?.connected ?? false
+            ], feed: feed, previous: previous)
         }
     }
 
@@ -628,11 +631,16 @@ final class NativeAppModel: ObservableObject {
             guard session == homeSession else { return }
             homeFeedRequests.removeValue(forKey: .qqDaily)
             loadingHomeFeeds.remove(.qqDaily)
-            homeFeeds[.qqDaily] = NativeHomeFeedResult(result, feed: .qqDaily)
+            homeFeeds[.qqDaily] = NativeHomeFeedResult(result, feed: .qqDaily, previous: homeFeeds[.qqDaily])
         } else {
             _ = try await request(path, method: "DELETE", body: [:])
             guard session == homeSession else { return }
-            await refreshHomeAuthorization(.qqDaily)
+            let previous = homeFeeds[.qqDaily]
+            homeFeeds[.qqDaily] = NativeHomeFeedResult([
+                "status": "authorization-required", "authorized": false, "credentialStored": false,
+                "authorizationUrl": previous?.authorizationURL?.absoluteString as Any
+            ], feed: .qqDaily, previous: previous)
+            await loadHomeFeed(.qqDaily, refresh: true)
         }
     }
 
@@ -770,14 +778,18 @@ final class NativeAppModel: ObservableObject {
         guard !isLoading else { return }
         guard !playsElsewhere else { promptToContinueHere(); return }
         stopPreview()
+        let playbackScope = scopeGeneration
+        let roomID = roomId
         isLoading = true
         defer { isLoading = false }
         do {
-            if roomId == nil {
+            if roomID == nil {
                 try await mutate("select", ["trackId": track.id], sync: false)
+                guard playbackScope == scopeGeneration, roomId == nil else { return }
                 if let current, current.id == track.id { try await prepare(current, announce: true) }
             } else {
                 try await mutate("enqueue", ["trackId": track.id])
+                guard playbackScope == scopeGeneration, roomId == roomID else { return }
                 if current?.id == track.id, !isPlaying { try await prepare(track, announce: true) }
             }
         } catch { errorMessage = error.localizedDescription }
@@ -1422,8 +1434,10 @@ final class NativeAppModel: ObservableObject {
         defer { isLoading = false }
         let code = roomCode.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (4...64).contains(code.count), !code.contains(where: \.isWhitespace) else { errorMessage = "房间口令需要 4 到 64 个字符，不能包含空格。"; return }
+        let playbackScope = scopeGeneration
         do {
             let result = try await request(spacesActionPath, method: "POST", body: ["action": "create", "code": code, "name": newRoomName])
+            guard playbackScope == scopeGeneration else { return }
             stopPreview(restore: false)
             cancelSleepTimer()
             setPlaybackRoom((result["room"] as? [String: Any])?["id"] as? String)
@@ -1440,8 +1454,10 @@ final class NativeAppModel: ObservableObject {
         defer { isLoading = false }
         let code = joinCode.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (4...64).contains(code.count) else { errorMessage = "请输入有效的房间口令。"; return }
+        let playbackScope = scopeGeneration
         do {
             let result = try await request(spacesActionPath, method: "POST", body: ["action": "join", "code": code])
+            guard playbackScope == scopeGeneration else { return }
             stopPreview(restore: false)
             cancelSleepTimer()
             setPlaybackRoom((result["room"] as? [String: Any])?["id"] as? String)
@@ -1454,15 +1470,22 @@ final class NativeAppModel: ObservableObject {
         guard !isLoading else { return }
         isLoading = true
         defer { isLoading = false }
+        let playbackScope = scopeGeneration
+        let leavingRoom = roomId
         stopRoomStream()
         do {
             _ = try await request(spacesActionPath, method: "POST", body: ["action": "leave"])
+            guard playbackScope == scopeGeneration, roomId == leavingRoom else { return }
             stopPreview(restore: false)
             cancelSleepTimer()
             setPlaybackRoom(nil)
             createdRoomCode = nil
             try await refresh()
-        } catch { errorMessage = error.localizedDescription; startRoomStream() }
+        } catch {
+            guard playbackScope == scopeGeneration, roomId == leavingRoom else { return }
+            errorMessage = error.localizedDescription
+            startRoomStream()
+        }
     }
 
     func logout() async {

@@ -408,7 +408,14 @@ test('homepage charts are available before platform login and daily authorizatio
   t.after(() => rm(directory, { recursive: true, force: true }));
   const now = () => 1_800_000_000_000;
   const vault = new AccountVault({ directory, now });
-  const MUSIC_ACCOUNTS = new MusicAccountService({ vault, now });
+  const provider = (qrUrl, cookie) => ({
+    create: async () => ({ public: { qrUrl, expiresAt: now() + 120_000 }, private: {} }),
+    poll: async () => ({ state: 'authorized', cookie }),
+  });
+  const MUSIC_ACCOUNTS = new MusicAccountService({ vault, now, providers: {
+    netease: provider('https://music.163.com/login', 'MUSIC_U=home-test'),
+    qq: provider('https://y.qq.com/', 'qqmusic_key=home-test'),
+  } });
   const apiKey = 'qmk-home-test-private';
   const f = fixture({ MUSIC_ACCOUNTS, NETEASE_MUSIC_COOKIE: 'MUSIC_U=not-for-personal-lists' }, {
     homeCharts: async platform => [sampleTrack(platform === 'qq' ? 'QQChart01' : '119', platform)],
@@ -421,6 +428,13 @@ test('homepage charts are available before platform login and daily authorizatio
   const otherSession = await f.login('柠七');
   const feed = (platform, kind, cookie = alice) => f.request(`/api/home-music?platform=${platform}&kind=${kind}`, { cookie });
   const credentialPath = '/api/home-music/qq/credential';
+  const connect = async platform => {
+    const base = `/api/music-accounts/${platform}`;
+    const login = await f.request(`${base}/login`, { method: 'POST', cookie: alice });
+    assert.equal(login.status, 200, JSON.stringify(login.data));
+    const poll = await f.request(`${base}/poll`, { method: 'POST', cookie: alice, data: { flowId: login.data.flowId } });
+    assert.equal(poll.data.state, 'authorized');
+  };
 
   assert.equal((await feed('qq', 'chart', '')).status, 401);
   assert.equal((await feed('qq', 'chart')).data.tracks[0].id, 'qq:QQChart01');
@@ -430,21 +444,41 @@ test('homepage charts are available before platform login and daily authorizatio
     const { data } = await feed(platform, 'daily');
     assert.equal(data.status, 'authorization-required');
     assert.equal(data.authorized, false);
+    assert.equal(data.connected, false);
   }
+  await connect('netease');
+  const neteaseOnly = (await feed('netease', 'daily')).data;
+  assert.equal(neteaseOnly.connected, true);
+  assert.equal(neteaseOnly.authorized, false, 'a connected platform stays visible even if its feed needs reauthorization');
+  assert.equal((await feed('qq', 'daily')).data.connected, false);
+  assert.equal((await feed('netease', 'daily', otherSession)).data.connected, false);
+
   assert.equal((await f.request(credentialPath, { method: 'POST', cookie: alice, data: { apiKey }, origin: 'https://example.test' })).status, 403);
   assert.equal((await f.request(credentialPath, { method: 'POST', cookie: alice, data: { apiKey: 'qmk-rejected-test-key' } })).status, 422);
   const saved = await f.request(credentialPath, { method: 'POST', cookie: alice, data: { apiKey } });
   assert.equal(saved.status, 200);
   assert.deepEqual(saved.data.tracks.map(track => track.id), ['qq:QQDaily01']);
   assert.equal(saved.data.authorized, true);
+  assert.equal(saved.data.connected, false);
+  assert.equal((await feed('qq', 'daily')).data.connected, false);
   assert.equal((await feed('qq', 'daily', otherSession)).data.credentialStored, false);
   assert.doesNotMatch(JSON.stringify(saved.data), /qmk-/);
   assert.doesNotMatch(await readFile(join(directory, 'accounts.enc'), 'utf8'), /qmk-/);
   assert.equal((await f.request('/api/resolve?trackId=qq:QQDaily01', { cookie: otherSession })).status, 403);
+
+  await connect('qq');
+  assert.equal((await feed('qq', 'daily')).data.connected, true);
+  assert.equal((await feed('netease', 'daily')).data.connected, true);
+  assert.equal((await f.request('/api/music-accounts/netease', { method: 'DELETE', cookie: alice })).status, 200);
+  assert.equal((await feed('netease', 'daily')).data.connected, false);
+  assert.equal((await feed('qq', 'daily')).data.connected, true);
   assert.equal((await f.request(credentialPath, { method: 'DELETE', cookie: alice })).status, 200);
-  const disconnected = (await feed('qq', 'daily')).data;
-  assert.equal(disconnected.credentialStored, false);
-  assert.equal(disconnected.status, 'authorization-required');
+  const qqWithoutKey = (await feed('qq', 'daily')).data;
+  assert.equal(qqWithoutKey.credentialStored, false);
+  assert.equal(qqWithoutKey.status, 'authorization-required');
+  assert.equal(qqWithoutKey.connected, true);
+  assert.equal((await f.request('/api/music-accounts/qq', { method: 'DELETE', cookie: alice })).status, 200);
+  assert.equal((await feed('qq', 'daily')).data.connected, false);
 });
 
 test('PC QR starts with the browser header and cancelling a new scan keeps the previous authorization', async t => {

@@ -6,7 +6,7 @@ import { hasPlaybackFailure, roomPreparationLabel } from './playback-actions.js'
 import { formatRoomActivity, libraryPlaylists, canRefreshPlaylist, PLAYLIST_REFRESH_FALLBACK } from './room-client.js';
 import { dismissDialog, openSlidingDialog } from './dialog-slide.js';
 import { VoteProgress, voteProgressMarkup } from './vote-progress.js';
-import { homeMusicSections, homeMusicTitle, renderHomeMusicPage, renderListeningHome, renderPrivateRoomGate } from './listening-home.js';
+import { homeDailyVisible, homeMusicSections, homeMusicTitle, renderHomeMusicPage, renderListeningHome, renderPrivateRoomGate } from './listening-home.js';
 
 export const TONGPIN_VERSION = '1.3.4';
 export const ANDROID_DOWNLOAD_URL = 'https://music-direct.otisuki.xyz/music/downloads/Tongpin-Android-latest.apk';
@@ -347,10 +347,6 @@ export class MobileShell {
 
   update(state, status = {}) {
     if (!this.root || !state?.user) return;
-    if (this.tab === 'home' && state.playbackScope === 'room') {
-      this.tab = 'room';
-      this.roomTab = 'listen';
-    }
     const viewChanged = state.view !== this.lastView;
     if (viewChanged && this.lastView !== null) {
       if (state.view?.startsWith('playlist:')) { this.tab = 'library'; this.libraryMode = 'playlist'; }
@@ -491,7 +487,7 @@ export class MobileShell {
 
   canOpenHomeFeed(id) {
     return id === 'chart' || (homeMusicSections.some(feed => feed.id === id && feed.kind === 'daily')
-      && this.homeMusic?.feeds[id]?.authorized === true);
+      && homeDailyVisible(this.homeMusic?.feeds[id]));
   }
 
   ownsHomeFeedHistory() { return history.state?.tongpinHomeFeed?.owner === this.homeFeedHistoryOwner; }
@@ -673,10 +669,10 @@ export class MobileShell {
     return `${this.header('首页', { showSearch: false })}
       <main class="ms-main ms-home-page">${renderListeningHome({
         tracks: this.recommendations, image: track => this.trackImage(track), icon, badge,
-        continuation: this.continuation, discoveries: this.discoveries,
+        continuation: this.inRoom ? null : this.continuation, discoveries: this.inRoom ? {} : this.discoveries,
         takeover: this.state.soloNeedsTakeover, remoteTrack: this.state.current,
         feeds: this.homeMusic?.feeds,
-        currentId, queue, connected, scope: 'mobile', saveTrack: Boolean(this.callbacks.onSaveTrack),
+        currentId, queue, connected, scope: 'mobile', inRoom: this.inRoom, saveTrack: !this.inRoom && Boolean(this.callbacks.onSaveTrack),
       })}</main>`;
   }
 
@@ -686,7 +682,7 @@ export class MobileShell {
       <main class="ms-main ms-home-feed-page">${renderHomeMusicPage({
         activeFeed: this.activeHomeFeed, chartPlatform: this.homeChartPlatform, feeds: this.homeMusic?.feeds,
         image: track => this.trackImage(track), icon, badge, currentId, queue, connected,
-        saveTrack: Boolean(this.callbacks.onSaveTrack),
+        inRoom: this.inRoom, saveTrack: !this.inRoom && Boolean(this.callbacks.onSaveTrack),
       })}</main>`;
   }
 
@@ -1382,8 +1378,7 @@ export class MobileShell {
       this.homeFeedChangingTab = false;
       if (!this.root.isConnected) return;
     }
-    const switchScope = tab === 'home' && this.inRoom ? this.callbacks.onSoloHome
-      : tab === 'room' && !this.inRoom && this.state?.connected ? this.callbacks.onRoomResume : null;
+    const switchScope = tab === 'room' && !this.inRoom && this.state?.connected ? this.callbacks.onRoomResume : null;
     if (switchScope) {
       this.pending.add('room-transition');
       try { await switchScope(); }

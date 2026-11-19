@@ -1781,6 +1781,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         const current = credential(owner);
         if (owner.sidHash !== session.sidHash || current !== active) result = accessRequired;
         return timedJson(homeMusicResponse(owner, platform, result, {
+          connected: Boolean(account?.cookie(owner, platform)),
           authorized: Boolean(current) && result.status !== 'authorization-required',
           ...(platform === 'qq' ? { credentialStored: Boolean(current), authorizationUrl: QQ_DAILY_KEY_URL } : {}),
         }));
@@ -1807,7 +1808,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
           const latest = await authenticate(request, env, now(), { touchPresence: false });
           if (latest.sidHash !== session.sidHash || qqDailyWrites.get(session.sidHash) !== operation) bad('request-cancelled', '授权已取消。', 409);
           accounts.setQQDailyKey(latest, apiKey);
-          return timedJson(homeMusicResponse(latest, 'qq', result, { authorized: true, credentialStored: true, authorizationUrl: QQ_DAILY_KEY_URL }));
+          return timedJson(homeMusicResponse(latest, 'qq', result, { connected: Boolean(accounts.cookie(latest, 'qq')), authorized: true, credentialStored: true, authorizationUrl: QQ_DAILY_KEY_URL }));
         } finally {
           if (qqDailyWrites.get(session.sidHash) === operation) qqDailyWrites.delete(session.sidHash);
         }
