@@ -203,6 +203,20 @@ test('private Bilibili media handles require current owner, scope and room bindi
   assert.equal((await f.request(path, bob)).status, 404);
 });
 
+test('fixed private rooms survive inactivity and remain joinable after restart', async t => {
+  const f = await fixture(t);
+  const alice = await f.login('甲');
+  const bob = await f.login('乙');
+  const { room } = (await f.request('/api/spaces', alice, { action: 'create', name: '固定房间', code: 'Fixed-2026' })).data;
+  await f.db.prepare("UPDATE room SET state_json = json_set(state_json, '$.fixedRoom', json('true')) WHERE id = ?").bind(room.id).run();
+  f.advance(ROOM_ABSENCE_LIMIT + 1);
+  f.restart();
+  await f.clean();
+  assert.equal((await f.request('/api/spaces', alice)).data.room.id, room.id);
+  assert.equal((await f.request('/api/spaces', bob, { action: 'join', code: 'Fixed-2026' })).status, 200);
+  assert.equal((await f.request('/api/room' + inRoom(room), bob)).status, 200);
+});
+
 test('private rooms renew only from scoped activity and expire durably after 72 hours', async t => {
   const f = await fixture(t);
   const alice = await f.login('甲');
