@@ -1,3 +1,4 @@
+import { isRandomRoom, roomRequestIds, roomTrackAdded, roomCanAdvance, roomPlaybackSettings } from './room-playback.js';
 import { BilibiliLibrary } from './bilibili-library.js';
 import { APP_BASE, appPath, appURL } from './app-path.js';
 import { RoomClient, soloDeviceId, clearSessionVolume, CATALOG, MEMBERS, formatTime, formatRoomActivityTime, apiRequest, playlistImportSummary, libraryPlaylists, canRefreshPlaylist } from './room-client.js';
@@ -548,7 +549,7 @@ async function voteRoom() {
 function canSkipTrack(snapshot) {
   if (!snapshot?.connected || snapshot.scopeChanging || snapshot.soloNeedsTakeover) return false;
   if (snapshot.playbackScope === 'solo') return snapshot.playbackOrder?.canNext ?? snapshot.queue.length > 0;
-  return snapshot.queue.length > 0 && !snapshot.votes.includes(snapshot.user?.username);
+  return roomCanAdvance(snapshot) && !snapshot.votes.includes(snapshot.user?.username);
 }
 
 async function previousSoloTrack() {
@@ -830,7 +831,7 @@ function updateAndroidMediaState() {
 
 async function addTrackToRoom(id) {
   const result=await store.addTrack(id);
-  notify(`《${trackById(id)?.title||'歌曲'}》已加入${inSharedRoom()?'房间':'待播列表'}`);
+  notify(`《${trackById(id)?.title||'歌曲'}》已加入${isRandomRoom(state)?'点歌池':inSharedRoom()?'房间':'待播列表'}`);
   return result;
 }
 
@@ -914,7 +915,7 @@ function mountMobileShell() {
     onVote:voteRoom,
     onLike:id=>store.toggleLike(id),
     onAdd:addTrackToRoom,
-    onRemove:async id=>{await store.removeTrack(id);notify('已从待播列表移除。');},
+    onRemove:async id=>{const random=isRandomRoom(state);await store.removeTrack(id);notify(random?'已从点歌池移除，当前歌曲会继续播放。':'已从待播列表移除。');},
     onDeletePlaylist:confirmDeletePlaylist,
     onPlaylistRefresh:(id)=>changePlaylistRefresh(id),
     onLogout:confirmLogout,
@@ -1149,7 +1150,7 @@ function renderSearchResults(){
   if(session.scope==='local'){const words=session.query.trim().toLocaleLowerCase();const matches=localSearchTracks(session).filter(t=>`${t.title} ${t.artist} ${t.album}`.toLocaleLowerCase().includes(words));localTotal=matches.length;results=matches.slice(0,80);}
   const playlistTrackIds=session.addToPlaylist ? state.playlists.find(playlist=>playlist.id===session.playlistId)?.tracks.map(t=>t.id) : undefined;
   const alreadyAdded=new Set(playlistTrackIds);
-  const signature=JSON.stringify([session.scope,session.query,session.platform,session.phase,session.error,session.platforms,results,playlistTrackIds,session.playlistFeedback,session.queueError,state.currentId,state.queue,state.connected,state.playbackScope,localTotal]);
+  const signature=JSON.stringify([session.scope,session.query,session.platform,session.phase,session.error,session.platforms,results,playlistTrackIds,session.playlistFeedback,session.queueError,state.currentId,state.queue,state.roomPlayback,state.connected,state.playbackScope,localTotal]);
   if(signature===session.renderKey)return;session.renderKey=signature;
   const focusedResult=document.activeElement?.closest('#search-results button');
   const global=session.scope==='global',loading=global&&['waiting','loading'].includes(session.phase);
@@ -1172,11 +1173,12 @@ function renderSearchResults(){
   else if(global&&session.phase==='idle')empty='<div class="empty-state">输入歌名或歌手，搜索网易云和 QQ 音乐。<br>也可以按 Enter 立即搜索。</div>';
   else if(!results.length)empty=`<div class="empty-state">${global?'没有找到匹配的歌曲，试试歌名或歌手。':session.query?'没有匹配的歌曲。':'这里还没有歌曲。'}${!global?'<button class="button outline" data-action="search-scope" data-scope="global">去全平台搜索</button>':''}</div>`;
   resultList.innerHTML=empty||rows.map(([t, ...versions])=>{
-    const current=state.currentId===t.id,queued=state.queue.includes(t.id);
-    const added = session.addToPlaylist ? alreadyAdded.has(t.id) : current || queued;
+    const current=state.currentId===t.id,queued=roomRequestIds(state).includes(t.id);
+    const random=isRandomRoom(state);
+    const added = session.addToPlaylist ? alreadyAdded.has(t.id) : roomTrackAdded(state,t.id);
     const solo = !inSharedRoom() && !session.addToPlaylist;
-    const label = session.addToPlaylist ? (added ? '已加入' : '加入歌单') : current ? '当前歌曲' : queued ? (solo?'已在待播':'已在房间') : solo?'加入待播':'点这首';
-    const destination = session.addToPlaylist ? '歌单' : solo?'待播列表':'房间';
+    const label = session.addToPlaylist ? (added ? '已加入' : '加入歌单') : random ? added ? '已在点歌池' : '加入点歌池' : current ? '当前歌曲' : queued ? (solo?'已在待播':'已在房间') : solo?'加入待播':'点这首';
+    const destination = session.addToPlaylist ? '歌单' : random?'点歌池':solo?'待播列表':'房间';
     const disabled = added || state.connected === false || (session.addToPlaylist && !playlistTrackIds);
     const playNext = solo ? `<button class="button outline" type="button" data-action="solo-next" data-id="${esc(t.id)}"
       title="下一首播放" aria-label="下一首播放：${esc(t.title)}" ${current||!state.connected?'disabled':''}>${icon('next')}</button>` : '';
@@ -1284,7 +1286,7 @@ function openSearch(context){
 }
 async function finishRoomSearch(session, title) {
   if (activeSearch(session)) await dismissDialog($('#search-dialog'));
-  if (store === session.store) notify(`《${title}》已点给房间`);
+  if (store === session.store) notify(`《${title}》${isRandomRoom(state)?'已加入点歌池':'已点给房间'}`);
 }
 async function addSearchResultToPlaylist(id) {
   const session = searchSession;
@@ -1308,8 +1310,9 @@ function openBilibiliTool(mode, id) {
 }
 function openSettings() {
   if (!inSharedRoom()) return;
-  openDialog('settings', `${dialogHeader('settings', '房间设置')}<form class="dialog-body" id="room-form">
+  openDialog('settings', `${dialogHeader('settings', '房间设置')}<form class="dialog-body" id="room-form" data-scope-version="${state.scopeVersion}" data-room-id="${esc(state.joinedRoom?.id || '')}">
     <label class="form-label" for="room-name">房间名称</label><input class="text-input" id="room-name" name="roomName" value="${esc(state.roomName)}" maxlength="24" required/>
+    ${roomPlaybackSettings(state.roomPlayback?.mode)}
     <p class="form-error" id="settings-error" role="alert"></p><div class="settings-actions"><button type="submit" class="button primary">保存设置 ${icon('check')}</button></div>
   </form>`, { slide: true });
 }
@@ -1637,11 +1640,11 @@ document.addEventListener('click',async event=>{
       const title = trackById(id)?.title || '歌曲';
       if (session?.roomSheet) await finishRoomSearch(session, title);
       else {
-        notify(`《${title}》已加入${inSharedRoom()?'房间':'待播列表'}`);
+        notify(`《${title}》已加入${isRandomRoom(state)?'点歌池':inSharedRoom()?'房间':'待播列表'}`);
         if (session && activeSearch(session)) renderSearchResults();
       }
     }
-    else if(action==='remove'){await store.removeTrack(id);notify('已从待播列表移除。');}
+    else if(action==='remove'){const random=isRandomRoom(state);await store.removeTrack(id);notify(random?'已从点歌池移除，当前歌曲会继续播放。':'已从待播列表移除。');}
     else if(action==='playlist-add-track')await addSearchResultToPlaylist(id);
     else if(action==='playlist-remove-track')await removeTrackFromPlaylist(id,button.dataset.playlistId);
     else if(action==='playlist-refresh-option')await changePlaylistRefresh(id);
@@ -1755,9 +1758,16 @@ document.addEventListener('submit',async event=>{
     else {
       const name = form.elements.roomName.value.trim();
       if (!name) throw new Error('请输入房间名称。');
-      await store.setRoomName(name);
+      const client=store;
+      const sameRoom=()=>client===store && inSharedRoom() && String(state.scopeVersion)===form.dataset.scopeVersion && (state.joinedRoom?.id || '')===form.dataset.roomId;
+      if (!sameRoom()) throw new Error('房间已切换，请重新打开设置。');
+      const mode=form.elements.roomPlaybackMode.value;
+      if (mode !== (state.roomPlayback?.mode || 'sequential')) await client.setRoomPlaybackMode(mode);
+      if (!sameRoom()) return;
+      if (name !== state.roomName) await client.setRoomName(name);
+      if (!sameRoom()) return;
       if (form.isConnected) await dismissDialog(form.closest('dialog'));
-      notify('房间名称已更新。');
+      notify('房间设置已更新，所有人同步生效。');
     }
   }catch(error){if(error?.status===401){await returnToLogin();return;}const output=form.querySelector({ 'login-form':'#login-error','register-form':'#register-error','rename-form':'#rename-error','import-form':'#import-error','create-playlist-form':'#create-playlist-error','room-form':'#settings-error'}[form.id]);if(output)output.textContent=error.message||'操作失败，请重试。';else report(error);}finally{button.disabled=false;button.innerHTML=original;}
 });

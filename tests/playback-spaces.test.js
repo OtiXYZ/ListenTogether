@@ -203,18 +203,56 @@ test('private Bilibili media handles require current owner, scope and room bindi
   assert.equal((await f.request(path, bob)).status, 404);
 });
 
-test('fixed private rooms survive inactivity and remain joinable after restart', async t => {
+test('fixed rooms survive inactivity and restart, then renew the expiry window when used again', async t => {
   const f = await fixture(t);
   const alice = await f.login('甲');
   const bob = await f.login('乙');
   const { room } = (await f.request('/api/spaces', alice, { action: 'create', name: '固定房间', code: 'Fixed-2026' })).data;
+  const path = '/api/room' + inRoom(room);
+  const [current, queued] = STARTER_TRACKS;
+  for (const track of [current, queued]) {
+    assert.equal((await f.request(path, alice, { action: 'enqueue', trackId: track.id })).status, 200);
+  }
+  const activityTime = async () => (await f.db.prepare('SELECT last_active_at FROM private_rooms WHERE id = ?').bind(room.id).first()).last_active_at;
+  const createdAt = await activityTime();
+  const longIdle = ROOM_ABSENCE_LIMIT + 1;
   await f.db.prepare("UPDATE room SET state_json = json_set(state_json, '$.fixedRoom', json('true')) WHERE id = ?").bind(room.id).run();
-  f.advance(ROOM_ABSENCE_LIMIT + 1);
+  f.advance(longIdle);
   f.restart();
   await f.clean();
   assert.equal((await f.request('/api/spaces', alice)).data.room.id, room.id);
+  assert.equal(await activityTime(), createdAt, 'checking membership alone does not count as activity');
   assert.equal((await f.request('/api/spaces', bob, { action: 'join', code: 'Fixed-2026' })).status, 200);
-  assert.equal((await f.request('/api/room' + inRoom(room), bob)).status, 200);
+  assert.equal(await activityTime(), createdAt + longIdle);
+
+  f.advance(longIdle);
+  const resumed = await f.request(path, bob);
+  assert.equal(resumed.status, 200);
+  assert.equal(resumed.data.room.current.id, current.id);
+  assert.deepEqual(resumed.data.room.queue.map(track => track.id), [queued.id]);
+  assert.equal(await activityTime(), createdAt + 2 * longIdle);
+
+  await f.db.prepare("UPDATE room SET state_json = json_remove(state_json, '$.fixedRoom') WHERE id = ?").bind(room.id).run();
+  f.advance(ROOM_ABSENCE_LIMIT - 1);
+  await f.clean();
+  assert.equal((await f.request('/api/spaces', bob)).data.room.id, room.id);
+  f.advance(1);
+  assert.equal((await f.request('/api/spaces', bob, { action: 'join', code: 'Fixed-2026' })).status, 404);
+  assert.equal(await f.db.prepare('SELECT id FROM room WHERE id = ?').bind(room.id).first(), null);
+});
+
+test('leaving a fixed room updates activity even if its saved timestamp is stale', async t => {
+  const f = await fixture(t);
+  const alice = await f.login('甲');
+  const { room } = (await f.request('/api/spaces', alice, { action: 'create', name: '固定房间', code: 'Fixed-stale' })).data;
+  const activity = f.db.prepare('SELECT last_active_at FROM private_rooms WHERE id = ?').bind(room.id);
+  const { last_active_at: createdAt } = await activity.first();
+  await f.db.prepare("UPDATE room SET state_json = json_set(state_json, '$.fixedRoom', json('true')) WHERE id = ?").bind(room.id).run();
+  // An existing fixed room may have active listeners with an expired timestamp from the old server.
+  await f.db.prepare('UPDATE private_rooms SET last_active_at = ? WHERE id = ?').bind(createdAt - ROOM_ABSENCE_LIMIT, room.id).run();
+  f.advance(1_000);
+  assert.equal((await f.request('/api/spaces', alice, { action: 'leave' })).status, 200);
+  assert.equal((await activity.first()).last_active_at, createdAt + 1_000);
 });
 
 test('private rooms renew only from scoped activity and expire durably after 72 hours', async t => {

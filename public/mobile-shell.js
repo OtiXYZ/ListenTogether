@@ -1,3 +1,4 @@
+import { isRandomRoom, roomRequestIds, roomCanAdvance } from './room-playback.js';
 import { appPath, appURL } from './app-path.js';
 import { formatAudioQuality, isPlayingSharedAudio } from './audio-player.js';
 import { neteaseArtworkPath } from './track-artwork.js';
@@ -8,7 +9,7 @@ import { dismissDialog, openSlidingDialog } from './dialog-slide.js';
 import { VoteProgress, voteProgressMarkup } from './vote-progress.js';
 import { homeDailyVisible, homeMusicSections, homeMusicTitle, renderHomeMusicPage, renderListeningHome, renderPrivateRoomGate } from './listening-home.js';
 
-export const TONGPIN_VERSION = '1.3.5';
+export const TONGPIN_VERSION = '1.3.6';
 export const ANDROID_DOWNLOAD_URL = 'https://music-direct.otisuki.xyz/music/downloads/Tongpin-Android-latest.apk';
 
 const GLYPHS = {
@@ -355,7 +356,7 @@ export class MobileShell {
     }
     this.lastView = state.view;
     this.state = state;
-    this.queuedIds = new Set(state.queue);
+    this.queuedIds = new Set(roomRequestIds(state));
     this.likedIds = new Set(state.liked);
     this.status = status;
     this.root.classList.toggle('ms-dock-gradient', state.showDockGradient !== false);
@@ -378,9 +379,9 @@ export class MobileShell {
       ...(gateVisible ? { connected: state.connected } : this.tab === 'home' ? {
         recommendations: this.recommendations, discoveries: this.discoveries,
         continuation: [this.continuation?.track?.id, state.playing ? null : Math.floor(this.continuation?.elapsed || 0)],
-        currentId: state.currentId, queue: state.queue, connected: state.connected, takeover: state.soloNeedsTakeover,
+        currentId: state.currentId, queue: state.queue, roomPlayback: state.roomPlayback, connected: state.connected, takeover: state.soloNeedsTakeover,
       } : {
-        room: state.roomName, current: state.current, queue: state.queue, queueVip: state.queueVip, liked: state.liked, connected: state.connected,
+        room: state.roomName, current: state.current, queue: state.queue, roomPlayback: state.roomPlayback, queueVip: state.queueVip, liked: state.liked, connected: state.connected,
         history: state.history, members: state.members,
         canCopyInvite: this.copyInviteAvailable, newRoomId: this.newRoomId,
         activities: roomVisible && (!this.roomTabs || this.roomTab === 'info') ? state.activities : undefined,
@@ -665,11 +666,13 @@ export class MobileShell {
   }
 
   renderHome() {
-    const { currentId, queue, connected } = this.state;
+    const { connected } = this.state;
+    const queue = roomRequestIds(this.state);
+    const currentId = isRandomRoom(this.state) && !queue.includes(this.state.currentId) ? null : this.state.currentId;
     return `${this.header('首页', { showSearch: false })}
       <main class="ms-main ms-home-page">${renderListeningHome({
         tracks: this.recommendations, image: track => this.trackImage(track), icon, badge,
-        continuation: this.inRoom ? null : this.continuation, discoveries: this.inRoom ? {} : this.discoveries,
+        continuation: this.inRoom ? null : this.continuation, discoveries: this.discoveries,
         takeover: this.state.soloNeedsTakeover, remoteTrack: this.state.current,
         feeds: this.homeMusic?.feeds,
         currentId, queue, connected, scope: 'mobile', inRoom: this.inRoom, saveTrack: !this.inRoom && Boolean(this.callbacks.onSaveTrack),
@@ -677,7 +680,9 @@ export class MobileShell {
   }
 
   renderHomeFeedPage() {
-    const { currentId, queue, connected } = this.state;
+    const { connected } = this.state;
+    const queue = roomRequestIds(this.state);
+    const currentId = isRandomRoom(this.state) && !queue.includes(this.state.currentId) ? null : this.state.currentId;
     return `${this.header(homeMusicTitle(this.activeHomeFeed), { backLabel: '返回首页', showSearch: false })}
       <main class="ms-main ms-home-feed-page">${renderHomeMusicPage({
         activeFeed: this.activeHomeFeed, chartPlatform: this.homeChartPlatform, feeds: this.homeMusic?.feeds,
@@ -813,6 +818,8 @@ export class MobileShell {
     const state = this.state;
     const members = this.getMembers();
     const hasPlaylists = state.playlists.length > 0;
+    const random = isRandomRoom(state);
+    const requestIds = roomRequestIds(state);
     const hero = this.renderRoomHero(members);
     return `${this.renderRoomHeader('一起听', this.roomTabs ? '同一首歌，同一个此刻' : state.roomName)}
       <main class="ms-main ms-room-page${this.roomTabs ? '' : ' ms-room-page-combined'}">
@@ -822,16 +829,23 @@ export class MobileShell {
         ${this.renderRoomMembers(members)}
         ${this.renderRoomActivity()}
       </div>`}
-      <div class="ms-section-title"><h2 id="ms-room-queue-title">接下来播放 <span>${state.queue.length}</span></h2><button class="ms-text-button" data-ms-action="search" aria-haspopup="dialog">点歌 ${icon('plus')}</button></div>
+      <div class="ms-section-title"><h2 id="ms-room-queue-title">${random ? '点歌池' : '接下来播放'} <span>${requestIds.length}</span></h2><button class="ms-text-button" data-ms-action="search" aria-haspopup="dialog">点歌 ${icon('plus')}</button></div>
       <section class="ms-room-queue" aria-labelledby="ms-room-queue-title">
-        ${state.queue.length ? `<div class="ms-tracks">${state.queue.map((id, index) => this.trackRow(id, index, { queued: true })).join('')}</div>` : this.empty(
-          '下一首，想听什么？',
+        ${random ? this.renderRoomPoolNote() : ''}
+        ${requestIds.length ? `<div class="ms-tracks">${requestIds.map((id, index) => this.trackRow(id, index, { queued: true })).join('')}</div>` : this.empty(
+          random ? '点歌池还是空的' : '下一首，想听什么？',
           hasPlaylists ? '去你的歌单，挑一首分享给大家。' : '',
           hasPlaylists ? 'library-tab' : '',
           '从我的音乐点歌',
         )}
       </section>
       </main>`;
+  }
+
+  renderRoomPoolNote() {
+    const next = this.getTrack(this.state.queue[0]);
+    return `<div class="ms-room-pool-note"><p>从剩余歌曲中随机抽取下一首，播完或投票切歌后自动移除。手动移除当前歌曲不会打断收听。</p>
+      ${next ? `<p class="ms-room-pool-next">${icon('shuffle')}下一首：<strong>${escape(next.title)}</strong></p>` : ''}</div>`;
   }
 
   empty(title, description, action = '', label = '') {
@@ -965,12 +979,14 @@ export class MobileShell {
     if (!track) return '';
     const current = id === this.state.currentId;
     const alreadyQueued = this.queuedIds.has(id);
+    const random = isRandomRoom(this.state);
+    const added = alreadyQueued || (current && !random);
     const rowAction = !this.inRoom && playlistId ? 'play-collection' : current ? 'player'
       : this.inRoom ? alreadyQueued ? 'queue' : 'add' : 'solo-play';
     const addAction = queued ? 'remove' : this.inRoom ? 'add' : 'solo-add';
     const rowLabel = { player: '打开播放器', queue: '查看待播列表', add: '点歌', 'solo-play': '播放', 'play-collection': '从这首开始播放' }[rowAction];
-    const addLabel = queued ? '移除待播歌曲' : this.inRoom
-      ? current || alreadyQueued ? '已加入房间' : '将歌曲加入房间'
+    const addLabel = queued ? random ? '从点歌池移除' : '移除待播歌曲' : this.inRoom
+      ? added ? random ? '已在点歌池' : '已加入房间' : random ? '加入点歌池' : '将歌曲加入房间'
       : current || alreadyQueued ? '已在播放列表' : '加入个人待播列表';
     const offline = this.state.connected === false;
     const liked = this.likedIds.has(id);
@@ -997,7 +1013,7 @@ export class MobileShell {
     return `<div class="ms-track${current ? ' ms-track-current' : ''}"${queued ? ` data-ms-queued-id="${escape(id)}"` : ''}${searchable}>${grip}<span class="ms-track-index">${current ? '<i class="ms-row-wave"><i></i><i></i><i></i></i>' : String(index + 1).padStart(2, '0')}</span>
       ${trackContent}${audition}${like}${removeFromPlaylist}${playNext}${save}
       <button class="ms-track-action ms-icon-button" data-ms-action="${addAction}" data-ms-id="${escape(id)}"
-          ${offline || (!queued && (current || alreadyQueued)) ? 'disabled' : ''} aria-label="${addLabel}：${escape(track.title)}">${icon(queued ? 'close' : current || alreadyQueued ? 'check' : 'plus')}</button></div>`;
+          ${offline || (!queued && added) ? 'disabled' : ''} aria-label="${addLabel}：${escape(track.title)}">${icon(queued ? 'close' : added ? 'check' : 'plus')}</button></div>`;
   }
 
   renderMe() {
@@ -1132,7 +1148,7 @@ export class MobileShell {
     const next = mini.querySelector('.ms-mini-next');
     const voted = this.inRoom && state.votes?.includes(state.user.username);
     next.setAttribute('aria-label', this.inRoom ? voted ? '已投票切歌' : '投票切歌' : '下一首');
-    const canNext = this.inRoom ? Boolean(state.queue.length) : state.playbackOrder?.canNext ?? Boolean(state.queue.length);
+    const canNext = this.inRoom ? roomCanAdvance(state) : state.playbackOrder?.canNext ?? Boolean(state.queue.length);
     next.disabled = play.disabled || state.soloNeedsTakeover || !canNext || voted;
     const mute = mini.querySelector('.ms-mini-mute');
     const muted = state.muted === true;
@@ -1149,14 +1165,16 @@ export class MobileShell {
   }
 
   renderQueue(target) {
-    const { current, queue, queueVip, playbackScope, connected } = this.state;
-    const key = JSON.stringify([playbackScope, current, queue, queueVip, connected]);
+    const { current, queueVip, playbackScope, connected, roomPlayback } = this.state;
+    const random = isRandomRoom(this.state);
+    const queue = roomRequestIds(this.state);
+    const key = JSON.stringify([playbackScope, current, queue, queueVip, connected, roomPlayback]);
     if (key === target.dataset.signature) {
       this.updateQueueOrder(target);
       return;
     }
     const modal = target === this.sheet;
-    const count = queue.length + (current ? 1 : 0);
+    const count = queue.length + (!random && current ? 1 : 0);
     const previousList = target.querySelector('.ms-sheet-list');
     const scrollTop = previousList?.scrollTop || 0;
     const focused = target.contains(document.activeElement) ? document.activeElement.dataset : null;
@@ -1171,14 +1189,14 @@ export class MobileShell {
     target.innerHTML = `
       ${modal ? '<div class="ms-sheet-handle" aria-hidden="true"></div>' : ''}
       <header>
-        <div><h2${modal ? ' id="ms-queue-title"' : ''}>${this.inRoom ? '正在一起听' : '个人待播列表'} <span>${count}</span></h2>
+        <div><h2${modal ? ' id="ms-queue-title"' : ''}>${random ? '点歌池' : this.inRoom ? '正在一起听' : '个人待播列表'} <span>${count}</span></h2>
           ${this.inRoom ? '<p>超过在线人数一半，即可切歌</p>' : reorder ? '<p id="ms-queue-reorder-hint">拖动或按上下键调整顺序</p>' : ''}
         </div>
         <button class="ms-icon-button" data-ms-action="close-queue" aria-label="关闭待播列表">${icon('close')}</button>
       </header>
-      ${this.renderQueueOrder()}
+      ${random ? this.renderRoomPoolNote() : this.renderQueueOrder()}
       ${modal ? '' : '<p class="sr-only" role="status"></p>'}
-      ${current ? `<button class="ms-queue-current" data-ms-action="player">
+      ${current && !random ? `<button class="ms-queue-current" data-ms-action="player">
         ${this.trackImage(current)}
         <span><strong>${escape(current.title)}</strong><small>${badge(current.platform)}${trackVipBadge(current)}当前歌曲</small></span>
         ${icon(this.inRoom ? 'room' : 'music')}
@@ -1187,9 +1205,9 @@ export class MobileShell {
         <div class="ms-sheet-list">${rows}</div>
         ${modal ? `<div class="ms-sheet-queue-blur" aria-hidden="true" inert><div>${rows}</div></div>` : ''}
       </div>` : ''}
-      ${count ? `<div class="ms-sheet-footer"><button class="ms-primary" data-ms-action="search">${icon('plus')}${this.inRoom ? '继续点歌' : '搜索歌曲'}</button></div>`
+      ${count || current ? `<div class="ms-sheet-footer"><button class="ms-primary" data-ms-action="search">${icon('plus')}${random ? '添加到点歌池' : this.inRoom ? '继续点歌' : '搜索歌曲'}</button></div>`
         : `<div class="ms-sheet-list ms-sheet-empty">${this.inRoom
-          ? this.empty('下一首，等你来点', '把喜欢的歌，放给同频的人听。', 'search', '点一首歌')
+          ? this.empty(random ? '点歌池还是空的' : '下一首，等你来点', random ? '添加歌曲，和大家随机听。' : '把喜欢的歌，放给同频的人听。', 'search', '点一首歌')
           : this.empty('个人待播列表为空', '', 'search', '搜索歌曲')}</div>`}`;
     this.updateQueueOrder(target);
     const list = target.querySelector('.ms-sheet-list');
@@ -1284,7 +1302,7 @@ export class MobileShell {
     const open = this.queueRailOpen || this.sheet?.open;
     button.setAttribute('aria-expanded', String(Boolean(open)));
     button.setAttribute('aria-controls', this.wideQueue && !this.sheet?.open ? 'ms-queue-rail' : 'ms-queue-sheet');
-    button.setAttribute('aria-label', `${open ? '关闭' : '打开'}待播列表，${this.state.queue.length}首`);
+    button.setAttribute('aria-label', `${open ? '关闭' : '打开'}${isRandomRoom(this.state) ? '点歌池' : '待播列表'}，${roomRequestIds(this.state).length}首`);
   }
 
   closeQueue() {

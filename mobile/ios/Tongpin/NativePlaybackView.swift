@@ -149,7 +149,7 @@ struct NativeMiniPlayer: View {
                         .frame(width: 36, height: 44)
                         .contentShape(Rectangle())
                 }
-                .accessibilityLabel("待播列表")
+                .accessibilityLabel(model.usesRandomRoomPool ? "点歌池" : "待播列表")
                 .accessibilityIdentifier("player.queue")
             }
             .buttonStyle(.plain)
@@ -593,7 +593,7 @@ struct NativePlaybackView: View {
             .disabled(!model.canNext || model.playsElsewhere || model.isWaitingForRoomStart)
             .opacity(model.canNext && !model.playsElsewhere && !model.isWaitingForRoomStart ? 1 : 0.37)
             if model.roomId == nil {
-                transportButton("list.bullet", label: "待播列表", id: "player.fullQueue", size: 19) { showQueue = true }
+                transportButton("list.bullet", label: model.usesRandomRoomPool ? "点歌池" : "待播列表", id: "player.fullQueue", size: 19) { showQueue = true }
             }
         }
         .padding(.top, 12)
@@ -719,12 +719,14 @@ private struct PlayerPaneCenter: PreferenceKey {
 
 private struct NativePlaybackQueue: View {
     @ObservedObject var model: NativeAppModel
+    @AppStorage(NativePreferences.theme) private var theme: NativeTheme = .green
     @Environment(\.dismiss) private var dismiss
     @State private var confirmClear = false
     @State private var editMode: EditMode = .inactive
     @State private var isSavingOrder = false
     @State private var snapshot: NativePlaylistSnapshot?
     @State private var savedQueue = false
+    @State private var showSearch = false
 
     var body: some View {
         NavigationStack {
@@ -733,14 +735,14 @@ private struct NativePlaybackQueue: View {
                 if let track = model.current {
                     Section("正在播放") { row(track, icon: model.isPlaying ? "waveform" : "pause.fill") }
                 }
-                Section("接下来 · \(model.queue.count)") {
-                    if model.queue.isEmpty {
-                        Text("待播列表为空").foregroundStyle(.secondary)
+                Section {
+                    if model.roomTracks.isEmpty {
+                        Text(model.usesRandomRoomPool ? "点歌池为空，添加歌曲后会随机选出下一首。" : "待播列表为空").foregroundStyle(.secondary)
                     }
-                    ForEach(model.queue) { track in
-                        row(track, icon: nil)
+                    ForEach(model.roomTracks) { track in
+                        row(track, icon: nil, status: poolStatus(track))
                             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                if model.roomId == nil {
+                                if model.roomId == nil || model.usesRandomRoomPool {
                                     Button("移除", role: .destructive) { Task { await model.removeFromQueue(track) } }
                                 }
                             }
@@ -749,7 +751,9 @@ private struct NativePlaybackQueue: View {
                                     Button("下一首播放", systemImage: "text.line.first.and.arrowtriangle.forward") {
                                         Task { await model.playNext(track) }
                                     }
-                                    Button("移除", systemImage: "xmark", role: .destructive) {
+                                }
+                                if model.roomId == nil || model.usesRandomRoomPool {
+                                    Button(model.usesRandomRoomPool ? "从点歌池移除" : "移除", systemImage: "xmark", role: .destructive) {
                                         Task { await model.removeFromQueue(track) }
                                     }
                                 }
@@ -757,10 +761,16 @@ private struct NativePlaybackQueue: View {
                             .moveDisabled(isSavingOrder)
                     }
                     .onMove(perform: model.roomId == nil ? moveQueue : nil)
+                } header: {
+                    Text("\(model.usesRandomRoomPool ? "点歌池" : "接下来") · \(model.roomTracks.count)")
+                } footer: {
+                    if model.usesRandomRoomPool {
+                        Text("播过的歌曲自动移出点歌池，下一首从剩余歌曲中随机选出。移除当前歌曲不会打断本次播放。")
+                    }
                 }
             }
             .environment(\.editMode, $editMode)
-            .navigationTitle(model.roomId == nil ? "个人待播列表" : "正在一起听")
+            .navigationTitle(model.roomId == nil ? "个人待播列表" : model.usesRandomRoomPool ? "房间点歌池" : "正在一起听")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("完成") { dismiss() } }
@@ -779,6 +789,15 @@ private struct NativePlaybackQueue: View {
                             Button("清空", role: .destructive) { confirmClear = true }
                         }
                     }
+                } else if model.usesRandomRoomPool {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("加歌", systemImage: "plus") {
+                            model.clearSearch()
+                            model.searchPlatform = "all"
+                            showSearch = true
+                        }
+                        .accessibilityIdentifier("queue.pool.add")
+                    }
                 }
             }
             .confirmationDialog("清空待播列表？", isPresented: $confirmClear, titleVisibility: .visible) {
@@ -787,6 +806,7 @@ private struct NativePlaybackQueue: View {
             .sheet(item: $snapshot) { source in
                 NativePlaylistSnapshotView(model: model, source: source, onSave: { savedQueue = true })
             }
+            .sheet(isPresented: $showSearch) { NativeSearchView(model: model, palette: theme) }
         }
         .presentationDragIndicator(.visible)
     }
@@ -803,12 +823,19 @@ private struct NativePlaybackQueue: View {
         }
     }
 
-    private func row(_ track: MusicTrack, icon: String?) -> some View {
+    private func poolStatus(_ track: MusicTrack) -> String? {
+        guard model.usesRandomRoomPool else { return nil }
+        if model.current?.id == track.id { return "正在播放" }
+        return model.queue.first?.id == track.id ? "下一首" : nil
+    }
+
+    private func row(_ track: MusicTrack, icon: String?, status: String? = nil) -> some View {
         HStack(spacing: 12) {
             PlayerArtwork(url: track.cover).frame(width: 42, height: 42).clipShape(RoundedRectangle(cornerRadius: 7))
             VStack(alignment: .leading, spacing: 3) {
                 Text(track.title).font(.subheadline.weight(.semibold)).lineLimit(1)
                 Text(track.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                if let status { Text(status).font(.caption2).foregroundStyle(playerAccent) }
             }
             Spacer()
             if let icon { Image(systemName: icon).foregroundStyle(playerAccent) }

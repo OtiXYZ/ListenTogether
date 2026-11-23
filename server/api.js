@@ -12,6 +12,7 @@ import { createClientDiagnostics, MAX_BATCH_BYTES, PLAYBACK_FEEDBACK_PATH, playb
 import { BILIBILI_SOURCE_ID, bilibiliVideoURL, readBilibiliTrack, readBilibiliVideo, streamBilibiliAudio } from './bilibili.js';
 
 import { createPlaybackSpaces, LEGACY_ROOM_ID } from './playback-spaces.js';
+import { changeRoomMode, prepareRoomDraw, randomRoom, roomPlayback, roomPool, ROOM_POOL_LIMIT } from './room-playback.js';
 import { createTrackDiscovery, STARTER_TRACKS } from './recommendations.js';
 import { createHomeCharts } from './home-charts.js';
 import { createHomeDaily, QQ_DAILY_KEY_URL, validQQDailyKey } from './home-daily.js';
@@ -401,7 +402,7 @@ function restartTrack(state, now, prepare = false) {
   }
 }
 
-function advance(state, now, prepare = false, natural = false) {
+function advance(state, now, prepare = false, natural = false, random = Math.random) {
   const preparing = state.transitionStartedAt != null;
   const solo = state.soloPlayback;
   let reopened = false;
@@ -420,6 +421,10 @@ function advance(state, now, prepare = false, natural = false) {
       }
     }
   }
+  if (randomRoom(state) && !state.queueFinished && state.current) {
+    state.roomPlayback.pool = roomPool(state).filter(track => track.id !== state.current.id);
+  }
+  prepareRoomDraw(state, random);
   delete state.transitionStartedAt;
   state.playbackVersion++;
   state.queueFinished = !state.queue.length;
@@ -433,6 +438,7 @@ function advance(state, now, prepare = false, natural = false) {
   if (solo && !reopened) rememberSoloTrack(solo, state.current, SOLO_QUEUE_LIMIT);
   state.current = state.queue.shift();
   if (solo) forgetSoloQueueTrack(solo, state.current.id);
+  prepareRoomDraw(state, random);
   state.position = 0;
   state.updatedAt = now;
   state.votes = [];
@@ -443,20 +449,20 @@ function advance(state, now, prepare = false, natural = false) {
   return true;
 }
 
-function advanceFromVote({ state, revision }, now, threshold) {
+function advanceFromVote({ state, revision }, now, threshold, random = Math.random) {
   const fromTrackId = state.current?.id ?? null;
-  if (!advance(state, now, true)) return false;
+  if (!advance(state, now, true, false, random)) return false;
   state.lastVoteSkip = { revision: revision + 1, fromTrackId, toTrackId: state.current.id, threshold };
   return true;
 }
 
 // Reconcile even when no browser reports ended. The next track gets its own
 // clock anchor rather than inheriting time lost to a delayed room update.
-function reconcilePlayback(state, now) {
+function reconcilePlayback(state, now, random = Math.random) {
   if (!state.playing) {
     if (!state.queueFinished || !state.queue.length) return false;
     state.playing = true;
-    return advance(state, now, true);
+    return advance(state, now, true, false, random);
   }
   if (!state.current?.duration || elapsed(state, now) < state.current.duration) return false;
   if (state.soloPlayback?.sleepAfter?.trackId === state.current.id) {
@@ -468,7 +474,7 @@ function reconcilePlayback(state, now) {
     state.playbackVersion++;
     return true;
   }
-  advance(state, now, true, true);
+  advance(state, now, true, true, random);
   return true;
 }
 
@@ -553,13 +559,14 @@ function settleTransition(state, transition, now) {
 }
 
 function snapshot(row, online, now, transition) {
-  const { recent, transitionStartedAt, queueFinished, activities, xenoRequests, xenoSkipVotes, soloPlayback, ...publicState } = row.state;
+  const { recent, transitionStartedAt, queueFinished, activities, xenoRequests, xenoSkipVotes, soloPlayback, roomPlayback: _roomPlayback, ...publicState } = row.state;
   return {
     ...clone(publicState), revision: row.revision, members: online.members, threshold: majority(online.members.length),
     activities: [...activities, ...online.joins].sort((a, b) => b.time - a.time).slice(0, ROOM_ACTIVITY_LIMIT),
     transition,
     startAt: row.state.playing && row.state.updatedAt > now ? row.state.updatedAt : null,
-    ...(soloPlayback ? { playbackOrder: playbackOrder(row.state), sleepAfterTrack: Boolean(soloPlayback.sleepAfter) } : {}),
+    ...(soloPlayback ? { playbackOrder: playbackOrder(row.state), sleepAfterTrack: Boolean(soloPlayback.sleepAfter) }
+      : { roomPlayback: clone(roomPlayback(row.state)) }),
   };
 }
 
@@ -576,24 +583,26 @@ async function saveCAS(db, revision, state, id = ROOM_ID) {
   return Number(result.meta?.changes ?? result.changes ?? 0) > 0;
 }
 
-async function readRoom(db, online, clock, readiness, report, { id = ROOM_ID, key = db } = {}) {
+async function readRoom(db, online, clock, readiness, report, { id = ROOM_ID, key = db, random = Math.random } = {}) {
   for (let attempt = 0; attempt < 4; attempt++) {
     const row = await roomRow(db, clock(), { id });
     // Choose a future start after the SQL reads so slow storage cannot eat
     // the entire lead time before the scheduling CAS even begins.
     const now = clock();
     const active = new Set(online.members.map(member => member.id));
+    const previousNext = row.state.queue[0]?.id;
+    prepareRoomDraw(row.state, random);
     const votes = row.state.votes.filter(name => active.has(name));
-    let changed = JSON.stringify(votes) !== JSON.stringify(row.state.votes);
+    let changed = previousNext !== row.state.queue[0]?.id || JSON.stringify(votes) !== JSON.stringify(row.state.votes);
     row.state.votes = votes;
     const transition = transitionStatus(key, row.state, online, readiness, report);
     changed = clearInactiveSleepTimer(row.state, online) || changed;
     changed = settleTransition(row.state, transition, now) || changed;
-    changed = reconcilePlayback(row.state, now) || changed;
+    changed = reconcilePlayback(row.state, now, random) || changed;
     const threshold = majority(online.members.length);
     const qualified = row.state.queue.length && row.state.votes.length >= threshold;
     if (!changed && !qualified) return snapshot(row, online, now, transition);
-    if (qualified) advanceFromVote(row, now, threshold);
+    if (qualified) advanceFromVote(row, now, threshold, random);
     if (await saveCAS(db, row.revision, row.state, id)) {
       return snapshot({ revision: row.revision + 1, state: row.state }, online, now, transitionStatus(key, row.state, online, readiness));
     }
@@ -936,7 +945,7 @@ async function knownTrack(db, username, trackId, now, searchedTrack, id = ROOM_I
     if (track) return track;
   }
   const row = await roomRow(db, now, { id });
-  const shared = [row.state.current, ...row.state.queue, ...(row.state.recent || [])].find(track => track?.id === trackId);
+  const shared = [row.state.current, ...row.state.queue, ...roomPool(row.state), ...(row.state.recent || [])].find(track => track?.id === trackId);
   if (shared) return shared;
   const own = await library(db, username);
   const saved = [...own.favorites, ...own.history].find(track => track.id === trackId);
@@ -1132,7 +1141,11 @@ async function xenoPlayback(db, clock) {
   const now = clock();
   // Apply the normal end-of-track rules to this snapshot without writing
   // room state or advancing the browser's readiness barrier.
+  const generation = state.playbackVersion;
   reconcilePlayback(state, now);
+  // The first projected track was already drawn and committed. A further
+  // random draw belongs to the next room mutation, so do not advertise it yet.
+  const uncommittedRandomNext = randomRoom(state) && generation !== state.playbackVersion;
   const track = state.queueFinished ? null : state.current;
   return {
     current: track ? {
@@ -1143,7 +1156,7 @@ async function xenoPlayback(db, clock) {
     positionSeconds: track ? elapsed(state, now) : 0,
     durationSeconds: track?.duration || 0,
     playing: Boolean(track && state.playing && state.updatedAt <= now),
-    nextTitle: xenoNextTitle(state),
+    nextTitle: uncommittedRandomNext ? null : xenoNextTitle(state),
   };
 }
 
@@ -1185,6 +1198,10 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
   const solo = space.kind === 'solo';
   const soloAction = SOLO_ACTIONS.has(data.action);
   if (soloAction && !solo) bad('unknown-action', '未知房间操作。');
+  if (data.action === 'room-playback-mode') {
+    if (solo) bad('unknown-action', '独听请使用个人播放模式。');
+    if (!['sequential', 'random'].includes(data.mode)) bad('invalid-room-mode', '请选择按点歌顺序播放或随机播放。');
+  }
   if (['previous', 'playback-order', 'sleep-after-track', 'replace-source', 'takeover'].includes(data.action) &&
       ((!Object.hasOwn(data, 'currentId') || (data.currentId !== null && typeof data.currentId !== 'string'))
         || !Number.isSafeInteger(data.playbackVersion))) {
@@ -1211,7 +1228,7 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
       if (!track) bad('unknown-track', '搜索结果已过期，请重新点歌。', 403);
     }
     const sleepChanged = clearInactiveSleepTimer(state, online);
-    if (data.action !== 'ended' && reconcilePlayback(state, now)) {
+    if (data.action !== 'ended' && reconcilePlayback(state, now, random)) {
       await saveCAS(db, row.revision, state, space.id);
       continue;
     }
@@ -1248,6 +1265,21 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
       state.playbackVersion++;
       delete state.transitionStartedAt;
       if (state.soloPlayback.sleepAfter) state.soloPlayback.sleepAfter.trackId = track.id;
+    } else if (data.action === 'room-playback-mode') {
+      if (!changeRoomMode(state, data.mode, random) && !sleepChanged) {
+        return { room: snapshot(row, online, now, transitionStatus(space.key, state, online, readiness)), skipped: false };
+      }
+    } else if (data.action === 'enqueue' && randomRoom(state)) {
+      const pool = roomPool(state);
+      if (pool.some(item => item.id === track.id)) bad('already-queued', '这首歌已经在点歌池中。', 409);
+      if (pool.length >= ROOM_POOL_LIMIT) bad('queue-full', `点歌池最多容纳 ${ROOM_POOL_LIMIT} 首歌曲。`, 409);
+      const requested = { ...withTrackVip(track), requestedBy: username };
+      pool.push(requested);
+      if (!state.current) { state.current = requested; state.position = 0; state.updatedAt = now; state.playbackVersion++; }
+      prepareRoomDraw(state, random);
+      if (state.queueFinished) reconcilePlayback(state, now, random);
+      addRoomActivity(state.activities, { type: 'request', time: now, memberId: username, trackTitle: track.title });
+      if (bridge) addXenoRecord(state, 'xenoRequests', { requestId: bridge.requestId, track: xenoTrack(track) });
     } else if (data.action === 'enqueue') {
       if (state.current?.id === track.id || state.queue.some(item => item.id === track.id)) bad('already-queued', '这首歌已经在房间播放列表中。', 409);
       const limit = solo ? SOLO_QUEUE_LIMIT : SHARED_QUEUE_LIMIT;
@@ -1257,7 +1289,7 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
       else {
         state.queue.push(requested);
         if (solo) queueSoloTrack(state.soloPlayback, requested.id);
-        if (state.queueFinished) reconcilePlayback(state, now);
+        if (state.queueFinished) reconcilePlayback(state, now, random);
       }
       addRoomActivity(state.activities, { type: 'request', time: now, memberId: username, trackTitle: track.title });
       if (bridge) addXenoRecord(state, 'xenoRequests', { requestId: bridge.requestId, track: xenoTrack(track) });
@@ -1275,6 +1307,10 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
     } else if (data.action === 'next' && solo) {
       if (!playbackOrder(state).canNext) bad('empty-queue', '待播列表没有下一首歌曲。', 409);
       skipped = advance(state, now, state.transitionStartedAt != null);
+    } else if (data.action === 'remove' && randomRoom(state)) {
+      if (!roomPool(state).some(track => track.id === data.trackId)) bad('not-queued', '这首歌已经不在点歌池中。', 404);
+      state.roomPlayback.pool = roomPool(state).filter(track => track.id !== data.trackId);
+      prepareRoomDraw(state, random);
     } else if (data.action === 'remove') {
       if (!state.queue.some(track => track.id === data.trackId)) bad('not-queued', '这首歌已经不在待播列表中。', 404);
       state.queue = state.queue.filter(track => track.id !== data.trackId);
@@ -1308,12 +1344,12 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
       }
       state.votes.push(username);
       const threshold = majority(online.members.length);
-      if (state.votes.length >= threshold) skipped = advanceFromVote(row, now, threshold);
+      if (state.votes.length >= threshold) skipped = advanceFromVote(row, now, threshold, random);
     } else if (data.action === 'ended') {
       if (data.currentId !== state.current?.id || (!Object.hasOwn(data, 'playbackVersion') && data.revision !== row.revision)) bad('stale-playback', '歌曲状态已更新。', 409);
       if (!state.playing || !state.current || elapsed(state, now) < (state.current.duration || Infinity)) bad('not-ended', '歌曲尚未播放完毕。', 409);
       const previousId = state.current.id;
-      reconcilePlayback(state, now);
+      reconcilePlayback(state, now, random);
       skipped = state.current.id !== previousId;
     } else if (data.action === 'rename') {
       if (typeof data.name !== 'string' || !data.name.trim() || [...data.name.trim()].length > 24) bad('invalid-name', '房间名称需要 1 到 24 个字。');
@@ -1574,7 +1610,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
       const time = now();
       const { space, owner } = await scope(time);
       const online = await onlineRoom(space.env, owner.allowedNames, time, space);
-      const room = await readRoom(env.DB, online, now, readinessByRoom, undefined, space);
+      const room = await readRoom(env.DB, online, now, readinessByRoom, undefined, { ...space, random });
       return { room, space, owner };
     });
   }
@@ -1648,7 +1684,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
             if (env.SESSION_CACHE) await env.DB.refreshAuthRevision?.();
             const online = await onlineRoom(env, await allowedNames(env), time);
             const track = xenoSearchCatalog.get(env.DB, trackId, time);
-            return mutateRoom(env.DB, 'Xeno', online, { action: 'enqueue', trackId }, time, null, readinessByRoom, withTrackVip, { bridge: { track, requestId } });
+            return mutateRoom(env.DB, 'Xeno', online, { action: 'enqueue', trackId }, time, null, readinessByRoom, withTrackVip, { random, bridge: { track, requestId } });
           });
           return json(result);
         }
@@ -1973,6 +2009,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
           : ownsSoloOutput(soloDevice, owner.sidHash, device) ? 'local' : 'remote' } : {};
         return roomWithSharing({
           ...publicRoom, ...soloOutput, current: withTrackVip(room.current), queue: room.queue.map(withTrackVip),
+          ...(room.roomPlayback ? { roomPlayback: { ...room.roomPlayback, pool: room.roomPlayback.pool.map(withTrackVip) } } : {}),
         }, space.env, scopedOffers, owner.allowedNames, owner, now());
       };
       const searchedTrack = trackId => searchCatalog.get(session.sidHash, trackId, now());
@@ -2141,7 +2178,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
               assertSoloOutput(state, currentSession.sidHash, device);
             }
             const report = { currentId: data.currentId, playbackVersion: data.playbackVersion, sidHash: currentSession.sidHash };
-            const room = await readRoom(env.DB, online, now, readinessByRoom, report, space);
+            const room = await readRoom(env.DB, online, now, readinessByRoom, report, { ...space, random });
             result = { room, skipped: false };
           } else {
             result = await mutateRoom(env.DB, currentSession.username, online, data, currentTime, searchedTrack, readinessByRoom, withTrackVip, {

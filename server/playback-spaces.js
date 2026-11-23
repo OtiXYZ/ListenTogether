@@ -13,6 +13,11 @@ const publicRoom = row => row ? { id: row.id, name: row.name } : null;
 const changed = result => Number(result.meta?.changes ?? result.changes ?? 0) > 0;
 const hashCode = code => createHash('sha256').update('tongpin-private-room\0').update(code).digest('hex');
 
+// Check the fixed flag at write time so an expired ordinary room cannot be revived.
+const CAN_RENEW_ACTIVITY = `(last_active_at > ? OR EXISTS (
+  SELECT 1 FROM room WHERE room.id = private_rooms.id AND json_extract(room.state_json, '$.fixedRoom') = 1
+))`;
+
 export function createPlaybackSpaces({ bad, initialRoom }) {
   const instances = new WeakMap();
   function instance(db) {
@@ -91,7 +96,8 @@ export function createPlaybackSpaces({ bad, initialRoom }) {
 
   async function lease(db, row, time) {
     if (row.last_active_at > time - PRESENCE_WRITE_INTERVAL) return;
-    await db.prepare('UPDATE private_rooms SET last_active_at = ? WHERE id = ? AND last_active_at > ? AND last_active_at < ?')
+    await db.prepare(`UPDATE private_rooms SET last_active_at = ?
+      WHERE id = ? AND ${CAN_RENEW_ACTIVITY} AND last_active_at < ?`)
       .bind(time, row.id, time - ROOM_ABSENCE_LIMIT, time).run();
   }
 
@@ -100,7 +106,7 @@ export function createPlaybackSpaces({ bad, initialRoom }) {
     if (!departing || departing === destination || !ROOM_ID_PATTERN.test(departing)) return;
     const db = env.DB;
     await db.prepare(`UPDATE private_rooms SET last_active_at = ?
-      WHERE id = ? AND last_active_at > ? AND last_active_at < ?
+      WHERE id = ? AND ${CAN_RENEW_ACTIVITY} AND last_active_at < ?
         AND EXISTS (SELECT 1 FROM private_room_sessions WHERE sid_hash = ? AND room_id = ?)`)
       .bind(time, departing, time - ROOM_ABSENCE_LIMIT, time, session.sidHash, departing).run();
   }
