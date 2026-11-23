@@ -226,6 +226,9 @@ final class NativeAppModel: ObservableObject {
     @Published private(set) var previewLoading = false
     @Published var roomActivities: [[String: Any]] = []
     @Published var playbackOrder = "off"
+    @Published private(set) var roomPlaybackMode = "sequential"
+    @Published private(set) var roomSongPool: [MusicTrack] = []
+    @Published private(set) var isChangingRoomPlayback = false
     @Published var canNext = false
     @Published var sleepAfterTrack = false
     @Published private(set) var sleepDeadline: Date?
@@ -396,6 +399,13 @@ final class NativeAppModel: ObservableObject {
 
     private var roomPath: String { scoped("/api/room") }
     var queueRevision: Int { revision }
+    var usesRandomRoomPool: Bool { roomId != nil && roomPlaybackMode == "random" }
+    var roomTracks: [MusicTrack] { usesRandomRoomPool ? roomSongPool : queue }
+
+    func isQueued(_ track: MusicTrack) -> Bool {
+        if usesRandomRoomPool { return roomSongPool.contains { $0.id == track.id } }
+        return current?.id == track.id || queue.contains { $0.id == track.id }
+    }
     private var spacesActionPath: String { "/api/spaces?device=\(soloDevice)" }
     func scoped(_ path: String) -> String {
         path + (path.contains("?") ? "&" : "?") + "space=" + scope
@@ -526,6 +536,9 @@ final class NativeAppModel: ObservableObject {
         if playbackChanged { failedIntent = nil }
         current = track
         queue = (room["queue"] as? [Any] ?? []).compactMap(MusicTrack.init)
+        let roomPlayback = room["roomPlayback"] as? [String: Any] ?? [:]
+        roomPlaybackMode = roomId != nil && roomPlayback["mode"] as? String == "random" ? "random" : "sequential"
+        roomSongPool = roomId == nil ? [] : (roomPlayback["pool"] as? [Any] ?? []).compactMap(MusicTrack.init)
         roomName = room["roomName"] as? String ?? "独自听"
         roomMembers = room["members"] as? [[String: Any]] ?? []
         roomActivities = room["activities"] as? [[String: Any]] ?? []
@@ -541,7 +554,7 @@ final class NativeAppModel: ObservableObject {
         canRetryPlayback = failedIntent != nil && failedIntent == currentIntent
         let order = room["playbackOrder"] as? [String: Any] ?? [:]
         playbackOrder = order["shuffle"] as? Bool == true ? "shuffle" : order["repeat"] as? String ?? "off"
-        canNext = roomId != nil ? !queue.isEmpty : order["canNext"] as? Bool ?? !queue.isEmpty
+        canNext = roomId != nil ? roomPlayback["canNext"] as? Bool ?? !queue.isEmpty : order["canNext"] as? Bool ?? !queue.isEmpty
         sleepAfterTrack = room["sleepAfterTrack"] as? Bool ?? false
         let playing = track != nil && (room["playing"] as? Bool ?? false)
         let remote = roomId == nil && room["soloOutput"] as? String == "remote"
@@ -780,6 +793,7 @@ final class NativeAppModel: ObservableObject {
         stopPreview()
         let playbackScope = scopeGeneration
         let roomID = roomId
+        let addingToExistingPool = usesRandomRoomPool && current != nil
         isLoading = true
         defer { isLoading = false }
         do {
@@ -790,7 +804,7 @@ final class NativeAppModel: ObservableObject {
             } else {
                 try await mutate("enqueue", ["trackId": track.id])
                 guard playbackScope == scopeGeneration, roomId == roomID else { return }
-                if current?.id == track.id, !isPlaying { try await prepare(track, announce: true) }
+                if current?.id == track.id, !isPlaying, !addingToExistingPool { try await prepare(track, announce: true) }
             }
         } catch { errorMessage = error.localizedDescription }
     }
@@ -828,6 +842,14 @@ final class NativeAppModel: ObservableObject {
     func add(_ track: MusicTrack) async { await roomAction("enqueue", ["trackId": track.id]) }
     func playNext(_ track: MusicTrack) async { await roomAction("play-next", ["trackId": track.id]) }
     func removeFromQueue(_ track: MusicTrack) async { await roomAction("remove", ["trackId": track.id]) }
+    func setRoomPlaybackMode(_ mode: String) async {
+        guard roomId != nil, ["sequential", "random"].contains(mode), mode != roomPlaybackMode,
+              !isChangingRoomPlayback else { return }
+        let playbackScope = scopeGeneration
+        isChangingRoomPlayback = true
+        defer { if playbackScope == scopeGeneration { isChangingRoomPlayback = false } }
+        await roomAction("room-playback-mode", ["mode": mode])
+    }
     func reorderQueue(_ track: MusicTrack, before: MusicTrack?) async {
         guard roomId == nil else { return }
         await roomAction("reorder", ["trackId": track.id, "beforeTrackId": before?.id as Any? ?? NSNull(), "revision": revision])
@@ -1546,6 +1568,10 @@ final class NativeAppModel: ObservableObject {
         isPlaying = false
         position = 0
         queue = []
+        roomSongPool = []
+        roomPlaybackMode = "sequential"
+        isChangingRoomPlayback = false
+        canNext = false
         roomId = id
         roomSourceSharing = nil
         startAt = nil

@@ -334,6 +334,7 @@ struct NativeAppView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         if roomInfo {
+                            roomPlaybackSettings
                             roomSourceSharing
                             sectionTitle("一起听的人")
                             ForEach(Array(model.roomMembers.enumerated()), id: \.offset) { _, item in
@@ -404,24 +405,22 @@ struct NativeAppView: View {
                                     Button { presentSearch() } label: { Label("点一首歌", systemImage: "plus") }
                                         .buttonStyle(NativeActionStyle(palette: palette, prominent: true))
                                     Button("投票切歌") { Task { await model.next() } }
-                                        .buttonStyle(NativeActionStyle(palette: palette)).disabled(model.queue.isEmpty)
+                                        .buttonStyle(NativeActionStyle(palette: palette)).disabled(!model.canNext)
                                 }
                             }.padding(15).background(palette.hero, in: RoundedRectangle(cornerRadius: 16))
-                            sectionTitle("接下来播放 · \(model.queue.count)")
-                            if model.queue.isEmpty {
+                            sectionTitle("\(model.usesRandomRoomPool ? "点歌池" : "接下来播放") · \(model.roomTracks.count)")
+                            if model.usesRandomRoomPool {
+                                Text("播过的歌曲自动移出点歌池，下一首从剩余歌曲中随机选出。移除正在播放的歌曲不会打断本次播放。")
+                                    .font(.footnote).foregroundStyle(palette.muted)
+                            }
+                            if model.roomTracks.isEmpty {
                                 VStack(spacing: 10) {
                                     Image(systemName: "music.note.list").font(.title2)
-                                    Text("下一首，想听什么？").font(.headline)
+                                    Text(model.usesRandomRoomPool ? "往点歌池放几首喜欢的歌" : "下一首，想听什么？").font(.headline)
                                     Button("从我的音乐点歌") { model.tab = 2 }.font(.subheadline)
                                 }.frame(maxWidth: .infinity).padding(28).foregroundStyle(palette.muted)
                             }
-                            ForEach(model.queue) { track in
-                                HStack(spacing: 10) {
-                                    Artwork(url: track.cover, size: 46).clipShape(.rect(cornerRadius: 7))
-                                    VStack(alignment: .leading) { Text(track.title).font(.subheadline.bold()); Text(track.artist).font(.caption).foregroundStyle(palette.muted) }.lineLimit(1)
-                                    Spacer()
-                                }.padding(.vertical, 5)
-                            }
+                            ForEach(model.roomTracks) { track in roomQueueRow(track) }
                         }
                     }.padding(.horizontal, 20).padding(.bottom, 22)
                 }
@@ -430,6 +429,54 @@ struct NativeAppView: View {
         .confirmationDialog("确定离开房间？", isPresented: $showLeave, titleVisibility: .visible) {
             Button("离开房间", role: .destructive) { Task { await model.leaveRoom(); roomInfo = false } }
         }
+    }
+
+    private var roomPlaybackSettings: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            sectionTitle("播放方式")
+            Picker("播放方式", selection: Binding(get: { model.roomPlaybackMode }, set: { mode in
+                Task { await model.setRoomPlaybackMode(mode) }
+            })) {
+                Text("按点歌顺序").tag("sequential")
+                Text("随机播放").tag("random")
+            }
+            .pickerStyle(.segmented)
+            .disabled(model.isChangingRoomPlayback)
+            .accessibilityIdentifier("room.playbackMode")
+            Text(model.usesRandomRoomPool
+                 ? "所有人共用一个点歌池，播过自动移除，可随时加歌或移除；下一首从剩余歌曲中统一随机选出。"
+                 : "按点歌先后依次播放。切换为随机播放后，当前歌曲和待播歌曲会加入点歌池。")
+                .font(.footnote).foregroundStyle(palette.muted)
+        }
+        .modifier(RoomCard(palette: palette))
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.23), value: model.roomPlaybackMode)
+    }
+
+    private func roomQueueRow(_ track: MusicTrack) -> some View {
+        HStack(spacing: 10) {
+            Artwork(url: track.cover, size: 46).clipShape(.rect(cornerRadius: 7))
+            VStack(alignment: .leading, spacing: 4) {
+                Text(track.title).font(.subheadline.bold()).lineLimit(1)
+                Text(track.artist).font(.caption).foregroundStyle(palette.muted).lineLimit(1)
+                if model.usesRandomRoomPool {
+                    if model.current?.id == track.id {
+                        Text("正在播放").font(.caption2).foregroundStyle(palette.accent)
+                    } else if model.queue.first?.id == track.id {
+                        Text("下一首").font(.caption2).foregroundStyle(palette.accent)
+                    }
+                }
+            }
+            Spacer()
+            if model.usesRandomRoomPool {
+                Button { Task { await model.removeFromQueue(track) } } label: {
+                    Image(systemName: "xmark").frame(width: 40, height: 44)
+                }
+                .buttonStyle(.plain).foregroundStyle(palette.muted)
+                .accessibilityLabel("从点歌池移除\(track.title)")
+                .accessibilityIdentifier("room.pool.remove." + track.id)
+            }
+        }
+        .padding(.vertical, 5)
     }
 
     private var roomSourceSharing: some View {
@@ -1080,7 +1127,7 @@ private struct NativeSongRow: View {
     let palette: NativeTheme
     let fromSearch: Bool
     @State private var savingTrack = false
-    private var queued: Bool { model.current?.id == track.id || model.queue.contains { $0.id == track.id } }
+    private var queued: Bool { model.isQueued(track) }
     private var inRoom: Bool { model.roomId != nil }
 
     var body: some View {
@@ -1117,7 +1164,7 @@ private struct NativeSongRow: View {
                     .frame(width: 40, height: 44)
             }.buttonStyle(.plain).disabled(queued)
                 .foregroundStyle(queued ? palette.muted : palette.accent)
-                .accessibilityLabel(inRoom ? (queued ? "已在房间" : "点这首") : (queued ? "已在待播" : "加入待播"))
+                .accessibilityLabel(inRoom ? (model.usesRandomRoomPool ? (queued ? "已在点歌池" : "加入点歌池") : (queued ? "已在房间" : "点这首")) : (queued ? "已在待播" : "加入待播"))
             if !inRoom || (fromSearch && track.platform == "bilibili") {
                 Menu {
                     if !inRoom {
