@@ -1,3 +1,4 @@
+import { isRandomRoom, roomRequestIds, roomTrackAdded } from './room-playback.js';
 import { appPath, isBilibiliMediaURL } from './app-path.js';
 import { formatAudioQuality } from './audio-player.js';
 import { formatTime } from './room-client.js';
@@ -104,8 +105,18 @@ export class BilibiliLibrary {
   }
 
   refreshPlaylist() {
-    if (!this.playlistId || !this.results.length) return;
-    const { ids, disabled } = this.playlistResultState(this.client.getState());
+    if (!this.results.length) return;
+    const state = this.client.getState();
+    const target = isRandomRoom(state) ? '点歌池' : state.playbackScope === 'room' ? '房间' : '待播列表';
+    for (const button of this.resultsPane.querySelectorAll('[data-bili-action="queue"]')) {
+      const added = roomTrackAdded(state, button.dataset.id);
+      button.disabled = added || state.connected === false || this.pending.has(button.dataset.id);
+      button.textContent = added ? `已在${target}` : `加入${target}`;
+      const track = this.results.find(track => track.id === button.dataset.id);
+      button.setAttribute('aria-label', `${added ? '已在' : '加入'}${target}：${track?.title || ''}`);
+    }
+    if (!this.playlistId) return;
+    const { ids, disabled } = this.playlistResultState(state);
     for (const button of this.resultsPane.querySelectorAll('[data-bili-action="playlist-add"]')) {
       const added = ids.has(button.dataset.id);
       const unavailable = added || disabled || this.pending.has(button.dataset.id);
@@ -119,9 +130,9 @@ export class BilibiliLibrary {
     if (this.closed) return;
     const state = this.client.getState();
     const savedIds = new Set((state.bilibiliVideos || []).map(track => track.id));
-    const queuedIds = new Set([state.currentId, ...(state.queue || [])]);
+    const queuedIds = new Set([...(isRandomRoom(state) ? [] : [state.currentId]), ...roomRequestIds(state)]);
     const inRoom = state.playbackScope === 'room';
-    const queueTarget = inRoom ? '房间' : '待播列表';
+    const queueTarget = isRandomRoom(state) ? '点歌池' : inRoom ? '房间' : '待播列表';
     const playlist = this.playlistId ? this.playlistResultState(state) : null;
     const focused = this.resultsPane.contains(document.activeElement)
       ? document.activeElement.closest('button[data-bili-action][data-id]') : null;
@@ -144,7 +155,7 @@ export class BilibiliLibrary {
           <button type="button" class="button outline" data-bili-action="preview" data-id="${id}" aria-label="试听 ${title}">试听</button>
           ${playlist ? `<button type="button" class="button outline" data-bili-action="playlist-add" data-id="${id}" aria-label="将 ${title} 加入歌单" ${playlist.ids.has(track.id) || playlist.disabled || pending ? 'disabled' : ''}>${playlist.ids.has(track.id) ? '已加入' : '加入歌单'}</button>`
           : `<button type="button" class="button outline" data-bili-action="save" data-id="${id}" aria-label="收藏 ${title}" ${saved || pending ? 'disabled' : ''}>${saved ? '已收藏' : '收藏'}</button>
-          <button type="button" class="button outline" data-bili-action="queue" data-id="${id}" aria-label="${queued ? '已在' : '加入'}${queueTarget}：${title}" ${queued || pending ? 'disabled' : ''}>${inRoom ? (queued ? '已点歌' : '点歌') : (queued ? '已在待播' : '加入待播')}</button>`}
+          <button type="button" class="button outline" data-bili-action="queue" data-id="${id}" aria-label="${queued ? '已在' : '加入'}${queueTarget}：${title}" ${queued || pending || state.connected === false ? 'disabled' : ''}>${inRoom ? (queued ? '已点歌' : '点歌') : (queued ? '已在待播' : '加入待播')}</button>`}
         </div>
       </div>`;
     }).join('') || `<p class="empty-state">${escape(emptyMessage || '没有找到匹配的视频。')}</p>`;
@@ -305,7 +316,8 @@ export class BilibiliLibrary {
       }
       if (biliAction === 'queue') {
         this.stopPreview();
-        const queueTarget = this.client.getState().playbackScope === 'room' ? '房间' : '待播列表';
+        const state = this.client.getState();
+        const queueTarget = isRandomRoom(state) ? '点歌池' : state.playbackScope === 'room' ? '房间' : '待播列表';
         await this.client.addTrack(id);
         if (!this.closed) {
           this.status.textContent = `《${track.title}》已加入${queueTarget}。`;

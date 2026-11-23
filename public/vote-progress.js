@@ -1,3 +1,4 @@
+import { roomCanAdvance } from './room-playback.js';
 const fillEasing = 'cubic-bezier(.22, .75, .25, 1)';
 const bubbles = [
   { size: 5, top: 29 },
@@ -46,7 +47,7 @@ export class VoteProgress {
 
     const threshold = state.threshold || 1;
     const votes = Math.min(threshold, state.votes.length);
-    const available = state.connected !== false && state.queue.length > 0;
+    const available = state.connected !== false && roomCanAdvance(state);
     const voted = state.votes.includes(state.user.username);
     const lastSkip = state.lastVoteSkip;
     const previous = this.state;
