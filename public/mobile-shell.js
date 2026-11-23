@@ -8,7 +8,7 @@ import { dismissDialog, openSlidingDialog } from './dialog-slide.js';
 import { VoteProgress, voteProgressMarkup } from './vote-progress.js';
 import { homeDailyVisible, homeMusicSections, homeMusicTitle, renderHomeMusicPage, renderListeningHome, renderPrivateRoomGate } from './listening-home.js';
 
-export const TONGPIN_VERSION = '1.3.5';
+export const TONGPIN_VERSION = '1.3.6';
 export const ANDROID_DOWNLOAD_URL = 'https://music-direct.otisuki.xyz/music/downloads/Tongpin-Android-latest.apk';
 
 const GLYPHS = {
@@ -669,7 +669,7 @@ export class MobileShell {
     return `${this.header('首页', { showSearch: false })}
       <main class="ms-main ms-home-page">${renderListeningHome({
         tracks: this.recommendations, image: track => this.trackImage(track), icon, badge,
-        continuation: this.inRoom ? null : this.continuation, discoveries: this.inRoom ? {} : this.discoveries,
+        continuation: this.inRoom ? null : this.continuation, discoveries: this.discoveries,
         takeover: this.state.soloNeedsTakeover, remoteTrack: this.state.current,
         feeds: this.homeMusic?.feeds,
         currentId, queue, connected, scope: 'mobile', inRoom: this.inRoom, saveTrack: !this.inRoom && Boolean(this.callbacks.onSaveTrack),

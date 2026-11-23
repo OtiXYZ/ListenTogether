@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { renderHomeMusicPage, renderListeningHome } from '../public/listening-home.js';
+import { MobileShell } from '../public/mobile-shell.js';
 
 const icon = name => `<svg data-icon="${name}"></svg>`;
 const image = () => '<span class="image"></span>';
@@ -37,6 +38,23 @@ test('room home song actions enqueue into the room and daily auth state stays tr
   const feed = renderHomeMusicPage({ activeFeed: 'qq-daily', feeds: { 'qq-daily': { status: 'authorization-required' } },
     image, icon, badge, currentId: null, queue: [], connected: true, inRoom: true });
   assert.match(feed, /配置 QQ 音乐每日推荐授权/);
+});
+
+test('entering a room keeps discovered songs visible and switches their actions to room requests', () => {
+  const shell = Object.assign(Object.create(MobileShell.prototype), {
+    state: { currentId: null, queue: [], connected: true, playbackScope: 'solo' },
+    recommendations: [],
+    discoveries: { tracks: [track] },
+    callbacks: {},
+    header: () => '',
+    trackImage: image,
+  });
+  assert.match(shell.renderHome(), /data-ms-action="solo-play" data-ms-id="netease:19"/);
+  shell.state.playbackScope = 'room';
+  const html = shell.renderHome();
+  assert.match(html, /data-listening-track="netease:19"/);
+  assert.match(html, /data-ms-action="add" data-ms-id="netease:19"/);
+  assert.doesNotMatch(html, /暂时没有新歌推荐|data-ms-action="solo-play"/);
 });
 
 for (const inRoom of [false, true]) {
