@@ -232,3 +232,33 @@ test('an immediate solo skip records the first queued song before advancing', as
   assert.equal((await f.bridge('playing')).data.nextTitle, '歌曲 3');
   assert.deepEqual((await f.bridge(`events?after=${cursor}`)).data.events, [{ id: result.data.room.revision, nextTitle: '歌曲 2' }]);
 });
+
+test('legacy room random pools accept idempotent bridge requests and report only committed next draws', async t => {
+  const f = await fixture(t);
+  const alice = await f.login('Alice');
+  await f.bridge('search', { query: '歌曲' });
+  for (const id of [1, 2]) {
+    assert.equal((await f.bridge('request', { trackId: `netease:${id}`, requestId: `pool-request-${id}` })).status, 200);
+  }
+  let changed = await f.browser('/api/room', alice, { action: 'room-playback-mode', mode: 'random' });
+  assert.equal(changed.status, 200);
+  assert.deepEqual(changed.data.room.roomPlayback.pool.map(track => track.id), ['netease:1', 'netease:2']);
+  const next = changed.data.room.queue[0];
+  assert.equal((await f.bridge('request', { trackId: 'netease:3', requestId: 'pool-request-3' })).status, 200);
+  const beforeReplay = await f.storedRoom();
+  assert.deepEqual((await f.bridge('request', { trackId: 'netease:3', requestId: 'pool-request-3' })).data, { track: summary(3) });
+  assert.deepEqual(await f.storedRoom(), beforeReplay, 'a retried bridge request does not add or reroll');
+  assert.equal((await f.bridge('playing')).data.nextTitle, next.title);
+  changed = await f.browser('/api/room', alice, { action: 'play' });
+  assert.equal(changed.status, 200);
+  f.advanceTime(180_001);
+  const beforeProjection = await f.storedRoom();
+  const projected = await f.bridge('playing');
+  assert.equal(projected.data.current.title, next.title);
+  assert.equal(projected.data.nextTitle, null, 'a read-only projection cannot commit a second random draw');
+  assert.deepEqual(await f.storedRoom(), beforeProjection);
+  const settled = (await f.browser('/api/room', alice)).data.room;
+  assert.equal(settled.current.id, next.id);
+  assert.deepEqual(settled.roomPlayback.pool.map(track => track.id), ['netease:2', 'netease:3']);
+  assert.notEqual(settled.queue[0].id, settled.current.id);
+});

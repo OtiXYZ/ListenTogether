@@ -395,7 +395,7 @@ export class RoomClient {
       liked: this._library.favorites.map(track => track.id),
       bilibiliVideos: this._library.favorites.filter(track => track.platform === 'bilibili'),
       history: this._library.history.map(track => track.id),
-      requestedBy: Object.fromEntries([room.current, ...room.queue].filter(Boolean).map(track => [track.id, track.requestedBy])),
+      requestedBy: Object.fromEntries([room.current, ...room.queue, ...(room.roomPlayback?.pool || [])].filter(Boolean).map(track => [track.id, track.requestedBy])),
       view: this._view,
       roomName: room.roomName || '把日子慢慢听',
       roomDescription: '把喜欢的歌，放给同频的人听。',
@@ -419,6 +419,7 @@ export class RoomClient {
       roomJoined: !this._soloFirst || this._joinedRoom !== null,
       scopeChanging: this._scopeChanging,
       scopeVersion: this._scopeGeneration,
+      roomPlayback: this._soloFirst && !this._joinedRoom ? null : room.roomPlayback || null,
       playbackOrder: this._soloFirst && !this._joinedRoom ? room.playbackOrder || null : null,
       sleepAfterTrack: this._soloFirst && !this._joinedRoom && room.sleepAfterTrack === true,
     });
@@ -496,7 +497,7 @@ export class RoomClient {
     // Imported/favorite copies can be older than the room's current requester metadata.
     const tracks = [...this._searchTracks.values(), ...this._library.favorites, ...this._library.history,
       ...this._library.playlists.flatMap(playlist => playlist.tracks || []),
-      this._room.current, ...this._room.queue].filter(Boolean);
+      this._room.current, ...this._room.queue, ...(this._room.roomPlayback?.pool || [])].filter(Boolean);
     const unique = new Map();
     for (const track of tracks) {
       if (typeof track.id !== 'string') continue;
@@ -521,8 +522,8 @@ export class RoomClient {
 
   _applyRoom(room, serverTime, { libraryChanged = false } = {}) {
     if (!this._canApplyRoom(room, serverTime)) return false;
-    const previousCatalog = JSON.stringify([this._room.current || null, this._room.queue || [], this._room.members || []]);
-    const nextCatalog = JSON.stringify([room.current || null, room.queue || [], room.members || []]);
+    const previousCatalog = JSON.stringify([this._room.current || null, this._room.queue || [], this._room.members || [], this._room.roomPlayback?.pool || []]);
+    const nextCatalog = JSON.stringify([room.current || null, room.queue || [], room.members || [], room.roomPlayback?.pool || []]);
     const trackChanged = room.current?.id !== this._room.current?.id || room.playbackVersion !== this._room.playbackVersion;
     if (room.revision !== this._room.revision || trackChanged || room.playing !== this._room.playing) this.reportDiagnostic('room-state', { trackId: room.current?.id, playing: Boolean(room.playing), revision: room.revision, playbackVersion: room.playbackVersion, startAt: room.startAt, expectedPosition: room.position });
     this._room = clone({ ...room, queue: room.queue || [], members: room.members || [], votes: room.votes || [] });
@@ -1100,6 +1101,15 @@ export class RoomClient {
   removeTrack(trackId) { return this._roomAction({ action: 'remove', trackId }); }
   voteSkip() { return this._roomAction({ action: 'vote', currentId: this._room.current?.id ?? null }); }
   setRoomName(name) { return this._roomAction({ action: 'rename', name }); }
+  setRoomPlaybackMode(mode) {
+    if ((this._soloFirst && !this._joinedRoom) || this._scopeChanging || this._spaceOperation) {
+      return Promise.reject(new ApiError('请先进入一起听房间。', { code: 'ROOM_REQUIRED' }));
+    }
+    if (!['sequential', 'random'].includes(mode)) {
+      return Promise.reject(new ApiError('请选择有效的房间播放方式。', { code: 'INVALID_ROOM_MODE' }));
+    }
+    return this._roomAction({ action: 'room-playback-mode', mode });
+  }
   onEnded(currentId, revision, playbackVersion) { return this._roomAction({ action: 'ended', currentId, revision, ...(Number.isFinite(playbackVersion) ? { playbackVersion } : {}) }); }
 
   async saveBilibiliVideo(input) {
