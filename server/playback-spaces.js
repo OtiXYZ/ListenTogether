@@ -45,6 +45,20 @@ export function createPlaybackSpaces({ bad, initialRoom }) {
     return key ? { key, env: { ...env, PRESENCE: key.presence } } : null;
   }
 
+  async function bridgeRoom(env, id, time, { touchActivity = false } = {}) {
+    if (id === LEGACY_ROOM_ID) return { kind: 'legacy', id, key: env.DB, env };
+    const unavailable = () => bad('bridge-unavailable', '点歌联动的房间暂不可用。', 404);
+    if (typeof id !== 'string' || !ROOM_ID_PATTERN.test(id)) unavailable();
+    const room = await env.DB.prepare(`SELECT p.id, p.last_active_at FROM private_rooms AS p
+      JOIN room AS r ON r.id = p.id
+      WHERE p.id = ? AND (json_extract(r.state_json, '$.fixedRoom') = 1 OR p.last_active_at > ?)`)
+      .bind(id, time - ROOM_ABSENCE_LIMIT).first();
+    if (!room) unavailable();
+    if (touchActivity) await lease(env.DB, room, time);
+    const key = runtime(env.DB, room.id, time);
+    return { kind: 'room', id: room.id, key, env: { ...env, PRESENCE: key.presence } };
+  }
+
   function hasScopedSession(env, sidHash) {
     return instance(env.DB).fingers.has(sidHash);
   }
@@ -246,5 +260,5 @@ export function createPlaybackSpaces({ bad, initialRoom }) {
   }
 
   async function current(db, session, time) { return publicRoom(await membership(db, session, time, null, true)); }
-  return { scope, forget, cleanup, current, change, membership, existing, hasScopedSession, activeSpace, renameSolo };
+  return { scope, forget, cleanup, current, change, membership, existing, bridgeRoom, hasScopedSession, activeSpace, renameSolo };
 }
