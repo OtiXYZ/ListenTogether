@@ -27,6 +27,7 @@ async function fixture(t, configuredToken = token) {
   const dbPath = join(directory, 'room.sqlite');
   let app;
   let base;
+  let xenoRoomId;
   let now = Date.now();
   const searchCalls = [];
   const start = async () => {
@@ -40,7 +41,10 @@ async function fixture(t, configuredToken = token) {
     });
     app = createLocalServer({
       dbPath, handler, eventInterval: 60_000,
-      env: { PUBLIC_ORIGIN: 'https://listen.test', ALLOWED_USERNAMES: 'Alice,Bob', LISTEN_TOGETHER_XENO_TOKEN: configuredToken },
+      env: {
+        PUBLIC_ORIGIN: 'https://listen.test', ALLOWED_USERNAMES: 'Alice,Bob',
+        LISTEN_TOGETHER_XENO_TOKEN: configuredToken, LISTEN_TOGETHER_XENO_ROOM_ID: xenoRoomId,
+      },
     });
     const { port } = await app.listen(0, '127.0.0.1');
     base = `http://127.0.0.1:${port}`;
@@ -71,8 +75,8 @@ async function fixture(t, configuredToken = token) {
   return {
     request, bridge, login, browser, searchCalls, get base() { return base; },
     advanceTime(ms) { now += ms; },
-    storedRoom() { return app.db.prepare("SELECT revision, state_json FROM room WHERE id = 'shared'").first(); },
-    async restart() { await app.close(); await start(); },
+    storedRoom(id = 'shared') { return app.db.prepare('SELECT revision, state_json FROM room WHERE id = ?').bind(id).first(); },
+    async restart(roomId = xenoRoomId) { xenoRoomId = roomId; await app.close(); await start(); },
   };
 }
 
@@ -231,6 +235,84 @@ test('an immediate solo skip records the first queued song before advancing', as
   assert.equal(result.data.skipped, true);
   assert.equal((await f.bridge('playing')).data.nextTitle, '歌曲 3');
   assert.deepEqual((await f.bridge(`events?after=${cursor}`)).data.events, [{ id: result.data.room.revision, nextTitle: '歌曲 2' }]);
+});
+
+test('Xeno requests, playback and skip notices stay in the configured private room', async t => {
+  const f = await fixture(t);
+  const alice = await f.login('Alice');
+  const bob = await f.login('Bob');
+  const create = (cookie, name) => f.browser('/api/spaces', cookie, {
+    action: 'create', name, code: name,
+  });
+  const target = (await create(alice, 'target-room')).data.room.id;
+  const other = (await create(bob, 'another-room')).data.room.id;
+  const inRoom = id => `?space=room&roomId=${id}`;
+  const beforeLegacy = await f.storedRoom();
+  const beforeOther = await f.storedRoom(other);
+  await f.restart(target);
+  assert.equal((await f.bridge('search', { query: '歌曲' })).status, 200);
+
+  const stream = await http(f.base + '/api/room/events' + inRoom(target), {
+    headers: { host: 'listen.test', cookie: alice },
+  });
+  assert.equal(stream.statusCode, 200);
+  const reader = stream[Symbol.asyncIterator]();
+  try {
+    assert.match(new TextDecoder().decode((await reader.next()).value), /event: room/);
+    const first = await f.bridge('request', {
+      trackId: 'netease:1', requestId: 'target-1', roomId: other,
+    });
+    assert.deepEqual(first.data, { track: summary(1) });
+    assert.match(new TextDecoder().decode((await reader.next()).value), /"requestedBy":"Xeno"/);
+  } finally {
+    stream.destroy();
+  }
+  const second = await f.bridge('request', { trackId: 'netease:2', requestId: 'target-2' });
+  assert.equal(second.status, 200);
+  assert.equal((await f.bridge('playing')).data.current.title, '歌曲 1');
+  assert.equal((await f.bridge('playing')).data.nextTitle, '歌曲 2');
+  assert.deepEqual(await f.storedRoom(), beforeLegacy);
+  assert.deepEqual(await f.storedRoom(other), beforeOther);
+
+  const { cursor } = (await f.bridge('events')).data;
+  await f.browser('/api/search?q=歌曲' + '&' + inRoom(other).slice(1), bob);
+  for (const id of [1, 3]) {
+    const outside = await f.browser('/api/room' + inRoom(other), bob, {
+      action: 'enqueue', trackId: `netease:${id}`,
+    });
+    assert.equal(outside.status, 200);
+  }
+  assert.equal((await f.browser('/api/room' + inRoom(other), bob, {
+    action: 'vote', currentId: 'netease:1',
+  })).status, 200);
+  assert.deepEqual((await f.bridge(`events?after=${cursor}`)).data.events, []);
+  assert.equal(JSON.parse((await f.storedRoom(other)).state_json).xenoSkipVotes, undefined);
+
+  const firstVote = await f.browser('/api/room' + inRoom(target), alice, {
+    action: 'vote', currentId: 'netease:1',
+  });
+  assert.equal(firstVote.status, 200);
+  assert.deepEqual((await f.bridge(`events?after=${cursor}`)).data.events, [
+    { id: firstVote.data.room.revision, nextTitle: '歌曲 2' },
+  ]);
+  assert.equal((await f.bridge('playing')).data.current.title, '歌曲 2');
+});
+
+test('Xeno reports an unavailable configured room without falling back to the shared one', async t => {
+  const f = await fixture(t);
+  const before = await f.storedRoom();
+  await f.restart('00000000-0000-4000-8000-000000000000');
+  for (const [path, body] of [
+    ['playing', undefined],
+    ['events', undefined],
+    ['search', { query: '歌曲' }],
+    ['request', { trackId: 'netease:1', requestId: 'unbound-room' }],
+  ]) {
+    const result = await f.bridge(path, body);
+    assert.equal(result.status, 404);
+    assert.equal(result.data.error.code, 'bridge-unavailable');
+  }
+  assert.deepEqual(await f.storedRoom(), before);
 });
 
 test('legacy room random pools accept idempotent bridge requests and report only committed next draws', async t => {
