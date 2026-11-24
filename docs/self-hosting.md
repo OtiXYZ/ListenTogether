@@ -78,6 +78,8 @@ sudo systemctl status listentogether --no-pager
 
 Xeno 的 `/正在播放` 和 `/playing` 通过 `GET /api/xeno/playing` 读取当前曲目、服务端播放进度和下一首歌。ListenTogether 每轮切歌投票的第一票成功保存后产生通知事件，并记录当时待播队列的第一首歌。事件超过两分钟会跳过。联动默认关闭，接口仅接受不经反向代理的回环请求。
 
+多房间部署可在 ListenTogether 的私有环境配置中设置 `LISTEN_TOGETHER_XENO_ROOM_ID`，使用目标房间的 ID。点歌、播放查询与切歌通知会使用同一房间。省略此项时沿用旧共享房间。指定房间不存在或已过期时，联动会返回房间不可用。
+
 ## 现有 Nginx 站点
 
 只将 `deploy/nginx-music.conf` 的 location 片段加入 **现有 otisuki.xyz 的 TLS server 块**，或在该块内 include。不要拿片段替换整个站点文件。检查已有 `/music` location 冲突，保留其他应用、证书与默认路由。

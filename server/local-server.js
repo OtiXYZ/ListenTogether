@@ -21,7 +21,7 @@ import { MAX_BATCH_BYTES, PLAYBACK_FEEDBACK_PATH } from './client-diagnostics.js
 import { LEGACY_ROOM_ID } from './playback-spaces.js';
 
 const WEB_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
-const PRIVATE_CONFIG_KEYS = ['ALLOWED_USERNAMES', 'NETEASE_MUSIC_COOKIE', 'QQ_MUSIC_COOKIE', 'NETEASE_LOGIN_TRANSPORT', 'PUBLIC_ORIGIN', 'PUBLIC_DIRECT_ORIGIN', 'COOKIE_PATH', 'SESSION_COOKIE_NAME', 'HOMEPAGE', 'LISTEN_TOGETHER_XENO_TOKEN'];
+const PRIVATE_CONFIG_KEYS = ['ALLOWED_USERNAMES', 'NETEASE_MUSIC_COOKIE', 'QQ_MUSIC_COOKIE', 'NETEASE_LOGIN_TRANSPORT', 'PUBLIC_ORIGIN', 'PUBLIC_DIRECT_ORIGIN', 'COOKIE_PATH', 'SESSION_COOKIE_NAME', 'HOMEPAGE', 'LISTEN_TOGETHER_XENO_TOKEN', 'LISTEN_TOGETHER_XENO_ROOM_ID'];
 
 /** Local operator configuration, never part of public/ or an API response. */
 export function localMusicEnvironment({ configPath = join(WEB_ROOT, '.local/music.env'), environment = process.env } = {}) {
@@ -34,7 +34,7 @@ export function localMusicEnvironment({ configPath = join(WEB_ROOT, '.local/musi
     if (error.code !== 'ENOENT') throw error;
   }
   return Object.fromEntries(PRIVATE_CONFIG_KEYS.map(key => [key, environment[key] ?? configured[key]])
-    .filter(([, value]) => typeof value === 'string' && value));
+    .filter(([key, value]) => typeof value === 'string' && (value || key === 'LISTEN_TOGETHER_XENO_ROOM_ID')));
 }
 const BODY_LIMIT = 12_000;
 const TYPES = {
@@ -389,7 +389,7 @@ export function createLocalServer({
             await writeResponse(result, outgoing, incoming.method === 'HEAD', pathname.startsWith('/api/bilibili/media/'));
             return;
           } finally {
-            if (refreshNeeded) void queueRefresh(xenoBridge ? LEGACY_ROOM_ID : changedSpace);
+            if (refreshNeeded) void queueRefresh(changedSpace);
           }
         } finally {
           incoming.off('aborted', cancel);

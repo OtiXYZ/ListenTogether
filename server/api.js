@@ -1136,8 +1136,8 @@ function xenoNextTitle(state) {
   return state.queue.length ? xenoLabel(state.queue[0].title, '未命名歌曲') : null;
 }
 
-async function xenoPlayback(db, clock) {
-  const { state } = await roomRow(db, clock(), { initialize: false });
+async function xenoPlayback(db, id, clock) {
+  const { state } = await roomRow(db, clock(), { id, initialize: false });
   const now = clock();
   // Apply the normal end-of-track rules to this snapshot without writing
   // room state or advancing the browser's readiness barrier.
@@ -1163,6 +1163,7 @@ async function xenoPlayback(db, clock) {
 export const isXenoBridgePath = path => XENO_PATHS.has(path);
 const xenoBridgeConfigured = env => typeof env.LISTEN_TOGETHER_XENO_TOKEN === 'string'
   && XENO_TOKEN.test(env.LISTEN_TOGETHER_XENO_TOKEN);
+const xenoBridgeRoomId = env => env.LISTEN_TOGETHER_XENO_ROOM_ID ?? ROOM_ID;
 
 function authorizeXenoBridge(request, env, direct) {
   if (!direct || !xenoBridgeConfigured(env)) bad('bridge-unavailable', '点歌联动未启用。', 404);
@@ -1172,13 +1173,13 @@ function authorizeXenoBridge(request, env, direct) {
   }
 }
 
-async function xenoVoteEvents(db, params, now) {
+async function xenoVoteEvents(db, id, params, now) {
   const values = params.getAll('after');
   if (values.length > 1 || [...params.keys()].some(key => key !== 'after')
     || (values.length && (!/^\d{1,16}$/.test(values[0]) || !Number.isSafeInteger(Number(values[0]))))) {
     bad('invalid-event-cursor', '点歌联动事件游标无效。');
   }
-  const row = await db.prepare('SELECT revision, state_json FROM room WHERE id = ?').bind(ROOM_ID).first();
+  const row = await db.prepare('SELECT revision, state_json FROM room WHERE id = ?').bind(id).first();
   const cursor = row?.revision ?? 0;
   if (!values.length || Number(values[0]) > cursor) return { cursor, events: [] };
   const after = Number(values[0]);
@@ -1649,8 +1650,29 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
       const time = now();
       if (isXenoBridgePath(path)) {
         authorizeXenoBridge(request, env, directXenoBridge && path === url.pathname);
-        if (path === '/api/xeno/events' && request.method === 'GET') return json(await xenoVoteEvents(env.DB, url.searchParams, time));
-        if (path === '/api/xeno/playing' && request.method === 'GET') return json(await xenoPlayback(env.DB, now));
+        const roomId = xenoBridgeRoomId(env);
+        if (path === '/api/xeno/request' && request.method === 'POST') {
+          const data = await body(request, 1024, { checkOrigin: false });
+          const { trackId, requestId } = data;
+          if (typeof trackId !== 'string' || !/^(?:netease:\d{1,24}|qq:[A-Za-z0-9]{1,40})$/.test(trackId)
+            || typeof requestId !== 'string' || !XENO_REQUEST_ID.test(requestId)) bad('invalid-song-request', '点歌编号无效。');
+          const result = await serializeRoom(env.DB, async () => {
+            const time = now();
+            if (request.signal.aborted) bad('request-cancelled', '点歌请求已取消。', 499);
+            const space = await spaces.bridgeRoom(env, roomId, time, { touchActivity: true });
+            if (env.SESSION_CACHE) await env.DB.refreshAuthRevision?.();
+            const online = await onlineRoom(space.env, await allowedNames(env), time, space);
+            const track = xenoSearchCatalog.get(env.DB, trackId, time);
+            const result = await mutateRoom(env.DB, 'Xeno', online, { action: 'enqueue', trackId }, time, null, readinessByRoom, withTrackVip, { space, random, bridge: { track, requestId } });
+            try { onPlaybackChange?.({ kind: space.kind, id: space.id }); }
+            catch { /* Refresh failures do not undo a committed room operation. */ }
+            return result;
+          });
+          return json(result);
+        }
+        const space = await spaces.bridgeRoom(env, roomId, time);
+        if (path === '/api/xeno/events' && request.method === 'GET') return json(await xenoVoteEvents(env.DB, space.id, url.searchParams, time));
+        if (path === '/api/xeno/playing' && request.method === 'GET') return json(await xenoPlayback(env.DB, space.id, now));
         if (path === '/api/xeno/search' && request.method === 'POST') {
           const data = await body(request, 1024, { checkOrigin: false });
           const query = typeof data.query === 'string' ? data.query.trim() : '';
@@ -1672,21 +1694,6 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
           } finally {
             searchCount--;
           }
-        }
-        if (path === '/api/xeno/request' && request.method === 'POST') {
-          const data = await body(request, 1024, { checkOrigin: false });
-          const { trackId, requestId } = data;
-          if (typeof trackId !== 'string' || !/^(?:netease:\d{1,24}|qq:[A-Za-z0-9]{1,40})$/.test(trackId)
-            || typeof requestId !== 'string' || !XENO_REQUEST_ID.test(requestId)) bad('invalid-song-request', '点歌编号无效。');
-          const result = await serializeRoom(env.DB, async () => {
-            const time = now();
-            if (request.signal.aborted) bad('request-cancelled', '点歌请求已取消。', 499);
-            if (env.SESSION_CACHE) await env.DB.refreshAuthRevision?.();
-            const online = await onlineRoom(env, await allowedNames(env), time);
-            const track = xenoSearchCatalog.get(env.DB, trackId, time);
-            return mutateRoom(env.DB, 'Xeno', online, { action: 'enqueue', trackId }, time, null, readinessByRoom, withTrackVip, { random, bridge: { track, requestId } });
-          });
-          return json(result);
         }
         bad('method-not-allowed', '不支持这个请求。', 405);
       }
@@ -2183,7 +2190,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
           } else {
             result = await mutateRoom(env.DB, currentSession.username, online, data, currentTime, searchedTrack, readinessByRoom, withTrackVip, {
               space, random, sidHash: currentSession.sidHash, device, verifiedReplacement,
-              recordXenoVotes: space.kind === 'legacy' && xenoBridgeConfigured(env),
+              recordXenoVotes: space.kind !== 'solo' && xenoBridgeConfigured(env) && space.id === xenoBridgeRoomId(env),
             });
           }
           try { onPlaybackChange?.({ kind: space.kind, id: space.id, username: currentSession.username }); }
