@@ -1,6 +1,6 @@
-// Shared rooms keep the next random draw in queue[0]. This lets every client
-// preload the same track. Songs stay in the pool until their playback finishes
-// or a successful vote skips them; completed songs are consumed once.
+// Shared rooms keep the next random draw in queue[0] for all clients to preload.
+// A new request can reopen the draw until preloading or voting begins.
+// Songs are consumed when their playback ends or a vote skips them.
 export const ROOM_POOL_LIMIT = 101;
 
 export const randomRoom = state => !state.soloPlayback && state.roomPlayback?.mode === 'random';
@@ -14,13 +14,13 @@ export function roomPlayback(state) {
   };
 }
 
-export function prepareRoomDraw(state, random = Math.random) {
+export function prepareRoomDraw(state, random = Math.random, { redraw = false } = {}) {
   if (!randomRoom(state)) return;
   const pool = roomPool(state);
   const candidates = pool.filter(track => state.queueFinished || track.id !== state.current?.id);
   const previous = state.queue[0]?.id;
-  const selected = candidates.find(track => track.id === previous)
-    || candidates[Math.floor(random() * candidates.length)];
+  const retained = redraw ? null : candidates.find(track => track.id === previous);
+  const selected = retained ?? (candidates.length ? candidates[Math.floor(random() * candidates.length)] : null);
   state.queue = selected ? [selected] : [];
   if (previous !== selected?.id) state.votes = [];
 }

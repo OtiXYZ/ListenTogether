@@ -171,7 +171,10 @@ test('manual feedback carries the original failure after a periodic upload and t
   try {
     f.advance(DIAGNOSTICS_INTERVAL - 1);
     f.reporter.record('source-load', { trackId: 'qq:42', sourceHost: 'cdn.example', url: 'https://cdn.example/audio?token=secret' });
-    f.reporter.record('media-error', { trackId: 'qq:42', code: 'MEDIA_UNAVAILABLE', message: 'secret', currentTime: 41 });
+    f.reporter.record('media-error', {
+      trackId: 'qq:42', code: 'AUDIO_UNAVAILABLE', status: 422, currentTime: 0,
+      resolveStage: 'audio-url', platformLogin: 'attached', requestedQuality: 'auto', message: 'secret',
+    });
     f.advance(1);
     await f.reporter.flush();
     assert.equal(calls.length, 1);
@@ -184,7 +187,9 @@ test('manual feedback carries the original failure after a periodic upload and t
     assert.equal(request.credentials, 'same-origin');
     assert.deepEqual(request.body.context, { trackId: 'netease:12', surface: 'web' });
     assert.deepEqual(request.body.failure, {
-      action: 'media-error', trackId: 'qq:42', code: 'MEDIA_UNAVAILABLE', currentTime: 41, time: 1_000_000 + DIAGNOSTICS_INTERVAL - 1,
+      action: 'media-error', trackId: 'qq:42', code: 'AUDIO_UNAVAILABLE', status: 422, currentTime: 0,
+      resolveStage: 'audio-url', platformLogin: 'attached', requestedQuality: 'auto',
+      time: 1_000_000 + DIAGNOSTICS_INTERVAL - 1,
     });
     assert.equal(request.body.events.length, 64);
     assert.deepEqual(request.body.events.find(event => event.type === 'source-load').data, { trackId: 'qq:42', sourceHost: 'cdn.example' });

@@ -1,3 +1,5 @@
+export const NEXT_PRELOAD_WINDOW = 25;
+
 /** NTP-style samples on a monotonic local timeline, immune to wall-clock changes. */
 export class ServerClock {
   constructor({ wallNow = Date.now, monotonicNow = () => performance.now(), sampleAge = 120_000 } = {}) {

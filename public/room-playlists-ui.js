@@ -1,0 +1,276 @@
+import { dismissDialog, openSlidingDialog } from './dialog-slide.js';
+
+export class RoomPlaylistsPanel {
+  constructor({ escape, renderClose }) {
+    this.escape = escape;
+    this.dialog = document.createElement('dialog');
+    this.dialog.className = 'music-library-dialog';
+    this.dialog.setAttribute('aria-labelledby', 'room-playlists-title');
+    this.dialog.innerHTML = `
+      <header class="dialog-header">
+        <h2 id="room-playlists-title">房间歌单</h2>
+        ${renderClose()}
+      </header>
+      <div class="dialog-body">
+        <form data-form="create" class="music-library-form">
+          <label class="sr-only" for="room-playlist-name">歌单名称</label>
+          <input class="text-input" id="room-playlist-name" name="name" maxlength="40" required placeholder="歌单名称">
+          <button class="button outline" type="submit" value="empty">新建</button>
+          <button class="button outline" type="submit" value="recent">保存最近播放</button>
+        </form>
+        <label class="music-library-field" hidden><span>选择歌单</span><select data-room-playlist-picker aria-label="选择歌单"></select></label>
+        <p class="form-error" role="status"></p>
+        <section data-room-playlist-contents></section>
+        <form data-form="search" class="music-library-form" hidden>
+          <label class="sr-only" for="room-playlist-search">搜索要加入歌单的歌曲</label>
+          <input class="text-input" type="search" id="room-playlist-search" name="query" maxlength="80" required placeholder="搜索歌名或歌手">
+          <select name="platform" aria-label="搜索平台">
+            <option value="all">网易云和 QQ</option><option value="netease">网易云</option>
+            <option value="qq">QQ 音乐</option><option value="bilibili">B 站</option>
+          </select>
+          <button class="button outline" type="submit">找歌</button>
+        </form>
+        <div data-room-playlist-results aria-live="polite"></div>
+      </div>`;
+    this.dialog.addEventListener('click', event => this.click(event));
+    this.dialog.addEventListener('submit', event => this.submit(event));
+    this.picker = this.dialog.querySelector('[data-room-playlist-picker]');
+    this.picker.addEventListener('change', event => this.select(event.target.value));
+    this.dialog.addEventListener('close', () => this.reset());
+    document.body.append(this.dialog);
+  }
+
+  reset() {
+    this.unsubscribe?.();
+    this.unsubscribe = null;
+    this.read?.abort();
+    this.search?.abort();
+    this.read = null;
+    this.search = null;
+    this.client = null;
+    this.selected = null;
+    this.playlist = null;
+    this.rows = [];
+    this.listKey = null;
+    this.busy = false;
+    this.searching = false;
+    this.confirmDelete = false;
+    this.readFailure = null;
+  }
+
+  open(client) {
+    if (!client || this.dialog.open) return;
+    this.reset();
+    const state = client.getState();
+    this.client = client;
+    this.scope = state.scopeVersion;
+    this.selected = state.lastRoomPlaylistId;
+    this.dialog.querySelectorAll('form').forEach(form => form.reset());
+    this.message('');
+    this.unsubscribe = client.subscribe(next => this.update(next));
+    this.update(state);
+    openSlidingDialog(this.dialog, 'up');
+  }
+
+  message(value) { this.dialog.querySelector('.form-error').textContent = value; }
+
+  update(state) {
+    if (!this.client || state.scopeVersion !== this.scope || !Array.isArray(state.roomPlaylists)) {
+      if (this.dialog.open) void dismissDialog(this.dialog);
+      return;
+    }
+    if (state.connected && this.state?.connected === false) this.readFailure = null;
+    this.state = state;
+    const listKey = JSON.stringify(state.roomPlaylists);
+    if (this.listKey !== listKey) {
+      this.listKey = listKey;
+      const select = this.picker;
+      select.innerHTML = state.roomPlaylists.map(list => `<option value="${this.escape(list.id)}">${this.escape(list.name)}（${list.count}）</option>`).join('');
+      const chosen = state.roomPlaylists.find(list => list.id === this.selected) || state.roomPlaylists[0];
+      select.closest('label').hidden = !chosen;
+      if (chosen?.id !== this.selected) this.select(chosen?.id);
+      if (chosen) select.value = chosen.id;
+    }
+    const current = state.roomPlaylists.find(list => list.id === this.selected);
+    if (state.connected && current && this.playlist?.version !== current.version && !this.busy
+      && this.readFailure !== `${current.id}:${current.version}`) void this.load(current);
+    this.render();
+  }
+
+  select(id) {
+    this.read?.abort();
+    this.search?.abort();
+    this.read = null;
+    this.search = null;
+    this.readFailure = null;
+    this.searching = false;
+    this.selected = id;
+    this.playlist = null;
+    this.rows = [];
+    this.confirmDelete = false;
+    this.message('');
+    this.dialog.querySelector('[data-form="search"]').reset();
+    const selected = this.state?.roomPlaylists.find(list => list.id === id);
+    if (selected && this.state.connected) void this.load(selected);
+    this.render();
+  }
+
+  async load(summary) {
+    if (this.read?.version === summary.version && this.read?.id === summary.id) return;
+    this.read?.abort();
+    const request = new AbortController();
+    request.version = summary.version;
+    request.id = summary.id;
+    this.read = request;
+    try {
+      const playlist = await this.client.readRoomPlaylist(summary.id, { signal: request.signal });
+      if (!request.signal.aborted && this.read === request) {
+        this.readFailure = null;
+        this.playlist = playlist;
+        this.render();
+      }
+    } catch (error) {
+      if (!request.signal.aborted && this.read === request) {
+        this.readFailure = `${summary.id}:${summary.version}`;
+        this.message(error.message);
+        this.render();
+      }
+    } finally { if (this.read === request) this.read = null; }
+  }
+
+  render() {
+    const esc = this.escape;
+    const state = this.state;
+    if (!this.client || !state) return;
+    const playlist = this.playlist?.id === this.selected ? this.playlist : null;
+    const disabled = this.busy || !state.connected;
+    const cannotStart = disabled || state.playing || state.transition || !playlist?.tracks.length;
+    const list = this.dialog.querySelector('[data-room-playlist-contents]');
+    const key = JSON.stringify([this.selected, playlist?.version, disabled, Boolean(cannotStart), this.confirmDelete, state.currentId, this.readFailure]);
+    if (list.dataset.content !== key) {
+      list.dataset.content = key;
+      const focused = list.contains(document.activeElement) ? document.activeElement.dataset : null;
+      const tracks = playlist?.tracks || [];
+      list.innerHTML = playlist ? `
+        <div class="music-library-controls">
+          <button type="button" class="button primary" data-room-list="start" ${cannotStart ? 'disabled' : ''}>开始一起听</button>
+          <button type="button" class="button outline" data-room-list="append" data-id="${esc(state.currentId)}"
+            ${disabled || !state.currentId || tracks.some(track => track.id === state.currentId) ? 'disabled' : ''}>加当前曲</button>
+        </div>
+        <p class="form-hint">${state.playing || state.transition ? '共享暂停后，可以从歌单第一首开始。' : '开播时从第一首开始，并替换本次待播。'}</p>
+        ${tracks.length ? `<ol class="music-library-tracks">${tracks.map((track, index) => `
+          <li><div><strong>${esc(track.title)}</strong><span>${esc(track.artist)}</span></div>
+            <button type="button" class="music-library-icon" data-room-list="move" data-direction="-1" data-id="${esc(track.id)}" aria-label="上移 ${esc(track.title)}" ${disabled || index === 0 ? 'disabled' : ''}>↑</button>
+            <button type="button" class="music-library-icon" data-room-list="move" data-direction="1" data-id="${esc(track.id)}" aria-label="下移 ${esc(track.title)}" ${disabled || index === tracks.length - 1 ? 'disabled' : ''}>↓</button>
+            <button type="button" class="music-library-icon" data-room-list="remove" data-id="${esc(track.id)}" aria-label="移除 ${esc(track.title)}" ${disabled ? 'disabled' : ''}>×</button>
+          </li>`).join('')}</ol>` : '<p>歌单还是空的，可以搜索添加歌曲。</p>'}
+        <details class="music-library-manage" ${this.confirmDelete ? 'open' : ''}>
+          <summary>管理歌单</summary>
+          <form data-form="rename" class="music-library-form">
+            <input class="text-input" name="name" aria-label="歌单名称" maxlength="40" required value="${esc(playlist.name)}">
+            <button class="button outline" type="submit" ${disabled ? 'disabled' : ''}>重命名</button>
+          </form>
+          ${this.confirmDelete ? '<p>要为房间里的所有成员删除这份歌单吗？</p><button class="button outline" data-room-list="cancel-delete">取消</button><button class="button primary" data-room-list="delete">确认删除</button>'
+            : `<button class="button outline" data-room-list="confirm-delete" ${disabled ? 'disabled' : ''}>删除歌单</button>`}
+        </details>` : this.selected
+        ? this.readFailure ? `<button type="button" class="button outline" data-room-list="retry" ${disabled ? 'disabled' : ''}>重试读取</button>` : '<p>正在读取房间歌单…</p>'
+        : '<p>创建一份歌单，让房间成员一起加歌。</p>';
+      if (focused) [...list.querySelectorAll('[data-room-list]')].find(button => !button.disabled
+        && button.dataset.roomList === focused.roomList && button.dataset.id === focused.id
+        && button.dataset.direction === focused.direction)?.focus({ preventScroll: true });
+    }
+    this.dialog.querySelector('[data-form="search"]').hidden = !playlist;
+    this.dialog.querySelector('[value="empty"]').disabled = disabled;
+    this.dialog.querySelector('[value="recent"]').disabled = disabled || !state.recentPlayed.length;
+    const results = this.dialog.querySelector('[data-room-playlist-results]');
+    const ids = playlist?.tracks.map(track => track.id) || [];
+    const resultsKey = JSON.stringify([this.rows, this.searching, ids, disabled, Boolean(playlist)]);
+    if (results.dataset.content !== resultsKey) {
+      results.dataset.content = resultsKey;
+      results.innerHTML = this.searching ? '<p>正在找歌…</p>' : playlist && this.rows.length ? `<ul class="music-library-tracks">${this.rows.map(track => `
+        <li><div><strong>${esc(track.title)}</strong><span>${esc(track.artist)} · ${esc({ qq: 'QQ 音乐', netease: '网易云', bilibili: 'B 站' }[track.platform])}</span></div>
+          <button type="button" class="button outline" data-room-list="append" data-id="${esc(track.id)}" ${disabled || ids.includes(track.id) ? 'disabled' : ''}>${ids.includes(track.id) ? '已加入' : '加到歌单'}</button></li>`).join('')}</ul>` : '';
+    }
+  }
+
+  async edit(data) {
+    if (this.busy || !this.client || !this.state.connected) return;
+    const client = this.client;
+    this.busy = true;
+    this.message('');
+    this.render();
+    try {
+      const { playlist } = await client.editRoomPlaylist({ playlistId: this.selected, playlistVersion: this.playlist?.version, ...data });
+      if (client !== this.client) return;
+      if (playlist?.id !== this.selected) this.select(playlist?.id || client.getState().roomPlaylists[0]?.id);
+      if (playlist) this.playlist = playlist;
+      if (this.selected) this.picker.value = this.selected;
+      this.confirmDelete = false;
+    } catch (error) {
+      if (client === this.client) this.message(error.message);
+    } finally {
+      if (client === this.client) { this.busy = false; this.update(client.getState()); }
+    }
+  }
+
+  async submit(event) {
+    const form = event.target.closest('form');
+    if (!form || !this.client) return;
+    event.preventDefault();
+    const values = new FormData(form);
+    if (form.dataset.form === 'create' || form.dataset.form === 'rename') {
+      const operation = form.dataset.form;
+      const name = values.get('name');
+      await this.edit({ operation, name, ...(event.submitter?.value === 'recent' ? { source: 'recent' } : {}) });
+      if (operation === 'create' && !this.dialog.querySelector('.form-error').textContent) form.reset();
+      return;
+    }
+    const query = values.get('query')?.trim();
+    if (!query || !this.state?.connected) return;
+    this.search?.abort();
+    const request = new AbortController();
+    this.search = request;
+    this.searching = true;
+    this.message('');
+    this.render();
+    try {
+      const data = await this.client.searchTracks(query, { platform: values.get('platform'), signal: request.signal });
+      if (this.search === request && !request.signal.aborted) {
+        this.rows = data.tracks;
+        if (!this.rows.length) this.message('没有找到匹配的歌曲。');
+      }
+    } catch (error) { if (!request.signal.aborted) this.message(error.message); }
+    finally {
+      if (this.search === request) { this.searching = false; this.render(); }
+    }
+  }
+
+  async click(event) {
+    const button = event.target.closest('button');
+    if (button?.dataset.roomList === 'close') { await dismissDialog(this.dialog); return; }
+    const operation = button?.dataset.roomList;
+    if (!operation || button.disabled || !this.client) return;
+    if (operation === 'retry') { this.select(this.selected); return; }
+    if (operation === 'confirm-delete' || operation === 'cancel-delete') {
+      this.confirmDelete = operation === 'confirm-delete';
+      this.render();
+      return;
+    }
+    if (operation === 'start') {
+      if (this.busy || !this.playlist) return;
+      this.busy = true;
+      this.message('');
+      this.render();
+      try {
+        await this.client.startRoomPlaylist(this.playlist.id, this.playlist.version);
+        await dismissDialog(this.dialog);
+      } catch (error) {
+        this.busy = false;
+        this.message(error.message);
+        if (this.client) this.update(this.client.getState());
+      }
+      return;
+    }
+    await this.edit({ operation, trackId: button.dataset.id, direction: Number(button.dataset.direction) });
+  }
+}

@@ -11,14 +11,20 @@ const EVENT_TYPES = new Set([
   'session-start', 'sse-open', 'sse-error', 'sse-session-error', 'http-result', 'room-state',
   'media-pause', 'media-waiting', 'media-stalled', 'media-playing', 'media-canplay',
   'media-seeking', 'media-seeked', 'media-ended', 'media-error', 'playback-stall',
-  'visibility', 'source-load', 'drift-correction', 'user-action',
+  'visibility', 'source-load', 'room-sync', 'source-recovery', 'drift-correction', 'user-action',
 ]);
 const NUMBER_FIELDS = new Set([
   'currentTime', 'expectedPosition', 'drift', 'bufferedAhead', 'readyState', 'networkState',
   'playbackRate', 'revision', 'playbackVersion', 'startAt', 'duration', 'rtt', 'status', 'mediaErrorCode',
 ]);
 const BOOLEAN_FIELDS = new Set(['paused', 'playing', 'connected', 'hidden', 'shared']);
-const STRING_FIELDS = { trackId: TRACK_ID, code: SAFE_CODE, action: SAFE_CODE, sourceHost: HOSTNAME };
+const STRING_FIELDS = {
+  trackId: TRACK_ID, code: SAFE_CODE, action: SAFE_CODE, sourceHost: HOSTNAME,
+  resolveStage: /^(track-details|audio-format|audio-url)$/,
+  platformLogin: /^(attached|missing|incomplete|rejected)$/,
+  requestedQuality: /^(auto|standard|high|lossless|hires)$/,
+  sourceKind: /^(preview|unknown)$/,
+};
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const integer = value => Number.isSafeInteger(value) && value >= 0;

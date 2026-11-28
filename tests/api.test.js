@@ -729,6 +729,35 @@ test('resolver only accepts imported or shared tracks and never transfers audio'
   assert.equal(f.calls().resolveCalls, 1);
 });
 
+test('resolve and playback feedback keep failure stage and login presence without a credential', async () => {
+  const playback = { resolveStage: 'audio-url', platformLogin: 'attached', requestedQuality: 'high' };
+  let stored;
+  const f = fixture({
+    QQ_MUSIC_COOKIE: 'uin=123; qqmusic_key=fixture-secret',
+    CLIENT_DIAGNOSTICS: { writeFeedback: async (_user, feedback) => { stored = feedback; return 0; } },
+  }, { resolveTrack: async () => {
+    throw Object.assign(new Error('QQ 音乐未提供可播放音源。'), {
+      name: 'ProviderError', code: 'AUDIO_UNAVAILABLE', status: 422, playback,
+    });
+  } });
+  const cookie = await f.login('柠七');
+  await f.importOwn(cookie, 'https://y.qq.com/n/ryqq/playlist/123');
+  const resolution = await f.request('/api/resolve?trackId=qq:1&quality=high', { cookie });
+  assert.equal(resolution.status, 422);
+  assert.equal(resolution.data.error.code, 'AUDIO_UNAVAILABLE');
+  assert.deepEqual(resolution.data.error.playback, playback);
+  assert.doesNotMatch(JSON.stringify(resolution.data), /fixture-secret/);
+  const failure = { trackId: 'qq:1', status: 422, code: resolution.data.error.code, ...resolution.data.error.playback };
+  const feedback = await f.request('/api/client-diagnostics/feedback', {
+    method: 'POST', cookie, data: {
+      context: { surface: 'web', trackId: 'qq:1' }, events: [],
+      failure: { ...failure, cookie: 'fixture-secret', url: 'https://example.com/audio?sign=fixture-secret' },
+    },
+  });
+  assert.equal(feedback.status, 200);
+  assert.deepEqual(stored.failure, failure);
+});
+
 test('resolve validates the canonical quality and isolates cached resources by session and target', async () => {
   let calls = 0;
   const f = fixture({}, { resolveTrack: async (track, options) => {
