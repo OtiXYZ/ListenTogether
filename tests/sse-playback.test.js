@@ -19,7 +19,8 @@ class Media extends EventTarget {
   constructor() {
     super();
     Object.assign(this, { readyState: 4, duration: 180, paused: true, ended: false, seeking: false,
-      volume: 1, muted: false, src: '', error: null, playbackRate: 1, plays: 0, pauses: 0, seeks: [] });
+      volume: 1, muted: false, src: '', error: null, playbackRate: 1, plays: 0, pauses: 0, seeks: [],
+      buffered: { length: 1, start: () => 0, end: () => 150 } });
     this._time = 0;
   }
   get currentTime() { return this._time; }
@@ -139,37 +140,48 @@ test('an SSE-only failure keeps audible playback while HTTP is pending and retur
   assert.equal(f.audio.paused, true, 'a real room pause still takes effect on the replacement stream');
 });
 
-test('an SSE failure shares an in-flight HTTP poll and failed HTTP pauses until recovery', async t => {
+test('a failed HTTP fallback preserves buffered media, rejects duplicate snapshots and blocks stale writes', async t => {
   const f = await fixture(t);
+  const original = f.snapshot();
   const pending = f.holdPoll();
   const polling = f.client.refresh();
   f.sources[0].dispatchEvent(new Event('error'));
   assert.equal(f.reads.length, 1);
-  assert.equal(f.audio.paused, false);
   pending.fail();
   await polling;
   assert.equal(f.client.getState().connected, false);
-  assert.equal(f.audio.paused, true);
-  assert.equal(f.player.getStatus().state, 'disconnected');
-  assert.equal(f.errors[0].code, 'NETWORK_ERROR');
+  assert.equal(f.client.getState().recoveringSync, true);
+  assert.equal(f.audio.paused, false);
+  await assert.rejects(f.client.togglePlay(), { code: 'ROOM_OFFLINE' });
+  const duplicateRead = f.holdPoll();
+  const duplicate = f.client.refresh();
+  duplicateRead.release(original);
+  await duplicate;
+  assert.equal(f.client.getState().recoveringSync, true);
+  assert.equal(f.client.getState().connected, false);
+  assert.deepEqual(f.errors, []);
   f.advance(1200);
   await f.client.refresh();
   await flush();
   assert.equal(f.client.getState().connected, true);
   assert.equal(f.audio.paused, false);
-  assert.equal(f.audio.currentTime, f.client.getExpectedPosition());
   assert.equal(f.sources.length, 2);
 });
 
-test('a timed-out HTTP fallback pauses playback and permits a later retry', async t => {
+test('a timed-out fallback stops after five seconds without fresh state', async t => {
   const f = await fixture(t, { requestTimeout: 20 });
   f.holdPoll();
   f.sources[0].dispatchEvent(new Event('error'));
-  assert.equal(f.audio.paused, false);
   await delay(40);
   assert.equal(f.client.getState().connected, false);
+  assert.equal(f.audio.paused, false);
+  f.advance(4999);
+  f.client.tick();
+  assert.equal(f.audio.paused, false);
+  f.advance(1);
+  f.client.tick();
   assert.equal(f.audio.paused, true);
-  assert.equal(f.errors[0].code, 'NETWORK_ERROR');
+  assert.equal(f.player.getStatus().state, 'disconnected');
   await f.client.refresh();
   await flush();
   assert.equal(f.audio.paused, false);
@@ -192,6 +204,7 @@ test('repeated SSE transport failures retain exponential retry backoff while HTT
     assert.equal(f.audio.paused, false);
     assert.equal(f.audio.pauses, pauses);
   }
+  f.advance(1);
   f.sources.at(-1).send('room', f.snapshot());
   f.sources.at(-1).dispatchEvent(new Event('error'));
   await f.client.refresh();

@@ -906,10 +906,17 @@ test('a real lossless decoding failure tries high once without advancing or muta
   audio.dispatchEvent(new Event('error'));
   await flush();
   assert.deepEqual(client.calls.map(call => call[2]), ['auto', 'high']);
+  assert.equal(player.getStatus().state, 'recovering-source');
+  assert.equal(player.getStatus().quality, null);
+  audio.error = null;
+  audio.readyState = 4;
+  audio.dispatchEvent(new Event('canplay'));
+  await flush();
   assert.match(player.getStatus().fallbackReason, /未能解码/);
   assert.equal(player.getStatus().quality.lossless, false);
   assert.equal(audio.currentTime, client.getExpectedPosition());
   assert.equal(JSON.stringify(client.state), roomBefore);
+  audio.error = { code: 3 };
   audio.dispatchEvent(new Event('error'));
   await flush();
   assert.equal(client.calls.length, 2);

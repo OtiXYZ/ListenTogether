@@ -108,6 +108,7 @@ const lyricsPage=new LyricsPage({
   onNext:()=>voteRoom().catch(report),
   onPrevious:()=>previousSoloTrack().catch(report),
   onQueue:()=>mobileShell?.openQueue({ modal: true }),
+  onLocalRoomPause:()=>toggleLocalRoomPause().catch(report),
   onSleepTimer:openSleepTimer,
   onVersions:()=>openSongVersions(state?.current, { replace: true }),
   onQuality:openQuality,
@@ -421,6 +422,7 @@ async function returnToLogin() {
   audio=null;
   clearAndroidMediaState();
   clearWebMediaState();
+  store?.clearLocalRoomPause();
   store?.disconnect();
   store=null;
   state=null;
@@ -511,6 +513,8 @@ function refreshLyricsPage() {
     volume:state.muted?0:state.volume,
     showVolumeSlider:state.showVolumeSlider,
     connected:state.connected,
+    recoveringSync:state.recoveringSync,
+    localRoomPaused:state.localRoomPaused,
     canSkip:canSkipTrack(state),
     canPrevious:Boolean(state.playbackOrder?.canPrevious && !roomPreparationLabel(state)),
     solo:!inSharedRoom(),
@@ -536,9 +540,25 @@ async function playRoom() {
     finally { transferringSolo = false; }
   }
   const result=await toggleRoomPlayback(store,audio);
-  const failureAlreadyShown = result.reason === 'source-not-ready' && hasPlaybackFailure(state?.currentId, audio?.getStatus());
+  const status = audio?.getStatus();
+  const failureAlreadyShown = result.reason === 'source-not-ready'
+    && (hasPlaybackFailure(state?.currentId, status) || status?.state === 'recovering-source');
   if(!result.ready&&result.message&&!failureAlreadyShown)notify(result.message);
   return result.response||result;
+}
+
+async function toggleLocalRoomPause() {
+  const client = store;
+  if (!inSharedRoom() || !client) return;
+  if (!state.localRoomPaused) { client.pauseLocalRoom(); return; }
+  if (await client.followRoom() && client === store && state.playing && audio?.blocked) await audio.unlock();
+}
+
+async function addRoomHistoryTrack(id) {
+  if (!inSharedRoom() || !state.connected || !state.recentPlayed.some(track => track.id === id)) return;
+  const client = store;
+  try { await client.addTrack(id); }
+  catch (error) { if (error.code !== 'already-queued') throw error; }
 }
 
 async function voteRoom() {
@@ -751,9 +771,13 @@ function clearAndroidMediaState() {
   postAndroidMediaState({status:'none'});
 }
 
-const webMedia = androidShell ? null : new WebMediaSession({
-  onPlay:()=>{ if(state&&(!state.playing||['blocked','error'].includes(audioStatus.state))) playRoom().catch(report); },
-  onPause:()=>{ if(state?.playing && !state.soloNeedsTakeover) playRoom().catch(report); },
+const webMedia = androidShell ? null : new WebMediaSession({ handlers: {
+  onPlay:()=>{
+    if (!state?.connected) return;
+    if (state.localRoomPaused) toggleLocalRoomPause().catch(report);
+    else if (!state.playing || ['blocked','error'].includes(audioStatus.state)) playRoom().catch(report);
+  },
+  onPause:()=>{ if (state?.connected && state.playing && !state.localRoomPaused && !state.soloNeedsTakeover) playRoom().catch(report); },
   onSeek:seconds=>{ if(state?.connected&&!roomPreparationLabel(state)) store?.seek(seconds).catch(report); },
   onSeekRelative:delta=>{ if(!state?.connected||roomPreparationLabel(state)) return; const duration=Number(state.current?.duration)||Infinity; store?.seek(Math.max(0,Math.min(duration,Number(state.elapsed)+delta))).catch(report); },
   onPrevious:()=>{
@@ -762,28 +786,28 @@ const webMedia = androidShell ? null : new WebMediaSession({
     else previousSoloTrack().catch(report);
   },
   onNext:()=>{ if(canSkipTrack(state)) voteRoom().catch(report); },
-});
+} });
 
 function clearWebMediaState(){ webMedia?.clear(); }
 
 function updateWebMediaState(){
   if(!webMedia) return;
   const track=state?.current;
-  if(!track||!state?.connected||state.soloNeedsTakeover){ webMedia.clear(); return; }
+  if(!track||!(state?.connected || state?.recoveringSync && audioStatus.state==='playing')||state.soloNeedsTakeover){ webMedia.clear(); return; }
   const sameTrack=audioStatus.currentId===track.id;
   const media=audio?.audio;
   const preparing=Boolean(roomPreparationLabel(state));
-  const playing=Boolean(!preparing&&state.playing&&sameTrack&&audioStatus.state==='playing'&&media&&!media.paused&&state.connected);
+  const playing=Boolean(!preparing&&state.playing&&sameTrack&&audioStatus.state==='playing'&&media&&!media.paused&&(state.connected||state.recoveringSync));
   const hasPosition=Boolean(!preparing&&sameTrack&&media&&media.readyState>=1&&Number.isFinite(media.currentTime));
   webMedia.update({
     track:{id:track.id,title:track.title,artist:track.artist,album:track.album,cover:track.cover},
-    playing, connected:state.connected,
+    playing, connected:state.connected||playing,
     status:sameTrack?audioStatus.state:'',
     position:hasPosition?media.currentTime:state.elapsed,
     duration:Number(track.duration)||0,
     canSeek:Boolean(state.connected&&hasPosition&&audioStatus.kind==='full'&&(Number(track.duration)||0)>0),
     canNext:canSkipTrack(state),
-    canPrevious:!preparing && !state.scopeChanging && (inSharedRoom() || Boolean(state.playbackOrder?.canPrevious)),
+    canPrevious:state.connected && !preparing && !state.scopeChanging && (inSharedRoom() || Boolean(state.playbackOrder?.canPrevious)),
   });
 }
 
@@ -806,10 +830,10 @@ function updateAndroidMediaState() {
   const sameTrack=audioStatus.currentId===track.id;
   const preparing=Boolean(roomPreparationLabel(state));
   if (audioStatus.currentId && !sameTrack && !preparing) return;
-  const playing=!preparing && state.connected && sameTrack && audioStatus.state==='playing' && !audio.audio.paused && state.playing;
+  const playing=!preparing && (state.connected||state.recoveringSync) && sameTrack && audioStatus.state==='playing' && !audio.audio.paused && state.playing;
   // Publish after this device starts playback, including starts triggered by the room.
   if (!playing && !androidMediaState) return;
-  const status=playing?'playing':preparing||state.connected&&state.playing&&sameTrack&&audioStatus.state==='loading'?'buffering':'paused';
+  const status=playing?'playing':preparing||state.connected&&state.playing&&sameTrack&&['loading','recovering-source'].includes(audioStatus.state)?'buffering':'paused';
   const durationMs=Math.round((Number(track.duration)||0)*1000);
   const hasPosition=!preparing && sameTrack && audio.audio.readyState>=1;
   const positionMs=Math.min(durationMs, Math.round(Math.max(0, hasPosition?audio.currentTime:state.elapsed)*1000));
@@ -873,6 +897,8 @@ function mountMobileShell() {
     onHome:()=>{ void loadDiscoveries(); void loadHomeMusic(); },
     onAddSolo:addTrackToRoom,
     onRoomResume:()=>store.resumeRoom(),
+    onLocalRoomPause:toggleLocalRoomPause,
+    onAddRoomHistory:addRoomHistoryTrack,
     onRoomJoin:code=>enterTogether(()=>store.joinRoom(code),code),
     onRoomCreate:details=>enterTogether(()=>store.createRoom(details),details.code),
     onRoomLeave:leaveTogether,
@@ -1472,6 +1498,7 @@ async function logoutSession(dialog) {
   }
   if (client === store) {
     client.clearPlaybackFeedback();
+    client.clearLocalRoomPause();
     await returnToLogin();
   }
 }
@@ -1490,6 +1517,7 @@ function stopForUsageExit(){
   audio?.destroy();
   audio = null;
   store?.clearPlaybackFeedback();
+  store?.clearLocalRoomPause();
   connectingClient?.clearPlaybackFeedback();
   store?.disconnect();
   store = null;
@@ -1516,8 +1544,9 @@ if (androidShell) {
     androidMediaCommandPending=true;
     try {
       const canRetry=['blocked','error'].includes(audio.getStatus().state);
-      if (action==='play' && (!room.playing || canRetry)) await playRoom();
-      if (action==='pause' && room.playing) await store.togglePlay();
+      if (action==='play' && room.localRoomPaused) await toggleLocalRoomPause();
+      else if (action==='play' && (!room.playing || canRetry)) await playRoom();
+      if (action==='pause' && room.playing && !room.localRoomPaused) await store.togglePlay();
       if (action==='next' && canSkipTrack(room)) await voteRoom();
       if (action==='previous' && room.playbackScope==='solo') await previousSoloTrack();
       if (action==='seek' && Number.isFinite(positionMs) && positionMs>=0) await store.seek(positionMs/1000);

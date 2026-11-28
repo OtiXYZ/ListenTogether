@@ -86,14 +86,15 @@ private extension NativeAppModel {
         if playsElsewhere { return "在这台继续听" }
         if isWaitingForRoomStart { return "即将同步播放" }
         if isPreparing { return "正在获取音源" }
-        if canRetryPlayback { return "重试播放" }
+        if canRetryPlayback && !localRoomPaused { return "重试播放" }
+        if roomId != nil { return isPlaying ? "共享暂停" : "共享播放" }
         return isPlaying ? "暂停" : "播放"
     }
 
     var transportSymbol: String {
         if playsElsewhere { return "arrow.down.to.line" }
         if isWaitingForRoomStart || isPreparing { return "hourglass" }
-        if canRetryPlayback { return "arrow.clockwise" }
+        if canRetryPlayback && !localRoomPaused { return "arrow.clockwise" }
         return isPlaying ? "pause.fill" : "play.fill"
     }
 }
@@ -143,7 +144,7 @@ struct NativeMiniPlayer: View {
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel(model.transportLabel)
-                .disabled(model.isWaitingForRoomStart || model.isPreparing)
+                .disabled(model.isWaitingForRoomStart || model.isPreparing || model.recoveringRoomSync || model.roomConnectionLost)
                 Button { showQueue = true } label: {
                     Image(systemName: "list.bullet").font(.system(size: 19, weight: .medium))
                         .frame(width: 36, height: 44)
@@ -173,6 +174,10 @@ struct NativeMiniPlayer: View {
 
     private func subtitle(for track: MusicTrack) -> String {
         if model.playsElsewhere { return "另一台设备正在播放" }
+        if model.localRoomPaused { return "本机已暂停" }
+        if model.recoveringRoomSync { return "正在恢复同步…" }
+        if model.roomConnectionLost { return "正在重连…" }
+        if model.recoveringSource { return "正在恢复这首歌的音源…" }
         if model.isWaitingForRoomStart { return "即将同步播放" }
         if model.isPreparing { return "正在获取音源…" }
         if model.canRetryPlayback { return "播放失败 · 点播放重试" }
@@ -527,6 +532,10 @@ struct NativePlaybackView: View {
 
     private var playbackStatus: String {
         if model.playsElsewhere { return "另一台设备正在播放" }
+        if model.localRoomPaused { return "本机已暂停" }
+        if model.recoveringRoomSync { return "正在恢复同步…" }
+        if model.roomConnectionLost { return "正在重连…" }
+        if model.recoveringSource { return "正在恢复这首歌的音源…" }
         if model.isWaitingForRoomStart { return "即将同步播放" }
         if model.isPreparing { return "正在获取音源…" }
         if model.canRetryPlayback { return "播放失败 · 点播放重试" }
@@ -586,6 +595,13 @@ struct NativePlaybackView: View {
     private var transport: some View {
         HStack(spacing: 0) {
             if model.roomId == nil { playbackOptions.disabled(model.playsElsewhere) }
+            else {
+                transportButton(model.localRoomPaused ? "headphones" : "pause.circle",
+                                label: model.localRoomPaused ? "跟回房间" : "仅暂停本机", id: "player.localPause") {
+                    Task { await model.toggleLocalRoomPause() }
+                }
+                .disabled(model.followingRoom || model.localRoomPaused && model.roomConnectionLost)
+            }
             transportButton(showsLyrics ? "record.circle" : "text.alignleft", label: showsLyrics ? "切换到封面" : "切换到歌词", id: "player.toggleLyrics") {
                 withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) { showsLyrics.toggle() }
             }
@@ -593,7 +609,7 @@ struct NativePlaybackView: View {
                             id: "player.playPause", size: model.playsElsewhere ? 19 : 33) {
                 Task { await model.togglePlayback() }
             }
-            .disabled(model.isWaitingForRoomStart || model.isPreparing)
+            .disabled(model.isWaitingForRoomStart || model.isPreparing || model.recoveringRoomSync || model.roomConnectionLost)
             transportButton("forward.end.fill", label: model.roomId == nil ? "下一首" : "投票切歌", id: "player.next") {
                 Task { await model.next() }
             }
