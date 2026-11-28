@@ -352,9 +352,11 @@ test('SSE session errors tear down the session and cannot be revived by late mes
   const source = new Source();
   const errors = [];
   const client = new RoomClient({ ...clientOptions, eventSourceFactory: () => source,
-    onError: error => errors.push(error), fetchImpl: async () => json(envelope()) });
+    onError: error => errors.push(error), fetchImpl: async path => path === '/api/session?space=solo'
+      ? json({ user: null }) : json(envelope()) });
   await client.connect();
   source.send('session-error', { error: { code: 'unauthorized', message: 'expired' } });
+  await flush();
   assert.equal(client.getState().user, null);
   assert.equal(client.getState().connected, false);
   assert.equal(source.closed, true);

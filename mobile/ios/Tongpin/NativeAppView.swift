@@ -327,7 +327,7 @@ final class NativeAppModel: ObservableObject {
         self.listenedSeconds = self.listeningTime.totalSeconds
     })
     private var polling = false
-    private(set) var lastPlaybackIssue: (trackId: String, currentTime: Double, date: Date)?
+    private(set) var lastPlaybackIssue: (trackId: String, date: Date, message: String, diagnostics: [String: Any])?
     private var playerObserver: NSObjectProtocol?
     private var playerFailureObserver: NSObjectProtocol?
     private var playerStatusObserver: NSKeyValueObservation?
@@ -378,8 +378,10 @@ final class NativeAppModel: ObservableObject {
                     return
                 }
                 guard self.player.currentItem === failedItem else { return }
-                self.rememberPlaybackIssue()
-                self.errorMessage = "播放中断了，可以去「我的」提交 Bug 反馈。"
+                let message = "已取得音源，但本机播放中断。"
+                let notice = message + "可在「我的」提交 Bug 反馈。"
+                self.rememberPlaybackIssue(notice)
+                self.errorMessage = notice
                 self.resetTransport()
                 self.failedIntent = self.currentIntent
                 self.canRetryPlayback = self.currentIntent != nil
@@ -446,9 +448,12 @@ final class NativeAppModel: ObservableObject {
         let value = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
         guard (200..<300).contains(status) else {
             let nested = value["error"] as? [String: Any]
-            throw NSError(domain: "TongpinAPI", code: status, userInfo: [
+            var info: [String: Any] = [
                 NSLocalizedDescriptionKey: nested?["message"] as? String ?? value["message"] as? String ?? "请求没有完成，请稍后再试。",
-            ])
+            ]
+            info["providerCode"] = nested?["code"] as? String
+            info["playback"] = nested?["playback"] as? [String: String]
+            throw NSError(domain: "TongpinAPI", code: status, userInfo: info)
         }
         return value
     }
@@ -1116,13 +1121,16 @@ final class NativeAppModel: ObservableObject {
                 updateNowPlaying()
             }
         }
+        let quality = UserDefaults.standard.string(forKey: "tongpin.player.quality") ?? "auto"
+        var sourceKind: String?
         do {
-            let quality = UserDefaults.standard.string(forKey: "tongpin.player.quality") ?? "auto"
             let result = try await request(scoped("/api/resolve?trackId=\(query(track.id))&quality=\(query(quality))"))
             guard generation == playbackGeneration, current?.id == track.id, announce || isPlaying || roomTransitionPending else { return }
             let kind = result["kind"] as? String
+            if kind == "preview" || result["preview"] is [String: Any] || result["preview"] as? Bool == true { sourceKind = "preview" }
+            else if kind == "unknown" { sourceKind = "unknown" }
             guard let candidate = playbackURL(result, track: track), kind == "full" || kind == "client-check",
-                  !(result["preview"] is [String: Any]), result["preview"] as? Bool != true else { throw URLError(.resourceUnavailable) }
+                  sourceKind == nil else { throw URLError(.resourceUnavailable) }
             let source: URL
             if kind == "client-check", result["secureUrl"] == nil {
                 guard let verified = try await NativeNetEasePublicAudio.resolve(candidate) else { throw URLError(.resourceUnavailable) }
@@ -1181,22 +1189,34 @@ final class NativeAppModel: ObservableObject {
                 try? await refresh(includeLibrary: false)
                 return
             }
-            rememberPlaybackIssue()
+            let failure = error as NSError
+            let apiError = failure.domain == "TongpinAPI" ? failure : nil
+            let playback = apiError?.userInfo["playback"] as? [String: String]
+            var code = "MEDIA_UNAVAILABLE"
+            let message: String
+            if apiError != nil, [401, 502, 503, 504].contains(failure.code) || playback != nil {
+                message = failure.localizedDescription
+            } else if apiError != nil, ["AUDIO_UNAVAILABLE", "LOSSLESS_UNAVAILABLE"].contains(apiError?.userInfo["providerCode"] as? String ?? "") {
+                message = "音乐平台未提供这首歌的可播放音源。"
+            } else if let sourceKind {
+                code = "FULL_AUDIO_REQUIRED"
+                message = sourceKind == "preview" ? "平台只提供试听片段，暂时无法播放完整版。" : "平台尚未确认这首歌的完整播放权限。"
+            } else if let urlError = error as? URLError,
+                      [.cannotConnectToHost, .notConnectedToInternet, .networkConnectionLost, .timedOut].contains(urlError.code) {
+                code = "NETWORK_ERROR"
+                message = "连接暂时中断，可稍后重试。"
+            } else {
+                message = "这首歌暂时无法播放。"
+            }
+            let guidance = playback?["resolveStage"] == "audio-url" && ["missing", "incomplete", "rejected"].contains(playback?["platformLogin"] ?? "")
+                ? "音乐账号入口在「我的 → 设置」。" : "可在「我的」提交 Bug 反馈。"
+            let notice = message + guidance
+            rememberPlaybackIssue(notice, code: code, apiError: apiError, quality: quality, sourceKind: sourceKind)
             resetTransport()
             failedIntent = currentIntent
             canRetryPlayback = failedIntent != nil
-            let failure = error as NSError
-            let message: String
-            if failure.domain == "TongpinAPI", [401, 502, 503, 504].contains(failure.code) {
-                message = failure.localizedDescription
-            } else if let urlError = error as? URLError,
-                      [.cannotConnectToHost, .notConnectedToInternet, .networkConnectionLost].contains(urlError.code) {
-                message = "连接中断。\(urlError.localizedDescription)"
-            } else {
-                message = "这首歌暂时无法播放。可以去「我的」提交 Bug 反馈。"
-            }
-            errorMessage = message
-            throw NSError(domain: "TongpinPlayback", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+            errorMessage = notice
+            throw NSError(domain: "TongpinPlayback", code: 1, userInfo: [NSLocalizedDescriptionKey: notice])
         }
     }
 
@@ -1224,8 +1244,28 @@ final class NativeAppModel: ObservableObject {
         return nil
     }
 
-    private func rememberPlaybackIssue() {
-        if let current { lastPlaybackIssue = (current.id, position.isFinite ? position : 0, Date()) }
+    private func rememberPlaybackIssue(_ message: String, code: String = "MEDIA_UNAVAILABLE", apiError: NSError? = nil,
+                                       quality: String? = nil, sourceKind: String? = nil) {
+        guard let current else { return }
+        let date = Date()
+        let localTime = player.currentItem?.currentTime().seconds ?? 0
+        let playback = apiError?.userInfo["playback"] as? [String: String]
+        var diagnostics: [String: Any] = [
+            "action": "media-error", "trackId": current.id,
+            "code": apiError?.userInfo["providerCode"] as? String ?? code,
+            "currentTime": localTime.isFinite ? localTime : 0,
+            "expectedPosition": position.isFinite ? position : 0,
+            "time": Int(date.timeIntervalSince1970 * 1000),
+        ]
+        diagnostics["status"] = apiError?.code
+        diagnostics["resolveStage"] = playback?["resolveStage"]
+        diagnostics["platformLogin"] = playback?["platformLogin"]
+        if let requestedQuality = playback?["requestedQuality"] ?? quality,
+           ["auto", "standard", "high", "lossless", "hires"].contains(requestedQuality) {
+            diagnostics["requestedQuality"] = requestedQuality
+        }
+        diagnostics["sourceKind"] = sourceKind
+        lastPlaybackIssue = (current.id, date, message, diagnostics)
     }
 
     private var localNowPlayingTrack: MusicTrack? {

@@ -439,7 +439,7 @@ test('a failed local player freezes lyric progress while the supplied room clock
   }
   assert.equal(f.page.dialog.dataset.playing, 'false');
   assert.equal(f.node('.lp-kicker').textContent, '本机未播放');
-  assert.match(f.node('.lp-audio-note').textContent, /本机未播放，歌词跟随已暂停。平台没有可用音源/);
+  assert.equal(f.node('.lp-audio-note').textContent, '平台没有可用音源。');
   assert.deepEqual(f.calls, []);
 });
 
@@ -469,7 +469,7 @@ test('initial refusal, buffering, browser blocking, and ready metadata cannot si
     assert.equal(f.page.active, -1, status);
     assert.equal(f.buttons.some(button => button.classList.contains('is-current')), false);
     assert.equal(f.page.dialog.dataset.playing, 'false');
-    assert.match(f.node('.lp-audio-note').textContent, /本机未播放，歌词跟随已暂停/);
+    assert.match(f.node('.lp-audio-note').textContent, status === 'error' ? /平台没有可用音源/ : /本机未播放，歌词跟随已暂停/);
   }
   f.page.update(f.state(60, 'playing', { status: { state: 'playing', kind: 'client-check', currentId: 'track-a' } }));
   assert.equal(f.node('.lp-progress').value, 0, 'an unvalidated public candidate is not a local timeline');

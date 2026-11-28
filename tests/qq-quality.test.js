@@ -157,8 +157,40 @@ test('QQ uses mid as the song identity only when songmid is absent', async () =>
 
 test('QQ strict lossless mode never silently substitutes lossy audio or testfile', async () => {
   const f = fixture({ issue: name => name.startsWith('C400') });
-  await assert.rejects(() => resolveTrack(track, { fetchImpl: f.fetchImpl, allowLossyFallback: false }), error => error.code === 'LOSSLESS_UNAVAILABLE' && error.status === 422 && /对应账号权限/.test(error.message));
+  await assert.rejects(() => resolveTrack(track, { fetchImpl: f.fetchImpl, allowLossyFallback: false }), error => {
+    assert.equal(error.code, 'LOSSLESS_UNAVAILABLE');
+    assert.equal(error.status, 422);
+    assert.match(error.message, /未提供这首歌的无损音源/);
+    return true;
+  });
   assert.deepEqual(f.requested(), [`F000${mediaMid}.flac`]);
+});
+
+test('QQ asks the listener to reconnect only when the separate login check rejects the saved authorization', async () => {
+  const cookie = 'uin=123; qqmusic_key=fixture';
+  for (const [profileCode, platformLogin] of [[1000, 'rejected'], [0, 'attached'], [12345, 'attached']]) {
+    const f = fixture({ issue: () => ({ result: 104003, purl: '' }) });
+    let profileChecks = 0;
+    const fetchImpl = async (url, options) => {
+      const target = new URL(url);
+      if (target.host !== 'c6.y.qq.com') return f.fetchImpl(url, options);
+      profileChecks++;
+      assert.equal(target.pathname, '/rsc/fcgi-bin/fcg_get_profile_homepage.fcg');
+      assert.equal(target.searchParams.get('loginUin'), '123');
+      assert.equal(options.headers.Cookie, cookie);
+      assert.equal(options.redirect, 'manual');
+      return Response.json({ code: profileCode });
+    };
+    await assert.rejects(resolveTrack(track, { cookie, fetchImpl }), error => {
+      assert.equal(error.code, 'AUDIO_UNAVAILABLE');
+      assert.equal(error.status, 422);
+      assert.equal(error.playback.platformLogin, platformLogin);
+      assert.equal(error.message.includes('重新扫码连接'), platformLogin === 'rejected');
+      return true;
+    });
+    assert.equal(profileChecks, 1);
+    assert.equal(f.requested().length, 4);
+  }
 });
 
 test('QQ skips unadvertised files and refuses another song in track metadata', async () => {

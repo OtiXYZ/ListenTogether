@@ -71,7 +71,11 @@ test('official QQ song detail can report a VIP classification even when no sourc
     fetchImpl: async () => json({ code: 0, req_0: { code: 0, data: {
       track_info: { mid: qqMid, pay: { pay_play: 1, pay_month: 1 } },
     } } }),
-  }), error => error.code === 'AUDIO_UNAVAILABLE');
+  }), error => {
+    assert.equal(error.code, 'AUDIO_UNAVAILABLE');
+    assert.deepEqual(error.playback, { resolveStage: 'audio-format', platformLogin: 'missing', requestedQuality: 'auto' });
+    return true;
+  });
   assert.deepEqual(observed, [true]);
 });
 
@@ -187,7 +191,35 @@ test('QQ resolver refuses test-file fallback when requested song has no purl', a
     const req = JSON.parse(new URL(url).searchParams.get('data')).req_0;
     if (req.module === 'music.pf_song_detail_svr') return json({code:0,req_0:{code:0,data:{track_info:{mid:qqMid,pay:{pay_play:0},file:{media_mid:qqMid,size_96aac:1000}}}}});
     return json({code:0,req_0:{code:0,data:{sip:['http://aqqmusic.tc.qq.com/'],testfilewifi:'a-real-but-different-song.m4a',midurlinfo:[{songmid:qqMid,filename:req.param.filename[0],purl:''}]}}});
-  } }), error => error.code === 'AUDIO_UNAVAILABLE');
+  } }), error => {
+    assert.equal(error.code, 'AUDIO_UNAVAILABLE');
+    assert.deepEqual(error.playback, { resolveStage: 'audio-url', platformLogin: 'missing', requestedQuality: 'auto' });
+    assert.match(error.publicMessage, /未使用 QQ 音乐账号/);
+    return true;
+  });
+});
+
+test('QQ source refusal distinguishes attached login and unavailable metadata from missing authorization data', async () => {
+  const song = { mid: qqMid, pay: { pay_play: 1, pay_month: 1 }, file: { media_mid: qqMid, size_128mp3: 1000 } };
+  for (const [cookie, playback, message] of [
+    ['uin=123; qqmusic_key=fixture-secret', { resolveStage: 'audio-url', platformLogin: 'attached' }, /已带上 QQ 音乐登录信息/],
+    ['uin=123', { resolveStage: 'audio-url', platformLogin: 'incomplete' }, /缺少完整的 QQ 音乐登录信息/],
+    [undefined, { resolveStage: 'track-details', platformLogin: 'missing' }, /没有返回这首歌的资料/],
+  ]) {
+    const fetchImpl = async url => {
+      const { req_0: request } = JSON.parse(new URL(url).searchParams.get('data'));
+      const metadata = request.method === 'get_song_detail_yqq';
+      return json({ code: 0, req_0: { code: 0, data: metadata && cookie ? { track_info: song } : {} } });
+    };
+    await assert.rejects(resolveTrack({ platform: 'qq', sourceId: qqMid }, { cookie, fetchImpl, quality: 'standard' }), error => {
+      assert.equal(error.status, 422);
+      assert.equal(error.code, 'AUDIO_UNAVAILABLE');
+      assert.deepEqual(error.playback, { ...playback, requestedQuality: 'standard' });
+      assert.match(error.publicMessage, message);
+      assert.doesNotMatch(JSON.stringify(error), /fixture-secret|会员|地区/);
+      return true;
+    });
+  }
 });
 
 test('QQ resolver uses only the requested song and trusted CDN, never fetching its bytes', async () => {

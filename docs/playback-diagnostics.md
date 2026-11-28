@@ -21,6 +21,14 @@
 | 歌曲 ID | `trackId`，格式为 `netease:` 或 `qq:` 后接 1–80 个字母、数字、下划线或短横线 |
 | 短代码 | `code`、`action`，1–64 个字母、数字、下划线、点或短横线 |
 | 主机名 | `sourceHost`，只接受纯主机名 |
+| 音源解析阶段 | `resolveStage`，歌曲资料 `track-details`、音频格式 `audio-format` 或播放地址 `audio-url` |
+| 平台登录信息 | `platformLogin`，已随请求提供 `attached`、缺少部分信息 `incomplete`、未提供 `missing` 或经平台登录检查拒绝 `rejected` |
+| 请求音质 | `requestedQuality`，`auto`、`standard`、`high`、`lossless` 或 `hires` |
+| 未采用的音源 | `sourceKind`，试听 `preview` 或完整播放权限待确认 `unknown` |
+
+QQ 音源解析失败时，`attached` 表示本次请求带有格式齐备的 QQ 音乐登录信息。会员权益需由音乐平台另行核验。
+
+「我的 → Bug 反馈」通过 `POST /api/client-diagnostics/feedback` 提交 `context`、`events` 和可选的 `failure`。三端的故障快照都可以包含上述字段。每个同频账号每两分钟可提交一次。
 
 服务端会剥离未知字段，已知字段类型或格式错误时拒绝整批。Cookie、Bearer/token、私钥、完整音频地址及签名查询参数、错误消息等自由文本没有可写入字段。日志中只保存截断的会话标识。
 

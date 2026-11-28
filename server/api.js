@@ -17,6 +17,7 @@ import { createTrackDiscovery, STARTER_TRACKS } from './recommendations.js';
 import { createHomeCharts } from './home-charts.js';
 import { createHomeDaily, QQ_DAILY_KEY_URL, validQQDailyKey } from './home-daily.js';
 import { sameRecording } from '../public/song-versions.js';
+import { NEXT_PRELOAD_WINDOW } from '../public/playback-sync.js';
 import { normalizeListeningReport, readAccountListening, recordAccountListening, renameAccountListening, pruneAccountListening } from './listening-stats.js';
 import {
   beginSoloPlaylist, boundSoloOrder, clearSoloQueue, forgetSoloQueueTrack, initialSoloPlayback,
@@ -1277,7 +1278,10 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
       const requested = { ...withTrackVip(track), requestedBy: username };
       pool.push(requested);
       if (!state.current) { state.current = requested; state.position = 0; state.updatedAt = now; state.playbackVersion++; }
-      prepareRoomDraw(state, random);
+      const remaining = state.current.duration - elapsed(state, now);
+      const preloading = state.playing && remaining > 0 && remaining <= NEXT_PRELOAD_WINDOW;
+      const redraw = requested.id !== state.current.id && !state.votes.length && !preloading;
+      prepareRoomDraw(state, random, { redraw });
       if (state.queueFinished) reconcilePlayback(state, now, random);
       addRoomActivity(state.activities, { type: 'request', time: now, memberId: username, trackTitle: track.title });
       if (bridge) addXenoRecord(state, 'xenoRequests', { requestId: bridge.requestId, track: xenoTrack(track) });
@@ -2321,7 +2325,8 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
               onTrackVip: vip => rememberTrackVip(track.id, vip),
             }));
         } catch (error) {
-          if (!shareAllowed || !offers?.size || error?.code !== 'AUDIO_UNAVAILABLE' || error.status !== 422) throw error;
+          const tryShared = shareAllowed && offers?.size && error?.code === 'AUDIO_UNAVAILABLE' && error.status === 422;
+          if (!tryShared && error?.playback?.platformLogin !== 'rejected') throw error;
           ownError = error;
         }
         const bilibiliUpgrade = track.platform === 'bilibili' && ['auto', 'hires', 'lossless', 'high'].includes(quality) && playback?.quality?.level !== 'hires';
@@ -2367,7 +2372,14 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
       bad('not-found', '没有这个接口。', 404);
     } catch (error) {
       if (error instanceof ApiError) return timedJson({ error: { code: error.code, message: error.message } }, error.status);
-      if (error?.name === 'ProviderError') return timedJson({ error: { code: error.code || 'provider-unavailable', message: error.publicMessage || error.message || '音乐平台暂时无法访问。' } }, Number(error.status) || 502);
+      if (error?.name === 'ProviderError') {
+        const { resolveStage, platformLogin, requestedQuality } = error.playback ?? {};
+        return timedJson({ error: {
+          code: error.code || 'provider-unavailable',
+          message: error.publicMessage || error.message || '音乐平台暂时无法访问。',
+          ...(resolveStage ? { playback: { resolveStage, platformLogin, requestedQuality } } : {}),
+        } }, Number(error.status) || 502);
+      }
       if (error?.name === 'MusicAccountError') return timedJson({ error: { code: error.code, message: error.publicMessage } }, Number(error.status) || 502);
       console.error('Tongpin API request failed:', error?.name || 'Error');
       return timedJson({ error: { code: 'service-unavailable', message: '服务暂时不可用，请稍后再试。' } }, 503);

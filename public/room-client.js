@@ -131,11 +131,12 @@ export function libraryPlaylists(state) {
 }
 
 export class ApiError extends Error {
-  constructor(message, { code = 'REQUEST_FAILED', status = 0, cause } = {}) {
+  constructor(message, { code = 'REQUEST_FAILED', status = 0, cause, playback } = {}) {
     super(message, { cause });
     this.name = 'ApiError';
     this.code = code;
     this.status = status;
+    if (playback && typeof playback === 'object') this.playback = playback;
   }
 }
 
@@ -170,6 +171,7 @@ export async function apiRequest(path, { method = 'GET', body, signal, keepalive
     const nested = data?.error && typeof data.error === 'object' ? data.error : {};
     throw new ApiError(nested.message || data?.message || (typeof data?.error === 'string' ? data.error : '操作没有完成，请稍后重试。'), {
       code: nested.code || data?.code || (response.status === 401 ? 'UNAUTHORIZED' : 'REQUEST_FAILED'), status: response.status,
+      playback: nested.playback,
     });
   }
   return data;
@@ -567,6 +569,12 @@ export class RoomClient {
     const staleRequest = cause => new ApiError(generation !== this._generation ? '登录状态已更新，请重试。' : '播放环境已更新，请重试。', { code: 'SESSION_CHANGED', cause });
     const sequence = ++this._requestSequence;
     const sent = this._serverClock.begin();
+    const resolveQuery = path.startsWith('/api/resolve?') ? new URLSearchParams(path.slice('/api/resolve?'.length)) : null;
+    const action = resolveQuery ? 'resolve' : path === '/api/bootstrap' ? 'bootstrap' : 'request';
+    const resolveFields = resolveQuery ? {
+      trackId: resolveQuery.get('trackId'),
+      requestedQuality: resolveQuery.get('quality'),
+    } : {};
     const controller = new AbortController();
     const callerSignal = options?.signal;
     const abort = () => controller.abort();
@@ -586,13 +594,21 @@ export class RoomClient {
       if (path === '/api/room' || path === '/api/bootstrap') this._validatePlaybackScope(data);
       // A late snapshot cannot adjust either the room or the time base of a newer snapshot.
       if (!data?.room || this._canApplyRoom(data.room, data.serverTime)) this._serverClock.observe(sent, data, sequence);
-      if (path === '/api/bootstrap' || path.includes('/resolve') || (path === '/api/room' && options?.method)) this.reportDiagnostic('http-result', { action: path.includes('resolve') ? 'resolve' : path === '/api/bootstrap' ? 'bootstrap' : 'request', rtt: this._monotonicClock() - sent.monotonicTime, status: 200 });
+      if (action !== 'request' || (path === '/api/room' && options?.method)) {
+        this.reportDiagnostic('http-result', { action, ...resolveFields, rtt: this._monotonicClock() - sent.monotonicTime, status: 200 });
+      }
       return data;
     } catch (cause) {
-      if (current() && cause?.name !== 'AbortError') this.reportDiagnostic('http-result', { action: path.includes('resolve') ? 'resolve' : path === '/api/bootstrap' ? 'bootstrap' : 'request', status: cause.status || 0, code: cause.code, rtt: this._monotonicClock() - sent.monotonicTime });
       if (!current()) throw staleRequest(cause);
-      if (timedOut) throw new ApiError('连接超时，正在尝试重新连接。', { code: 'NETWORK_ERROR', cause });
-      throw cause;
+      const error = timedOut ? new ApiError('连接超时，请稍后重试。', { code: 'NETWORK_ERROR', cause }) : cause;
+      if (error?.name !== 'AbortError') {
+        this.reportDiagnostic('http-result', {
+          action, ...resolveFields, status: error.status || 0, code: error.code,
+          resolveStage: error.playback?.resolveStage, platformLogin: error.playback?.platformLogin,
+          rtt: this._monotonicClock() - sent.monotonicTime,
+        });
+      }
+      throw error;
     } finally {
       clearTimeout(timer);
       callerSignal?.removeEventListener('abort', abort);
@@ -657,6 +673,29 @@ export class RoomClient {
   leaveRoom() { return this._changeSpace({ action: 'leave' }); }
   goSolo() { return this._changeSpace(null); }
 
+  async _requestSpace(path, options) {
+    const generation = this._generation;
+    const scopeGeneration = this._scopeGeneration;
+    const username = this._user?.username;
+    try { return await this._request(path, options); }
+    catch (error) {
+      if (error.status !== 401) throw error;
+      // A room request can fail before the browser's session read sees the
+      // same state. Confirm the account before treating the failure as logout.
+      const session = await this._request('/api/session?space=solo').catch(() => null);
+      if (generation !== this._generation || scopeGeneration !== this._scopeGeneration) {
+        throw new ApiError('登录或播放环境已更新，请重试。', { code: 'SESSION_CHANGED' });
+      }
+      if (session?.user === null || (session?.user?.username && session.user.username !== username)) throw error;
+      if (path === '/api/room' && session?.user?.username === username) {
+        // Only retry the read. Creating or joining a room is never replayed.
+        try { return await this._request(path, options); }
+        catch (retryError) { if (retryError.status !== 401) throw retryError; }
+      }
+      throw new ApiError('暂时无法切换房间，请再试一次。', { code: 'SPACE_AUTH_RETRY', status: 409, cause: error });
+    }
+  }
+
   async _changeSpace(action) {
     if (!this._soloFirst || !this._active || !this._user) throw new ApiError('请先登录。', { code: 'AUTH_REQUIRED' });
     if (this._spaceOperation || this._scopeChanging) throw new ApiError('正在切换播放环境，请稍候。', { code: 'SPACE_BUSY' });
@@ -664,7 +703,7 @@ export class RoomClient {
     const operation = (async () => {
       const destination = this._deviceId ? `/api/spaces?device=${this._deviceId}` : '/api/spaces';
       const data = action === null ? { room: null }
-        : await this._request(destination, action ? { method: 'POST', body: action } : undefined);
+        : await this._requestSpace(destination, action ? { method: 'POST', body: action } : undefined);
       if (generation !== this._generation) throw new ApiError('登录状态已更新，请重试。', { code: 'SESSION_CHANGED' });
       const room = data?.room;
       if (room !== null && (typeof room?.id !== 'string' || !privateRoomId.test(room.id) || typeof room.name !== 'string')) {
@@ -708,12 +747,13 @@ export class RoomClient {
     // Notify the player before loading the new scope, even when both contain the same track ID.
     this._emit();
     try {
-      const data = await this._request('/api/room');
+      const data = await this._requestSpace('/api/room');
       if (!current()) throw new ApiError('播放环境已更新，请重试。', { code: 'SESSION_CHANGED' });
       this._acceptRoomSnapshot(data);
     } catch (error) {
-      if (current() && room && unavailableRoom(error)) {
+      if (current() && room && (unavailableRoom(error) || error.code === 'SPACE_AUTH_RETRY')) {
         await this._loadPlaybackSpace(null);
+        if (error.code === 'SPACE_AUTH_RETRY') this._onError?.(error);
         throw error;
       }
       if (current()) this._handleFailure(error);
@@ -803,6 +843,21 @@ export class RoomClient {
     source?.close();
   }
 
+  async _verifyStreamSession(message) {
+    const generation = this._generation;
+    const scopeGeneration = this._scopeGeneration;
+    const username = this._user?.username;
+    this._closeStream();
+    // The event stream may still carry a cookie from before a new login.
+    const session = await this._request('/api/session?space=solo').catch(() => null);
+    if (!this._active || generation !== this._generation || scopeGeneration !== this._scopeGeneration) return;
+    if (session?.user === null || (session?.user?.username && session.user.username !== username)) {
+      this._handleFailure(new ApiError(message || '登录已过期，请重新登录。', { code: 'UNAUTHORIZED', status: 401 }));
+    } else if (session?.user?.username === username) {
+      await this.refresh();
+    }
+  }
+
   _openStream() {
     if (!this._active || !this._user || !this._eventSourceFactory || this._stream || this._monotonicClock() < this._nextStreamAttemptAt) return;
     const generation = this._generation;
@@ -839,7 +894,11 @@ export class RoomClient {
     };
     listen('room', receive);
     listen('message', receive);
-    listen('session-expired', () => { if (current()) { this.reportDiagnostic('sse-session-error', { code: 'UNAUTHORIZED' }); this._expireSession(); } });
+    listen('session-expired', () => {
+      if (!current()) return;
+      this.reportDiagnostic('sse-session-error', { code: 'UNAUTHORIZED' });
+      void this._verifyStreamSession();
+    });
     listen('session-error', event => {
       if (!current()) return;
       let error;
@@ -850,7 +909,7 @@ export class RoomClient {
       } else if (unavailableRoom(error)) {
         this._handleFailure(new ApiError(error.message, { code: error.code, status: 409 }));
       } else if (String(error?.code || '').toLowerCase() === 'unauthorized') {
-        this._handleFailure(new ApiError(error.message || '登录已过期，请重新登录。', { code: 'UNAUTHORIZED', status: 401 }));
+        void this._verifyStreamSession(error.message);
       } else {
         this._closeStream();
         this._connected = false;

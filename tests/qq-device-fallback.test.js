@@ -43,7 +43,16 @@ for(const action of ['caller-abort','disconnect','song-change','offline'])test(`
  assert.equal(observed.aborted,true);release(full);await checked;
 });
 test('failed public lookup retains ordinary server refusal',async t=>{
- const f=await fixture(t,{fallback:async()=>{throw Error('JSONP blocked');}});await assert.rejects(f.client.resolveTrack(track.id),e=>e.code==='AUDIO_UNAVAILABLE');
+ const playback={resolveStage:'audio-url',platformLogin:'attached',requestedQuality:'auto'};
+ const f=await fixture(t,{
+  response:()=>Response.json({error:{...unavailable.error,playback}},{status:422}),
+  fallback:async()=>{throw Error('JSONP blocked');},
+ });
+ await assert.rejects(f.client.resolveTrack(track.id),error=>{
+  assert.equal(error.code,'AUDIO_UNAVAILABLE');
+  assert.deepEqual(error.playback,playback);
+  return true;
+ });
 });
 
 test('device FLAC request receives the preference and keeps successful lossless evidence', async t => {
