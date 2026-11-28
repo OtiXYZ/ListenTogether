@@ -344,6 +344,7 @@ public final class MainActivity extends Activity {
             String androidMode = "if (window.top === window && location.origin === " + origin
                 + " && location.pathname === '/music/') { Object.defineProperty(window, 'TongpinAndroidShell', { value: " + origin
                 + " }); Object.defineProperty(window, 'TongpinAndroidUpdates', { value: true });"
+                + " Object.defineProperty(window, 'TongpinAndroidOfflineAudio', { value: true });"
                 + " Object.defineProperty(window, 'TongpinAndroidVersion', { value: " + JSONObject.quote(BuildConfig.VERSION_NAME)
                 + " }); }\n";
             String script = pageReadiness + "(true," + origin + ");\n" + androidMode + adapter;
