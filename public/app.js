@@ -12,7 +12,7 @@ import { mountPlaylistOrganizer, playlistOrganizerMarkup } from './playlist-orga
 import { LyricsPage } from './lyrics-page.js';
 import { createPlaybackSettingsScreen } from './playback-effects.js';
 import { PlatformAuth } from './platform-auth.js';
-import { roomPreparationLabel, toggleRoomPlayback } from './playback-actions.js';
+import { hasPlaybackFailure, roomPreparationLabel, toggleRoomPlayback } from './playback-actions.js';
 import { WebMediaSession } from './media-session.js';
 import { SleepTimer, SLEEP_TIMER_MINUTES } from './sleep-timer.js';
 import { neteaseArtworkPath as trackArtworkPath } from './track-artwork.js';
@@ -111,6 +111,7 @@ const lyricsPage=new LyricsPage({
   onSleepTimer:openSleepTimer,
   onVersions:()=>openSongVersions(state?.current, { replace: true }),
   onQuality:openQuality,
+  onAccounts:openMusicAccounts,
   playbackPath:path=>store?.playbackPath(path) || path,
   onFeedback:()=>{
     lyricsPage.dialog.addEventListener('close', openFeedbackLocation, { once: true });
@@ -535,7 +536,8 @@ async function playRoom() {
     finally { transferringSolo = false; }
   }
   const result=await toggleRoomPlayback(store,audio);
-  if(!result.ready&&result.message)notify(result.message);
+  const failureAlreadyShown = result.reason === 'source-not-ready' && hasPlaybackFailure(state?.currentId, audio?.getStatus());
+  if(!result.ready&&result.message&&!failureAlreadyShown)notify(result.message);
   return result.response||result;
 }
 

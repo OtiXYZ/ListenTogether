@@ -410,7 +410,7 @@ struct NativeAppView: View {
                             }.padding(15).background(palette.hero, in: RoundedRectangle(cornerRadius: 16))
                             sectionTitle("\(model.usesRandomRoomPool ? "点歌池" : "接下来播放") · \(model.roomTracks.count)")
                             if model.usesRandomRoomPool {
-                                Text("播过的歌曲自动移出点歌池，下一首从剩余歌曲中随机选出。移除正在播放的歌曲不会打断本次播放。")
+                                Text("按点歌先后展示。下一首随机抽取，播完或投票切歌后自动移除。")
                                     .font(.footnote).foregroundStyle(palette.muted)
                             }
                             if model.roomTracks.isEmpty {
@@ -460,9 +460,9 @@ struct NativeAppView: View {
                 Text(track.artist).font(.caption).foregroundStyle(palette.muted).lineLimit(1)
                 if model.usesRandomRoomPool {
                     if model.current?.id == track.id {
-                        Text("正在播放").font(.caption2).foregroundStyle(palette.accent)
+                        Text("当前歌曲").font(.caption2).foregroundStyle(palette.accent)
                     } else if model.queue.first?.id == track.id {
-                        Text("下一首").font(.caption2).foregroundStyle(palette.accent)
+                        Text("随机下一首").font(.caption2).foregroundStyle(palette.accent)
                     }
                 }
             }

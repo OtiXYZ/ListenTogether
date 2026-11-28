@@ -15,7 +15,7 @@ const tracks = Array.from({ length: 103 }, (_, index) => ({
 const ids = rows => rows.map(track => track.id);
 const intent = room => ({ currentId: room.current?.id ?? null, playbackVersion: room.playbackVersion });
 
-async function fixture(t, { random = () => 0 } = {}) {
+async function fixture(t, { random = () => 0, availableTracks = tracks } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'tongpin-room-pool-'));
   const dbPath = join(directory, 'room.sqlite');
   let time = Date.UTC(2026, 10, 23, 0, 0, 0);
@@ -23,7 +23,7 @@ async function fixture(t, { random = () => 0 } = {}) {
   function start() {
     env = { DB: new LocalDatabase({ dbPath }), PRESENCE: new MemoryPresence(), ALLOWED_USERNAMES: '甲,乙,丙' };
     handle = createHandler({ now: () => time, random,
-      importPlaylist: async () => ({ platform: 'netease', id: '123', title: '测试池歌单', tracks, total: tracks.length }),
+      importPlaylist: async () => ({ platform: 'netease', id: '123', title: '测试池歌单', tracks: availableTracks, total: availableTracks.length }),
       resolveTrack: async () => ({ url: 'https://m10.music.126.net/test.mp3', kind: 'full' }),
       fetchLyrics: async () => ({ lrc: '[00:01]测试歌词' }),
     });
@@ -91,12 +91,12 @@ test('shared random mode persists its pool and one stable server-selected next t
   const same = await f.mutate(path, cookie, { action: 'room-playback-mode', mode: 'random' });
   assert.equal(same.revision, room.revision);
   room = await f.mutate(path, cookie, { action: 'enqueue', trackId: tracks[4].id });
-  assert.equal(room.queue[0].id, chosen, 'adding songs preserves an eligible preloaded next track');
+  assert.equal(room.queue[0].id, tracks[4].id, 'adding a track before playback can redraw the next selection');
   const duplicate = await f.request(path, cookie, { action: 'enqueue', trackId: tracks[4].id });
   assert.equal(duplicate.data.error.code, 'already-queued');
   f.restart();
   room = (await f.request(path, cookie)).data.room;
-  assert.equal(room.queue[0].id, chosen);
+  assert.equal(room.queue[0].id, tracks[4].id, 'restart preserves the latest draw');
   assert.deepEqual(ids(room.roomPlayback.pool), ids(tracks.slice(0, 5)));
   room = await f.mutate(path, cookie, { action: 'room-playback-mode', mode: 'sequential' });
   assert.deepEqual(ids(room.queue), ids(tracks.slice(1, 5)), 'pool insertion order is restored when leaving random mode');
@@ -134,6 +134,64 @@ test('pool edits are shared, preserve current playback, invalidate removed next 
   const lyrics = await f.request('/api/lyrics' + query + '&trackId=' + tracks[3].id, bob);
   assert.equal(lyrics.status, 200, JSON.stringify(lyrics.data));
   assert.deepEqual(ids((await f.request(path, bob)).data.room.roomPlayback.pool), ids(tracks.slice(2, 4)));
+});
+
+test('early additions participate in the next draw while the final preload keeps a stable selection', async t => {
+  let draws = 0;
+  const availableTracks = tracks.slice(0, 5).map(track => ({ ...track, duration: 120 }));
+  const f = await fixture(t, { availableTracks, random: () => { draws++; return 0.99; } });
+  const alice = await f.login();
+  const bob = await f.login('乙');
+  await f.load(alice);
+  const path = await f.create(alice);
+  assert.equal((await f.request('/api/spaces', bob, { action: 'join', code: 'Pool-room' })).status, 200);
+  await f.mutate(path, alice, { action: 'room-playback-mode', mode: 'random' });
+  let room = await f.mutate(path, alice, { action: 'enqueue', trackId: tracks[0].id });
+  room = await f.mutate(path, alice, { action: 'play', ...intent(room) });
+  const playing = intent(room);
+  room = await f.mutate(path, alice, { action: 'enqueue', trackId: tracks[1].id });
+  assert.equal(room.queue[0].id, tracks[1].id);
+  f.advance(10_000);
+  room = await f.mutate(path, alice, { action: 'enqueue', trackId: tracks[2].id });
+  assert.equal(room.queue[0].id, tracks[2].id, 'the only earlier request must not monopolize the draw');
+  room = await f.mutate(path, alice, { action: 'enqueue', trackId: tracks[3].id });
+  assert.equal(room.queue[0].id, tracks[3].id);
+  assert.deepEqual(intent(room), playing, 'adding songs must not change the current playback generation');
+  const beforePolls = draws;
+  const snapshots = await Promise.all([alice, bob, alice, bob].map(cookie => f.request(path, cookie)));
+  assert.ok(snapshots.every(result => result.data.room.queue[0].id === tracks[3].id));
+  assert.equal(draws, beforePolls);
+
+  f.advance(85_000);
+  room = await f.mutate(path, alice, { action: 'enqueue', trackId: tracks[4].id });
+  assert.equal(room.queue[0].id, tracks[3].id, 'keep the already preloaded selection in the final 25 seconds');
+  assert.equal(draws, beforePolls);
+  assert.deepEqual(ids(room.roomPlayback.pool), ids(tracks.slice(0, 5)));
+  f.advance(25_001);
+  room = await f.mutate(path, alice, { action: 'ended', ...playing });
+  assert.equal(room.current.id, tracks[3].id);
+  assert.equal(room.queue[0].id, tracks[4].id, 'the late request participates in the following draw');
+  assert.deepEqual(ids(room.roomPlayback.pool), ids([tracks[1], tracks[2], tracks[3], tracks[4]]));
+  assert.ok(room.transition, 'the selected track still uses the shared readiness barrier');
+});
+
+test('adding songs during a vote keeps the same next track and votes', async t => {
+  const f = await fixture(t, { random: () => 0.99 });
+  const alice = await f.login();
+  const bob = await f.login('乙');
+  await f.load(alice);
+  const path = await f.create(alice);
+  assert.equal((await f.request('/api/spaces', bob, { action: 'join', code: 'Pool-room' })).status, 200);
+  await f.mutate(path, alice, { action: 'room-playback-mode', mode: 'random' });
+  for (const track of tracks.slice(0, 2)) await f.mutate(path, alice, { action: 'enqueue', trackId: track.id });
+  let room = await f.mutate(path, alice, { action: 'vote', currentId: tracks[0].id });
+  assert.deepEqual(room.votes, ['甲']);
+  room = await f.mutate(path, alice, { action: 'enqueue', trackId: tracks[2].id });
+  assert.deepEqual(room.votes, ['甲']);
+  assert.equal(room.queue[0].id, tracks[1].id);
+  room = await f.mutate(path, bob, { action: 'vote', currentId: tracks[0].id });
+  assert.equal(room.current.id, tracks[1].id);
+  assert.equal(room.queue[0].id, tracks[2].id);
 });
 
 test('natural end and multi-listener votes consume only the outgoing song exactly once', async t => {

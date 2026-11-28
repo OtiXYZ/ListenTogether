@@ -225,6 +225,7 @@ export class PlatformAuthSession {
     if (this.destroyed) return;
     this.active = true;
     const scope = ++this.scope;
+    const qqSerial = this.runtime.qq.serial;
     this.loading = true;
     this.loadError = '';
     // Only this opening's server response may opt out of legacy SDK context.
@@ -237,9 +238,12 @@ export class PlatformAuthSession {
       if (!this.active || this.destroyed || scope !== this.scope) return;
       for (const platform of PLATFORMS) {
         const account = data.accounts?.[platform];
-        this.accounts[platform] = account?.connected === true
-          ? { connected: true, nickname: typeof account.nickname === 'string' ? account.nickname.slice(0, 80) : '' }
-          : { connected: false };
+        // A QQ poll can finish while a status read from reopening is pending.
+        if (platform !== 'qq' || this.runtime.qq.serial === qqSerial) {
+          this.accounts[platform] = account?.connected === true
+            ? { connected: true, nickname: typeof account.nickname === 'string' ? account.nickname.slice(0, 80) : '' }
+            : { connected: false };
+        }
         this.support[platform] = data.support?.[platform] === true;
         const required = data.requiresBrowserContext?.[platform];
         this.requiresBrowserContext[platform] = typeof required === 'boolean' ? required : platform === 'netease';
@@ -336,7 +340,8 @@ export class PlatformAuthSession {
 
   async start(platform, { reconnect = false } = {}) {
     this.valid(platform);
-    if (!this.active || this.destroyed || this.loading || (this.accounts[platform].connected && !(platform === 'netease' && reconnect))) return;
+    const renewing = reconnect && (platform === 'netease' || platform === 'qq');
+    if (!this.active || this.destroyed || this.loading || (this.accounts[platform].connected && !renewing)) return;
     if (!this.support[platform]) {
       this.flows[platform] = { ...emptyFlow(), state: 'unavailable', error: '当前无法连接' };
       this.emit();
@@ -424,6 +429,9 @@ export class PlatformAuthSession {
     }
     const serial = runtime.serial;
     const scope = this.scope;
+    // QQ confirmation belongs to this login attempt even across panel closes
+    // and reopens. Cancellation and logout invalidate the attempt serial.
+    const current = () => this.active && !this.destroyed && serial === runtime.serial && (platform === 'qq' || scope === this.scope);
     runtime.polling = serial;
     let pollController;
     let pollDeadline;
@@ -431,12 +439,12 @@ export class PlatformAuthSession {
       if (platform === 'netease' && this.requiresBrowserContext[platform] === false && secureCaptcha !== undefined) throw Object.assign(new Error('本次登录不支持网页安全验证，请在平台提供的官方页面操作。'), { code: 'NETEASE_CAPTCHA_NOT_SUPPORTED', status: 422, localSdkError: true });
       if (secureCaptcha !== undefined && !isCaptchaValidate(secureCaptcha)) throw Object.assign(new Error('官方安全验证结果无效，请重新验证。'), { code: 'NETEASE_CAPTCHA_VALIDATE_INVALID', status: 422, localSdkError: true });
       const body = await this.requestBody(platform, { flowId: flow.flowId, ...(secureCaptcha === undefined ? {} : { secureCaptcha }) }, runtime.contextController?.signal);
-      if (!this.active || this.destroyed || serial !== runtime.serial || scope !== this.scope) return;
+      if (!current()) return;
       pollController = new AbortController();
       runtime.pollController = pollController;
       pollDeadline = this.setTimer(() => pollController.abort(), QR_POLL_TIMEOUT);
       const result = await this.request(`/api/music-accounts/${platform}/poll`, { method: 'POST', body, signal: pollController.signal });
-      if (!this.active || this.destroyed || serial !== runtime.serial || scope !== this.scope) return;
+      if (!current()) return;
       if (['waiting', 'scanned', 'authorized', 'expired', 'verification_required'].includes(result.state)) {
         runtime.failures = 0;
         runtime.interruptions = 0;
@@ -477,7 +485,7 @@ export class PlatformAuthSession {
       if (result.state !== flow.state || flow.error) this.emit();
       this.schedule(platform, serial);
     } catch (error) {
-      if (!this.active || this.destroyed || serial !== runtime.serial || scope !== this.scope) return;
+      if (!current()) return;
       if (error?.status === 401) { this.onError?.(error); return; }
       const interrupted = error?.code === 'NETWORK_ERROR' || error?.name === 'AbortError';
       const publicMessage = interrupted ? '暂时查不到扫码状态。' : error?.message || '登录服务暂时不可用。';
@@ -578,13 +586,14 @@ export class PlatformAuthSession {
     }
   }
 
-  async close() {
-    this.active = false;
+  async close({ preserveQQPoll = false } = {}) {
+    const keepQQ = preserveQQPoll && !this.destroyed && ['waiting', 'scanned'].includes(this.flows.qq.state);
+    this.active = keepQQ;
     this.loading = false;
     this.requiresBrowserContext = defaultBrowserContext();
     this.browserBridge = emptyBrowserBridge();
     ++this.scope;
-    await Promise.allSettled(PLATFORMS.map(platform => this.cancel(platform)));
+    await Promise.allSettled(PLATFORMS.filter(platform => platform !== 'qq' || !keepQQ).map(platform => this.cancel(platform)));
   }
 
   async destroy() {
@@ -651,7 +660,7 @@ export class PlatformAuth {
       ++this.qrGeneration;
       this.qrCache.clear();
       this.qqRecommendationPanel.querySelector('form')?.reset();
-      this.manager.close();
+      this.manager.close({ preserveQQPoll: true });
     };
     this.dialog.addEventListener('click', this.onClick);
     this.dialog.addEventListener('submit', this.onRecommendationSubmit);
@@ -805,7 +814,7 @@ export class PlatformAuth {
     const qrImage = pngDataURL(flow.qrImage);
     const scanHint = mobileNetEase
       ? '用另一台设备的网易云音乐 App 扫描此码并确认，再回到当前同频标签页。官网登录只在网易云页面生效。'
-      : `可用另一台设备扫码${flow.qrUrl ? `，或<a href="${escape(flow.qrUrl)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">在本机打开官方页面</a>` : ''}。`;
+      : `可用另一台设备扫码${flow.qrUrl ? `，或<a href="${escape(flow.qrUrl)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">在本机打开官方页面</a>` : ''}。${platform === 'qq' ? '在 QQ 确认后，同频会继续查询连接状态。' : ''}`;
     const scanState = flow.state === 'scanned'
       ? (mobileNetEase ? '已扫码，请在网易云音乐 App 确认后返回' : '已扫码，请在手机官方页面确认')
       : `打开${SCANNERS[platform]}扫一扫`;
@@ -820,8 +829,8 @@ export class PlatformAuth {
     let action = '';
     if (state.loading) action = '<div class="pa-card-placeholder">正在读取连接状态…</div>';
     else if (connected) {
-      const reconnect = platform === 'netease' && supported && !active && flow.state !== 'disconnecting'
-        ? `<button type="button" class="pa-button pa-button-outline" data-pa-action="reconnect" data-pa-platform="netease" ${flow.state === 'starting' ? 'disabled' : ''}>${flow.state === 'starting' ? '正在生成二维码…' : '重新扫码连接'}</button>` : '';
+      const reconnect = (platform === 'netease' || platform === 'qq') && supported && !active && flow.state !== 'disconnecting'
+        ? `<button type="button" class="pa-button pa-button-outline" data-pa-action="reconnect" data-pa-platform="${platform}" ${flow.state === 'starting' ? 'disabled' : ''}>${flow.state === 'starting' ? '正在生成二维码…' : '重新扫码连接'}</button>` : '';
       action = `<p class="pa-account-name">${escape(account.nickname || '已连接的音乐账号')}</p>${reconnect}<button type="button" class="pa-button pa-button-outline" data-pa-action="disconnect" data-pa-platform="${platform}" ${flow.state === 'disconnecting' ? 'disabled' : ''}>${flow.state === 'disconnecting' ? '正在断开…' : '断开连接'}</button>`;
     }
     else if (!supported) action = '<p class="pa-card-placeholder">当前环境暂不能发起此平台登录。</p>';

@@ -12,6 +12,50 @@ const json = (data, status = 200) => new Response(JSON.stringify(data), { status
 const flush = async () => { await new Promise(resolve => setImmediate(resolve)); };
 const scopedSnapshot = (data, roomId = null) => ({ ...data, playbackScope: roomId ? 'room' : 'solo', ...(roomId ? { roomId } : {}) });
 
+test('a room join 401 does not sign out a session that still belongs to the same listener', async t => {
+  for (const scenario of ['join-rejected', 'snapshot-rejected-once', 'snapshot-rejected-twice', 'session-expired']) {
+    await t.test(scenario, async t => {
+      const roomId = '5661d25c-6159-4e97-bf0c-7cba4068358c';
+      const rejected = () => json({ error: { code: 'unauthorized' } }, 401);
+      let joins = 0, snapshots = 0, sessionReads = 0;
+      const client = new RoomClient({ soloFirst: true, storage: null, diagnostics: null, pollInterval: 0,
+        fetchImpl: async path => {
+          const url = new URL(path, 'https://listen.test');
+          if (url.pathname === '/api/bootstrap') return json(scopedSnapshot(bootstrap()));
+          if (url.pathname === '/api/spaces') {
+            joins++;
+            return ['join-rejected', 'session-expired'].includes(scenario)
+              ? rejected() : json({ room: { id: roomId, name: '测试房间' } });
+          }
+          if (url.pathname === '/api/session') {
+            sessionReads++;
+            return json({ user: scenario === 'session-expired' ? null : bootstrap().user });
+          }
+          if (url.pathname === '/api/room') {
+            if (url.searchParams.get('space') === 'solo') return json(scopedSnapshot(bootstrap()));
+            snapshots++;
+            return snapshots === 1 || scenario === 'snapshot-rejected-twice'
+              ? rejected() : json(scopedSnapshot(bootstrap(), roomId));
+          }
+          assert.fail(`Unexpected request: ${path}`);
+        },
+      });
+      t.after(() => client.disconnect());
+      await client.connect();
+      const attempt = client.joinRoom('test-room');
+      if (scenario === 'snapshot-rejected-once') await attempt;
+      else await assert.rejects(attempt, { status: scenario === 'session-expired' ? 401 : 409 });
+      assert.equal(joins, 1, 'room join is never replayed');
+      assert.equal(sessionReads, 1);
+      const state = client.getState();
+      assert.equal(state.user?.username, scenario === 'session-expired' ? undefined : '叶原');
+      assert.equal(state.connected, scenario !== 'session-expired');
+      assert.equal(state.playbackScope, scenario === 'snapshot-rejected-once' ? 'room' : 'solo');
+      assert.equal(snapshots, scenario.startsWith('snapshot-') ? 2 : 0);
+    });
+  }
+});
+
 test('an empty room is readable before connect and after an empty bootstrap', async () => {
   const client = new RoomClient({
     fetchImpl: async () => json(bootstrap({ room: room({ current: null, queue: [], position: 0 }), playlists: [] })),

@@ -1,5 +1,5 @@
 import { isBilibiliMediaURL } from './app-path.js';
-import { driftCorrection } from './playback-sync.js';
+import { driftCorrection, NEXT_PRELOAD_WINDOW } from './playback-sync.js';
 
 export const AUDIO_QUALITY_STORAGE_KEY = 'tongpin.audio-quality.v1';
 export const WEAK_NETWORK_STORAGE_KEY = 'tongpin.weak-network.v1';
@@ -114,7 +114,6 @@ export function formatAudioQuality(status, { compact = false } = {}) {
   return `${label}${details.length ? ` · ${details.join(' / ')}` : ''}${limited}`;
 }
 
-const NEXT_PRELOAD_WINDOW = 25;
 const NEXT_PRELOAD_TIMEOUT = 6_000;
 const NEXT_SOURCE_MAX_AGE = 40_000;
 const STANDARD_RESERVE = 6;
@@ -1010,10 +1009,10 @@ export class AudioPlayer {
       // A trial clip has a different timeline; unknown permissions cannot establish a shared full-song clock.
       if (this._kind !== 'full' && this._kind !== 'client-check') {
         const error = new Error(this._kind === 'preview'
-          ? '平台只提供试听片段，无法参加完整歌曲同步。请换一首可完整播放的歌。'
-          : '平台尚未确认完整播放权限，暂时无法同步这首歌。');
+          ? '平台只提供试听片段，暂时无法播放完整版。'
+          : '平台尚未确认这首歌的完整播放权限。');
         error.code = 'FULL_AUDIO_REQUIRED';
-        this._fail(error, { previewEnded: this._kind === 'preview' });
+        this._fail(error, { previewEnded: this._kind === 'preview', requestedQuality: quality });
         return;
       }
       const url = resolvedMediaURL(sourceURL);
@@ -1045,7 +1044,7 @@ export class AudioPlayer {
     } catch (error) {
       if (error?.name === 'AbortError' || this._destroyed || generation !== this._generation) return;
       if (fallback && ['AUDIO_UNAVAILABLE', 'FULL_AUDIO_REQUIRED'].includes(error?.code)) return this._loadTrack(trackId, null, preferred);
-      this._fail(error);
+      this._fail(error, { requestedQuality: quality });
     } finally {
       if (this._loading === operation) this._loading = null;
     }
@@ -1326,13 +1325,19 @@ export class AudioPlayer {
       this._loadTrack(this._currentId, null, this._sourceRequestQuality || undefined);
       return;
     }
-    const error = new Error('这首歌暂时无法在浏览器播放，可以换一首或到原平台查看。');
+    const error = new Error('已取得音源，但本机未能播放。可重试或在原平台查看。');
     error.code = 'MEDIA_UNAVAILABLE';
     this._fail(error);
   }
 
   _fail(error, extra = {}) {
-    this._reportDiagnostic('media-error', { code: error?.code, mediaErrorCode: this.audio.error?.code });
+    const { resolveStage, platformLogin, requestedQuality } = error?.playback ?? {};
+    this._reportDiagnostic('media-error', {
+      code: error?.code, status: error?.status, mediaErrorCode: this.audio.error?.code,
+      resolveStage, platformLogin,
+      requestedQuality: requestedQuality ?? extra.requestedQuality ?? this._sourceRequestQuality,
+      sourceKind: ['preview', 'unknown'].includes(this._kind) ? this._kind : undefined,
+    });
     this.finishRoomStart(this._roomStart);
     this._discardAlternate();
     this._finishAudioFade();
@@ -1343,7 +1348,9 @@ export class AudioPlayer {
     this._qualityLimited = false;
     this._serverFallbackReason = null;
     this.client.setAudioPosition?.(this.currentTime, { trackId: this._currentId, active: false });
-    this._setStatus('error', { message: error?.message || '暂时无法播放这首歌。', code: error?.code, ...extra });
+    this._setStatus('error', {
+      message: error?.message || '暂时无法播放这首歌。', code: error?.code, resolveStage, platformLogin, ...extra,
+    });
     this._onError?.(error);
   }
 

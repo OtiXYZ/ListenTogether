@@ -469,6 +469,13 @@ struct NativePlaybackView: View {
             }
             seekBar(track)
             transport
+            if model.canRetryPlayback, let issue = model.lastPlaybackIssue, issue.trackId == track.id {
+                Text(issue.message)
+                    .font(.caption)
+                    .foregroundStyle(playerPaper)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("player.playbackIssue")
+            }
             if model.playsElsewhere {
                 Button { Task { await model.continueHere() } } label: {
                     Text("在这台继续听")
@@ -765,7 +772,7 @@ private struct NativePlaybackQueue: View {
                     Text("\(model.usesRandomRoomPool ? "点歌池" : "接下来") · \(model.roomTracks.count)")
                 } footer: {
                     if model.usesRandomRoomPool {
-                        Text("播过的歌曲自动移出点歌池，下一首从剩余歌曲中随机选出。移除当前歌曲不会打断本次播放。")
+                        Text("按点歌先后展示。下一首随机抽取，播完或投票切歌后自动移除。")
                     }
                 }
             }
@@ -825,8 +832,8 @@ private struct NativePlaybackQueue: View {
 
     private func poolStatus(_ track: MusicTrack) -> String? {
         guard model.usesRandomRoomPool else { return nil }
-        if model.current?.id == track.id { return "正在播放" }
-        return model.queue.first?.id == track.id ? "下一首" : nil
+        if model.current?.id == track.id { return "当前歌曲" }
+        return model.queue.first?.id == track.id ? "随机下一首" : nil
     }
 
     private func row(_ track: MusicTrack, icon: String?, status: String? = nil) -> some View {

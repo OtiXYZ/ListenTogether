@@ -781,6 +781,7 @@ function qqAuthorization(cookie) {
   return {
     uin,
     hasMusicLogin: uin !== '0' && Boolean(cookies.qqmusic_key || cookies.qm_keyst),
+    profileToken: !cookies.wxopenid && uin !== '0' && cookies.qqmusic_key ? token(cookies.qqmusic_key) : null,
     guid: /^\d{1,20}$/.test(cookies.qqmusic_guid || '') ? cookies.qqmusic_guid : '1000000000',
     comm: {
       uin: Number(uin), format: 'json', ct: 24, cv: 0,
@@ -794,6 +795,24 @@ function qqAuthorization(cookie) {
 function requestQQ(auth, module, method, param, options) {
   const payload = { comm: auth.comm, req_0: { module, method, param } };
   return jsonRequest(`https://u.y.qq.com/cgi-bin/musicu.fcg?data=${encodeURIComponent(JSON.stringify(payload))}`, { ...options, headers: auth.headers });
+}
+
+async function qqPlaybackLoginRejected(auth, { fetchImpl, signal }) {
+  if (auth.profileToken === null || signal?.aborted) return false;
+  const query = new URLSearchParams({
+    g_tk: String(auth.profileToken), format: 'json', inCharset: 'utf-8', outCharset: 'utf-8', notice: '0',
+    cid: '205360838', needNewCode: '0', loginUin: auth.uin, hostUin: '0', userid: auth.uin, reqfrom: '1',
+  });
+  const timeout = AbortSignal.timeout(1500);
+  try {
+    const profile = await jsonRequest(`https://c6.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg?${query}`, {
+      fetchImpl, headers: auth.headers, signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      maxBytes: MEMBERSHIP_BODY_LIMIT,
+    });
+    return profile?.code === 1000;
+  } catch {
+    return false;
+  }
 }
 
 async function requestNetEaseMembership(cookie, options) {
@@ -851,20 +870,27 @@ async function resolveQQTrack(sourceId, options) {
   const auth = qqAuthorization(options.cookie);
   const allowLossyFallback = options.allowLossyFallback !== false;
   const requestedQuality = parseRequestedQuality(options.quality);
-  const request = (module, method, param) => requestQQ(auth, module, method, param, options);
-  const unavailable = () => new ProviderError(
-    allowLossyFallback ? 'AUDIO_UNAVAILABLE' : 'LOSSLESS_UNAVAILABLE',
-    allowLossyFallback
-      ? 'QQ 音乐未提供这首歌的可用音源，可能需要对应账号权限或受地区限制。'
-      : 'QQ 音乐未提供这首歌的无损音源，需要对应账号权限，或平台暂不支持此曲目的无损播放。',
-    422,
+  let platformLogin = auth.hasMusicLogin ? 'attached' : options.cookie ? 'incomplete' : 'missing';
+  const playbackDetails = resolveStage => ({ resolveStage, platformLogin, requestedQuality });
+  const request = async (stage, module, method, param) => {
+    try {
+      return await requestQQ(auth, module, method, param, options);
+    } catch (error) {
+      if (error instanceof ProviderError && error.code !== 'REQUEST_ABORTED') error.playback = playbackDetails(stage);
+      throw error;
+    }
+  };
+  const unavailable = (stage, message) => Object.assign(
+    new ProviderError(allowLossyFallback ? 'AUDIO_UNAVAILABLE' : 'LOSSLESS_UNAVAILABLE', message),
+    { playback: playbackDetails(stage) },
   );
-  const metadata = await request('music.pf_song_detail_svr', 'get_song_detail_yqq', { song_mid: sourceId, song_type: 0 });
-  const song = metadata.req_0?.data?.track_info;
-  if (metadata.code !== 0 || metadata.req_0?.code !== 0 || song?.mid !== sourceId) throw unavailable();
+  const metadata = await request('track-details', 'music.pf_song_detail_svr', 'get_song_detail_yqq', { song_mid: sourceId, song_type: 0 });
+  const song = metadata?.req_0?.data?.track_info;
+  if (metadata?.code !== 0 || metadata.req_0?.code !== 0 || song?.mid !== sourceId) {
+    throw unavailable('track-details', 'QQ 音乐暂时没有返回这首歌的资料。请稍后重试。');
+  }
   options.onTrackVip?.(qqTrackVip(song.pay));
-  if (!qqSongId(song.file?.media_mid)) throw unavailable();
-  const file = song.file;
+  const file = song.file ?? {};
   const membershipTrack = auth.hasMusicLogin && song.pay?.pay_play === 1 && song.pay?.pay_month === 1;
   const quality = (level, label, format, lossless, bitrate = null, bitDepth = null, sampleRate = null) => ({ level, label, format, lossless, bitrate, bitDepth, sampleRate });
   const candidates = [];
@@ -880,23 +906,29 @@ async function resolveQQTrack(sourceId, options) {
     if (number(file.size_128mp3) > 0) candidates.push({ prefix: 'M500', ext: 'mp3', quality: quality('standard', 'MP3 128 kbps', 'mp3', false, 128000) });
     if (number(file.size_96aac) > 0) candidates.push({ prefix: 'C400', ext: 'm4a', quality: quality('low', 'AAC 96 kbps', 'm4a', false, 96000) });
   }
+  if (!qqSongId(file.media_mid) || !candidates.length) {
+    throw unavailable('audio-format', 'QQ 音乐没有提供当前音质设置下可用的音频格式。');
+  }
   let limitedPlayback;
+  let refusedAudio = false;
   for (const candidate of candidates) {
     const filename = `${candidate.prefix}${file.media_mid}.${candidate.ext}`;
-    const data = await request('vkey.GetVkeyServer', 'CgiGetVkey', {
+    const data = await request('audio-url', 'vkey.GetVkeyServer', 'CgiGetVkey', {
       guid: auth.guid, songmid: [sourceId], songtype: [0], uin: auth.uin,
       loginflag: 1, platform: '20', filename: [filename],
     });
-    const detail = data.req_0?.data;
+    const detail = data?.req_0?.data;
     // A successful API code is insufficient: empty purl is a common permission
     // refusal. testfile/preview may be a different song and are never fallbacks.
     // songmid is the explicit song identity; QQ may return a different mid
     // alongside it. Use mid only when songmid was not provided.
-    const info = Array.isArray(detail?.midurlinfo) && detail.midurlinfo.find(row =>
-      (row.songmid === undefined ? row.mid : row.songmid) === sourceId
-      && row.filename === filename && typeof row.purl === 'string' && row.purl,
+    if (data?.code !== 0 || data.req_0?.code !== 0 || !Array.isArray(detail?.midurlinfo)) continue;
+    const exactFiles = detail.midurlinfo.filter(row =>
+      row && (row.songmid === undefined ? row.mid : row.songmid) === sourceId && row.filename === filename,
     );
-    if (data.code !== 0 || data.req_0?.code !== 0 || !info || (info.result !== undefined && Number(info.result) !== 0)) continue;
+    refusedAudio ||= exactFiles.some(row => row.result === 104003 && row.purl === '');
+    const info = exactFiles.find(row => typeof row.purl === 'string' && row.purl);
+    if (!info || (info.result !== undefined && Number(info.result) !== 0)) continue;
     let direct;
     for (const sip of Array.isArray(detail.sip) ? detail.sip : []) {
       try {
@@ -932,5 +964,16 @@ async function resolveQQTrack(sourceId, options) {
     limitedPlayback ||= described;
   }
   if (limitedPlayback) return limitedPlayback;
-  throw unavailable();
+  // File refusal also occurs for track-specific restrictions. Only the
+  // platform's separate login check can establish rejection of the login.
+  if (refusedAudio && await qqPlaybackLoginRejected(auth, options)) platformLogin = 'rejected';
+  if (options.signal?.aborted) throw new ProviderError('REQUEST_ABORTED', '请求已取消。', 499);
+  const sourceMessage = allowLossyFallback ? 'QQ 音乐未提供这首歌的可播放音源。' : 'QQ 音乐未提供这首歌的无损音源。';
+  if (platformLogin === 'rejected') {
+    throw unavailable('audio-url', 'QQ 音乐登录已失效。请在「音乐账号」重新扫码连接，再播放这首歌。');
+  }
+  const loginMessage = platformLogin === 'missing' ? '这次播放未使用 QQ 音乐账号，可连接后重试。'
+    : platformLogin === 'incomplete' ? '这次播放缺少完整的 QQ 音乐登录信息，请检查账号连接。'
+      : '这次请求已带上 QQ 音乐登录信息。';
+  throw unavailable('audio-url', sourceMessage + loginMessage);
 }

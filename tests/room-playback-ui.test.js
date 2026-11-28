@@ -50,11 +50,16 @@ function shell(changes = {}) {
 }
 
 test('random room shows the editable entire pool, including current and unprepared songs', () => {
-  const ui = shell();
+  const ui = shell({ queue: [tracks[2].id] });
   const html = ui.renderRoom();
   assert.match(html, /点歌池 <span>3<\/span>/);
   for (const track of tracks) assert.match(html, new RegExp(`data-ms-queued-id="${track.id}"`));
-  assert.match(html, /下一首：<strong>歌曲2<\/strong>/);
+  assert.match(html, /随机下一首：<strong>歌曲3<\/strong>/);
+  assert.match(html, /按点歌先后展示/);
+  assert.match(ui.trackRow(tracks[0].id, 0, { queued: true }), /class="ms-room-pool-status">当前歌曲/);
+  assert.match(ui.trackRow(tracks[2].id, 2, { queued: true }), /class="ms-room-pool-status">随机下一首/);
+  assert.doesNotMatch(ui.trackRow(tracks[1].id, 1, { queued: true }), /class="ms-room-pool-status"/);
+  assert.doesNotMatch(html, /class="ms-track-index">\d+/);
   assert.match(html, /aria-label="从点歌池移除：歌曲1"/);
   assert.match(html, /播完或投票切歌后自动移除/);
   assert.doesNotMatch(html, /歌曲保留在池中/);
@@ -71,6 +76,7 @@ test('only pool membership blocks additions; removed current songs can be added 
   const sequential = shell({ roomPlayback: { mode: 'sequential', pool: [], canNext: true } });
   assert.equal(roomTrackAdded(sequential.state, tracks[0].id), true);
   assert.match(sequential.renderRoom(), /接下来播放 <span>1<\/span>/);
+  assert.match(sequential.renderRoom(), /class="ms-track-index">01<\/span>/);
   assert.doesNotMatch(sequential.renderRoom(), /data-ms-queued-id="netease:3"/);
 });
 

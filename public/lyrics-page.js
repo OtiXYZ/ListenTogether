@@ -85,8 +85,8 @@ const previewLyrics = `[00:00.00]把窗外的风声调小
 
 /** A view of the existing player. Opening or switching panes never creates audio. */
 export class LyricsPage {
-  constructor({ onPlay, onSeek, onVolume, onNext, onPrevious, onQueue, onSleepTimer, onVersions, onQuality, onUnlock, onFeedback, fetchLyrics, getAudio, playbackPath = path => path } = {}) {
-    this.callbacks = { onPlay, onSeek, onVolume, onNext, onPrevious, onQueue, onSleepTimer, onVersions, onQuality, onUnlock, onFeedback };
+  constructor({ onPlay, onSeek, onVolume, onNext, onPrevious, onQueue, onSleepTimer, onVersions, onQuality, onUnlock, onAccounts, onFeedback, fetchLyrics, getAudio, playbackPath = path => path } = {}) {
+    this.callbacks = { onPlay, onSeek, onVolume, onNext, onPrevious, onQueue, onSleepTimer, onVersions, onQuality, onUnlock, onAccounts, onFeedback };
     this.getAudio = getAudio;
     this.playbackPath = playbackPath;
     this.fetchLyrics = fetchLyrics || (async (id, signal) => {
@@ -159,6 +159,7 @@ export class LyricsPage {
         <button type="button" data-lp-more="sleep" hidden>${icon('timer')}<span>睡眠定时<small class="lp-timer-state">未开启</small></span></button>
         <button type="button" data-lp-more="versions" hidden>${icon('source')}<span>切换音源</span></button>
         <button type="button" data-lp-more="quality" hidden>${icon('quality')}<span>本机播放音质</span></button>
+        <button type="button" data-lp-more="accounts" hidden>${icon('source')}<span>音乐账号</span></button>
         <button type="button" data-lp-more="feedback" hidden>${icon('feedback')}<span>Bug 反馈</span></button>
       </div>`;
     document.body.append(this.moreDialog);
@@ -605,13 +606,14 @@ export class LyricsPage {
     const play = this.$('[data-lp="play"]');
     const blocked = ['blocked', 'error'].includes(status.state);
     const takeover = this.state.soloNeedsTakeover;
+    const failed = connected && !takeover && !preparationLabel && hasPlaybackFailure(track.id, status);
     const showPause = !takeover && !preparationLabel && playing && !blocked;
     const symbol = showPause ? 'pause' : 'play';
     if (play.dataset.symbol !== symbol) {
       play.dataset.symbol = symbol;
       play.innerHTML = icon(symbol);
     }
-    play.setAttribute('aria-label', takeover ? '在这台继续听' : preparationLabel || (blocked && playing ? '开始本机收听' : showPause ? '暂停' : '播放'));
+    play.setAttribute('aria-label', takeover ? '在这台继续听' : preparationLabel || (failed ? '重试播放' : blocked && playing ? '开始本机收听' : showPause ? '暂停' : '播放'));
     play.setAttribute('aria-pressed', String(Boolean(showPause)));
     play.disabled = !this.preview && (!connected || (!takeover && Boolean(preparationLabel)));
     this.$('[data-lp="next"]').disabled = this.preview || !connected || !canSkip;
@@ -629,6 +631,9 @@ export class LyricsPage {
     versions.hidden = !soloControls || !this.callbacks.onVersions;
     versions.disabled = !connected || takeover || Boolean(preparationLabel);
     this.moreDialog.querySelector('[data-lp-more="quality"]').hidden = this.preview || !this.callbacks.onQuality;
+    this.moreDialog.querySelector('[data-lp-more="accounts"]').hidden = this.preview || !this.callbacks.onAccounts
+      || !failed || status.code !== 'AUDIO_UNAVAILABLE' || status.resolveStage !== 'audio-url'
+      || !['missing', 'incomplete', 'rejected'].includes(status.platformLogin);
     this.moreDialog.querySelector('[data-lp-more="feedback"]').hidden = this.preview || !this.callbacks.onFeedback
       || Boolean(preparationLabel) || !hasPlaybackFailure(track.id, status);
     this.$('[data-lp="more"]').hidden = !this.moreDialog.querySelector('.lp-more-actions button:not([hidden])');
@@ -637,8 +642,12 @@ export class LyricsPage {
     const slider = this.$('#lp-volume');
     if (document.activeElement !== slider) slider.value = volume * 100;
     slider.style.setProperty('--fill', `${volume * 100}%`);
-    const detail = !connected ? '房间连接中断，正在等待重连' : status.state === 'blocked' ? '点一下播放，开始本机收听' : status.state === 'error' ? status.message || '这首歌暂时无法播放' : status.state === 'loading' ? '正在获取音源…' : '';
-    this.$('.lp-audio-note').textContent = this.preview ? '原创歌词 · 仅演示视觉与滚动，无音频' : takeover ? '另一台设备 · 点播放可在这台继续听。' : preparationLabel ? '' : `${presentation.following ? '' : '本机未播放，歌词跟随已暂停。'}${detail}`;
+    const detail = !connected ? '房间连接中断，正在等待重连' : status.state === 'blocked' ? '点一下播放，开始本机收听' : status.state === 'loading' ? '正在获取音源…' : '';
+    const note = this.$('.lp-audio-note');
+    note.toggleAttribute('data-playback-failed', failed);
+    const message = this.preview ? '原创歌词 · 仅演示视觉与滚动，无音频' : takeover ? '另一台设备 · 点播放可在这台继续听。' : preparationLabel ? ''
+      : failed ? status.message || '这首歌暂时无法播放。' : `${presentation.following ? '' : '本机未播放，歌词跟随已暂停。'}${detail}`;
+    if (note.textContent !== message) note.textContent = message;
     this.dialog.dataset.playing = String(presentation.playing);
     this.renderProgress();
   }
@@ -688,7 +697,7 @@ export class LyricsPage {
     const action = button.dataset.lpMore;
     await dismissDialog(this.moreDialog);
     if (!this.dialog.open || button.hidden || button.disabled) return;
-    const callback = { sleep: 'onSleepTimer', versions: 'onVersions', quality: 'onQuality', feedback: 'onFeedback' }[action];
+    const callback = { sleep: 'onSleepTimer', versions: 'onVersions', quality: 'onQuality', accounts: 'onAccounts', feedback: 'onFeedback' }[action];
     this.callbacks[callback]?.();
   }
 

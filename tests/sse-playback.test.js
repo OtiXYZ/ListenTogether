@@ -31,7 +31,7 @@ class Media extends EventTarget {
   removeAttribute(name) { if (name === 'src') this.src = ''; }
 }
 
-async function fixture(t, { requestTimeout = 10_000 } = {}) {
+async function fixture(t, { requestTimeout = 10_000, currentSession = null } = {}) {
   let now = 100_000;
   let room = { revision: 1, playbackVersion: 1, current: track, queue: [], playing: true,
     position: 10, updatedAt: now, members: [], votes: [] };
@@ -47,6 +47,7 @@ async function fixture(t, { requestTimeout = 10_000 } = {}) {
     eventSourceFactory: () => { const source = new Source(); sources.push(source); return source; },
     fetchImpl: async (path, options) => {
       if (path === '/api/bootstrap') return Response.json(snapshot());
+      if (path === '/api/session?space=solo') return Response.json({ user: currentSession });
       if (path === '/api/room' && options.method === 'GET') {
         reads.push(path);
         if (pending) {
@@ -87,6 +88,20 @@ async function fixture(t, { requestTimeout = 10_000 } = {}) {
     },
   };
 }
+
+test('a rejected old SSE cookie does not end playback when the current cookie is valid', async t => {
+  const f = await fixture(t, { currentSession: { username: 'tester' } });
+  const oldAudio = f.audio.src;
+  f.sources[0].send('session-error', { error: { code: 'unauthorized' } });
+  await flush();
+  assert.equal(f.sources[0].closed, true);
+  assert.equal(f.sources.length, 2);
+  assert.equal(f.client.getState().user.username, 'tester');
+  assert.equal(f.client.getState().connected, true);
+  assert.equal(f.audio.src, oldAudio);
+  assert.equal(f.audio.paused, false);
+  assert.deepEqual(f.errors, []);
+});
 
 test('an SSE-only failure keeps audible playback while HTTP is pending and returning a healthy snapshot', async t => {
   const f = await fixture(t);

@@ -13,6 +13,10 @@ const STRINGS = {
   trackId: /^(netease|qq|bilibili):[A-Za-z0-9_-]{1,80}$/,
   code: /^[A-Za-z0-9_.-]{1,64}$/, action: /^[A-Za-z0-9_.-]{1,64}$/,
   sourceHost: /^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/,
+  resolveStage: /^(track-details|audio-format|audio-url)$/,
+  platformLogin: /^(attached|missing|incomplete|rejected)$/,
+  requestedQuality: /^(auto|standard|high|lossless|hires)$/,
+  sourceKind: /^(preview|unknown)$/,
 };
 const important = event => /error|stall|pause/.test(event.type) || event.type === 'user-action' || (event.type === 'http-result' && (event.data.status === 0 || event.data.status >= 400));
 const integer = value => Number.isSafeInteger(value) && value >= 0;

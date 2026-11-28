@@ -844,8 +844,8 @@ export class MobileShell {
 
   renderRoomPoolNote() {
     const next = this.getTrack(this.state.queue[0]);
-    return `<div class="ms-room-pool-note"><p>从剩余歌曲中随机抽取下一首，播完或投票切歌后自动移除。手动移除当前歌曲不会打断收听。</p>
-      ${next ? `<p class="ms-room-pool-next">${icon('shuffle')}下一首：<strong>${escape(next.title)}</strong></p>` : ''}</div>`;
+    return `<div class="ms-room-pool-note"><p>按点歌先后展示。下一首随机抽取，播完或投票切歌后自动移除。</p>
+      ${next ? `<p class="ms-room-pool-next">${icon('shuffle')}随机下一首：<strong>${escape(next.title)}</strong></p>` : ''}</div>`;
   }
 
   empty(title, description, action = '', label = '') {
@@ -1004,13 +1004,16 @@ export class MobileShell {
     const grip = reorder ? `<button type="button" draggable="true" class="ms-queue-grip" data-ms-action="queue-reorder" data-ms-id="${escape(id)}"
       aria-label="调整顺序：${escape(track.title)}" aria-describedby="ms-queue-reorder-hint" ${offline ? 'disabled' : ''}>${icon('grip')}</button>` : '';
     const artwork = `<span class="ms-track-image">${this.trackImage(track)}</span>`;
+    const poolRow = queued && random;
+    const poolStatus = poolRow ? current ? '当前歌曲' : isNext ? '随机下一首' : '' : '';
+    const subtitle = queued && this.inRoom && requester ? `${requester} 点的歌` : track.artist;
     const trackCopy = `<span class="ms-track-copy"><strong><span>${escape(track.title)}</span>${badge(track.platform)}${trackVipBadge(track)}</strong>
-      <small>${escape(queued && this.inRoom && requester ? `${requester} 点的歌` : track.artist)}</small></span>`;
+      <small>${poolStatus ? `<b class="ms-room-pool-status">${poolStatus}</b>${subtitle ? ' · ' : ''}` : ''}${escape(subtitle)}</small></span>`;
     const trackContent = queued ? artwork + trackCopy
       : `<button class="ms-track-main" ${offline && ['add', 'solo-play', 'play-collection'].includes(rowAction) ? 'disabled' : ''}
           data-ms-action="${rowAction}" data-ms-id="${escape(id)}" data-ms-playlist-id="${escape(playlistId)}" aria-label="${rowLabel}：${escape(track.title)}">${artwork}${trackCopy}</button>`;
     const searchable = playlistId ? ` data-ms-search-text="${escape(searchText([track.title, track.artist, track.album].join(' ')))}"` : '';
-    return `<div class="ms-track${current ? ' ms-track-current' : ''}"${queued ? ` data-ms-queued-id="${escape(id)}"` : ''}${searchable}>${grip}<span class="ms-track-index">${current ? '<i class="ms-row-wave"><i></i><i></i><i></i></i>' : String(index + 1).padStart(2, '0')}</span>
+    return `<div class="ms-track${current ? ' ms-track-current' : ''}"${queued ? ` data-ms-queued-id="${escape(id)}"` : ''}${searchable}>${grip}<span class="ms-track-index">${current ? '<i class="ms-row-wave"><i></i><i></i><i></i></i>' : poolRow ? '' : String(index + 1).padStart(2, '0')}</span>
       ${trackContent}${audition}${like}${removeFromPlaylist}${playNext}${save}
       <button class="ms-track-action ms-icon-button" data-ms-action="${addAction}" data-ms-id="${escape(id)}"
           ${offline || (!queued && added) ? 'disabled' : ''} aria-label="${addLabel}：${escape(track.title)}">${icon(queued ? 'close' : added ? 'check' : 'plus')}</button></div>`;
@@ -1126,7 +1129,7 @@ export class MobileShell {
     const failed = !preparationLabel && hasPlaybackFailure(state.currentId, this.status);
     const feedback = this.root.querySelector('.ms-playback-feedback');
     if (feedback) feedback.hidden = !failed;
-    const subtitle = state.connected === false ? '连接已断开，正在重连…' : state.soloNeedsTakeover ? '另一台设备 · 在这台继续听' : preparationLabel || (failed ? '播放失败 · 去「我的」反馈' : this.status.state === 'blocked' ? '点播放，开始收听' : this.status.state === 'loading' ? '正在获取音源…' : isPlayingSharedAudio(state, this.status) ? '正在使用会员增益' : track?.artist || '');
+    const subtitle = state.connected === false ? '连接已断开，正在重连…' : state.soloNeedsTakeover ? '另一台设备 · 在这台继续听' : preparationLabel || (failed ? '播放失败 · 点播放重试' : this.status.state === 'blocked' ? '点播放，开始收听' : this.status.state === 'loading' ? '正在获取音源…' : isPlayingSharedAudio(state, this.status) ? '正在使用会员增益' : track?.artist || '');
     const subtitleNode = mini.querySelector('.ms-mini-subtitle');
     subtitleNode.textContent = subtitle;
     subtitleNode.hidden = !subtitle;
@@ -1142,7 +1145,8 @@ export class MobileShell {
     const playing = !preparationLabel && this.status.currentId === state.currentId && this.status.state === 'playing';
     const play = this.root.querySelector('.ms-mini-play');
     const label = state.soloNeedsTakeover ? '在这台继续听' : preparationLabel || (this.status.state === 'blocked' ? '开始收听' : state.playing && this.status.state !== 'error' ? '暂停' : '播放');
-    if (play.getAttribute('aria-label') !== label || !play.children.length) { play.innerHTML = icon(label === '暂停' ? 'pause' : 'play'); play.setAttribute('aria-label', label); }
+    const playLabel = failed && !state.soloNeedsTakeover ? '重试播放' : label;
+    if (play.getAttribute('aria-label') !== playLabel || !play.children.length) { play.innerHTML = icon(label === '暂停' ? 'pause' : 'play'); play.setAttribute('aria-label', playLabel); }
     play.disabled = !track || state.connected === false || (!state.soloNeedsTakeover && Boolean(preparationLabel));
     play.setAttribute('aria-pressed', String(playing));
     const next = mini.querySelector('.ms-mini-next');
@@ -1168,7 +1172,7 @@ export class MobileShell {
     const { current, queueVip, playbackScope, connected, roomPlayback } = this.state;
     const random = isRandomRoom(this.state);
     const queue = roomRequestIds(this.state);
-    const key = JSON.stringify([playbackScope, current, queue, queueVip, connected, roomPlayback]);
+    const key = JSON.stringify([playbackScope, current, queue, queueVip, connected, roomPlayback, random ? this.state.queue[0] : null]);
     if (key === target.dataset.signature) {
       this.updateQueueOrder(target);
       return;
