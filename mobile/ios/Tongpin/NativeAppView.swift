@@ -225,6 +225,11 @@ final class NativeAppModel: ObservableObject {
     @Published private(set) var previewTrack: MusicTrack?
     @Published private(set) var previewLoading = false
     @Published var roomActivities: [[String: Any]] = []
+    @Published private(set) var recentRoomTracks: [MusicTrack] = []
+    @Published private(set) var localRoomPaused = false
+    @Published private(set) var recoveringRoomSync = false
+    @Published private(set) var roomConnectionLost = false
+    @Published private(set) var followingRoom = false
     @Published var playbackOrder = "off"
     @Published private(set) var roomPlaybackMode = "sequential"
     @Published private(set) var roomSongPool: [MusicTrack] = []
@@ -237,6 +242,7 @@ final class NativeAppModel: ObservableObject {
     @Published var isPreparing = false
     @Published private(set) var isWaitingForRoomStart = false
     @Published private(set) var canRetryPlayback = false
+    @Published private(set) var recoveringSource = false
     @Published private(set) var roomSourceSharing: [String: Bool]?
     @Published private(set) var playbackUsesSharedSource = false
     @Published var joinCode = ""
@@ -294,6 +300,17 @@ final class NativeAppModel: ObservableObject {
         current.map { PlaybackIntent(trackId: $0.id, version: currentPlaybackVersion) }
     }
     private var failedIntent: PlaybackIntent?
+    private var sourceRecoveryUsed = false
+    private struct SourceRecovery {
+        let deadline: ContinuousClock.Instant
+        let fresh: Bool
+        let quality: String?
+
+        var remaining: Double {
+            let duration = ContinuousClock.now.duration(to: deadline).components
+            return Double(duration.seconds) + Double(duration.attoseconds) / 1e18
+        }
+    }
     private var roomTransitionPending = false
     private var readyIntent: PlaybackIntent?
     private var readyRetryAt = ContinuousClock.now
@@ -308,8 +325,10 @@ final class NativeAppModel: ObservableObject {
     private var historyRecorded = false
     private var roomStreamTask: Task<Void, Never>?
     private var roomStreamHealthy = false
-    private var roomConnectionLost = false
-    private var lastRoomStreamData = ContinuousClock.now
+    private var lastRoomSnapshot = ContinuousClock.now
+    private var lastRoomRead = ContinuousClock.now
+    private var roomGraceDeadline: ContinuousClock.Instant?
+    private var roomGraceTask: Task<Void, Never>?
     private var searchGeneration = 0
     private var qualityTask: Task<Void, Never>?
     private var discoveryArtist: String?
@@ -363,7 +382,8 @@ final class NativeAppModel: ObservableObject {
                     self.stopPreview()
                     return
                 }
-                guard self.player.currentItem === endedItem, self.isPlaying, !self.isWaitingForRoomStart else { return }
+                guard self.player.currentItem === endedItem, self.isPlaying, !self.isWaitingForRoomStart,
+                      !self.localRoomPaused, !self.recoveringRoomSync, !self.roomConnectionLost else { return }
                 try? await self.mutate("ended")
                 try? await self.refresh()
             }
@@ -377,7 +397,28 @@ final class NativeAppModel: ObservableObject {
                     self.errorMessage = "这条 B 站视频暂时无法试听。"
                     return
                 }
-                guard self.player.currentItem === failedItem else { return }
+                guard self.player.currentItem === failedItem, !self.isPreparing, self.failedIntent == nil else { return }
+                if let track = self.current, !self.sourceRecoveryUsed, !self.recoveringRoomSync,
+                   !self.roomConnectionLost, self.isPlaying, !self.localRoomPaused {
+                    self.sourceRecoveryUsed = true
+                    let scope = self.scopeGeneration
+                    self.cancelPreparation()
+                    self.recoveringSource = true
+                    let taskID = UUID()
+                    self.preparingTaskID = taskID
+                    self.preparingTask = Task { [weak self] in
+                        guard let self else { return }
+                        try? await self.prepare(track, announce: false, recovery: SourceRecovery(
+                            deadline: .now + .seconds(9), fresh: true, quality: nil
+                        ))
+                        if self.preparingTaskID == taskID, self.scopeGeneration == scope {
+                            self.preparingTask = nil
+                            self.preparingTaskID = nil
+                            self.recoveringSource = false
+                        }
+                    }
+                    return
+                }
                 let message = "已取得音源，但本机播放中断。"
                 let notice = message + "可在「我的」提交 Bug 反馈。"
                 self.rememberPlaybackIssue(notice)
@@ -435,8 +476,8 @@ final class NativeAppModel: ObservableObject {
         }
     }
 
-    func request(_ path: String, method: String = "GET", body: [String: Any]? = nil) async throws -> [String: Any] {
-        var request = URLRequest(url: endpoint(path), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25)
+    func request(_ path: String, method: String = "GET", body: [String: Any]? = nil, timeout: TimeInterval = 25) async throws -> [String: Any] {
+        var request = URLRequest(url: endpoint(path), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let body {
@@ -500,7 +541,9 @@ final class NativeAppModel: ObservableObject {
         snapshotGeneration += 1
         let generation = snapshotGeneration
         let playbackScope = scopeGeneration
-        let result = try await request(scoped(includeLibrary ? "/api/bootstrap" : "/api/room"))
+        if roomId != nil { lastRoomRead = .now }
+        let result = try await request(scoped(includeLibrary ? "/api/bootstrap" : "/api/room"),
+                                       timeout: roomId != nil && !includeLibrary ? 5 : 25)
         guard generation == snapshotGeneration, playbackScope == scopeGeneration else { return }
         if includeLibrary {
             playlists = result["playlists"] as? [[String: Any]] ?? []
@@ -517,18 +560,22 @@ final class NativeAppModel: ObservableObject {
     private func applySnapshot(_ result: [String: Any], sync: Bool = true) {
         guard let room = result["room"] as? [String: Any],
               result["playbackScope"] as? String == scope,
-              result["roomId"] as? String == roomId else { return }
-        let newRevision = (room["revision"] as? NSNumber)?.intValue ?? 0
+              result["roomId"] as? String == roomId,
+              let newRevision = (room["revision"] as? NSNumber)?.intValue else { return }
+        let version = (room["playbackVersion"] as? NSNumber)?.intValue ?? 0
+        guard version >= currentPlaybackVersion || !acceptedServerTime.isFinite else { return }
         let measured = (result["serverTime"] as? NSNumber)?.doubleValue
         let serverTime = (measured?.isFinite == true ? measured : nil) ?? Date().timeIntervalSince1970 * 1000
-        guard newRevision > revision || (newRevision == revision && serverTime >= acceptedServerTime) else { return }
+        guard newRevision > revision || (newRevision == revision && serverTime > acceptedServerTime) else { return }
+        let recovering = recoveringRoomSync || roomConnectionLost
         revision = newRevision
         acceptedServerTime = serverTime
-        roomConnectionLost = false
-        applyRoom(room, serverTime: serverTime, sync: sync)
+        lastRoomSnapshot = .now
+        endRoomSyncRecovery()
+        applyRoom(room, serverTime: serverTime, sync: sync, recovered: recovering)
     }
 
-    private func applyRoom(_ room: [String: Any], serverTime: Double, sync: Bool) {
+    private func applyRoom(_ room: [String: Any], serverTime: Double, sync: Bool, recovered: Bool) {
         listeningTime.updateClock(serverTime)
         defer { updateNowPlaying() }
         let track = MusicTrack(room["current"])
@@ -537,7 +584,12 @@ final class NativeAppModel: ObservableObject {
         let playbackChanged = trackChanged || version != currentPlaybackVersion
         let priorSharing = roomSourceSharing
         let sharing = (room["sourceSharing"] as? [String: [String: Any]])?.compactMapValues { $0["active"] as? Bool }
-        if trackChanged { cancelPreparation(); resetTransport() }
+        if trackChanged {
+            sourceRecoveryUsed = false
+            recoveringSource = false
+            cancelPreparation()
+            resetTransport()
+        }
         if playbackChanged { failedIntent = nil }
         current = track
         queue = (room["queue"] as? [Any] ?? []).compactMap(MusicTrack.init)
@@ -547,6 +599,7 @@ final class NativeAppModel: ObservableObject {
         roomName = room["roomName"] as? String ?? "独自听"
         roomMembers = room["members"] as? [[String: Any]] ?? []
         roomActivities = room["activities"] as? [[String: Any]] ?? []
+        recentRoomTracks = roomId == nil ? [] : Array((room["recentPlayed"] as? [Any] ?? []).prefix(15)).compactMap(MusicTrack.init)
         if roomSourceSharing != sharing { roomSourceSharing = sharing }
         if let track, priorSharing?[track.platform] != true, sharing?[track.platform] == true {
             failedIntent = nil
@@ -587,12 +640,14 @@ final class NativeAppModel: ObservableObject {
         }
         guard let track else { position = 0; return }
         guard sync else { return }
-        synchronizeTransport(track, reposition: playbackChanged || changedPlaying)
+        let actual = player.currentTime().seconds
+        let drifted = recovered && actual.isFinite && abs(synchronizedPosition(of: track) - actual) > 0.5
+        synchronizeTransport(track, reposition: playbackChanged || changedPlaying || drifted)
     }
 
     private func loadActiveRoom() async {
         guard let value = try? await request("/api/spaces"), let room = value["room"] as? [String: Any] else { return }
-        setPlaybackRoom(room["id"] as? String)
+        setPlaybackRoom(room["id"] as? String, restoreLocalPause: true)
         if roomId != nil { tab = 1 }
     }
 
@@ -896,6 +951,9 @@ final class NativeAppModel: ObservableObject {
     }
 
     private func mutate(_ action: String, _ values: [String: Any] = [:], sync: Bool = true) async throws {
+        if roomId != nil, recoveringRoomSync || roomConnectionLost {
+            throw NSError(domain: "TongpinAPI", code: 503, userInfo: [NSLocalizedDescriptionKey: "房间正在恢复同步，请稍后再操作。"])
+        }
         var body = values
         body["action"] = action
         body["currentId"] = current?.id as Any? ?? NSNull()
@@ -942,6 +1000,7 @@ final class NativeAppModel: ObservableObject {
         preparingTask?.cancel()
         preparingTask = nil
         preparingTaskID = nil
+        recoveringSource = false
     }
 
     private func hasBufferedAudio(_ item: AVPlayerItem, at target: Double) -> Bool {
@@ -1001,7 +1060,7 @@ final class NativeAppModel: ObservableObject {
     }
 
     private func synchronizeTransport(_ track: MusicTrack, reposition: Bool = false) {
-        guard let intent = currentIntent, intent.trackId == track.id, !playsElsewhere, !roomConnectionLost else { return }
+        guard let intent = currentIntent, intent.trackId == track.id, !playsElsewhere, !roomConnectionLost, !recoveringRoomSync else { return }
         if previewSuppressesMain {
             playbackSyncTask?.cancel()
             playbackSyncTask = nil
@@ -1063,6 +1122,10 @@ final class NativeAppModel: ObservableObject {
             return
         }
 
+        if localRoomPaused {
+            player.pause()
+            return
+        }
         if reposition {
             playbackSyncTask?.cancel()
             playbackSyncTask = nil
@@ -1084,6 +1147,7 @@ final class NativeAppModel: ObservableObject {
             }
             guard !Task.isCancelled, self.playbackGeneration == generation,
                   self.currentIntent == intent, self.isPlaying, !self.roomTransitionPending,
+                  !self.localRoomPaused, !self.recoveringRoomSync, !self.roomConnectionLost,
                   !self.previewSuppressesMain, !self.playsElsewhere else { return }
             self.isWaitingForRoomStart = false
             let position = self.synchronizedPosition(of: track)
@@ -1096,6 +1160,7 @@ final class NativeAppModel: ObservableObject {
             }
             guard !Task.isCancelled, self.playbackGeneration == generation,
                   self.currentIntent == intent, self.isPlaying, !self.roomTransitionPending,
+                  !self.localRoomPaused, !self.recoveringRoomSync, !self.roomConnectionLost,
                   !self.previewSuppressesMain, !self.playsElsewhere else { return }
             self.player.play()
             self.sampleLocalPlayback()
@@ -1103,7 +1168,7 @@ final class NativeAppModel: ObservableObject {
         }
     }
 
-    private func prepare(_ track: MusicTrack, announce: Bool) async throws {
+    private func prepare(_ track: MusicTrack, announce: Bool, recovery: SourceRecovery? = nil) async throws {
         guard let requested = currentIntent, track.id == requested.trackId, !playsElsewhere else { return }
         if isPreparing {
             guard announce, roomId == nil, !preparingToAnnounce else { return }
@@ -1121,10 +1186,16 @@ final class NativeAppModel: ObservableObject {
                 updateNowPlaying()
             }
         }
-        let quality = UserDefaults.standard.string(forKey: "tongpin.player.quality") ?? "auto"
+        let quality = recovery?.quality ?? UserDefaults.standard.string(forKey: "tongpin.player.quality") ?? "auto"
         var sourceKind: String?
+        var resolvedFullSource = false
+        var lossyRetry = false
+        var announceAttempted = false
         do {
-            let result = try await request(scoped("/api/resolve?trackId=\(query(track.id))&quality=\(query(quality))"))
+            if let recovery, recovery.remaining <= 0 { throw URLError(.timedOut) }
+            let refresh = recovery?.fresh == true ? "&refresh=1" : ""
+            let result = try await request(scoped("/api/resolve?trackId=\(query(track.id))&quality=\(query(quality))" + refresh),
+                                           timeout: recovery.map { max(0.1, $0.remaining) } ?? 25)
             guard generation == playbackGeneration, current?.id == track.id, announce || isPlaying || roomTransitionPending else { return }
             let kind = result["kind"] as? String
             if kind == "preview" || result["preview"] is [String: Any] || result["preview"] as? Bool == true { sourceKind = "preview" }
@@ -1137,22 +1208,25 @@ final class NativeAppModel: ObservableObject {
                 guard generation == playbackGeneration, current?.id == track.id else { return }
                 source = verified
             } else { source = candidate }
+            resolvedFullSource = kind == "full"
+            lossyRetry = resolvedFullSource && (result["quality"] as? [String: Any])?["lossless"] as? Bool == true
+                && ["auto", "lossless", "hires"].contains(quality)
             let item = AVPlayerItem(url: source)
             player.replaceCurrentItem(with: item)
             player.volume = Float(UserDefaults.standard.object(forKey: "tongpin.player.defaultVolume") as? Double ?? 1)
             try? AVAudioSession.sharedInstance().setActive(true)
-            let deadline = ContinuousClock.now + .seconds(12)
+            let deadline = recovery?.deadline ?? ContinuousClock.now + .seconds(12)
             while item.status == .unknown, ContinuousClock.now < deadline {
                 try await Task.sleep(for: .milliseconds(100))
                 guard generation == playbackGeneration else { return }
             }
             guard generation == playbackGeneration else { return }
             guard item.status == .readyToPlay else { throw item.error ?? URLError(.cannotDecodeContentData) }
-            if kind == "client-check" {
-                let duration = try await item.asset.load(.duration).seconds
+            if kind == "client-check" || recovery != nil {
+                let duration = item.duration.seconds
                 guard generation == playbackGeneration else { return }
                 guard duration.isFinite, duration > 0, track.duration > 0,
-                      abs(track.duration - duration) <= 3 else {
+                      (kind == "client-check" ? abs(track.duration - duration) <= 3 : duration + 3 >= track.duration) else {
                     throw URLError(.cannotDecodeContentData)
                 }
             }
@@ -1167,19 +1241,47 @@ final class NativeAppModel: ObservableObject {
                 guard generation == playbackGeneration, currentIntent == requested else { return }
             }
             loadedTrackId = track.id
-            playbackQuality = (result["quality"] as? [String: Any])?["label"] as? String
+            playbackQuality = kind == "full" ? (result["quality"] as? [String: Any])?["label"] as? String : nil
             playbackUsesSharedSource = roomId != nil && result["shared"] as? Bool == true
             failedIntent = nil
             canRetryPlayback = false
             isPreparing = false
             preparingToAnnounce = false
             if announce, currentIntent == requested, !isWaitingForRoomStart, !isPlaying {
+                announceAttempted = true
                 try await mutate("play")
             } else {
                 synchronizeTransport(track, reposition: true)
             }
         } catch {
             guard generation == playbackGeneration, !Task.isCancelled else { return }
+            let sourceError = error as NSError
+            let platformLogin = (sourceError.userInfo["playback"] as? [String: String])?["platformLogin"]
+            let retryableProvider = sourceError.domain == "TongpinAPI" &&
+                [429, 500, 502, 503, 504].contains(sourceError.code) &&
+                !["missing", "incomplete", "rejected"].contains(platformLogin ?? "")
+            let retryableNetwork = (error as? URLError).map {
+                [.cannotConnectToHost, .notConnectedToInternet, .networkConnectionLost, .timedOut].contains($0.code)
+            } ?? false
+            if recovery == nil, !sourceRecoveryUsed, !announceAttempted,
+               !recoveringRoomSync, !roomConnectionLost, currentIntent == requested,
+               resolvedFullSource || retryableProvider || retryableNetwork {
+                sourceRecoveryUsed = true
+                recoveringSource = true
+                isPreparing = false
+                preparingToAnnounce = false
+                let retry = SourceRecovery(deadline: .now + .seconds(9), fresh: resolvedFullSource && !lossyRetry,
+                                           quality: lossyRetry ? "high" : nil)
+                let scope = scopeGeneration
+                defer { if scope == scopeGeneration && current?.id == track.id { recoveringSource = false } }
+                if !resolvedFullSource {
+                    do { try await Task.sleep(for: .milliseconds(2100)) }
+                    catch { return }
+                }
+                guard !Task.isCancelled, generation == playbackGeneration, currentIntent == requested else { return }
+                try await prepare(track, announce: announce, recovery: retry)
+                return
+            }
             if (error as NSError).domain == "TongpinAPI", (error as NSError).code == 409 {
                 // An updated room intent should win over a delayed local play command.
                 failedIntent = loadedTrackId == nil ? currentIntent : nil
@@ -1201,6 +1303,9 @@ final class NativeAppModel: ObservableObject {
             } else if let sourceKind {
                 code = "FULL_AUDIO_REQUIRED"
                 message = sourceKind == "preview" ? "平台只提供试听片段，暂时无法播放完整版。" : "平台尚未确认这首歌的完整播放权限。"
+            } else if let recovery, recovery.remaining <= 0 {
+                code = "SOURCE_RECOVERY_TIMEOUT"
+                message = "恢复音源超时，可重试或到原平台确认是否能播放。"
             } else if let urlError = error as? URLError,
                       [.cannotConnectToHost, .notConnectedToInternet, .networkConnectionLost, .timedOut].contains(urlError.code) {
                 code = "NETWORK_ERROR"
@@ -1275,7 +1380,7 @@ final class NativeAppModel: ObservableObject {
     }
 
     var canSeekFromLyrics: Bool {
-        localNowPlayingTrack != nil && !isWaitingForRoomStart && !isPreparing
+        localNowPlayingTrack != nil && !isWaitingForRoomStart && !isPreparing && !recoveringRoomSync
     }
 
     private func updateNowPlaying(force: Bool = false) {
@@ -1379,12 +1484,14 @@ final class NativeAppModel: ObservableObject {
     private func performRemotePlayback(_ action: RemotePlaybackAction, track: MusicTrack) async {
         switch action {
         case .play:
+            if localRoomPaused { await toggleLocalRoomPause(); return }
             if isPlaying { synchronizeTransport(track) }
             else { await togglePlayback() }
         case .pause:
-            if isPlaying { await togglePlayback() }
+            if isPlaying && !localRoomPaused { await togglePlayback() }
         case .toggle:
-            await togglePlayback()
+            if localRoomPaused { await toggleLocalRoomPause() }
+            else { await togglePlayback() }
         case .next:
             if canNext { await next() }
         case .previous:
@@ -1395,6 +1502,7 @@ final class NativeAppModel: ObservableObject {
     }
 
     func togglePlayback() async {
+        guard !recoveringRoomSync, !roomConnectionLost, !recoveringSource else { return }
         if playsElsewhere { await continueHere(); return }
         guard let current, !isLoading, !isPreparing, !isWaitingForRoomStart, toggleScope == nil else { return }
         let playbackScope = scopeGeneration
@@ -1402,7 +1510,10 @@ final class NativeAppModel: ObservableObject {
         defer { if toggleScope == playbackScope { toggleScope = nil } }
         stopPreview(restore: false)
         do {
-            if isPlaying && failedIntent == currentIntent {
+            if localRoomPaused {
+                try await mutate(isPlaying ? "pause" : "play")
+            } else if isPlaying && failedIntent == currentIntent {
+                sourceRecoveryUsed = false
                 try await prepare(current, announce: false)
             } else if isPlaying {
                 try await mutate("pause")
@@ -1412,6 +1523,48 @@ final class NativeAppModel: ObservableObject {
                 try await prepare(current, announce: true)
             }
         } catch { errorMessage = error.localizedDescription }
+    }
+
+    func toggleLocalRoomPause() async {
+        guard let roomId, let username, !followingRoom else { return }
+        if !localRoomPaused {
+            localRoomPaused = true
+            UserDefaults.standard.set(["user": username, "room": roomId], forKey: "tongpin.room.localPause")
+            playbackSyncTask?.cancel()
+            playbackSyncTask = nil
+            player.currentItem?.cancelPendingSeeks()
+            player.pause()
+            sampleLocalPlayback()
+            updateNowPlaying(force: true)
+            return
+        }
+        let scope = scopeGeneration
+        let previous = lastRoomSnapshot
+        followingRoom = true
+        defer { if scope == scopeGeneration { followingRoom = false } }
+        do {
+            try await refresh(sync: false, includeLibrary: false)
+            guard scope == scopeGeneration, self.roomId == roomId else { return }
+            guard lastRoomSnapshot > previous, !recoveringRoomSync, !roomConnectionLost else {
+                errorMessage = "暂时读不到房间最新进度，连接恢复后再跟回。"
+                return
+            }
+            localRoomPaused = false
+            UserDefaults.standard.removeObject(forKey: "tongpin.room.localPause")
+            if let current { synchronizeTransport(current, reposition: true) }
+        } catch {
+            guard scope == scopeGeneration else { return }
+            await handleRoomReadFailure(error, scope: scope)
+            if self.roomId == roomId { errorMessage = "暂时读不到房间最新进度，连接恢复后再跟回。" }
+        }
+    }
+
+    func requeueRoomTrack(_ track: MusicTrack) async {
+        guard roomId != nil, recentRoomTracks.contains(where: { $0.id == track.id }),
+              current?.id != track.id, !roomTracks.contains(where: { $0.id == track.id }) else { return }
+        do { try await mutate("enqueue", ["trackId": track.id]) }
+        catch where (error as NSError).userInfo["providerCode"] as? String == "already-queued" {}
+        catch { errorMessage = error.localizedDescription }
     }
 
     func next() async {
@@ -1554,32 +1707,36 @@ final class NativeAppModel: ObservableObject {
         saveListeningTime()
         do {
             _ = try await request("/api/logout", method: "POST", body: [:])
-            stopPreview(restore: false)
-            cancelSleepTimer()
-            setPlaybackRoom(nil, force: true)
-            timer?.invalidate()
-            current = nil
-            playsElsewhere = false
-            username = nil
-            profileAvatar = nil
-            lastPlaybackIssue = nil
-            listenedSeconds = 0
-            localListenedSeconds = 0
-            listeningTime.setUser(nil)
-            lastSavedListenedSeconds = 0
-            discoveryArtist = nil
-            discoveryTracks = []
-            homeSession = UUID()
-            homeFeedRequests = [:]
-            homeFeeds = [:]
-            loadingHomeFeeds = []
-            tab = 0
-            clearSearch()
-            tracks = []
-            favorites = []
-            history = []
-            playlists = []
+            clearLocalSession()
         } catch { errorMessage = error.localizedDescription }
+    }
+
+    private func clearLocalSession() {
+        stopPreview(restore: false)
+        cancelSleepTimer()
+        setPlaybackRoom(nil, force: true)
+        timer?.invalidate()
+        current = nil
+        playsElsewhere = false
+        username = nil
+        profileAvatar = nil
+        lastPlaybackIssue = nil
+        listenedSeconds = 0
+        localListenedSeconds = 0
+        listeningTime.setUser(nil)
+        lastSavedListenedSeconds = 0
+        discoveryArtist = nil
+        discoveryTracks = []
+        homeSession = UUID()
+        homeFeedRequests = [:]
+        homeFeeds = [:]
+        loadingHomeFeeds = []
+        tab = 0
+        clearSearch()
+        tracks = []
+        favorites = []
+        history = []
+        playlists = []
     }
 
     func loadLyricDocument() async throws -> NativeLyricsDocument {
@@ -1591,13 +1748,23 @@ final class NativeAppModel: ObservableObject {
                                     wordLyrics: result["wordLyrics"] as? [String: String])
     }
 
-    private func setPlaybackRoom(_ id: String?, force: Bool = false) {
+    private func setPlaybackRoom(_ id: String?, force: Bool = false, restoreLocalPause: Bool = false) {
         guard force || roomId != id else { return }
         stopRoomStream()
         scopeGeneration += 1
         snapshotGeneration += 1
         revision = 0
         acceptedServerTime = -.infinity
+        endRoomSyncRecovery()
+        lastRoomSnapshot = .now
+        lastRoomRead = .now
+        let saved = restoreLocalPause ? UserDefaults.standard.dictionary(forKey: "tongpin.room.localPause") : nil
+        localRoomPaused = id != nil && saved?["room"] as? String == id && saved?["user"] as? String == username
+        if !localRoomPaused { UserDefaults.standard.removeObject(forKey: "tongpin.room.localPause") }
+        followingRoom = false
+        recoveringSource = false
+        sourceRecoveryUsed = false
+        recentRoomTracks = []
         seekTask?.cancel()
         seekTask = nil
         pendingSeek = nil
@@ -1647,10 +1814,15 @@ final class NativeAppModel: ObservableObject {
                     var event = ""
                     for try await line in bytes.lines {
                         guard let self, !Task.isCancelled, self.scopeGeneration == playbackScope else { return }
-                        self.lastRoomStreamData = .now
                         if line.hasPrefix("event: ") { event = String(line.dropFirst(7)) }
                         else if line.hasPrefix("data: ") {
-                            if event == "session-error" { throw URLError(.userAuthenticationRequired) }
+                            if event == "session-error" {
+                                let payload = try? JSONSerialization.jsonObject(with: Data(line.dropFirst(6).utf8)) as? [String: Any]
+                                let code = (payload?["error"] as? [String: Any])?["code"] as? String ?? ""
+                                let status = code == "unauthorized" ? 401 : code.hasPrefix("space-") ? 403 : 503
+                                await self.handleRoomReadFailure(NSError(domain: "TongpinAPI", code: status), scope: playbackScope)
+                                throw URLError(.badServerResponse)
+                            }
                             if event == "room", line.utf8.count <= 1_000_000,
                                let snapshot = try JSONSerialization.jsonObject(with: Data(line.dropFirst(6).utf8)) as? [String: Any] {
                                 self.applySnapshot(snapshot)
@@ -1670,29 +1842,83 @@ final class NativeAppModel: ObservableObject {
         }
     }
 
+    private func endRoomSyncRecovery() {
+        roomGraceTask?.cancel()
+        roomGraceTask = nil
+        roomGraceDeadline = nil
+        recoveringRoomSync = false
+        roomConnectionLost = false
+    }
+
+    private func stopStaleRoomAudio() {
+        endRoomSyncRecovery()
+        roomConnectionLost = true
+        playbackSyncTask?.cancel()
+        playbackSyncTask = nil
+        cancelReadyTask()
+        player.pause()
+        sampleLocalPlayback()
+        updateNowPlaying(force: true)
+    }
+
+    private func beginRoomSyncRecovery(since: ContinuousClock.Instant = .now) {
+        guard roomId != nil, !recoveringRoomSync, !roomConnectionLost else { return }
+        let deadline = since + .seconds(5)
+        let at = player.currentTime().seconds
+        guard deadline > .now, isPlaying, !localRoomPaused, !isWaitingForRoomStart,
+              at.isFinite, current != nil, loadedTrackId == current?.id, player.timeControlStatus == .playing,
+              let item = player.currentItem, item.loadedTimeRanges.contains(where: { range in
+                  let time = range.timeRangeValue
+                  return time.start.seconds <= at + 0.05 && CMTimeRangeGetEnd(time).seconds > at + 0.15
+              }) else {
+            stopStaleRoomAudio()
+            return
+        }
+        recoveringRoomSync = true
+        roomGraceDeadline = deadline
+        playbackSyncTask?.cancel()
+        playbackSyncTask = nil
+        let scope = scopeGeneration
+        roomGraceTask = Task { [weak self] in
+            do { try await Task.sleep(until: deadline, clock: .continuous) }
+            catch { return }
+            if let self, self.scopeGeneration == scope { self.stopStaleRoomAudio() }
+        }
+    }
+
+    private func handleRoomReadFailure(_ error: Error, scope: Int) async {
+        guard scope == scopeGeneration, roomId != nil, !Task.isCancelled else { return }
+        let failure = error as NSError
+        if failure.domain == "TongpinAPI", failure.code == 403 {
+            stopStaleRoomAudio()
+            return
+        }
+        beginRoomSyncRecovery()
+        if failure.domain == "TongpinAPI", failure.code == 401,
+           let session = try? await request("/api/session?space=solo", timeout: 5),
+           scope == scopeGeneration, (session["user"] as? [String: Any])?["username"] as? String != username {
+            clearLocalSession()
+        }
+    }
+
     private func startPolling() {
         timer?.invalidate()
         startRoomStream()
         timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self, self.username != nil, !self.polling, !self.isLoading else { return }
+                guard let self, self.username != nil, !self.isLoading else { return }
                 self.listeningTime.tick()
-                if self.roomStreamHealthy, !self.isWaitingForRoomStart, self.lastRoomStreamData.duration(to: .now) < .seconds(30) { return }
+                if self.roomId != nil, self.lastRoomSnapshot.duration(to: .now) >= .seconds(21) {
+                    self.beginRoomSyncRecovery(since: self.lastRoomSnapshot + .seconds(21))
+                }
+                guard !self.polling else { return }
+                if self.roomStreamHealthy, !self.isWaitingForRoomStart, !self.recoveringRoomSync, !self.roomConnectionLost,
+                   self.lastRoomRead.duration(to: .now) < .seconds(15) { return }
                 self.polling = true
                 defer { self.polling = false }
                 let playbackScope = self.scopeGeneration
                 do { try await self.refresh(includeLibrary: false) }
-                catch {
-                    guard self.scopeGeneration == playbackScope, self.roomId != nil, !self.roomStreamHealthy,
-                          !self.roomConnectionLost else { return }
-                    self.roomConnectionLost = true
-                    self.playbackSyncTask?.cancel()
-                    self.playbackSyncTask = nil
-                    self.cancelReadyTask()
-                    self.player.pause()
-                    self.isPlaying = false
-                    self.updateNowPlaying()
-                }
+                catch { await self.handleRoomReadFailure(error, scope: playbackScope) }
             }
         }
     }
@@ -1718,6 +1944,11 @@ final class NativeAppModel: ObservableObject {
         let track = localNowPlayingTrack
         // Read the current item on the main actor instead of forwarding a queued sample from an old item.
         let value = player.currentTime().seconds
+        if let deadline = roomGraceDeadline,
+           deadline <= .now || player.timeControlStatus != .playing {
+            stopStaleRoomAudio()
+            return
+        }
         let clockPlaying = track != nil && value.isFinite && isPlaying && !isWaitingForRoomStart
             && player.timeControlStatus == .playing
         // A remote asset can move its reported playhead before it has decoded the seek target.
@@ -1736,7 +1967,7 @@ final class NativeAppModel: ObservableObject {
             saveListeningTime()
             return
         }
-        if !historyRecorded {
+        if !historyRecorded && !recoveringRoomSync && !roomConnectionLost {
             historyRecorded = true
             let scope = scopeGeneration
             let generation = playbackGeneration
@@ -1794,6 +2025,7 @@ final class NativeAppModel: ObservableObject {
         sleepTask?.cancel()
         qualityTask?.cancel()
         roomStreamTask?.cancel()
+        roomGraceTask?.cancel()
         playbackSyncTask?.cancel()
         preparingTask?.cancel()
         readyTask?.cancel()

@@ -257,10 +257,11 @@ test('room preparation and scheduled start retain a zero timeline until the esti
 test('a network failure disables controls and polling reconnects automatically without replaying a mutation', async () => {
   let offline = false;
   let posts = 0;
+  let serverTime = 100_000;
   const client = new RoomClient({ ...clientOptions, pollInterval: 10, fetchImpl: async (path, options) => {
     if (options.method === 'POST') posts++;
     if (offline) throw new TypeError('network is down');
-    return json(envelope());
+    return json(envelope({ serverTime: ++serverTime }));
   } });
   try {
     await client.connect();

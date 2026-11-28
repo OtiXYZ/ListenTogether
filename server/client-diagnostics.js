@@ -11,7 +11,7 @@ const EVENT_TYPES = new Set([
   'session-start', 'sse-open', 'sse-error', 'sse-session-error', 'http-result', 'room-state',
   'media-pause', 'media-waiting', 'media-stalled', 'media-playing', 'media-canplay',
   'media-seeking', 'media-seeked', 'media-ended', 'media-error', 'playback-stall',
-  'visibility', 'source-load', 'drift-correction', 'user-action',
+  'visibility', 'source-load', 'room-sync', 'source-recovery', 'drift-correction', 'user-action',
 ]);
 const NUMBER_FIELDS = new Set([
   'currentTime', 'expectedPosition', 'drift', 'bufferedAhead', 'readyState', 'networkState',

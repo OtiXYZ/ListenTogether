@@ -14,6 +14,7 @@ struct NativeAppView: View {
     @State private var showTerms = false
     @State private var showLeave = false
     @State private var roomInfo = false
+    @State private var roomHistoryOpen = false
     @State private var registering = false
     @State private var homeFeedPath: [NativeHomeFeed] = []
 
@@ -333,7 +334,23 @@ struct NativeAppView: View {
                     .padding(.horizontal, 20).padding(.bottom, 12)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            if model.recoveringRoomSync {
+                                Text("正在恢复同步…").font(.caption).foregroundStyle(palette.muted)
+                            } else if model.roomConnectionLost {
+                                Text("正在重连…").font(.caption).foregroundStyle(palette.muted)
+                            }
+                            Spacer()
+                            Button { Task { await model.toggleLocalRoomPause() } } label: {
+                                Label(model.localRoomPaused ? "跟回房间" : "仅暂停本机",
+                                      systemImage: model.localRoomPaused ? "play" : "pause")
+                                    .frame(minHeight: 44)
+                            }
+                            .disabled(model.followingRoom || model.localRoomPaused && model.roomConnectionLost)
+                            .accessibilityIdentifier("room.localPause")
+                        }
                         if roomInfo {
+                            roomHistory
                             roomPlaybackSettings
                             roomSourceSharing
                             sectionTitle("一起听的人")
@@ -450,6 +467,28 @@ struct NativeAppView: View {
         }
         .modifier(RoomCard(palette: palette))
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.23), value: model.roomPlaybackMode)
+    }
+
+    private var roomHistory: some View {
+        DisclosureGroup("房间播放记录", isExpanded: $roomHistoryOpen) {
+            if model.recentRoomTracks.isEmpty { Text("还没有近期播过的歌曲。").foregroundStyle(palette.muted) }
+            let destination = model.usesRandomRoomPool ? "点歌池" : "队列"
+            ForEach(model.recentRoomTracks) { track in
+                let queued = model.current?.id == track.id || model.roomTracks.contains { $0.id == track.id }
+                HStack {
+                    VStack(alignment: .leading) {
+                        Text(track.title).font(.subheadline)
+                        Text(track.artist).font(.caption).foregroundStyle(palette.muted)
+                    }
+                    Spacer()
+                    Button(queued ? "已在\(destination)" : "加入\(destination)") { Task { await model.requeueRoomTrack(track) } }
+                        .buttonStyle(.borderless)
+                        .disabled(queued || model.recoveringRoomSync || model.roomConnectionLost)
+                        .accessibilityLabel("把\(track.title)加入\(destination)")
+                }.padding(.vertical, 4)
+            }
+        }
+        .onChange(of: model.roomId) { _, _ in roomHistoryOpen = false }
     }
 
     private func roomQueueRow(_ track: MusicTrack) -> some View {

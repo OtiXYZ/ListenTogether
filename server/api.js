@@ -559,7 +559,7 @@ function settleTransition(state, transition, now) {
   return true;
 }
 
-function snapshot(row, online, now, transition) {
+function snapshot(row, online, now, transition, roomId) {
   const { recent, transitionStartedAt, queueFinished, activities, xenoRequests, xenoSkipVotes, soloPlayback, roomPlayback: _roomPlayback, ...publicState } = row.state;
   return {
     ...clone(publicState), revision: row.revision, members: online.members, threshold: majority(online.members.length),
@@ -568,6 +568,10 @@ function snapshot(row, online, now, transition) {
     startAt: row.state.playing && row.state.updatedAt > now ? row.state.updatedAt : null,
     ...(soloPlayback ? { playbackOrder: playbackOrder(row.state), sleepAfterTrack: Boolean(soloPlayback.sleepAfter) }
       : { roomPlayback: clone(roomPlayback(row.state)) }),
+    ...(!soloPlayback && roomId !== ROOM_ID ? {
+      recentPlayed: (Array.isArray(recent) ? recent : []).filter(track => track?.id && track.id !== row.state.current?.id)
+        .slice(0, 15).map(({ id, title, artist }) => ({ id, title, artist })),
+    } : {}),
   };
 }
 
@@ -602,10 +606,10 @@ async function readRoom(db, online, clock, readiness, report, { id = ROOM_ID, ke
     changed = reconcilePlayback(row.state, now, random) || changed;
     const threshold = majority(online.members.length);
     const qualified = row.state.queue.length && row.state.votes.length >= threshold;
-    if (!changed && !qualified) return snapshot(row, online, now, transition);
+    if (!changed && !qualified) return snapshot(row, online, now, transition, id);
     if (qualified) advanceFromVote(row, now, threshold, random);
     if (await saveCAS(db, row.revision, row.state, id)) {
-      return snapshot({ revision: row.revision + 1, state: row.state }, online, now, transitionStatus(key, row.state, online, readiness));
+      return snapshot({ revision: row.revision + 1, state: row.state }, online, now, transitionStatus(key, row.state, online, readiness), id);
     }
   }
   bad('room-busy', '房间正在更新，请稍后再试。', 409);
@@ -1269,7 +1273,7 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
       if (state.soloPlayback.sleepAfter) state.soloPlayback.sleepAfter.trackId = track.id;
     } else if (data.action === 'room-playback-mode') {
       if (!changeRoomMode(state, data.mode, random) && !sleepChanged) {
-        return { room: snapshot(row, online, now, transitionStatus(space.key, state, online, readiness)), skipped: false };
+        return { room: snapshot(row, online, now, transitionStatus(space.key, state, online, readiness), space.id), skipped: false };
       }
     } else if (data.action === 'enqueue' && randomRoom(state)) {
       const pool = roomPool(state);
@@ -1307,7 +1311,7 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
       const requested = track ? { ...withTrackVip(track), requestedBy: username } : null;
       if (!changeSoloPlayback(state, data, row.revision, now, { track: requested, playlist, random, sidHash, online: playbackListeners(state, online) }) && !sleepChanged) {
         const transition = transitionStatus(space.key, state, online, readiness);
-        return { room: snapshot(row, online, now, transition), skipped: false };
+        return { room: snapshot(row, online, now, transition, space.id), skipped: false };
       }
     } else if (data.action === 'next' && solo) {
       if (!playbackOrder(state).canNext) bad('empty-queue', '待播列表没有下一首歌曲。', 409);
@@ -1364,7 +1368,7 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
     if (await saveCAS(db, row.revision, state, space.id)) {
       if (bridge) return { track: xenoTrack(track) };
       const transition = transitionStatus(space.key, state, online, readiness);
-      return { room: snapshot({ revision: row.revision + 1, state }, online, now, transition), skipped };
+      return { room: snapshot({ revision: row.revision + 1, state }, online, now, transition, space.id), skipped };
     }
   }
   bad('room-busy', '房间正在更新，请稍后再试。', 409);
@@ -1557,7 +1561,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
       && !(room.state.playing && current.duration > 0 && elapsed(room.state, time) >= current.duration);
   }
 
-  async function findSharedPlayback(env, offers, names, session, track, quality, request, ownQuality, space) {
+  async function findSharedPlayback(env, offers, names, session, track, quality, request, ownQuality, space, refresh) {
     if (!offers?.size || request.signal.aborted) return null;
     const time = now();
     const donors = onlineOffers(env, offers, names, time)
@@ -1572,7 +1576,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
       const cookie = env.MUSIC_ACCOUNTS.cookie(offer.owner, track.platform);
       if (!cookie || await tokenHash(cookie) !== offer.fingerprint || !await donorStillOnline(env, offers, offer, cookie, now(), space)) continue;
       try {
-        const source = await resolverCache.resolve({ sidHash: offer.owner.sidHash, platform: track.platform, trackId: track.id, quality, authFingerprint: offer.fingerprint, signal: request.signal },
+        const source = await resolverCache.resolve({ sidHash: offer.owner.sidHash, platform: track.platform, trackId: track.id, quality, authFingerprint: offer.fingerprint, signal: request.signal, refresh },
           ({ signal }) => resolveTrack(room.state.current, { signal, cookie, quality, allowLossyFallback: true }));
         if (source?.kind !== 'full' || (source.expiresAt != null && source.expiresAt <= now())) continue;
         if (track.platform === 'bilibili' && !betterBilibiliAudio(source.quality, ownQuality)) continue;
@@ -2310,6 +2314,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         if (url.searchParams.getAll('quality').length > 1) bad('INVALID_AUDIO_QUALITY', '请选择有效的音质。');
         const quality = parseRequestedQuality(url.searchParams.get('quality') ?? undefined);
         const metadataOnly = url.searchParams.get('metadata') === '1';
+        const refresh = !metadataOnly && url.searchParams.get('refresh') === '1';
         const trackId = url.searchParams.get('trackId');
         const track = (metadataOnly && searchedTrack(trackId)) || await knownTrack(env.DB, username, trackId, time, searchedTrack, scope.id);
         if (metadataOnly && track.platform !== 'bilibili') bad('INVALID_AUDIO_METADATA', '此音质查询仅适用于 B 站视频。');
@@ -2319,7 +2324,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         const authFingerprint = await tokenHash(cookie || 'anonymous');
         let playback, ownError;
         try {
-          playback = await resolverCache.resolve({ sidHash: session.sidHash, platform: track.platform, trackId: track.id, quality, authFingerprint, signal: request.signal },
+          playback = await resolverCache.resolve({ sidHash: session.sidHash, platform: track.platform, trackId: track.id, quality, authFingerprint, signal: request.signal, refresh },
             ({ signal }) => resolveTrack(track, {
               signal, cookie, quality, allowLossyFallback: true,
               onTrackVip: vip => rememberTrackVip(track.id, vip),
@@ -2331,7 +2336,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         }
         const bilibiliUpgrade = track.platform === 'bilibili' && ['auto', 'hires', 'lossless', 'high'].includes(quality) && playback?.quality?.level !== 'hires';
         const shared = shareAllowed && (!playback || ['preview', 'unknown', 'client-check'].includes(playback.kind) || bilibiliUpgrade)
-          ? await findSharedPlayback(scope.env, offers, session.allowedNames ?? names, session, track, quality, request, playback?.quality, scope) : null;
+          ? await findSharedPlayback(scope.env, offers, session.allowedNames ?? names, session, track, quality, request, playback?.quality, scope, refresh) : null;
         const validDonor = shared && await donorStillOnline(scope.env, offers, shared.offer, shared.cookie, now(), scope);
         if (!await authenticate(request, env, now(), { required: false, touchPresence })) {
           resolverCache.invalidate(session.sidHash);

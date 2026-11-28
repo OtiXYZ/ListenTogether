@@ -28,9 +28,13 @@ export async function toggleRoomPlayback(client, player) {
   if (!initial.currentId) return none('no-track');
   if (roomPreparationLabel(initial)) return none('room-preparing');
   const status = player?.getStatus?.() || {};
+  if (initial.localRoomPaused) {
+    return { action: initial.playing ? 'pause' : 'play', ready: true, response: await client.togglePlay() };
+  }
   if (initial.playing && !['blocked', 'error'].includes(status.state)) {
     return { action: 'pause', ready: true, response: await client.togglePlay() };
   }
+  if (status.state === 'recovering-source') return none('source-recovering');
   if (!player?.unlock) return none('source-not-ready', '音源尚未就绪，请稍后重试或换一首歌。');
 
   const usesRoomStart = !initial.playing && typeof player.beginRoomStart === 'function';
@@ -41,7 +45,7 @@ export async function toggleRoomPlayback(client, player) {
     if (attempts.get(client) !== sequence) return none('superseded');
     const current = client.getState();
     if (current.connected === false || current.user?.username !== initial.user.username
-        || current.scopeVersion !== initial.scopeVersion
+        || current.localRoomPaused || current.scopeVersion !== initial.scopeVersion
         || current.currentId !== initial.currentId || versionOf(current) !== versionOf(initial)
         || Boolean(current.playing) !== Boolean(initial.playing)) {
       return none('stale', '歌曲或播放状态已更新，请重新确认。');

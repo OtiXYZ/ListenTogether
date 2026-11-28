@@ -10,7 +10,7 @@
 
 - 会话与请求包括 `session-start`、`sse-open`、`sse-error`、`sse-session-error`、`http-result`、`room-state`。
 - 媒体事件包括 `media-pause`、`media-waiting`、`media-stalled`、`media-playing`、`media-canplay`、`media-seeking`、`media-seeked`、`media-ended`、`media-error`。
-- 播放与页面事件包括 `playback-stall`、`visibility`、`source-load`、`drift-correction`、`user-action`。
+- 播放与页面事件包括 `playback-stall`、`visibility`、`source-load`、`room-sync`、`source-recovery`、`drift-correction`、`user-action`。
 
 `data` 允许的字段如下。
 
@@ -18,7 +18,7 @@
 | --- | --- |
 | 有限数值 | `currentTime`、`expectedPosition`、`drift`、`bufferedAhead`、`readyState`、`networkState`、`playbackRate`、`revision`、`playbackVersion`、`startAt`、`duration`、`rtt`、`status`、`mediaErrorCode` |
 | 布尔值 | `paused`、`playing`、`connected`、`hidden`、`shared` |
-| 歌曲 ID | `trackId`，格式为 `netease:` 或 `qq:` 后接 1–80 个字母、数字、下划线或短横线 |
+| 歌曲 ID | `trackId`，格式为 `netease:`、`qq:` 或 `bilibili:` 后接 1–80 个字母、数字、下划线或短横线 |
 | 短代码 | `code`、`action`，1–64 个字母、数字、下划线、点或短横线 |
 | 主机名 | `sourceHost`，只接受纯主机名 |
 | 音源解析阶段 | `resolveStage`，歌曲资料 `track-details`、音频格式 `audio-format` 或播放地址 `audio-url` |
@@ -83,3 +83,5 @@ jq -c '{receivedAt,user,sessionTag,clientId,batchId,events:[.events[] | select(.
 Android 首次启动会先呈现本地连接页面，再等待用户选择协议。该页面能被现有 1.2.0 APK 的就绪脚本识别，协议确认仍控制后续房间请求和诊断启动。
 
 手机版可以在「我的 → 关于」查看说明，在同一页底部撤回同意。桌面版的两个入口位于左下角账号菜单。撤回会停止播放器、连接和诊断上传，清除本机同意标记并退出。
+
+按显示现象排查、采集有界脱敏样本或本机复现，见[同频播放排查指南](playback-troubleshooting.zh-CN.md)。

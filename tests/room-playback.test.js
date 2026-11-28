@@ -349,12 +349,14 @@ test('pool capacity and concurrent edits preserve all songs across sequential/ra
   assert.equal(room.roomPlayback.pool.length, 101, '100 pending plus the current track must survive enabling random');
   assert.equal((await f.request(path, cookie, { action: 'enqueue', trackId: tracks[101].id })).data.error.code, 'queue-full');
   await f.mutate(path, cookie, { action: 'remove', trackId: tracks[0].id });
-  const edits = await Promise.all([101, 101, 102].map(index => f.request(path, cookie, { action: 'enqueue', trackId: tracks[index].id })));
-  assert.deepEqual(edits.map(result => result.status), [200, 409, 409]);
+  const contenders = [101, 101, 102];
+  const edits = await Promise.all(contenders.map(index => f.request(path, cookie, { action: 'enqueue', trackId: tracks[index].id })));
+  assert.deepEqual(edits.map(result => result.status).sort(), [200, 409, 409]);
+  const admitted = tracks[contenders[edits.findIndex(result => result.status === 200)]];
   room = await f.mutate(path, cookie, { action: 'room-playback-mode', mode: 'sequential' });
   assert.equal(room.queue.length, 101);
   assert.equal(new Set(ids(room.queue)).size, 101);
-  assert.deepEqual(ids(room.queue), ids(tracks.slice(1, 102)));
+  assert.deepEqual(ids(room.queue), ids([...tracks.slice(1, 101), admitted]));
   room = await f.mutate(path, cookie, { action: 'room-playback-mode', mode: 'random' });
   assert.equal(room.roomPlayback.pool.length, 101, 'switching mode preserves a full restored queue without reviving a removed current track');
 });
@@ -394,4 +396,25 @@ test('a pool-mode CAS retry includes an external writer instead of losing their 
   assert.deepEqual(ids(room.roomPlayback.pool), ids(tracks.slice(0, 3)));
   assert.equal(room.roomPlayback.pool[2].requestedBy, '乙');
   assert.equal((await f.request(path, cookie)).data.room.queue[0].id, room.queue[0].id);
+});
+
+test('only room members can read up to 15 saved track records without fabricated activity metadata', async t => {
+  const f = await fixture(t);
+  const alice = await f.login('甲');
+  const bob = await f.login('乙');
+  const path = await f.create(alice);
+  const secondRoom = await f.create(bob, 'Another-pool-room');
+  const id = new URL(path, origin).searchParams.get('roomId');
+  const row = await f.db.prepare('SELECT state_json FROM room WHERE id = ?').bind(id).first();
+  const saved = JSON.parse(row.state_json);
+  saved.current = tracks[18];
+  saved.recent = [tracks[18], ...tracks.slice(0, 18).toReversed().map(track => ({ ...track, requestedBy: '甲' }))];
+  await f.db.prepare('UPDATE room SET state_json = ?, revision = revision + 1 WHERE id = ?').bind(JSON.stringify(saved), id).run();
+  const result = (await f.request(path, alice)).data.room;
+  assert.deepEqual(ids(result.recentPlayed), ids(tracks.slice(3, 18).toReversed()));
+  assert.ok(result.recentPlayed.every(track => Object.keys(track).sort().join(',') === 'artist,id,title'));
+  assert.ok((await f.request(path, bob)).status >= 400);
+  assert.deepEqual((await f.request(secondRoom, bob)).data.room.recentPlayed, []);
+  assert.equal((await f.request('/api/room?space=solo', alice)).data.room.recentPlayed, undefined);
+  assert.equal((await f.request('/api/room', alice)).data.room?.recentPlayed, undefined);
 });
