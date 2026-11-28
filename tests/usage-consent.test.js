@@ -175,9 +175,10 @@ test('the installed Android readiness script can reveal consent before any room 
     (c.window, document, c.window.location, c.window.MutationObserver);
   readiness(true, origin);
   let requests = 0;
+  const offlineEntrySource = appSource.slice(appSource.indexOf('function deviceMusicButton('), appSource.indexOf('function openDeviceMusic('));
   const renderSource = appSource.slice(appSource.indexOf('function renderAndroidConnection('), appSource.indexOf('async function openAndroidRoom('));
-  const render = new Function('$', 'brand', 'openAndroidRoom', `${renderSource}; return renderAndroidConnection;`)
-    (selector => document.querySelector(selector), '', () => { requests++; });
+  const render = new Function('$', 'brand', 'openAndroidRoom', 'androidShell', `${offlineEntrySource}${renderSource}; return renderAndroidConnection;`)
+    (selector => document.querySelector(selector), '', () => { requests++; }, true);
   const startupSource = appSource.slice(appSource.lastIndexOf('watchUsageConsent({beforeExit:stopForUsageExit});'));
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
   const startup = new AsyncFunction('androidShell', 'renderAndroidConnection', 'ensureUsageConsent', 'stopForUsageExit', 'openAndroidRoom', 'openBrowserRoom', 'watchUsageConsent', startupSource);
@@ -186,6 +187,7 @@ test('the installed Android readiness script can reveal consent before any room 
   assert.equal(c.hasAcceptedUsage(), false);
   assert.equal(c.dialog().open, true);
   assert.equal(readiness(false, origin), 1);
+  assert.equal(app.querySelector('[data-offline-library]').textContent, '本地音乐');
   assert.ok(messages.some(message => message.type === 'TONGPIN_PAGE_READY'));
   assert.equal(requests, 0);
   c.dialog().querySelector('[data-usage="accept"]').click();
