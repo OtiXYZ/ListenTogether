@@ -89,7 +89,7 @@ function localFileDuration(file) {
 }
 
 export class OfflineLibrary {
-  constructor(root, { store = new OfflineMusicStore(), onNormalization } = {}) {
+  constructor(root, { store = new OfflineMusicStore(), onNormalization, onUpdate } = {}) {
     this.root = root;
     this.store = store;
     this.rows = [];
@@ -97,9 +97,11 @@ export class OfflineLibrary {
     this.operation = 0;
     this.root.innerHTML = `
       <div class="offline-music-controls">
-        <label class="offline-file-button">导入音频<input type="file" accept="audio/*" multiple></label>
+        ${onUpdate ? '<button type="button" class="offline-file-button" data-offline-action="update">检查 APK 更新</button>'
+    : '<label class="offline-file-button">导入音频<input type="file" accept="audio/*" multiple></label>'}
         <label><input type="checkbox" data-local-normalize>响度均衡</label>
       </div>
+      ${onUpdate ? '<p class="offline-note">升级到同频 1.3.7 后即可导入本地音频。</p>' : ''}
       <p class="offline-note">音频只保存在此设备，可断网播放。</p>
       <p class="offline-status" role="status"></p>
       <div class="offline-now">
@@ -111,7 +113,7 @@ export class OfflineLibrary {
     this.audio = root.querySelector('audio');
     this.files = root.querySelector('[type="file"]');
     this.normalize = root.querySelector('[data-local-normalize]');
-    this.files.addEventListener('change', () => void this.import([...this.files.files]));
+    this.files?.addEventListener('change', () => void this.import([...this.files.files]));
     this.normalize.addEventListener('change', () => {
       try { localStorage.setItem(LOUDNESS_STORAGE_KEY, this.normalize.checked ? '1' : '0'); } catch { /* The active player keeps its setting. */ }
       this.refreshVolume();
@@ -125,6 +127,7 @@ export class OfflineLibrary {
       const button = event.target.closest('[data-offline-action]');
       if (button?.dataset.offlineAction === 'play') void this.play(button.dataset.id);
       if (button?.dataset.offlineAction === 'remove') void this.remove(button.dataset.id);
+      if (button?.dataset.offlineAction === 'update') onUpdate?.();
     });
     this.audio.addEventListener('ended', () => {
       const next = this.rows[this.rows.findIndex(song => song.id === this.current?.id) + 1];

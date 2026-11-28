@@ -344,6 +344,12 @@ function openDeviceMusic() {
       <div class="dialog-body"></div>`;
     offlineLibrary = new OfflineLibrary(offlineDialog.querySelector('.dialog-body'), {
       onNormalization: enabled => audio?.setLoudnessNormalization(enabled),
+      onUpdate: window.TongpinAndroidOfflineAudio === true ? undefined : async () => {
+        await dismissDialog(offlineDialog);
+        if (window.TongpinAndroidUpdates === true) {
+          window.TongpinNative?.postMessage(JSON.stringify({ type: 'TONGPIN_APP_UPDATE_CHECK', version: 1 }));
+        } else location.assign(ANDROID_DOWNLOAD_URL);
+      },
     });
     offlineDialog.querySelector('.icon-button').addEventListener('click', () => void dismissDialog(offlineDialog));
     offlineDialog.addEventListener('close', () => {
@@ -428,9 +434,10 @@ function renderAndroidConnection(failed = false) {
   const detail = failed ? '请检查网络后重试。' : '正在获取房间状态，请稍候。';
   $('#app').innerHTML = `<main id="android-room-connection"><section aria-labelledby="android-connection-title">
     <span aria-hidden="true">${brand}</span><h1 id="android-connection-title">${title}</h1><p role="status">${detail}</p>
-    ${failed ? '<button type="button" class="button primary">重试连接</button>' + deviceMusicButton() : '<progress aria-label="正在连接"></progress>'}
+    ${failed ? '<button type="button" class="button primary" data-connection-retry>重试连接</button>' : '<p><progress aria-label="正在连接"></progress></p>'}
+    ${deviceMusicButton()}
   </section></main>`;
-  $('#android-room-connection button')?.addEventListener('click', openAndroidRoom, { once: true });
+  $('#android-room-connection [data-connection-retry]')?.addEventListener('click', openAndroidRoom, { once: true });
 }
 
 async function openAndroidRoom() {
