@@ -6,13 +6,17 @@ const FEEDBACK_STORAGE_KEY = 'tongpin-recent-playback-failure-v1';
 const FAILURE_CONTEXT_LIMIT = 24;
 const MAX_EVENTS = 64;
 const MAX_BYTES = 32_768;
-const EVENT_TYPES = new Set(['session-start', 'sse-open', 'sse-error', 'sse-session-error', 'http-result', 'room-state', 'media-pause', 'media-waiting', 'media-stalled', 'media-playing', 'media-canplay', 'media-seeking', 'media-seeked', 'media-ended', 'media-error', 'playback-stall', 'visibility', 'source-load', 'drift-correction', 'user-action']);
+const EVENT_TYPES = new Set(['session-start', 'sse-open', 'sse-error', 'sse-session-error', 'http-result', 'room-state', 'media-pause', 'media-waiting', 'media-stalled', 'media-playing', 'media-canplay', 'media-seeking', 'media-seeked', 'media-ended', 'media-error', 'playback-stall', 'visibility', 'source-load', 'room-sync', 'source-recovery', 'drift-correction', 'user-action']);
 const NUMBERS = new Set(['currentTime', 'expectedPosition', 'drift', 'bufferedAhead', 'readyState', 'networkState', 'playbackRate', 'revision', 'playbackVersion', 'startAt', 'duration', 'rtt', 'status', 'mediaErrorCode']);
 const BOOLEANS = new Set(['paused', 'playing', 'connected', 'hidden', 'shared']);
 const STRINGS = {
   trackId: /^(netease|qq|bilibili):[A-Za-z0-9_-]{1,80}$/,
   code: /^[A-Za-z0-9_.-]{1,64}$/, action: /^[A-Za-z0-9_.-]{1,64}$/,
   sourceHost: /^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/,
+  resolveStage: /^(track-details|audio-format|audio-url)$/,
+  platformLogin: /^(attached|missing|incomplete|rejected)$/,
+  requestedQuality: /^(auto|standard|high|lossless|hires)$/,
+  sourceKind: /^(preview|unknown)$/,
 };
 const important = event => /error|stall|pause/.test(event.type) || event.type === 'user-action' || (event.type === 'http-result' && (event.data.status === 0 || event.data.status >= 400));
 const integer = value => Number.isSafeInteger(value) && value >= 0;

@@ -12,7 +12,7 @@ import { mountPlaylistOrganizer, playlistOrganizerMarkup } from './playlist-orga
 import { LyricsPage } from './lyrics-page.js';
 import { createPlaybackSettingsScreen } from './playback-effects.js';
 import { PlatformAuth } from './platform-auth.js';
-import { roomPreparationLabel, toggleRoomPlayback } from './playback-actions.js';
+import { hasPlaybackFailure, roomPreparationLabel, toggleRoomPlayback } from './playback-actions.js';
 import { WebMediaSession } from './media-session.js';
 import { SleepTimer, SLEEP_TIMER_MINUTES } from './sleep-timer.js';
 import { neteaseArtworkPath as trackArtworkPath } from './track-artwork.js';
@@ -21,6 +21,10 @@ import { ensureUsageConsent, hasAcceptedUsage, showUsageConsent, revokeUsageCons
 import { initializeTheme, setTheme, themes } from './theme.js';
 import { homeMusicSections } from './listening-home.js';
 import { applyHomeCoverContrast, refreshHomeCoverContrast } from './home-cover-contrast.js';
+import { MusicPagePanel } from './music-page-ui.js';
+import { OfflineLibrary } from './offline-library.js';
+import { SoloRadio } from './solo-radio.js';
+import { RoomPlaylistsPanel } from './room-playlists-ui.js';
 import { groupSongVersions } from './song-versions.js';
 
 initializeTheme(theme => {
@@ -31,6 +35,7 @@ initializeTheme(theme => {
 const androidShell = document.documentElement.hasAttribute('data-tongpin-android');
 const iosShell = document.documentElement.hasAttribute('data-tongpin-ios');
 const legacyAndroidUpdate = androidShell && !window.TongpinAndroidVersion;
+let offlineDialog, offlineLibrary, releaseOnlineAudio;
 
 const paths = {
   room:'<path d="M4 10a8 8 0 0 1 16 0v7a3 3 0 0 1-3 3h-1v-8h4M4 12h4v8H7a3 3 0 0 1-3-3z"/>',
@@ -108,9 +113,12 @@ const lyricsPage=new LyricsPage({
   onNext:()=>voteRoom().catch(report),
   onPrevious:()=>previousSoloTrack().catch(report),
   onQueue:()=>mobileShell?.openQueue({ modal: true }),
+  onLocalRoomPause:()=>toggleLocalRoomPause().catch(report),
+  onMusicPage:view=>{ if (state?.current) musicPage.open(store, { view, trackId: state.current.id }); },
   onSleepTimer:openSleepTimer,
   onVersions:()=>openSongVersions(state?.current, { replace: true }),
   onQuality:openQuality,
+  onAccounts:openMusicAccounts,
   playbackPath:path=>store?.playbackPath(path) || path,
   onFeedback:()=>{
     lyricsPage.dialog.addEventListener('close', openFeedbackLocation, { once: true });
@@ -119,6 +127,16 @@ const lyricsPage=new LyricsPage({
 });
 
 const inSharedRoom=()=>state?.playbackScope==='room';
+const roomPlaylistsPanel = new RoomPlaylistsPanel({ escape: esc,
+  renderClose: () => `<button class="icon-button" data-room-list="close" aria-label="关闭">${icon('close')}</button>`,
+});
+const musicPage = new MusicPagePanel({ escape: esc, playPage: (pageId, id) => playSoloTrack(id, null, pageId),
+  renderClose: () => `<button class="icon-button" data-music-page="close" aria-label="关闭">${icon('close')}</button>`,
+});
+const soloRadio = new SoloRadio({
+  canContinue: () => sleepTimer?.getState().remainingMs !== 0,
+  onUnavailable: () => notify('暂时没有新的相似歌曲。'),
+});
 function recommendations(snapshot) {
   const libraryTracks = [...snapshot.liked.slice(0, 12).map(trackById), ...snapshot.history.slice(0, 12).map(trackById),
     ...snapshot.playlists.flatMap(list=>list.tracks.slice(0, 2))].filter(Boolean);
@@ -309,6 +327,46 @@ function refreshSourceSharing() {
   document.querySelectorAll('.room-source-sharing').forEach(updateSourceSharingPanel);
 }
 
+function deviceMusicButton() {
+  return androidShell
+    ? '<button type="button" class="button outline" data-offline-library>本地音乐</button>'
+    : `<a class="button outline" href="${appPath('offline.html')}">本地音乐</a>`;
+}
+
+function openDeviceMusic() {
+  if (!androidShell) { location.assign(appPath('offline.html')); return; }
+  if (!offlineDialog) {
+    offlineDialog = document.createElement('dialog');
+    offlineDialog.className = 'music-library-dialog';
+    offlineDialog.setAttribute('aria-labelledby', 'device-music-title');
+    offlineDialog.innerHTML = `<header class="dialog-header"><h2 id="device-music-title">本地音乐</h2>
+      <button type="button" class="icon-button" aria-label="关闭">${icon('close')}</button></header>
+      <div class="dialog-body"></div>`;
+    offlineLibrary = new OfflineLibrary(offlineDialog.querySelector('.dialog-body'), {
+      onNormalization: enabled => audio?.setLoudnessNormalization(enabled),
+      onUpdate: window.TongpinAndroidOfflineAudio === true ? undefined : async () => {
+        await dismissDialog(offlineDialog);
+        if (window.TongpinAndroidUpdates === true) {
+          window.TongpinNative?.postMessage(JSON.stringify({ type: 'TONGPIN_APP_UPDATE_CHECK', version: 1 }));
+        } else location.assign(ANDROID_DOWNLOAD_URL);
+      },
+    });
+    offlineDialog.querySelector('.icon-button').addEventListener('click', () => void dismissDialog(offlineDialog));
+    offlineDialog.addEventListener('close', () => {
+      offlineLibrary.close();
+      releaseOnlineAudio?.();
+      releaseOnlineAudio = null;
+      if (state) updateAndroidMediaState();
+    });
+    document.body.append(offlineDialog);
+  }
+  if (offlineDialog.open) return;
+  openSlidingDialog(offlineDialog, 'up');
+  releaseOnlineAudio = audio?.silenceForPreview();
+  clearAndroidMediaState();
+  void offlineLibrary.open();
+}
+
 function renderLogin(){
   clearSessionVolume();
   clearAndroidMediaState();
@@ -335,7 +393,8 @@ function renderLogin(){
       </div>
       <p class="form-error" id="register-error" role="alert"></p>
       <p class="login-note" id="register-note">每台设备每 24 小时可以注册一个名字。</p>
-    </form>`;
+    </form>
+    ${deviceMusicButton()}`;
   const download = legacyAndroidUpdate ? `<a class="login-apk-download" href="${ANDROID_DOWNLOAD_URL}">下载新版 APK</a>` : '';
   $('#app').innerHTML=`<main class="login-layout"><section class="login-art"><a class="brand" href="${homePath}">${brand}<div><div class="brand-name">同频</div><p class="brand-sub">TOGETHER IN TUNE</p></div></a><div class="login-art-copy"><span class="label">GOOD MUSIC, GOOD COMPANY.</span><h1>把耳机里的世界，<br>分你一半。</h1><p>一个房间，几位朋友。<br>让喜欢的歌，陪我们待一会儿。</p><div class="login-platforms">${badge('netease')}${badge('qq')}</div></div><div class="login-record" aria-hidden="true"><span>同频<br><small>SIDE A · TOGETHER</small></span></div><span class="login-art-footer">A LITTLE MUSIC, A LITTLE CLOSER.</span></section><section class="login-panel">${panel}${download}<span class="login-footer">同频 · 因为音乐，所以靠近。</span></section></main>`;
 }
@@ -365,7 +424,8 @@ async function openBrowserRoom() {
 }
 
 function renderBrowserConnectionError() {
-  $('#app').innerHTML = '<main class="boot-screen"><section><p role="status">暂时无法连接房间，请稍后重试。</p><button type="button" class="button primary">重试连接</button></section></main>';
+  $('#app').innerHTML = `<main class="boot-screen"><section><p role="status">暂时无法连接房间，请稍后重试。</p>
+    <button type="button" class="button primary">重试连接</button> ${deviceMusicButton()}</section></main>`;
   $('.boot-screen button').addEventListener('click', openBrowserRoom, { once: true });
 }
 
@@ -374,9 +434,10 @@ function renderAndroidConnection(failed = false) {
   const detail = failed ? '请检查网络后重试。' : '正在获取房间状态，请稍候。';
   $('#app').innerHTML = `<main id="android-room-connection"><section aria-labelledby="android-connection-title">
     <span aria-hidden="true">${brand}</span><h1 id="android-connection-title">${title}</h1><p role="status">${detail}</p>
-    ${failed ? '<button type="button" class="button primary">重试连接</button>' : '<progress aria-label="正在连接"></progress>'}
+    ${failed ? '<button type="button" class="button primary" data-connection-retry>重试连接</button>' : '<p><progress aria-label="正在连接"></progress></p>'}
+    ${deviceMusicButton()}
   </section></main>`;
-  $('#android-room-connection button')?.addEventListener('click', openAndroidRoom, { once: true });
+  $('#android-room-connection [data-connection-retry]')?.addEventListener('click', openAndroidRoom, { once: true });
 }
 
 async function openAndroidRoom() {
@@ -420,6 +481,7 @@ async function returnToLogin() {
   audio=null;
   clearAndroidMediaState();
   clearWebMediaState();
+  store?.clearLocalRoomPause();
   store?.disconnect();
   store=null;
   state=null;
@@ -453,6 +515,7 @@ async function startSession(){
   }
   if(connectingClient===client)connectingClient=null;
   if(usageExiting||!hasAcceptedUsage()){client.disconnect();return;}
+  soloRadio.reset();
   store=client;state=store.getState();audioStatus={state:'idle',kind:null};starterTracks=[];soloPlayIntent=null;
   discovery={ tracks:[], artist:'', loading:false, expiresAt:0 };
   homeMusic={ feeds:{}, version:0 };
@@ -482,6 +545,7 @@ async function startSession(){
   });
   audioStatus=audio.getStatus();
   audio.audio.id='client-audio';audio.audio.hidden=true;$('#app').append(audio.audio);
+  if (offlineDialog?.open) releaseOnlineAudio = audio.silenceForPreview();
   unsubscribe=store.subscribe(render);render(state);
   void loadRecommendations(client);
   void client.watchPlaylistImports();
@@ -510,6 +574,8 @@ function refreshLyricsPage() {
     volume:state.muted?0:state.volume,
     showVolumeSlider:state.showVolumeSlider,
     connected:state.connected,
+    recoveringSync:state.recoveringSync,
+    localRoomPaused:state.localRoomPaused,
     canSkip:canSkipTrack(state),
     canPrevious:Boolean(state.playbackOrder?.canPrevious && !roomPreparationLabel(state)),
     solo:!inSharedRoom(),
@@ -535,8 +601,25 @@ async function playRoom() {
     finally { transferringSolo = false; }
   }
   const result=await toggleRoomPlayback(store,audio);
-  if(!result.ready&&result.message)notify(result.message);
+  const status = audio?.getStatus();
+  const failureAlreadyShown = result.reason === 'source-not-ready'
+    && (hasPlaybackFailure(state?.currentId, status) || status?.state === 'recovering-source');
+  if(!result.ready&&result.message&&!failureAlreadyShown)notify(result.message);
   return result.response||result;
+}
+
+async function toggleLocalRoomPause() {
+  const client = store;
+  if (!inSharedRoom() || !client) return;
+  if (!state.localRoomPaused) { client.pauseLocalRoom(); return; }
+  if (await client.followRoom() && client === store && state.playing && audio?.blocked) await audio.unlock();
+}
+
+async function addRoomHistoryTrack(id) {
+  if (!inSharedRoom() || !state.connected || !state.recentPlayed.some(track => track.id === id)) return;
+  const client = store;
+  try { await client.addTrack(id); }
+  catch (error) { if (error.code !== 'already-queued') throw error; }
 }
 
 async function voteRoom() {
@@ -666,11 +749,11 @@ function maybeStartSoloTrack() {
   });
 }
 
-async function playSoloTrack(id, playlistId=null) {
+async function playSoloTrack(id, playlistId=null, pageId=null) {
   if(selectingSolo || inSharedRoom() || state?.scopeChanging || !state?.connected) return;
   if(state.soloNeedsTakeover) { notify('当前由另一台设备播放，请先选择「在这台继续听」。'); return; }
-  if(!playlistId && state.currentId===id && audioStatus.state==='playing') return;
-  if(!playlistId && state.currentId===id && ['paused','ready','blocked','error'].includes(audioStatus.state)) {
+  if(!pageId && !playlistId && state.currentId===id && audioStatus.state==='playing') return;
+  if(!pageId && !playlistId && state.currentId===id && ['paused','ready','blocked','error'].includes(audioStatus.state)) {
     await playRoom();
     return;
   }
@@ -679,8 +762,8 @@ async function playSoloTrack(id, playlistId=null) {
   soloPlayIntent=intent;
   selectingSolo=true;
   try {
-    if(playlistId) {
-      const result=await client.playSoloCollection(playlistId,id);
+    if(playlistId || pageId) {
+      const result=pageId ? await client.playCatalog(pageId,id) : await client.playSoloCollection(playlistId,id);
       intent.id=result.room.current?.id;
     } else if(state.currentId!==id) await client.selectSoloTrack(id);
     if(client!==store || soloPlayIntent!==intent) return;
@@ -749,9 +832,13 @@ function clearAndroidMediaState() {
   postAndroidMediaState({status:'none'});
 }
 
-const webMedia = androidShell ? null : new WebMediaSession({
-  onPlay:()=>{ if(state&&(!state.playing||['blocked','error'].includes(audioStatus.state))) playRoom().catch(report); },
-  onPause:()=>{ if(state?.playing && !state.soloNeedsTakeover) playRoom().catch(report); },
+const webMedia = androidShell ? null : new WebMediaSession({ handlers: {
+  onPlay:()=>{
+    if (!state?.connected) return;
+    if (state.localRoomPaused) toggleLocalRoomPause().catch(report);
+    else if (!state.playing || ['blocked','error'].includes(audioStatus.state)) playRoom().catch(report);
+  },
+  onPause:()=>{ if (state?.connected && state.playing && !state.localRoomPaused && !state.soloNeedsTakeover) playRoom().catch(report); },
   onSeek:seconds=>{ if(state?.connected&&!roomPreparationLabel(state)) store?.seek(seconds).catch(report); },
   onSeekRelative:delta=>{ if(!state?.connected||roomPreparationLabel(state)) return; const duration=Number(state.current?.duration)||Infinity; store?.seek(Math.max(0,Math.min(duration,Number(state.elapsed)+delta))).catch(report); },
   onPrevious:()=>{
@@ -760,28 +847,28 @@ const webMedia = androidShell ? null : new WebMediaSession({
     else previousSoloTrack().catch(report);
   },
   onNext:()=>{ if(canSkipTrack(state)) voteRoom().catch(report); },
-});
+} });
 
 function clearWebMediaState(){ webMedia?.clear(); }
 
 function updateWebMediaState(){
   if(!webMedia) return;
   const track=state?.current;
-  if(!track||!state?.connected||state.soloNeedsTakeover){ webMedia.clear(); return; }
+  if(!track||!(state?.connected || state?.recoveringSync && audioStatus.state==='playing')||state.soloNeedsTakeover){ webMedia.clear(); return; }
   const sameTrack=audioStatus.currentId===track.id;
   const media=audio?.audio;
   const preparing=Boolean(roomPreparationLabel(state));
-  const playing=Boolean(!preparing&&state.playing&&sameTrack&&audioStatus.state==='playing'&&media&&!media.paused&&state.connected);
+  const playing=Boolean(!preparing&&state.playing&&sameTrack&&audioStatus.state==='playing'&&media&&!media.paused&&(state.connected||state.recoveringSync));
   const hasPosition=Boolean(!preparing&&sameTrack&&media&&media.readyState>=1&&Number.isFinite(media.currentTime));
   webMedia.update({
     track:{id:track.id,title:track.title,artist:track.artist,album:track.album,cover:track.cover},
-    playing, connected:state.connected,
+    playing, connected:state.connected||playing,
     status:sameTrack?audioStatus.state:'',
     position:hasPosition?media.currentTime:state.elapsed,
     duration:Number(track.duration)||0,
     canSeek:Boolean(state.connected&&hasPosition&&audioStatus.kind==='full'&&(Number(track.duration)||0)>0),
     canNext:canSkipTrack(state),
-    canPrevious:!preparing && !state.scopeChanging && (inSharedRoom() || Boolean(state.playbackOrder?.canPrevious)),
+    canPrevious:state.connected && !preparing && !state.scopeChanging && (inSharedRoom() || Boolean(state.playbackOrder?.canPrevious)),
   });
 }
 
@@ -798,16 +885,16 @@ function androidArtworkURL(cover) {
 }
 
 function updateAndroidMediaState() {
-  if (!androidShell) return;
+  if (!androidShell || offlineDialog?.open) return;
   const track=state.current;
   if (!track || !audio || state.soloNeedsTakeover) { clearAndroidMediaState(); return; }
   const sameTrack=audioStatus.currentId===track.id;
   const preparing=Boolean(roomPreparationLabel(state));
   if (audioStatus.currentId && !sameTrack && !preparing) return;
-  const playing=!preparing && state.connected && sameTrack && audioStatus.state==='playing' && !audio.audio.paused && state.playing;
+  const playing=!preparing && (state.connected||state.recoveringSync) && sameTrack && audioStatus.state==='playing' && !audio.audio.paused && state.playing;
   // Publish after this device starts playback, including starts triggered by the room.
   if (!playing && !androidMediaState) return;
-  const status=playing?'playing':preparing||state.connected&&state.playing&&sameTrack&&audioStatus.state==='loading'?'buffering':'paused';
+  const status=playing?'playing':preparing||state.connected&&state.playing&&sameTrack&&['loading','recovering-source'].includes(audioStatus.state)?'buffering':'paused';
   const durationMs=Math.round((Number(track.duration)||0)*1000);
   const hasPosition=!preparing && sameTrack && audio.audio.readyState>=1;
   const positionMs=Math.min(durationMs, Math.round(Math.max(0, hasPosition?audio.currentTime:state.elapsed)*1000));
@@ -863,6 +950,7 @@ function mountMobileShell() {
     onPlayCollection:(playlistId,trackId)=>playSoloTrack(trackId,playlistId),
     onPlayNext:playNextSolo,
     onPlaybackOrder:change=>store.setSoloPlaybackOrder(change),
+    onSoloAutoplay:enabled=>store.setSoloAutoplay(enabled),
     onClearSoloQueue:confirmClearSoloQueue,
     onSaveTrack:openSaveTrack,
     onMoveQueue:moveSoloQueue,
@@ -871,6 +959,9 @@ function mountMobileShell() {
     onHome:()=>{ void loadDiscoveries(); void loadHomeMusic(); },
     onAddSolo:addTrackToRoom,
     onRoomResume:()=>store.resumeRoom(),
+    onLocalRoomPause:toggleLocalRoomPause,
+    onRoomPlaylists:()=>roomPlaylistsPanel.open(store),
+    onAddRoomHistory:addRoomHistoryTrack,
     onRoomJoin:code=>enterTogether(()=>store.joinRoom(code),code),
     onRoomCreate:details=>enterTogether(()=>store.createRoom(details),details.code),
     onRoomLeave:leaveTogether,
@@ -879,6 +970,7 @@ function mountMobileShell() {
     onView:(view, options)=>store.setView(view, options),
     onSearch:openSearch,
     onImport:openImport,
+    onOfflineLibrary:openDeviceMusic,
     onCreatePlaylist:openCreatePlaylist,
     onOrganizePlaylist:openPlaylistOrganizer,
     onCopyImportedPlaylist:openCopyImportedPlaylist,
@@ -945,6 +1037,7 @@ function render(nextState) {
   if (!nextState?.user) return;
   state=nextState;
   sleepTimer?.update(state);
+  soloRadio.update(store,state);
   document.title=inSharedRoom()?`同频 · ${state.roomName}`:'同频 · 音乐播放器';
   fullscreenLike.disabled=!state.currentId||!state.connected;
   const liked=state.liked.includes(state.currentId);
@@ -1327,6 +1420,13 @@ function refreshQualityDialog(dialog = $('#info-dialog[open]')) {
   const select = dialog?.querySelector('#device-quality-select');
   if (!select) return;
   dialog.querySelector('#device-weak-network').checked = audioStatus.weakNetwork === true;
+  const normalization = dialog.querySelector('#device-loudness');
+  normalization.checked = audioStatus.loudnessNormalization === true;
+  const normalizationStatus = dialog.querySelector('#device-loudness-status');
+  const loudness = normalization.checked && audioStatus.kind === 'full' && audioStatus.state !== 'error'
+    ? Number.isFinite(audioStatus.loudnessGainDb) ? '当前音源的响度已校准。' : '当前音源未提供响度数据，保留原音量。'
+    : '有响度数据时自动调节，设置仅在此设备生效。';
+  if (normalizationStatus.textContent !== loudness) normalizationStatus.textContent = loudness;
   updateAudioQualitySelect(select, audioStatus);
   const loading = audioStatus.state === 'loading';
   const current = dialog.querySelector('#device-quality-current');
@@ -1420,6 +1520,10 @@ function openQuality() {
         ${settingsSwitch('device-weak-network', '弱网优化', audioStatus.weakNetwork === true)}
         <p>网易云和 QQ 的自动、无损及 Hi-Res 档先播标准音质，缓冲充足时再接上 FLAC。两路下载会多用一些流量。</p>
       </div>
+      <div class="device-quality-network">
+        ${settingsSwitch('device-loudness', '响度均衡', audioStatus.loudnessNormalization === true)}
+        <p id="device-loudness-status"></p>
+      </div>
       <div class="device-quality-status" id="device-quality-detail" role="status" aria-atomic="true">
         <span>实际音质</span>
         <strong id="device-quality-current"></strong>
@@ -1470,6 +1574,7 @@ async function logoutSession(dialog) {
   }
   if (client === store) {
     client.clearPlaybackFeedback();
+    client.clearLocalRoomPause();
     await returnToLogin();
   }
 }
@@ -1488,6 +1593,7 @@ function stopForUsageExit(){
   audio?.destroy();
   audio = null;
   store?.clearPlaybackFeedback();
+  store?.clearLocalRoomPause();
   connectingClient?.clearPlaybackFeedback();
   store?.disconnect();
   store = null;
@@ -1514,8 +1620,9 @@ if (androidShell) {
     androidMediaCommandPending=true;
     try {
       const canRetry=['blocked','error'].includes(audio.getStatus().state);
-      if (action==='play' && (!room.playing || canRetry)) await playRoom();
-      if (action==='pause' && room.playing) await store.togglePlay();
+      if (action==='play' && room.localRoomPaused) await toggleLocalRoomPause();
+      else if (action==='play' && (!room.playing || canRetry)) await playRoom();
+      if (action==='pause' && room.playing && !room.localRoomPaused) await store.togglePlay();
       if (action==='next' && canSkipTrack(room)) await voteRoom();
       if (action==='previous' && room.playbackScope==='solo') await previousSoloTrack();
       if (action==='seek' && Number.isFinite(positionMs) && positionMs>=0) await store.seek(positionMs/1000);
@@ -1547,6 +1654,7 @@ if (androidShell) {
 }
 
 document.addEventListener('click',async event=>{
+  if(event.target.closest('[data-offline-library]')){openDeviceMusic();return;}
   const button=event.target.closest('button[data-action]');if(!button||button.disabled||!store)return;const{action,id}=button.dataset;const key=`${action}:${id||''}`;if(busy.has(key))return;
   if(action==='bug-feedback'){void submitPlaybackFeedback(button);return;}
   if(action==='feedback-location'){openFeedbackLocation();return;}
@@ -1660,6 +1768,7 @@ document.addEventListener('compositionend',event=>{if(event.target.id==='song-se
 document.addEventListener('change',event=>{
   if(event.target.id==='device-quality-select')changeAudioQuality(event.target.value);
   if(event.target.id==='device-weak-network')audio?.setWeakNetwork(event.target.checked);
+  if(event.target.id==='device-loudness')audio?.setLoudnessNormalization(event.target.checked);
   if(event.target.id==='solo-save-destination') {
     const field=event.target.form.elements.playlistName;
     const creating=event.target.value==='new';

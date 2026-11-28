@@ -325,9 +325,11 @@ test('legacy room random pools accept idempotent bridge requests and report only
   let changed = await f.browser('/api/room', alice, { action: 'room-playback-mode', mode: 'random' });
   assert.equal(changed.status, 200);
   assert.deepEqual(changed.data.room.roomPlayback.pool.map(track => track.id), ['netease:1', 'netease:2']);
-  const next = changed.data.room.queue[0];
+  assert.equal(changed.data.room.queue[0].id, 'netease:2');
   assert.equal((await f.bridge('request', { trackId: 'netease:3', requestId: 'pool-request-3' })).status, 200);
   const beforeReplay = await f.storedRoom();
+  const next = JSON.parse(beforeReplay.state_json).queue[0];
+  assert.ok(['netease:2', 'netease:3'].includes(next.id));
   assert.deepEqual((await f.bridge('request', { trackId: 'netease:3', requestId: 'pool-request-3' })).data, { track: summary(3) });
   assert.deepEqual(await f.storedRoom(), beforeReplay, 'a retried bridge request does not add or reroll');
   assert.equal((await f.bridge('playing')).data.nextTitle, next.title);

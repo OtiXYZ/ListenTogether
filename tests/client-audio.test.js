@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { RoomClient, CATALOG, MEMBERS, ApiError, apiRequest, clearSessionVolume } from '../public/room-client.js';
 import { AudioPlayer, formatAudioQuality, audioQualityExplanation, updateAudioQualitySelect, AUDIO_QUALITY_STORAGE_KEY } from '../public/audio-player.js';
+import { LOUDNESS_STORAGE_KEY } from '../public/loudness.js';
 import { MobileShell } from '../public/mobile-shell.js';
 
 const track = { id: 'netease:1', platform: 'netease', sourceId: '1', title: 'Test', artist: 'Artist', duration: 100 };
@@ -11,6 +12,50 @@ const bootstrap = (changes = {}) => ({ user: { username: '叶原' }, room: room(
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
 const flush = async () => { await new Promise(resolve => setImmediate(resolve)); };
 const scopedSnapshot = (data, roomId = null) => ({ ...data, playbackScope: roomId ? 'room' : 'solo', ...(roomId ? { roomId } : {}) });
+
+test('a room join 401 does not sign out a session that still belongs to the same listener', async t => {
+  for (const scenario of ['join-rejected', 'snapshot-rejected-once', 'snapshot-rejected-twice', 'session-expired']) {
+    await t.test(scenario, async t => {
+      const roomId = '5661d25c-6159-4e97-bf0c-7cba4068358c';
+      const rejected = () => json({ error: { code: 'unauthorized' } }, 401);
+      let joins = 0, snapshots = 0, sessionReads = 0;
+      const client = new RoomClient({ soloFirst: true, storage: null, diagnostics: null, pollInterval: 0,
+        fetchImpl: async path => {
+          const url = new URL(path, 'https://listen.test');
+          if (url.pathname === '/api/bootstrap') return json(scopedSnapshot(bootstrap()));
+          if (url.pathname === '/api/spaces') {
+            joins++;
+            return ['join-rejected', 'session-expired'].includes(scenario)
+              ? rejected() : json({ room: { id: roomId, name: '测试房间' } });
+          }
+          if (url.pathname === '/api/session') {
+            sessionReads++;
+            return json({ user: scenario === 'session-expired' ? null : bootstrap().user });
+          }
+          if (url.pathname === '/api/room') {
+            if (url.searchParams.get('space') === 'solo') return json(scopedSnapshot(bootstrap()));
+            snapshots++;
+            return snapshots === 1 || scenario === 'snapshot-rejected-twice'
+              ? rejected() : json(scopedSnapshot(bootstrap(), roomId));
+          }
+          assert.fail(`Unexpected request: ${path}`);
+        },
+      });
+      t.after(() => client.disconnect());
+      await client.connect();
+      const attempt = client.joinRoom('test-room');
+      if (scenario === 'snapshot-rejected-once') await attempt;
+      else await assert.rejects(attempt, { status: scenario === 'session-expired' ? 401 : 409 });
+      assert.equal(joins, 1, 'room join is never replayed');
+      assert.equal(sessionReads, 1);
+      const state = client.getState();
+      assert.equal(state.user?.username, scenario === 'session-expired' ? undefined : '叶原');
+      assert.equal(state.connected, scenario !== 'session-expired');
+      assert.equal(state.playbackScope, scenario === 'snapshot-rejected-once' ? 'room' : 'solo');
+      assert.equal(snapshots, scenario.startsWith('snapshot-') ? 2 : 0);
+    });
+  }
+});
 
 test('an empty room is readable before connect and after an empty bootstrap', async () => {
   const client = new RoomClient({
@@ -773,6 +818,29 @@ test('device quality persists and reuses the same audio at the latest shared pos
   }
 });
 
+test('device loudness adjusts actual media volume without reloading or writing shared playback', async t => {
+  const saved = new Map();
+  const storage = { getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value) };
+  const client = new FakeClient({ playing: true, volume: 0.8 });
+  client.resolve = async id => ({ url: 'https://m10.music.126.net/test.mp3', kind: 'full',
+    ...(id === client.state.currentId && id !== track2.id ? { loudnessGainDb: -6 } : {}) });
+  const audio = new FakeAudio();
+  const player = new AudioPlayer(client, { audio, storage, syncInterval: 0 });
+  t.after(() => player.destroy());
+  await flush();
+  assert.equal(audio.volume, 0.8);
+  const calls = client.calls.length;
+  player.setLoudnessNormalization(true);
+  assert.equal(saved.get(LOUDNESS_STORAGE_KEY), '1');
+  assert.ok(Math.abs(audio.volume - 0.8 * 10 ** (-6 / 20)) < 0.001);
+  assert.equal(client.calls.length, calls);
+  assert.equal(audio.paused, false);
+  client.emit({ currentId: track2.id, current: track2 });
+  await flush();
+  assert.equal(player.getStatus().loudnessGainDb, null);
+  assert.equal(audio.volume, 0.8);
+});
+
 test('empty rooms and unavailable device storage still allow a valid local preference', async () => {
   const client = new FakeClient({ currentId: null, current: null });
   const storage = { getItem() { throw new Error('blocked'); }, setItem() { throw new Error('blocked'); } };
@@ -862,10 +930,17 @@ test('a real lossless decoding failure tries high once without advancing or muta
   audio.dispatchEvent(new Event('error'));
   await flush();
   assert.deepEqual(client.calls.map(call => call[2]), ['auto', 'high']);
+  assert.equal(player.getStatus().state, 'recovering-source');
+  assert.equal(player.getStatus().quality, null);
+  audio.error = null;
+  audio.readyState = 4;
+  audio.dispatchEvent(new Event('canplay'));
+  await flush();
   assert.match(player.getStatus().fallbackReason, /未能解码/);
   assert.equal(player.getStatus().quality.lossless, false);
   assert.equal(audio.currentTime, client.getExpectedPosition());
   assert.equal(JSON.stringify(client.state), roomBefore);
+  audio.error = { code: 3 };
   audio.dispatchEvent(new Event('error'));
   await flush();
   assert.equal(client.calls.length, 2);

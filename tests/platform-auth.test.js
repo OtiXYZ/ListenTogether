@@ -28,7 +28,7 @@ test('unsupported platforms cannot generate a pretend login flow', async () => {
   await manager.destroy();
 });
 
-test('explicit NetEase reconnect keeps the connected account through verification and cancellation', async () => {
+test('explicit reconnect keeps connected accounts through QQ cancellation and NetEase verification', async () => {
   const connected = { connected: true, nickname: '现有账号' };
   const calls = [];
   const manager = new PlatformAuthSession({
@@ -36,6 +36,7 @@ test('explicit NetEase reconnect keeps the connected account through verificatio
     request: async path => {
       calls.push(path);
       if (path === '/api/music-accounts') return { ...accounts(), accounts: { netease: connected, qq: connected } };
+      if (path.endsWith('/qq/login')) return { ...flow('qq-flow'), qrUrl: 'https://ssl.ptlogin2.qq.com/qr?key=fixture' };
       if (path.endsWith('/login')) return flow();
       if (path.endsWith('/poll')) return { state: 'verification_required' };
       return { ok: true };
@@ -43,8 +44,14 @@ test('explicit NetEase reconnect keeps the connected account through verificatio
   });
   await manager.open();
   await manager.start('netease');
-  await manager.start('qq', { reconnect: true });
+  await manager.start('qq');
   assert.deepEqual(calls, ['/api/music-accounts']);
+  await manager.start('qq', { reconnect: true });
+  assert.equal(manager.getState().flows.qq.state, 'waiting');
+  assert.deepEqual(manager.getState().accounts.qq, connected);
+  await manager.cancel('qq');
+  assert.deepEqual(manager.getState().accounts.qq, connected);
+  assert.ok(calls.includes('/api/music-accounts/qq/cancel'));
   await manager.start('netease', { reconnect: true });
   await manager.poll('netease');
   assert.equal(manager.getState().flows.netease.state, 'verification_required');
@@ -103,6 +110,46 @@ test('closing stops polling and cancels a login creation that returns late', asy
   assert.equal(timers.timers.size, 0);
   assert.ok(calls.some(call => call.path.endsWith('/cancel') && call.options.body.flowId === 'late-flow'));
   await manager.destroy();
+});
+
+test('returning to the player during QQ confirmation preserves the poll and a stale status cannot undo success', async () => {
+  const polling = deferredBridge();
+  const authorized = deferredBridge();
+  const staleStatus = deferredBridge();
+  const calls = [];
+  const connected = [];
+  let reads = 0;
+  let pollSignal;
+  const manager = new PlatformAuthSession({
+    ...fakeTimers(), clock: () => 1000, onConnected: platform => connected.push(platform),
+    request: async (path, options) => {
+      calls.push(path);
+      if (path === '/api/music-accounts') return ++reads === 1 ? accounts() : staleStatus.promise;
+      if (path.endsWith('/qq/login')) return { ...flow('qq-flow'), qrUrl: 'https://ssl.ptlogin2.qq.com/qr?key=fixture' };
+      if (path.endsWith('/qq/poll')) {
+        pollSignal = options.signal;
+        polling.resolve();
+        return authorized.promise;
+      }
+      return { ok: true };
+    },
+  });
+  try {
+    await manager.open();
+    await manager.start('qq');
+    const pending = manager.poll('qq');
+    await polling.promise;
+    await manager.close({ preserveQQPoll: true });
+    assert.equal(pollSignal.aborted, false);
+    assert.equal(calls.includes('/api/music-accounts/qq/cancel'), false);
+    const reopening = manager.open();
+    authorized.resolve({ state: 'authorized', nickname: 'QQ Fixture' });
+    await pending;
+    staleStatus.resolve(accounts());
+    await reopening;
+    assert.deepEqual(connected, ['qq']);
+    assert.deepEqual(manager.getState().accounts.qq, { connected: true, nickname: 'QQ Fixture' });
+  } finally { await manager.destroy(); }
 });
 
 test('an old in-flight poll cannot authorize a reopened flow or block its new polling', async () => {

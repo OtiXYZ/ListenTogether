@@ -10,6 +10,7 @@
 .ms-room-pool-next { display: flex; align-items: center; gap: 5px; }
 .ms-room-pool-next .ms-icon { width: 16px; height: 16px; flex-shrink: 0; }
 .ms-room-pool-next strong { color: var(--theme-ink); font-weight: 500; }
+.ms-room-pool-status { color: var(--theme-accent); font-weight: 600; }
 :is(.ms-sheet, .ms-queue-rail) > .ms-room-pool-note { padding: 0 22px; }
 .mobile-shell {
   display: none;
@@ -504,7 +505,7 @@
 }
 .mobile-shell .ms-library-shortcuts {
   display: grid;
-  grid-template-rows: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(3, minmax(44px, 1fr));
   gap: 8px;
   width: 100%;
   min-width: 0;
@@ -523,7 +524,7 @@
 }
 .mobile-shell .ms-shortcut-icon { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; flex-shrink: 0; }
 .mobile-shell .ms-shortcut-icon .ms-icon { width: 18px; height: 18px; stroke-width: 1.5; }
-.mobile-shell :is(.ms-shortcut-heart, .ms-shortcut-history) { color: var(--theme-accent); background: var(--theme-tint); }
+.mobile-shell :is(.ms-shortcut-heart, .ms-shortcut-history, .ms-shortcut-local) { color: var(--theme-accent); background: var(--theme-tint); }
 .mobile-shell .ms-shortcut-heart .ms-icon { fill: currentColor; }
 .mobile-shell .ms-shortcut-copy { display: grid; min-width: 0; gap: 4px; }
 .mobile-shell .ms-shortcut-copy strong { font-size: 12px; font-weight: 550; }
@@ -1310,3 +1311,13 @@
 @media (prefers-reduced-motion: reduce) {
   .mobile-shell, .mobile-shell *, :is(.ms-sheet, .ms-queue-rail) * { animation: none !important; transition: none !important; }
 }
+
+.mobile-shell .ms-room-local { display: flex; justify-content: flex-end; margin: 0 16px 8px; }
+.mobile-shell .ms-room-history { padding-block: 12px; border-top: 1px solid var(--theme-line); }
+.mobile-shell .ms-room-history summary { min-height: 44px; padding-block: 12px; cursor: pointer; font-weight: 650; }
+.mobile-shell .ms-room-history ol { margin: 0; padding: 0; list-style: none; }
+.mobile-shell .ms-room-history li { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.mobile-shell .ms-room-history li > div { min-width: 0; overflow-wrap: anywhere; }
+.mobile-shell .ms-room-history span { display: block; font-size: 12px; color: var(--theme-muted); }
+.mobile-shell .ms-room-history button { flex: none; }
+.mobile-shell .ms-room-history button:disabled { color: var(--theme-muted); }

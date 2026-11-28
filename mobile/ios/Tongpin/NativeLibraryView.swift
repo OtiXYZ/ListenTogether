@@ -1269,10 +1269,12 @@ struct NativeProfileView: View {
         guard !sendingFeedback else { return }
         sendingFeedback = true
         defer { sendingFeedback = false }
+        let localTime = model.player.currentTime().seconds
         var context: [String: Any] = [
             "surface": "ios",
             "playing": model.isPlaying,
-            "currentTime": model.position.isFinite ? model.position : 0
+            "currentTime": localTime.isFinite ? localTime : 0,
+            "expectedPosition": model.position.isFinite ? model.position : 0,
         ]
         if let current = model.current,
            current.id.range(of: #"^(netease|qq|bilibili):[A-Za-z0-9_-]{1,80}$"#, options: .regularExpression) != nil {
@@ -1286,12 +1288,7 @@ struct NativeProfileView: View {
         if let issue = model.lastPlaybackIssue,
            (0...900).contains(Date().timeIntervalSince(issue.date)),
            issue.trackId.range(of: #"^(netease|qq|bilibili):[A-Za-z0-9_-]{1,80}$"#, options: .regularExpression) != nil {
-            payload["failure"] = [
-                "trackId": issue.trackId,
-                "code": "media-error",
-                "currentTime": issue.currentTime.isFinite ? issue.currentTime : 0,
-                "time": Int(issue.date.timeIntervalSince1970 * 1000)
-            ]
+            payload["failure"] = issue.diagnostics
         }
         do {
             _ = try await model.request("/api/client-diagnostics/feedback", method: "POST", body: payload)
@@ -1878,6 +1875,7 @@ struct NativeMusicAccountsView: View {
     @State private var error: String?
     @State private var provider: MusicAccountProvider?
     @State private var disconnecting: MusicAccountProvider?
+    @State private var loadGeneration = UUID()
 
     var body: some View {
         List {
@@ -1901,7 +1899,9 @@ struct NativeMusicAccountsView: View {
             await qqDaily
         }
         .sheet(item: $provider, onDismiss: { Task { await reloadAfterMusicLogin() } }) { option in
-            NativeAccountLoginView(model: model, provider: option)
+            NativeAccountLoginView(model: model, provider: option) {
+                await reloadAfterMusicLogin()
+            }
         }
         .confirmationDialog("断开音乐账号？", isPresented: Binding(
             get: { disconnecting != nil }, set: { if !$0 { disconnecting = nil } }
@@ -1937,6 +1937,10 @@ struct NativeMusicAccountsView: View {
             }
             if connected {
                 Text(status["nickname"] as? String ?? "已连接").font(.footnote).foregroundStyle(theme.muted)
+                if option == .qq && supported {
+                    Button("重新扫码连接") { provider = option }
+                        .accessibilityIdentifier("accounts.qq.reconnect")
+                }
                 Button(option == .qq ? "断开播放登录" : "断开连接", role: .destructive) { disconnecting = option }
                     .accessibilityIdentifier("accounts.\(option.rawValue).disconnect")
             } else if loading {
@@ -1961,15 +1965,20 @@ struct NativeMusicAccountsView: View {
     }
 
     private func load() async {
+        let generation = UUID()
+        loadGeneration = generation
         loading = true
-        defer { loading = false }
+        defer { if loadGeneration == generation { loading = false } }
         error = nil
         do {
             let result = try await model.request("/api/music-accounts")
+            guard loadGeneration == generation else { return }
             accounts = result["accounts"] as? [String: Any] ?? [:]
             support = result["support"] as? [String: Bool] ?? [:]
             needsBrowserContext = (result["requiresBrowserContext"] as? [String: Bool])?["netease"] ?? true
-        } catch { self.error = error.localizedDescription }
+        } catch {
+            if loadGeneration == generation { self.error = error.localizedDescription }
+        }
     }
 
     private func reloadAfterMusicLogin() async {
@@ -2057,6 +2066,7 @@ private struct NativeQQDailyAuthorizationView: View {
 private struct NativeAccountLoginView: View {
     @ObservedObject var model: NativeAppModel
     let provider: MusicAccountProvider
+    let onQQConnected: () async -> Void
     @AppStorage(NativePreferences.theme) private var theme: NativeTheme = .green
     @Environment(\.dismiss) private var dismiss
     @State private var attempt = UUID()
@@ -2070,6 +2080,11 @@ private struct NativeAccountLoginView: View {
     @State private var status = "正在生成二维码…"
     @State private var error: String?
     @State private var authorized = false
+    @State private var qqLoginTask: Task<Void, Never>?
+
+    private var finishingQQ: Bool {
+        provider == .qq && flowID != nil && !authorized && error == nil
+    }
 
     var body: some View {
         NavigationStack {
@@ -2098,6 +2113,18 @@ private struct NativeAccountLoginView: View {
                     if !authorized && (error != nil || (verificationRequired && verificationURL == nil)) {
                         Button("重新获取二维码") { attempt = UUID() }
                     }
+                    if finishingQQ {
+                        Text("在 QQ 确认后，同频会继续查询连接状态。")
+                            .font(.footnote).foregroundStyle(theme.muted)
+                        Button("取消扫码", role: .cancel) {
+                            qqLoginTask?.cancel()
+                            if let id = flowID {
+                                flowID = nil
+                                Task { await cancel(id) }
+                            }
+                            dismiss()
+                        }
+                    }
                     if authorized { Button("完成") { dismiss() }.buttonStyle(.borderedProminent) }
                 }
                 .frame(maxWidth: .infinity).padding(24)
@@ -2109,8 +2136,21 @@ private struct NativeAccountLoginView: View {
         }
         .tint(theme.accent)
         .preferredColorScheme(theme.colorScheme)
-        .task(id: attempt) { await login() }
+        .task(id: attempt) {
+            if provider == .qq {
+                // QQ may confirm just as the sheet closes. Keep the server
+                // poll alive until it succeeds, expires or is cancelled.
+                qqLoginTask?.cancel()
+                let task = Task { await login() }
+                qqLoginTask = task
+                await task.value
+            } else {
+                await login()
+            }
+        }
         .onDisappear {
+            if finishingQQ { return }
+            qqLoginTask?.cancel()
             guard let id = flowID, !authorized else { return }
             Task { await cancel(id) }
         }
@@ -2156,7 +2196,10 @@ private struct NativeAccountLoginView: View {
                 guard !Task.isCancelled, attempt == thisAttempt else { return }
                 let result = try await poll(id)
                 guard !Task.isCancelled, attempt == thisAttempt else { return }
-                if try apply(result) { return }
+                if try apply(result) {
+                    if provider == .qq && authorized { await onQQConnected() }
+                    return
+                }
             }
             throw failure("二维码已过期，请重新获取。")
         } catch {

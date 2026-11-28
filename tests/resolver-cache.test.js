@@ -89,3 +89,25 @@ test('deadline bounds the response while a fetch ignoring abort retains its conc
   pending.resolve(); await turn(); assert.equal(cache.active, 0);
   await assert.rejects(cache.resolve(identity, () => assert.fail('late success must not replace failure backoff')), error => error.code === 'RESOLVER_TIMEOUT');
 });
+
+test('media refresh replaces only the cached URL and joins a concurrent refresh', async () => {
+  let now = 100;
+  const cache = new ResolverCache({ now: () => now });
+  const query = { sidHash: 'device', platform: 'netease', trackId: 'netease:1', quality: 'auto', authFingerprint: 'account' };
+  const address = name => ({ kind: 'full', url: 'https://audio.example.invalid/' + name, expiresAt: 200_000 });
+  assert.deepEqual(await cache.resolve(query, () => address('first')), address('first'));
+  const other = { ...query, trackId: 'netease:2' };
+  await cache.resolve(other, () => address('other'));
+  const forced = { ...query, refresh: true };
+  let complete;
+  const refreshed = cache.resolve(forced, () => new Promise(resolve => { complete = resolve; }));
+  const joined = cache.resolve(forced, () => assert.fail('parallel recovery should join'));
+  await Promise.resolve();
+  complete(address('second'));
+  assert.deepEqual(await refreshed, address('second'));
+  assert.deepEqual(await joined, address('second'));
+  assert.deepEqual(await cache.resolve(forced, () => assert.fail('refresh cooldown')), address('second'));
+  assert.deepEqual(await cache.resolve(other, () => assert.fail('evicted unrelated source')), address('other'));
+  now += 2100;
+  assert.deepEqual(await cache.resolve(forced, () => address('third')), address('third'));
+});

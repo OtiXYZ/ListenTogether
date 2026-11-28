@@ -27,18 +27,22 @@ export class ResolverCache {
     });
   }
 
-  resolve({ sidHash, platform, trackId, quality, authFingerprint, signal }, load) {
+  resolve({ sidHash, platform, trackId, quality, authFingerprint, signal, refresh = false }, load) {
     if (signal?.aborted) return Promise.reject(aborted());
     const key = JSON.stringify([sidHash, platform, trackId, quality, authFingerprint]);
     const cached = this.entries.get(key);
-    if (cached?.until > this.now()) {
+    const now = this.now();
+    if (cached?.until > now && (!refresh || cached.error || cached.refreshedAt + this.backoffMs > now)) {
       this.entries.delete(key); this.entries.set(key, cached);
       return cached.error ? Promise.reject(cached.error) : Promise.resolve(copy(cached.value));
     }
     const existing = this.inflight.get(key);
     if (existing) return this._wait(existing.promise, signal);
     if (this.active >= this.concurrency && this.queue.length >= this.maxQueued) return Promise.reject(failure('RESOLVER_BUSY', '音源请求较多，请稍后重试。', 503));
-    const item = { key, sidHash, platform, load, controller: new AbortController(), failures: cached?.failures || 0 };
+    // A refresh may replace an expired address without flushing other tracks or
+    // weakening the provider's error backoff. Concurrent refreshes share a load.
+    if (refresh && !cached?.error) this.entries.delete(key);
+    const item = { key, sidHash, platform, load, refresh, controller: new AbortController(), failures: cached?.failures || 0 };
     item.promise = new Promise((resolve, reject) => { item.resolve = resolve; item.reject = reject; });
     item.timer = setTimeout(() => {
       if (item.done) return;
@@ -66,7 +70,10 @@ export class ResolverCache {
     }
     // Never lengthen a signed URL's lifetime or cache an unknown expiry.
     const until = Math.min(this.now() + (value?.kind === 'full' ? this.maxTtlMs : 10_000), Number(value?.expiresAt) - this.safetyMs);
-    if (Number.isFinite(until) && until > this.now()) this._put(item.key, { sidHash: item.sidHash, platform: item.platform, value: copy(value), until });
+    if (Number.isFinite(until) && until > this.now()) {
+      this._put(item.key, { sidHash: item.sidHash, platform: item.platform, value: copy(value), until,
+        refreshedAt: item.refresh ? this.now() : -Infinity });
+    }
     item.resolve(value);
   }
 

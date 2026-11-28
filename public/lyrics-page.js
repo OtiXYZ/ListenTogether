@@ -85,8 +85,8 @@ const previewLyrics = `[00:00.00]把窗外的风声调小
 
 /** A view of the existing player. Opening or switching panes never creates audio. */
 export class LyricsPage {
-  constructor({ onPlay, onSeek, onVolume, onNext, onPrevious, onQueue, onSleepTimer, onVersions, onQuality, onUnlock, onFeedback, fetchLyrics, getAudio, playbackPath = path => path } = {}) {
-    this.callbacks = { onPlay, onSeek, onVolume, onNext, onPrevious, onQueue, onSleepTimer, onVersions, onQuality, onUnlock, onFeedback };
+  constructor({ onPlay, onSeek, onVolume, onNext, onPrevious, onQueue, onSleepTimer, onVersions, onQuality, onUnlock, onAccounts, onFeedback, onLocalRoomPause, onMusicPage, fetchLyrics, getAudio, playbackPath = path => path } = {}) {
+    this.callbacks = { onPlay, onSeek, onVolume, onNext, onPrevious, onQueue, onSleepTimer, onVersions, onQuality, onUnlock, onAccounts, onFeedback, onLocalRoomPause, onMusicPage };
     this.getAudio = getAudio;
     this.playbackPath = playbackPath;
     this.fetchLyrics = fetchLyrics || (async (id, signal) => {
@@ -156,9 +156,14 @@ export class LyricsPage {
     this.moreDialog.innerHTML = `
       <header><h2 id="lp-more-title">更多</h2><button type="button" data-lp-more="close" aria-label="关闭更多">${icon('close')}</button></header>
       <div class="lp-more-actions">
+        <button type="button" data-lp-more="artist" hidden>查看歌手</button>
+        <button type="button" data-lp-more="album" hidden>查看专辑</button>
+        <button type="button" data-lp-more="radio" hidden>单曲电台</button>
+        <button type="button" data-lp-more="local-room-pause" hidden>仅暂停本机</button>
         <button type="button" data-lp-more="sleep" hidden>${icon('timer')}<span>睡眠定时<small class="lp-timer-state">未开启</small></span></button>
         <button type="button" data-lp-more="versions" hidden>${icon('source')}<span>切换音源</span></button>
         <button type="button" data-lp-more="quality" hidden>${icon('quality')}<span>本机播放音质</span></button>
+        <button type="button" data-lp-more="accounts" hidden>${icon('source')}<span>音乐账号</span></button>
         <button type="button" data-lp-more="feedback" hidden>${icon('feedback')}<span>Bug 反馈</span></button>
       </div>`;
     document.body.append(this.moreDialog);
@@ -546,7 +551,7 @@ export class LyricsPage {
 
   /** A local display cursor; the authoritative room clock is never changed. */
   playbackPresentation() {
-    const { track, status = {}, localAudio, connected = true } = this.state;
+    const { track, status = {}, localAudio, connected = true, recoveringSync, localRoomPaused } = this.state;
     if (this.preview) return { elapsed: this.state.elapsed || 0, following: true, observed: true, playing: Boolean(this.state.playing) };
     if (this.progressTrackId !== track?.id) {
       this.progressTrackId = track?.id;
@@ -554,7 +559,7 @@ export class LyricsPage {
       this.hasObservedProgress = false;
     }
     const statusMatches = !status.currentId || status.currentId === track?.id;
-    const playableStatus = connected && !this.state.preparationLabel && statusMatches && status.kind === 'full' && ['playing', 'paused'].includes(status.state);
+    const playableStatus = (connected || recoveringSync) && !localRoomPaused && !this.state.preparationLabel && statusMatches && status.kind === 'full' && ['playing', 'paused'].includes(status.state);
     const nativeObserved = localAudio && localAudio.trackId === track?.id && localAudio.readyState >= 1
       && !localAudio.error && !this.getAudio?.()?.seeking && Number.isFinite(localAudio.currentTime) && localAudio.currentTime >= 0;
     const nativeMatchesStatus = status.state === 'playing' ? localAudio?.paused === false : localAudio?.paused === true;
@@ -572,7 +577,7 @@ export class LyricsPage {
   }
 
   render() {
-    const { track, playing, preparationLabel = '', volume = .65, showVolumeSlider = false, connected = true, canSkip, canPrevious, members = 0, solo = false, status = {} } = this.state;
+    const { track, playing, localRoomPaused, recoveringSync, preparationLabel = '', volume = .65, showVolumeSlider = false, connected = true, canSkip, canPrevious, members = 0, solo = false, status = {} } = this.state;
     if (!track) { this.close(); return; }
     const presentation = this.playbackPresentation();
     const trackChanged = this.loadedId !== track.id;
@@ -603,15 +608,16 @@ export class LyricsPage {
     if (solo && !this.preview) this.$('.lp-context').textContent = '独自听';
     this.$('.lp-kicker').textContent = preparationLabel || (this.preview || presentation.playing ? 'NOW PLAYING' : presentation.following ? '已暂停' : '本机未播放');
     const play = this.$('[data-lp="play"]');
-    const blocked = ['blocked', 'error'].includes(status.state);
+    const blocked = !localRoomPaused && ['blocked', 'error'].includes(status.state);
     const takeover = this.state.soloNeedsTakeover;
+    const failed = connected && !localRoomPaused && !takeover && !preparationLabel && hasPlaybackFailure(track.id, status);
     const showPause = !takeover && !preparationLabel && playing && !blocked;
     const symbol = showPause ? 'pause' : 'play';
     if (play.dataset.symbol !== symbol) {
       play.dataset.symbol = symbol;
       play.innerHTML = icon(symbol);
     }
-    play.setAttribute('aria-label', takeover ? '在这台继续听' : preparationLabel || (blocked && playing ? '开始本机收听' : showPause ? '暂停' : '播放'));
+    play.setAttribute('aria-label', takeover ? '在这台继续听' : preparationLabel || (failed ? '重试播放' : blocked && playing ? '开始本机收听' : showPause ? (solo || this.preview ? '暂停' : '共享暂停') : (solo || this.preview ? '播放' : '共享播放')));
     play.setAttribute('aria-pressed', String(Boolean(showPause)));
     play.disabled = !this.preview && (!connected || (!takeover && Boolean(preparationLabel)));
     this.$('[data-lp="next"]').disabled = this.preview || !connected || !canSkip;
@@ -624,11 +630,24 @@ export class LyricsPage {
     previous.hidden = !soloControls;
     previous.disabled = !connected || !canPrevious;
     this.$('[data-lp="queue"]').disabled = this.preview;
+    for (const destination of ['artist', 'album', 'radio']) {
+      const browse = this.moreDialog.querySelector(`[data-lp-more="${destination}"]`);
+      browse.hidden = this.preview || !this.callbacks.onMusicPage
+        || (destination !== 'radio' && !['qq', 'netease'].includes(track.platform));
+      browse.disabled = !connected;
+    }
+    const localControl = this.moreDialog.querySelector('[data-lp-more="local-room-pause"]');
+    localControl.hidden = this.preview || solo || !this.callbacks.onLocalRoomPause;
+    localControl.disabled = Boolean(localRoomPaused && !connected);
+    localControl.textContent = localRoomPaused ? '跟回房间' : '仅暂停本机';
     this.moreDialog.querySelector('[data-lp-more="sleep"]').hidden = !soloControls || !this.callbacks.onSleepTimer;
     const versions = this.moreDialog.querySelector('[data-lp-more="versions"]');
     versions.hidden = !soloControls || !this.callbacks.onVersions;
     versions.disabled = !connected || takeover || Boolean(preparationLabel);
     this.moreDialog.querySelector('[data-lp-more="quality"]').hidden = this.preview || !this.callbacks.onQuality;
+    this.moreDialog.querySelector('[data-lp-more="accounts"]').hidden = this.preview || !this.callbacks.onAccounts
+      || !failed || status.code !== 'AUDIO_UNAVAILABLE' || status.resolveStage !== 'audio-url'
+      || !['missing', 'incomplete', 'rejected'].includes(status.platformLogin);
     this.moreDialog.querySelector('[data-lp-more="feedback"]').hidden = this.preview || !this.callbacks.onFeedback
       || Boolean(preparationLabel) || !hasPlaybackFailure(track.id, status);
     this.$('[data-lp="more"]').hidden = !this.moreDialog.querySelector('.lp-more-actions button:not([hidden])');
@@ -637,8 +656,20 @@ export class LyricsPage {
     const slider = this.$('#lp-volume');
     if (document.activeElement !== slider) slider.value = volume * 100;
     slider.style.setProperty('--fill', `${volume * 100}%`);
-    const detail = !connected ? '房间连接中断，正在等待重连' : status.state === 'blocked' ? '点一下播放，开始本机收听' : status.state === 'error' ? status.message || '这首歌暂时无法播放' : status.state === 'loading' ? '正在获取音源…' : '';
-    this.$('.lp-audio-note').textContent = this.preview ? '原创歌词 · 仅演示视觉与滚动，无音频' : takeover ? '另一台设备 · 点播放可在这台继续听。' : preparationLabel ? '' : `${presentation.following ? '' : '本机未播放，歌词跟随已暂停。'}${detail}`;
+    const note = this.$('.lp-audio-note');
+    note.toggleAttribute('data-playback-failed', failed);
+    const message = this.preview ? '原创歌词 · 仅演示视觉与滚动，无音频'
+      : takeover ? '另一台设备 · 点播放可在这台继续听。'
+      : localRoomPaused ? '本机已暂停 · 在「更多」跟回房间'
+      : recoveringSync ? '正在恢复同步…'
+      : !connected ? '房间连接中断，正在等待重连'
+      : preparationLabel ? ''
+      : failed ? status.message || '这首歌暂时无法播放。'
+      : status.state === 'recovering-source' ? status.message || '正在恢复这首歌的音源…'
+      : status.state === 'loading' ? '本机未播放，歌词跟随已暂停。正在获取音源…'
+      : status.state === 'blocked' ? '本机未播放，歌词跟随已暂停。点一下播放，开始本机收听'
+      : presentation.following ? '' : '本机未播放，歌词跟随已暂停。';
+    if (note.textContent !== message) note.textContent = message;
     this.dialog.dataset.playing = String(presentation.playing);
     this.renderProgress();
   }
@@ -688,7 +719,8 @@ export class LyricsPage {
     const action = button.dataset.lpMore;
     await dismissDialog(this.moreDialog);
     if (!this.dialog.open || button.hidden || button.disabled) return;
-    const callback = { sleep: 'onSleepTimer', versions: 'onVersions', quality: 'onQuality', feedback: 'onFeedback' }[action];
+    if (['artist', 'album', 'radio'].includes(action)) { this.callbacks.onMusicPage?.(action); return; }
+    const callback = { 'local-room-pause': 'onLocalRoomPause', sleep: 'onSleepTimer', versions: 'onVersions', quality: 'onQuality', accounts: 'onAccounts', feedback: 'onFeedback' }[action];
     this.callbacks[callback]?.();
   }
 
@@ -997,7 +1029,7 @@ export class LyricsPage {
           this.render();
         }, 250);
         this.render();
-      } else if (['blocked', 'error'].includes(this.state.status?.state) && this.state.playing) this.callbacks.onUnlock?.();
+      } else if (!this.state.localRoomPaused && ['blocked', 'error'].includes(this.state.status?.state) && this.state.playing) this.callbacks.onUnlock?.();
       else this.callbacks.onPlay?.();
     }
   }
