@@ -85,8 +85,8 @@ const previewLyrics = `[00:00.00]把窗外的风声调小
 
 /** A view of the existing player. Opening or switching panes never creates audio. */
 export class LyricsPage {
-  constructor({ onPlay, onSeek, onVolume, onNext, onPrevious, onQueue, onSleepTimer, onVersions, onQuality, onUnlock, onAccounts, onFeedback, onLocalRoomPause, fetchLyrics, getAudio, playbackPath = path => path } = {}) {
-    this.callbacks = { onPlay, onSeek, onVolume, onNext, onPrevious, onQueue, onSleepTimer, onVersions, onQuality, onUnlock, onAccounts, onFeedback, onLocalRoomPause };
+  constructor({ onPlay, onSeek, onVolume, onNext, onPrevious, onQueue, onSleepTimer, onVersions, onQuality, onUnlock, onAccounts, onFeedback, onLocalRoomPause, onMusicPage, fetchLyrics, getAudio, playbackPath = path => path } = {}) {
+    this.callbacks = { onPlay, onSeek, onVolume, onNext, onPrevious, onQueue, onSleepTimer, onVersions, onQuality, onUnlock, onAccounts, onFeedback, onLocalRoomPause, onMusicPage };
     this.getAudio = getAudio;
     this.playbackPath = playbackPath;
     this.fetchLyrics = fetchLyrics || (async (id, signal) => {
@@ -156,6 +156,9 @@ export class LyricsPage {
     this.moreDialog.innerHTML = `
       <header><h2 id="lp-more-title">更多</h2><button type="button" data-lp-more="close" aria-label="关闭更多">${icon('close')}</button></header>
       <div class="lp-more-actions">
+        <button type="button" data-lp-more="artist" hidden>查看歌手</button>
+        <button type="button" data-lp-more="album" hidden>查看专辑</button>
+        <button type="button" data-lp-more="radio" hidden>单曲电台</button>
         <button type="button" data-lp-more="local-room-pause" hidden>仅暂停本机</button>
         <button type="button" data-lp-more="sleep" hidden>${icon('timer')}<span>睡眠定时<small class="lp-timer-state">未开启</small></span></button>
         <button type="button" data-lp-more="versions" hidden>${icon('source')}<span>切换音源</span></button>
@@ -627,6 +630,12 @@ export class LyricsPage {
     previous.hidden = !soloControls;
     previous.disabled = !connected || !canPrevious;
     this.$('[data-lp="queue"]').disabled = this.preview;
+    for (const destination of ['artist', 'album', 'radio']) {
+      const browse = this.moreDialog.querySelector(`[data-lp-more="${destination}"]`);
+      browse.hidden = this.preview || !this.callbacks.onMusicPage
+        || (destination !== 'radio' && !['qq', 'netease'].includes(track.platform));
+      browse.disabled = !connected;
+    }
     const localControl = this.moreDialog.querySelector('[data-lp-more="local-room-pause"]');
     localControl.hidden = this.preview || solo || !this.callbacks.onLocalRoomPause;
     localControl.disabled = Boolean(localRoomPaused && !connected);
@@ -710,6 +719,7 @@ export class LyricsPage {
     const action = button.dataset.lpMore;
     await dismissDialog(this.moreDialog);
     if (!this.dialog.open || button.hidden || button.disabled) return;
+    if (['artist', 'album', 'radio'].includes(action)) { this.callbacks.onMusicPage?.(action); return; }
     const callback = { 'local-room-pause': 'onLocalRoomPause', sleep: 'onSleepTimer', versions: 'onVersions', quality: 'onQuality', accounts: 'onAccounts', feedback: 'onFeedback' }[action];
     this.callbacks[callback]?.();
   }

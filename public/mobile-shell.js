@@ -385,6 +385,7 @@ export class MobileShell {
         history: state.history, members: state.members,
         recentPlayed: roomVisible ? state.recentPlayed : undefined,
         localRoomPaused: state.localRoomPaused, recoveringSync: state.recoveringSync,
+        hasRoomPlaylists: Array.isArray(state.roomPlaylists),
         canCopyInvite: this.copyInviteAvailable, newRoomId: this.newRoomId,
         activities: roomVisible && (!this.roomTabs || this.roomTab === 'info') ? state.activities : undefined,
         playlistOpening: state.playlistOpening, playlistOpenFailed: state.playlistOpenFailed,
@@ -713,6 +714,7 @@ export class MobileShell {
     </nav>` : '';
     const paused = this.state.localRoomPaused;
     const local = this.state.joinedRoom && this.callbacks.onLocalRoomPause ? `<div class="ms-room-local">
+      ${Array.isArray(this.state.roomPlaylists) ? '<button type="button" class="ms-room-command" data-ms-action="room-playlists">房间歌单</button>' : ''}
       <button type="button" class="ms-room-command" data-ms-action="local-room-pause"
         ${paused && this.state.connected === false ? 'disabled' : ''}>${icon(paused ? 'play' : 'pause')}${paused ? '跟回房间' : '仅暂停本机'}</button></div>` : '';
     return `<div class="ms-room-header">${this.header(title, { subtitle, settings: true, extraActions })}${tabs}${invite}${local}</div>`;
@@ -909,6 +911,10 @@ export class MobileShell {
                 <button type="button" data-ms-action="collection" data-ms-view="history">
                   <span class="ms-shortcut-icon ms-shortcut-history">${icon('clock')}</span>
                   <span class="ms-shortcut-copy"><strong>最近播放</strong><small>${state.history.length} 首</small></span>
+                </button>
+                <button type="button" data-ms-action="offline-library">
+                  <span class="ms-shortcut-icon ms-shortcut-local">${icon('music')}</span>
+                  <span class="ms-shortcut-copy"><strong>本地音乐</strong><small>离线播放</small></span>
                 </button>
               </div>
             </div>
@@ -1286,6 +1292,7 @@ export class MobileShell {
       data-ms-action="save-queue-playlist" aria-haspopup="dialog" ${unavailable}>${icon('save')}保存为歌单</button>` : '';
     return `<div class="ms-queue-order" role="group" aria-label="播放顺序">
       <button type="button" data-ms-action="shuffle-queue" aria-pressed="false" ${unavailable}>${icon('shuffle')}随机</button>
+      <button type="button" data-ms-action="solo-autoplay" aria-pressed="false" ${unavailable}>${icon('music')}自动续播</button>
       <button type="button" data-ms-action="repeat-queue" ${unavailable}>${icon('repeat')}<span></span></button>
       ${save}${clear}
     </div>`;
@@ -1297,6 +1304,11 @@ export class MobileShell {
     const order = this.state.playbackOrder;
     const shuffle = controls.querySelector('[data-ms-action="shuffle-queue"]');
     const repeat = controls.querySelector('[data-ms-action="repeat-queue"]');
+    const autoplay = controls.querySelector('[data-ms-action="solo-autoplay"]');
+    if (autoplay) {
+      autoplay.setAttribute('aria-pressed', String(this.state.playbackOrder?.autoContinue === true));
+      autoplay.disabled = this.state.connected === false || this.state.soloNeedsTakeover;
+    }
     const mode = Object.hasOwn(REPEAT_LABELS, order?.repeat) ? order.repeat : 'off';
     if (shuffle.getAttribute('aria-pressed') !== String(order?.shuffle === true)) {
       shuffle.setAttribute('aria-pressed', String(order?.shuffle === true));
@@ -1594,7 +1606,7 @@ export class MobileShell {
       this.callbacks.onHomeMusicLoad?.(id);
       return;
     }
-    if (['search', 'import', 'create-playlist', 'settings', 'info', 'accounts', 'quality', 'theme', 'playback-page', 'rename', 'usage'].includes(action)) {
+    if (['search', 'import', 'create-playlist', 'settings', 'info', 'accounts', 'quality', 'theme', 'playback-page', 'rename', 'usage', 'offline-library'].includes(action)) {
       if (action === 'search') this.callbacks.onSearch?.({
         scope: button.dataset.msSearchScope || 'global',
         playlistId: button.dataset.msPlaylistId || null,
@@ -1606,14 +1618,14 @@ export class MobileShell {
         import: 'onImport', 'create-playlist': 'onCreatePlaylist', settings: 'onSettings', info: 'onInfo',
         accounts: 'onAccounts', quality: 'onQuality', theme: 'onTheme',
         'playback-page': 'onPlaybackPage',
-        rename: 'onRename', usage: 'onUsage',
+        rename: 'onRename', usage: 'onUsage', 'offline-library': 'onOfflineLibrary',
       }[action]]?.();
       return;
     }
-    const callback = { 'local-room-pause': 'onLocalRoomPause', 'add-room-history': 'onAddRoomHistory', play: 'onPlay', vote: 'onVote', mute: 'onMute', add: 'onAdd', remove: 'onRemove', like: 'onLike',
+    const callback = { 'room-playlists': 'onRoomPlaylists', 'local-room-pause': 'onLocalRoomPause', 'add-room-history': 'onAddRoomHistory', play: 'onPlay', vote: 'onVote', mute: 'onMute', add: 'onAdd', remove: 'onRemove', like: 'onLike',
       'solo-play': 'onPlaySolo', 'solo-add': 'onAddSolo', 'room-leave': 'onRoomLeave', 'play-next': 'onPlayNext',
       'play-collection': 'onPlayCollection', continue: 'onContinue', 'suppress-discovery': 'onSuppressDiscovery', 'copy-invite': 'onCopyInvite',
-      'shuffle-queue': 'onPlaybackOrder', 'repeat-queue': 'onPlaybackOrder', 'clear-solo-queue': 'onClearSoloQueue', 'save-track': 'onSaveTrack',
+      'solo-autoplay': 'onSoloAutoplay', 'shuffle-queue': 'onPlaybackOrder', 'repeat-queue': 'onPlaybackOrder', 'clear-solo-queue': 'onClearSoloQueue', 'save-track': 'onSaveTrack',
       'bilibili-preview': 'onPreviewBilibili', 'delete-playlist': 'onDeletePlaylist', 'playlist-remove-track': 'onRemovePlaylistTrack',
       'organize-playlist': 'onOrganizePlaylist', 'copy-imported-playlist': 'onCopyImportedPlaylist', 'save-queue-playlist': 'onSaveQueuePlaylist',
       'playlist-refresh-option': 'onPlaylistRefresh', logout: 'onLogout', 'revoke-usage': 'onRevokeUsage' }[action];
@@ -1622,6 +1634,7 @@ export class MobileShell {
     button.setAttribute('aria-busy', 'true');
     try {
       if (action === 'play-collection') await this.callbacks[callback]?.(button.dataset.msPlaylistId, id);
+      else if (action === 'solo-autoplay') await this.callbacks[callback]?.(this.state.playbackOrder?.autoContinue !== true);
       else if (action === 'shuffle-queue') await this.callbacks[callback]?.({ shuffle: this.state.playbackOrder?.shuffle !== true });
       else if (action === 'repeat-queue') await this.callbacks[callback]?.({ repeat: NEXT_REPEAT[button.dataset.mode] });
       else await this.callbacks[callback]?.(id, button.dataset.msPlaylistId);

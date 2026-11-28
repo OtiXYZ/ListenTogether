@@ -86,3 +86,23 @@
 .song-search-body .empty-state{padding:30px 10px;font-size:12px}
 .song-search-body .empty-state .button{display:flex;min-height:42px;margin:15px auto 0;width:max-content;max-width:100%}
 @media(max-width:650px){.song-search-dialog[open]{width:calc(100vw - 20px);height:calc(100dvh - 24px);max-height:calc(100dvh - 24px);border-radius:16px}.song-search-dialog .dialog-header{padding:18px 18px 14px}.song-search-dialog .dialog-header h2{font-size:19px}.song-search-dialog .dialog-body{padding:0 18px 18px}.song-search-form .search-field input{font-size:16px}.search-scope-tabs{margin-bottom:10px}.song-search-body p.search-scope-description{font-size:11px;margin-bottom:11px}.search-platforms{margin-bottom:12px}.song-search-body .search-result .button{min-height:42px;height:42px;padding:0 9px;font-size:10px}.song-search-body .search-result .platform-badge{font-size:8px}.song-search-body .search-result .queue-track{gap:8px}.search-result-album{font-size:9px}}
+
+.music-library-dialog { width: min(620px, calc(100vw - 28px)); }
+.music-library-dialog .dialog-body { display: grid; gap: 12px; }
+.music-library-form, .music-library-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.music-library-form > input { min-width: 120px; flex: 1; }
+.music-library-field { display: flex; gap: 10px; align-items: center; }
+.music-library-field select { min-width: 0; flex: 1; border: 1px solid var(--theme-line); background: var(--theme-panel); color: var(--theme-ink); border-radius: 8px; padding: 9px; font: inherit; }
+.music-library-tracks { list-style: none; padding: 0; margin: 8px 0; }
+.music-library-tracks li { display: flex; align-items: center; gap: 6px; border-bottom: 1px solid var(--theme-line); padding-block: 6px; }
+.music-library-tracks li > div { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.music-library-tracks li span { display: block; color: var(--theme-muted); font-size: 12px; }
+.music-library-tracks li button { flex-shrink: 0; }
+.music-library-icon { min-inline-size: 44px; min-block-size: 44px; color: var(--theme-accent); }
+.music-library-manage summary { cursor: pointer; min-height: 40px; padding-block: 10px; }
+.music-library-manage button { margin-top: 6px; }
+.mobile-shell .ms-room-local { gap: 8px; flex-wrap: wrap; }
+.music-library-controls img { inline-size: 54px; block-size: 54px; object-fit: cover; border-radius: 8px; }
+.music-page-albums { display: flex; flex-wrap: wrap; gap: 8px; }
+.music-page-albums .button { max-width: 100%; gap: 8px; white-space: normal; text-align: start; }
+.music-page-albums img { width: 34px; height: 34px; border-radius: 5px; object-fit: cover; }

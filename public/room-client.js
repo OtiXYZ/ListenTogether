@@ -60,7 +60,7 @@ const browserStorage = (name = 'localStorage') => { try { return globalThis[name
 const browserSessionStorage = () => typeof window === 'undefined' ? null : browserStorage('sessionStorage');
 const storedVolume = value => Number.isFinite(value) ? clamp(value, 0, 1) : null;
 const pendingPlaylistImport = job => job.status === 'queued' || job.status === 'running';
-const scopedPlaybackRequest = /^\/api\/(?:bootstrap|room|resolve|artwork|lyrics|versions|favorites(?:\/bilibili)?|history)(?:\?|$)/;
+const scopedPlaybackRequest = /^\/api\/(?:bootstrap|room|room-playlists|music-page|resolve|artwork|lyrics|versions|favorites(?:\/bilibili)?|history)(?:\?|$)/;
 
 export function soloDeviceId(storage, navigation = globalThis.performance) {
   const key = 'tongpin-solo-output-device';
@@ -430,9 +430,12 @@ export class RoomClient {
       roomJoined: !this._soloFirst || this._joinedRoom !== null,
       scopeChanging: this._scopeChanging,
       scopeVersion: this._scopeGeneration,
+      roomPlaylists: this._joinedRoom && Array.isArray(room.roomPlaylists) ? room.roomPlaylists : null,
+      lastRoomPlaylistId: this._joinedRoom ? room.lastRoomPlaylistId ?? null : null,
       recentPlayed: this._joinedRoom && Array.isArray(room.recentPlayed) ? room.recentPlayed : [],
       roomPlayback: this._soloFirst && !this._joinedRoom ? null : room.roomPlayback || null,
       playbackOrder: this._soloFirst && !this._joinedRoom ? room.playbackOrder || null : null,
+      soloFinishedNaturally: this._soloFirst && !this._joinedRoom && room.soloFinishedNaturally === true,
       sleepAfterTrack: this._soloFirst && !this._joinedRoom && room.sleepAfterTrack === true,
     });
   }
@@ -1176,7 +1179,7 @@ export class RoomClient {
     if (['play', 'seek'].includes(action.action) && (this._room.transition || this._room.startAt > this._serverClock.now())) {
       throw new ApiError('下一首正在准备，请稍候。', { code: 'ROOM_PREPARING' });
     }
-    if (['play', 'pause', 'seek', 'ended', 'next', 'previous', 'play-next', 'play-list', 'playback-order', 'sleep-after-track', 'replace-source', 'takeover'].includes(action.action)) action = {
+    if (['play', 'pause', 'seek', 'ended', 'next', 'previous', 'play-next', 'play-list', 'playback-order', 'sleep-after-track', 'replace-source', 'takeover', 'room-playlist-start', 'solo-autoplay', 'play-catalog', 'radio-continue'].includes(action.action)) action = {
       currentId: this._room.current?.id ?? null,
       ...(Number.isFinite(this._room.playbackVersion) ? { playbackVersion: this._room.playbackVersion } : {}),
       ...action,
@@ -1216,7 +1219,13 @@ export class RoomClient {
     if (!Number.isFinite(position)) return Promise.reject(new ApiError('无效的播放进度。', { code: 'INVALID_POSITION' }));
     return this._roomAction({ action: 'seek', position: Math.max(0, position) });
   }
-  addTrack(trackId) { return this._roomAction({ action: 'enqueue', trackId }); }
+  addTrack(trackId, { pageId } = {}) { return this._roomAction({ action: 'enqueue', trackId, pageId }); }
+  musicPage(query, { signal } = {}) {
+    return this._request('/api/music-page?' + new URLSearchParams(query), { signal }, 10_000);
+  }
+  playCatalog(pageId, trackId) { return this._soloControl({ action: 'play-catalog', pageId, trackId }); }
+  continueRadio(pageId, intent) { return this._soloControl({ action: 'radio-continue', pageId }, intent); }
+  setSoloAutoplay(enabled) { return this._soloControl({ action: 'solo-autoplay', enabled }); }
   selectSoloTrack(trackId) {
     if (!this._soloFirst || this._joinedRoom) return Promise.reject(new ApiError('请先返回独听。', { code: 'SOLO_REQUIRED' }));
     return this._roomAction({ action: 'select', trackId });
@@ -1298,6 +1307,14 @@ export class RoomClient {
   removeTrack(trackId) { return this._roomAction({ action: 'remove', trackId }); }
   voteSkip() { return this._roomAction({ action: 'vote', currentId: this._room.current?.id ?? null }); }
   setRoomName(name) { return this._roomAction({ action: 'rename', name }); }
+  async readRoomPlaylist(id, { signal } = {}) {
+    const data = await this._request('/api/room-playlists?id=' + encodeURIComponent(id), { signal });
+    return data.playlist;
+  }
+  editRoomPlaylist(details) { return this._roomAction({ action: 'room-playlist-edit', ...details }); }
+  startRoomPlaylist(playlistId, playlistVersion) {
+    return this._roomAction({ action: 'room-playlist-start', playlistId, playlistVersion });
+  }
   setRoomPlaybackMode(mode) {
     if ((this._soloFirst && !this._joinedRoom) || this._scopeChanging || this._spaceOperation) {
       return Promise.reject(new ApiError('请先进入一起听房间。', { code: 'ROOM_REQUIRED' }));

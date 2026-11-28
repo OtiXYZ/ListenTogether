@@ -1,0 +1,30 @@
+.offline-page {
+  color: #24362e;
+  background: #f4f7f4;
+  font-family: system-ui, -apple-system, sans-serif;
+  margin: 0;
+}
+.offline-page main { max-width: 640px; margin-inline: auto; padding: max(22px, env(safe-area-inset-top)) clamp(16px, 5vw, 32px) 32px; }
+.offline-page h1 { margin: 12px 0; font-size: clamp(24px, 5vw, 32px); }
+.offline-page header a { color: inherit; font-size: 14px; }
+.offline-page button { font: inherit; }
+.offline-music-controls, .offline-now { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+.offline-music-controls > label { cursor: pointer; }
+.offline-file-button { position: relative; display: inline-flex; align-items: center; min-height: 44px; padding-inline: 12px; border-radius: 10px; background: var(--theme-soft, #d6eadc); color: var(--theme-ink, #24362e); }
+.offline-file-button:focus-within { outline: 2px solid currentColor; outline-offset: 2px; }
+.offline-file-button input { position: absolute; inset: 0; opacity: 0; width: 100%; }
+.offline-note, .offline-status { margin-block: 8px; font-size: 13px; color: var(--theme-muted, #43594d); }
+.offline-status:empty { display: none; }
+.offline-now { padding: 12px; border-radius: 10px; background: var(--theme-panel, #fff); }
+.offline-now strong, .offline-now audio { width: 100%; }
+.offline-volume { display: flex; gap: 8px; align-items: center; font-size: 13px; }
+.offline-song-list { list-style: none; margin: 12px 0 0; padding: 0; }
+.offline-song-list li { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--theme-line, #d6e1d9); gap: 10px; min-height: 44px; }
+.offline-song-list button { border: 0; background: transparent; color: inherit; cursor: pointer; min-height: 44px; }
+.offline-song-list button:first-child { min-width: 0; flex: 1; overflow-wrap: anywhere; text-align: start; }
+.offline-song-list button[aria-current] { font-weight: 700; }
+@media (prefers-color-scheme: dark) {
+  .offline-page { color: #dcece3; background: #15221d; }
+  .offline-page .offline-now { background: #22332a; }
+  .offline-page .offline-note, .offline-page .offline-status { color: #afc8bb; }
+}

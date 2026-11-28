@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { RoomClient, CATALOG, MEMBERS, ApiError, apiRequest, clearSessionVolume } from '../public/room-client.js';
 import { AudioPlayer, formatAudioQuality, audioQualityExplanation, updateAudioQualitySelect, AUDIO_QUALITY_STORAGE_KEY } from '../public/audio-player.js';
+import { LOUDNESS_STORAGE_KEY } from '../public/loudness.js';
 import { MobileShell } from '../public/mobile-shell.js';
 
 const track = { id: 'netease:1', platform: 'netease', sourceId: '1', title: 'Test', artist: 'Artist', duration: 100 };
@@ -815,6 +816,29 @@ test('device quality persists and reuses the same audio at the latest shared pos
     assert.equal(client.calls.length, resolves);
     player.destroy();
   }
+});
+
+test('device loudness adjusts actual media volume without reloading or writing shared playback', async t => {
+  const saved = new Map();
+  const storage = { getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value) };
+  const client = new FakeClient({ playing: true, volume: 0.8 });
+  client.resolve = async id => ({ url: 'https://m10.music.126.net/test.mp3', kind: 'full',
+    ...(id === client.state.currentId && id !== track2.id ? { loudnessGainDb: -6 } : {}) });
+  const audio = new FakeAudio();
+  const player = new AudioPlayer(client, { audio, storage, syncInterval: 0 });
+  t.after(() => player.destroy());
+  await flush();
+  assert.equal(audio.volume, 0.8);
+  const calls = client.calls.length;
+  player.setLoudnessNormalization(true);
+  assert.equal(saved.get(LOUDNESS_STORAGE_KEY), '1');
+  assert.ok(Math.abs(audio.volume - 0.8 * 10 ** (-6 / 20)) < 0.001);
+  assert.equal(client.calls.length, calls);
+  assert.equal(audio.paused, false);
+  client.emit({ currentId: track2.id, current: track2 });
+  await flush();
+  assert.equal(player.getStatus().loudnessGainDb, null);
+  assert.equal(audio.volume, 0.8);
 });
 
 test('empty rooms and unavailable device storage still allow a valid local preference', async () => {

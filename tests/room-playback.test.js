@@ -15,7 +15,7 @@ const tracks = Array.from({ length: 103 }, (_, index) => ({
 const ids = rows => rows.map(track => track.id);
 const intent = room => ({ currentId: room.current?.id ?? null, playbackVersion: room.playbackVersion });
 
-async function fixture(t, { random = () => 0, availableTracks = tracks } = {}) {
+async function fixture(t, { random = () => 0, availableTracks = tracks, readMusicPage } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'tongpin-room-pool-'));
   const dbPath = join(directory, 'room.sqlite');
   let time = Date.UTC(2026, 10, 23, 0, 0, 0);
@@ -23,6 +23,7 @@ async function fixture(t, { random = () => 0, availableTracks = tracks } = {}) {
   function start() {
     env = { DB: new LocalDatabase({ dbPath }), PRESENCE: new MemoryPresence(), ALLOWED_USERNAMES: '甲,乙,丙' };
     handle = createHandler({ now: () => time, random,
+      ...(readMusicPage ? { readMusicPage, searchTracks: async () => ({ tracks: [] }) } : {}),
       importPlaylist: async () => ({ platform: 'netease', id: '123', title: '测试池歌单', tracks: availableTracks, total: availableTracks.length }),
       resolveTrack: async () => ({ url: 'https://m10.music.126.net/test.mp3', kind: 'full' }),
       fetchLyrics: async () => ({ lrc: '[00:01]测试歌词' }),
@@ -62,6 +63,100 @@ async function fixture(t, { random = () => 0, availableTracks = tracks } = {}) {
     get db() { return env.DB; },
   };
 }
+
+test('room playlists persist, await a manual start and keep the same timeline for a listener arriving ten minutes later', async t => {
+  const songs = tracks.slice(0, 3).map(track => ({ ...track, duration: 1200 }));
+  const f = await fixture(t, { availableTracks: songs });
+  const host = await f.login();
+  const guest = await f.login('乙');
+  const outsider = await f.login('丙');
+  await f.load(host);
+  const path = await f.create(host);
+  const query = path.slice(path.indexOf('?'));
+  const created = await f.request(path, host, { action: 'room-playlist-edit', operation: 'create', name: '今晚一起听' });
+  assert.equal(created.status, 200);
+  const playlistId = created.data.playlist.id;
+  const playlistPath = '/api/room-playlists' + query + '&id=' + playlistId;
+  assert.notEqual((await f.request(playlistPath, outsider)).status, 200);
+  for (const track of songs.slice(0, 2)) {
+    const data = { action: 'room-playlist-edit', operation: 'append', playlistId, trackId: track.id };
+    const first = await f.mutate(path, host, data);
+    assert.equal((await f.mutate(path, host, data)).revision, first.revision);
+    assert.equal(first.current, null);
+    assert.equal(first.playing, false);
+  }
+  assert.equal((await f.request('/api/spaces', guest, { action: 'join', code: 'Pool-room' })).status, 200);
+  await f.load(guest);
+  const edit = { action: 'room-playlist-edit', operation: 'append', playlistId, trackId: songs[2].id };
+  const idle = await f.mutate(path, guest, edit);
+  assert.equal(idle.roomPlaylists[0].count, 3);
+  assert.equal(idle.current, null);
+  assert.equal(idle.transition, null);
+  assert.equal((await f.request('/api/spaces', guest, { action: 'leave' })).status, 200);
+  f.restart();
+  const restored = (await f.request(playlistPath, host)).data.playlist;
+  assert.equal(restored.name, '今晚一起听');
+  assert.deepEqual(ids(restored.tracks), ids(songs));
+  assert.equal(restored.tracks[2].requestedBy, '乙');
+  const start = { action: 'room-playlist-start', playlistId, ...intent(idle), playlistVersion: restored.version };
+  assert.equal((await f.request(path, host, { ...start, playlistVersion: restored.version - 1 })).data.error.code, 'room-playlist-updated');
+  const preparing = await f.mutate(path, host, start);
+  assert.equal(preparing.current.id, songs[0].id);
+  assert.ok(preparing.transition);
+  assert.deepEqual(ids(preparing.queue), ids(songs.slice(1)));
+  const started = await f.mutate(path, host, { action: 'ready', ...intent(preparing) });
+  assert.equal(started.playing, true);
+  f.advance(600_750);
+  assert.equal((await f.request('/api/spaces', guest, { action: 'join', code: 'Pool-room' })).status, 200);
+  const joined = (await f.request(path, guest)).data.room;
+  assert.equal(joined.current.id, started.current.id);
+  assert.equal(joined.updatedAt, started.updatedAt);
+  assert.equal(joined.playbackVersion, started.playbackVersion);
+  assert.equal(joined.transition, null);
+  assert.equal(joined.playing, true);
+  assert.equal((await f.request(path, host, { ...start, ...intent(joined) })).data.error.code, 'room-playing');
+  assert.deepEqual(ids((await f.request(playlistPath, guest)).data.playlist.tracks), ids(songs));
+});
+
+test('catalog playback and radio are scoped, and opted-in radio starts only after natural solo completion', async t => {
+  const songs = tracks.slice(0, 4);
+  const f = await fixture(t, {
+    availableTracks: songs,
+    readMusicPage: async ({ view, seed }) => ({
+      title: '整张专辑', tracks: view === 'radio' ? [seed, ...songs.slice(1)] : songs,
+    }),
+  });
+  const owner = await f.login();
+  const other = await f.login('乙');
+  await f.load(owner);
+  const path = '/api/room?space=solo';
+  const musicPage = view => '/api/music-page?space=solo&view=' + view + '&trackId=' + songs[0].id;
+  const album = (await f.request(musicPage('album'), owner)).data;
+  assert.deepEqual(ids(album.tracks), ids(songs));
+  const otherRoom = (await f.request(path, other)).data.room;
+  assert.equal((await f.request(path, other, { action: 'play-catalog', pageId: album.pageId, ...intent(otherRoom) })).data.error.code, 'music-page-expired');
+  let room = (await f.request(path, owner)).data.room;
+  assert.notEqual(room.playbackOrder.autoContinue, true);
+  room = await f.mutate(path, owner, { action: 'play-catalog', pageId: album.pageId, ...intent(room) });
+  assert.equal(room.current.id, songs[0].id);
+  assert.deepEqual(ids(room.queue), ids(songs.slice(1)));
+  room = await f.mutate(path, owner, { action: 'clear-queue', revision: room.revision });
+  room = await f.mutate(path, owner, { action: 'solo-autoplay', enabled: true, ...intent(room) });
+  const radio = (await f.request(musicPage('radio'), owner)).data;
+  assert.ok(!radio.tracks.some(track => track.id === songs[0].id));
+  const continueRadio = { action: 'radio-continue', pageId: radio.pageId };
+  assert.equal((await f.request(path, owner, { ...continueRadio, ...intent(room) })).data.error.code, 'radio-intent-changed');
+  room = await f.mutate(path, owner, { action: 'play', ...intent(room) });
+  f.advance(11_000);
+  room = (await f.request(path, owner)).data.room;
+  assert.equal(room.soloFinishedNaturally, true);
+  const continued = await f.mutate(path, owner, { ...continueRadio, ...intent(room) });
+  assert.equal(continued.current.id, songs[1].id);
+  assert.ok(continued.transition, 'auto-continued output schedules an audible start');
+  assert.equal((await f.request(path, owner, { ...continueRadio, ...intent(room) })).data.error.code, 'stale-playback');
+  f.restart();
+  assert.equal((await f.request(path, owner)).data.room.playbackOrder.autoContinue, true);
+});
 
 test('shared random mode persists its pool and one stable server-selected next track', async t => {
   let draws = 0;
