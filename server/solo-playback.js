@@ -23,6 +23,7 @@ export function playbackOrder(state) {
   return {
     shuffle,
     repeat,
+    ...(state.soloPlayback.autoContinue ? { autoContinue: true } : {}),
     canPrevious: Boolean(state.current),
     canNext: Boolean(state.queue.length || (repeat === 'all' && state.current
       && played.length > loopStart

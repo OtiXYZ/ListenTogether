@@ -1,5 +1,6 @@
 import { isBilibiliMediaURL } from './app-path.js';
 import { driftCorrection, NEXT_PRELOAD_WINDOW } from './playback-sync.js';
+import { LOUDNESS_STORAGE_KEY, loudnessGain, normalizedVolume } from './loudness.js';
 
 export const AUDIO_QUALITY_STORAGE_KEY = 'tongpin.audio-quality.v1';
 export const WEAK_NETWORK_STORAGE_KEY = 'tongpin.weak-network.v1';
@@ -16,6 +17,7 @@ const publicReason = value => typeof value === 'string' ? value.trim().slice(0, 
 const combineReasons = (...values) => [...new Set(values.map(publicReason).filter(Boolean))].join(' ');
 const PUBLIC_OUTER_SOURCE = 'netease-public-outer';
 const PUBLIC_OUTER_REASON = '此曲使用网易云公开外链，暂不支持指定档位，音质参数未提供。';
+const deviceVolume = state => Math.max(0, Math.min(1, Number(state.volume) || 0));
 
 function publicOuterCandidateURL(resolved, state, currentId) {
   const track = state?.current;
@@ -170,10 +172,13 @@ export class AudioPlayer {
     this._storage = storage;
     this._qualityPreference = 'auto';
     this._weakNetwork = false;
+    this._normalizeLoudness = false;
+    this._loudnessDb = null;
     try {
       const saved = storage?.getItem(AUDIO_QUALITY_STORAGE_KEY);
       if (isQualityPreference(saved)) this._qualityPreference = saved;
       this._weakNetwork = storage?.getItem(WEAK_NETWORK_STORAGE_KEY) === '1';
+      this._normalizeLoudness = storage?.getItem(LOUDNESS_STORAGE_KEY) === '1';
     } catch { /* A disabled storage area must not prevent playback. */ }
     this._flacSupported = null;
     try {
@@ -326,7 +331,7 @@ export class AudioPlayer {
 
   get currentTime() { return Number(this.audio.currentTime) || 0; }
   get blocked() { return this._status.state === 'blocked'; }
-  getStatus() { return { ...this._status, pendingStart: Boolean(this._roomStart), quality: this._status.quality ? { ...this._status.quality } : null, qualityOptions: this.getQualityOptions() }; }
+  getStatus() { return { ...this._status, pendingStart: Boolean(this._roomStart), quality: this._status.quality ? { ...this._status.quality } : null, qualityOptions: this.getQualityOptions(), loudnessNormalization: this._normalizeLoudness, loudnessGainDb: this._loudnessDb }; }
 
   /** Temporarily silence local output while keeping the playback timeline running. */
   silenceForPreview() {
@@ -432,6 +437,14 @@ export class AudioPlayer {
     const { message, code, previewEnded } = this._status;
     this._setStatus(this._status.state, { message, code, previewEnded });
     this._sync(state);
+  }
+  setLoudnessNormalization(enabled) {
+    if (this._destroyed || Boolean(enabled) === this._normalizeLoudness) return;
+    this._normalizeLoudness = Boolean(enabled);
+    try { this._storage?.setItem(LOUDNESS_STORAGE_KEY, enabled ? '1' : '0'); }
+    catch { /* Keep the preference in memory for this page. */ }
+    this._sync(this._readPlaybackState());
+    this._onStatus?.(this.getStatus());
   }
   _browserFallbackReason() {
     if (!['auto', 'lossless', 'hires'].includes(this._qualityPreference)) return '';
@@ -786,7 +799,7 @@ export class AudioPlayer {
       }
       next.muted = previous.muted;
       next.playbackRate = previous.playbackRate;
-      this._commitAudio(alternate, previous, next, previous.volume, canFade && !previous.muted);
+      this._commitAudio(alternate, previous, next, deviceVolume(current), canFade && !previous.muted);
     };
     if (next.paused || next.error || next.ended) { this._discardAlternate(Infinity); return; }
     // Let a per-element autoplay policy settle after unmuting before dropping the active source.
@@ -813,11 +826,11 @@ export class AudioPlayer {
     clearTimeout(alternate.handoffTimer);
     this._upgradedThisTrack ||= alternate.tier === 'lossless';
     this._alternateAudio = previous;
-    this._audioFade = { previous, level };
-    if (canFade && next.volume === 0) this._fadeAudio();
-    else this._finishAudioFade();
+    this._audioFade = { previous, level, previousDb: this._loudnessDb };
     this._url = alternate.url;
     this._setSourceQuality(alternate.resolved, alternate.quality);
+    if (canFade && next.volume === 0) this._fadeAudio();
+    else this._finishAudioFade();
     this._buffering = false;
     this._bufferingSince = null;
     this._listeningSample = null;
@@ -831,8 +844,8 @@ export class AudioPlayer {
     const began = performance.now();
     fade.timer = setInterval(() => {
       const mix = Math.min(1, (performance.now() - began) / AUDIO_HANDOFF_MS);
-      this.audio.volume = fade.level * mix;
-      fade.previous.volume = fade.level * (1 - mix);
+      this.audio.volume = normalizedVolume(fade.level, this._loudnessDb, this._normalizeLoudness) * mix;
+      fade.previous.volume = normalizedVolume(fade.level, fade.previousDb, this._normalizeLoudness) * (1 - mix);
       if (mix === 1) this._finishAudioFade();
     }, 12);
   }
@@ -847,7 +860,7 @@ export class AudioPlayer {
     previous.muted = true;
     previous.removeAttribute('src');
     previous.load();
-    this.audio.volume = level;
+    this.audio.volume = normalizedVolume(level, this._loudnessDb, this._normalizeLoudness);
   }
 
   _timelineKey(state) {
@@ -865,12 +878,12 @@ export class AudioPlayer {
   _sync(state) {
     if (this._destroyed) return;
     const starting = this.isRoomStartPending(this._roomStart);
-    const volume = Math.max(0, Math.min(1, Number(state.volume) || 0));
+    const volume = deviceVolume(state);
     const muted = Boolean(state.muted || this._previewRelease);
     if (this._audioFade && (!state.playing || state.connected === false || muted
       || state.currentId !== this._currentId || this.audio.paused)) this._finishAudioFade();
     if (this._audioFade) this._audioFade.level = volume;
-    else this.audio.volume = volume;
+    else this.audio.volume = normalizedVolume(volume, this._loudnessDb, this._normalizeLoudness);
     this.audio.muted = muted;
     const connected = state.connected !== false;
     if (state.localRoomPaused) {
@@ -932,6 +945,7 @@ export class AudioPlayer {
       this._publicOuter = false;
       this._url = null;
       this._quality = null;
+      this._loudnessDb = null;
       this._requestedQuality = null;
       this._qualityLimited = false;
       this._serverFallbackReason = null;
@@ -1009,6 +1023,7 @@ export class AudioPlayer {
     this._sourceRequestQuality = requestQuality;
     this._shared = resolved.shared === true;
     this._quality = this._publicOuter ? null : qualitySnapshot(resolved.quality);
+    this._loudnessDb = this._publicOuter ? null : loudnessGain(resolved.loudnessGainDb);
     this._requestedQuality = typeof resolved.requestedQuality === 'string' ? resolved.requestedQuality : null;
     this._qualityLimited = this._publicOuter || resolved.qualityLimited === true;
     this._serverFallbackReason = this._publicOuter ? '正在验证网易云公开外链的完整时长，音质参数未提供。' : publicReason(resolved.fallbackReason) || null;
@@ -1020,6 +1035,7 @@ export class AudioPlayer {
     this._abort = new AbortController();
     const signal = this._abort.signal;
     this._quality = null;
+    this._loudnessDb = null;
     this._requestedQuality = null;
     this._qualityLimited = false;
     this._serverFallbackReason = null;
@@ -1064,6 +1080,7 @@ export class AudioPlayer {
       const url = resolvedMediaURL(sourceURL);
       if (!this._publicOuter && (resolved.source === PUBLIC_OUTER_SOURCE || url.hostname === 'music.163.com' && url.pathname === '/song/media/outer/url')) throw Object.assign(new Error('公开外链必须先验证完整时长。'), { code: 'PUBLIC_AUDIO_CANDIDATE_INVALID' });
       this._setSourceQuality(resolved, quality);
+      this.audio.volume = normalizedVolume(deviceVolume(this._readPlaybackState()), this._loudnessDb, this._normalizeLoudness);
       this._url = url.href;
       this._reportDiagnostic('source-load', { sourceHost: url.hostname });
       this.audio.preload = recovery || this._readPlaybackState().transition || (fallback && !this._publicOuter) ? 'auto' : 'metadata';
@@ -1461,6 +1478,7 @@ export class AudioPlayer {
     this._pause('playback-guard');
     this._setRate(1);
     this._quality = null;
+    this._loudnessDb = null;
     this._requestedQuality = null;
     this._qualityLimited = false;
     this._serverFallbackReason = null;

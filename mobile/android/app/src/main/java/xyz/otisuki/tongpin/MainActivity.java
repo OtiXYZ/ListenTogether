@@ -4,6 +4,7 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.ComponentName;
 import android.content.ContentResolver;
 import android.content.Context;
@@ -63,8 +64,9 @@ public final class MainActivity extends Activity {
     private static final long PROBE_INTERVAL_MS = 1_000;
     private static final int GRANT_RESULT = 1;
     private static final int LOGIN_RESULT = 2;
-    private static final int AVATAR_PICKER_RESULT = 3;
+    private static final int FILE_PICKER_RESULT = 3;
     private static final String IMAGE_MIME = "image/*";
+    private static final String AUDIO_MIME = "audio/*";
     private final Handler mainThread = new Handler(Looper.getMainLooper());
     private final ExecutorService publicAudioWorker = new ThreadPoolExecutor(0, 2, 15, TimeUnit.SECONDS, new SynchronousQueue<>());
     private AppUpdates updates;
@@ -84,8 +86,9 @@ public final class MainActivity extends Activity {
     private PendingGrant grantInFlight;
     private boolean resumed;
     private boolean loginInFlight;
-    private boolean avatarPickerInFlight;
-    private ValueCallback<Uri[]> avatarPickerCallback;
+    private boolean filePickerInFlight;
+    private ValueCallback<Uri[]> filePickerCallback;
+    private String filePickerMime;
     private int safeTop;
     private int safeBottom;
     private RoomMediaService roomMedia;
@@ -177,22 +180,26 @@ public final class MainActivity extends Activity {
             @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
                                                       FileChooserParams params) {
                 String[] acceptedTypes = params.getAcceptTypes();
-                if (view != web || !resumed || !connectorPage() || avatarPickerInFlight
-                        || params.getMode() != FileChooserParams.MODE_OPEN || params.isCaptureEnabled()
-                        || acceptedTypes.length != 1 || !IMAGE_MIME.equalsIgnoreCase(acceptedTypes[0])) {
-                    return false;
-                }
-                avatarPickerCallback = callback;
-                avatarPickerInFlight = true;
-                if (Build.VERSION.SDK_INT >= 33 && launchAvatarPicker(new Intent(MediaStore.ACTION_PICK_IMAGES))) {
+                if (view != web || !resumed || !connectorPage() || filePickerInFlight
+                        || params.isCaptureEnabled() || acceptedTypes.length != 1) return false;
+                boolean image = IMAGE_MIME.equalsIgnoreCase(acceptedTypes[0])
+                    && params.getMode() == FileChooserParams.MODE_OPEN;
+                boolean audio = AUDIO_MIME.equalsIgnoreCase(acceptedTypes[0])
+                    && params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE;
+                if (!image && !audio) return false;
+                filePickerCallback = callback;
+                filePickerMime = image ? IMAGE_MIME : AUDIO_MIME;
+                filePickerInFlight = true;
+                if (image && Build.VERSION.SDK_INT >= 33 && launchFilePicker(new Intent(MediaStore.ACTION_PICK_IMAGES))) {
                     return true;
                 }
-                if (launchAvatarPicker(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE))) {
+                if (launchFilePicker(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_ALLOW_MULTIPLE, audio))) {
                     return true;
                 }
-                avatarPickerInFlight = false;
-                completeAvatarPicker(null);
-                Toast.makeText(MainActivity.this, "无法打开系统图片选择器。", Toast.LENGTH_SHORT).show();
+                filePickerInFlight = false;
+                completeFilePicker(null);
+                Toast.makeText(MainActivity.this, "无法打开系统文件选择器。", Toast.LENGTH_SHORT).show();
                 return true;
             }
         });
@@ -220,7 +227,7 @@ public final class MainActivity extends Activity {
             @Override public void onPageStarted(WebView view, String url, Bitmap favicon) {
                 if (view != web) return;
                 clearPending();
-                completeAvatarPicker(null);
+                completeFilePicker(null);
                 clearMedia();
                 if (pageLoad == null || pageLoad.started) beginPage(view);
                 pageLoad.started = true;
@@ -284,33 +291,42 @@ public final class MainActivity extends Activity {
         web.loadUrl(SITE_URL);
     }
 
-    private boolean launchAvatarPicker(Intent intent) {
+    private boolean launchFilePicker(Intent intent) {
         try {
-            startActivityForResult(intent.setType(IMAGE_MIME), AVATAR_PICKER_RESULT);
+            startActivityForResult(intent.setType(filePickerMime), FILE_PICKER_RESULT);
             return true;
         } catch (ActivityNotFoundException | SecurityException unavailable) {
             return false;
         }
     }
 
-    private Uri[] avatarPickerSelection(int resultCode, Intent data) {
-        Uri[] selection = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
-        if (selection == null || selection.length != 1 || !connectorPage()) return null;
-        Uri uri = selection[0];
-        if (uri == null || !ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) return null;
+    private Uri[] filePickerSelection(int resultCode, Intent data) {
+        if (resultCode != RESULT_OK || data == null || filePickerMime == null || !connectorPage()) return null;
+        boolean audio = AUDIO_MIME.equals(filePickerMime);
+        ClipData items = data.getClipData();
+        int count = items == null ? 1 : items.getItemCount();
+        if (count < 1 || count > (audio ? 32 : 1)) return null;
+        Uri[] selection = new Uri[count];
         try {
-            if (checkUriPermission(uri, Process.myPid(), Process.myUid(), Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    != PackageManager.PERMISSION_GRANTED) return null;
-            String type = getContentResolver().getType(uri);
-            return type != null && type.startsWith("image/") ? selection : null;
+            for (int index = 0; index < count; index++) {
+                Uri uri = items == null ? data.getData() : items.getItemAt(index).getUri();
+                if (uri == null || !ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())
+                        || checkUriPermission(uri, Process.myPid(), Process.myUid(), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        != PackageManager.PERMISSION_GRANTED) return null;
+                String type = getContentResolver().getType(uri);
+                if (type == null || !type.startsWith(audio ? "audio/" : "image/")) return null;
+                selection[index] = uri;
+            }
+            return selection;
         } catch (SecurityException | IllegalArgumentException unavailable) {
             return null;
         }
     }
 
-    private void completeAvatarPicker(Uri[] selection) {
-        ValueCallback<Uri[]> callback = avatarPickerCallback;
-        avatarPickerCallback = null;
+    private void completeFilePicker(Uri[] selection) {
+        ValueCallback<Uri[]> callback = filePickerCallback;
+        filePickerCallback = null;
+        filePickerMime = null;
         if (callback != null) callback.onReceiveValue(selection);
     }
 
@@ -588,7 +604,7 @@ public final class MainActivity extends Activity {
     }
 
     private boolean canPresentUpdates() {
-        return focusedForeground() && !loginInFlight && !avatarPickerInFlight && pending == null && grantInFlight == null;
+        return focusedForeground() && !loginInFlight && !filePickerInFlight && pending == null && grantInFlight == null;
     }
 
     private void openProviderLogin() {
@@ -628,9 +644,9 @@ public final class MainActivity extends Activity {
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (updates.onActivityResult(requestCode)) return;
-        if (requestCode == AVATAR_PICKER_RESULT) {
-            avatarPickerInFlight = false;
-            if (avatarPickerCallback != null) completeAvatarPicker(avatarPickerSelection(resultCode, data));
+        if (requestCode == FILE_PICKER_RESULT) {
+            filePickerInFlight = false;
+            if (filePickerCallback != null) completeFilePicker(filePickerSelection(resultCode, data));
             return;
         }
         if (requestCode == LOGIN_RESULT) {
@@ -724,7 +740,7 @@ public final class MainActivity extends Activity {
 
     private void destroyBrowser() {
         clearPending();
-        completeAvatarPicker(null);
+        completeFilePicker(null);
         clearMedia();
         if (pageLoad != null) mainThread.removeCallbacksAndMessages(pageLoad);
         pageLoad = null;

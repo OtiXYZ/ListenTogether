@@ -14,6 +14,7 @@ import { BILIBILI_SOURCE_ID, bilibiliVideoURL, readBilibiliTrack, readBilibiliVi
 import { createPlaybackSpaces, LEGACY_ROOM_ID } from './playback-spaces.js';
 import { changeRoomMode, prepareRoomDraw, randomRoom, roomPlayback, roomPool, ROOM_POOL_LIMIT } from './room-playback.js';
 import { createTrackDiscovery, STARTER_TRACKS } from './recommendations.js';
+import { editRoomPlaylist, playlistSummary, roomPlaylist, roomPlaylists, verifyPlaylistVersion } from './room-playlists.js';
 import { createHomeCharts } from './home-charts.js';
 import { createHomeDaily, QQ_DAILY_KEY_URL, validQQDailyKey } from './home-daily.js';
 import { sameRecording } from '../public/song-versions.js';
@@ -47,6 +48,7 @@ const providerResolve = async (...args) => (await import('./music-providers.js')
 const providerMembership = async (...args) => (await import('./music-providers.js')).checkMusicMembership(...args);
 const providerLyrics = async (...args) => (await import('./music-providers.js')).fetchLyrics(...args);
 const providerArtwork = async (...args) => (await import('./music-providers.js')).fetchArtwork(...args);
+const providerMusicPage = async (...args) => (await import('./music-providers.js')).readPublicMusicPage(...args);
 const providerSearch = async (...args) => (await import('./music-search.js')).searchTracks(...args);
 const SEARCH_TTL = 10 * 60 * 1000;
 const SEARCH_SESSIONS = 64;
@@ -55,8 +57,8 @@ const TRACK_VIP_CACHE_LIMIT = 4096;
 const MAX_CUSTOM_PLAYLIST_TRACKS = MAX_QQ_IMPORT_TRACKS;
 const SHARED_QUEUE_LIMIT = 100;
 const SOLO_QUEUE_LIMIT = MAX_QQ_IMPORT_TRACKS;
-const SOLO_ACTIONS = new Set(['play-list', 'play-next', 'reorder', 'clear-queue', 'previous', 'playback-order', 'sleep-after-track', 'replace-source', 'takeover']);
-const PLAYBACK_INTENT_ACTIONS = new Set(['play', 'pause', 'seek', 'ended', 'next', 'play-list', 'play-next', 'previous', 'playback-order', 'sleep-after-track', 'replace-source', 'takeover']);
+const SOLO_ACTIONS = new Set(['play-list', 'play-catalog', 'radio-continue', 'solo-autoplay', 'play-next', 'reorder', 'clear-queue', 'previous', 'playback-order', 'sleep-after-track', 'replace-source', 'takeover']);
+const PLAYBACK_INTENT_ACTIONS = new Set(['play', 'pause', 'seek', 'ended', 'next', 'play-list', 'play-next', 'previous', 'playback-order', 'sleep-after-track', 'replace-source', 'takeover', 'room-playlist-start', 'play-catalog', 'radio-continue', 'solo-autoplay']);
 // Native clients poll every three seconds. Let the old output see its loss of ownership first.
 const SOLO_TRANSFER_LEAD_MS = 3500;
 const PLAYLIST_NAME_MAX = 40;
@@ -429,6 +431,7 @@ function advance(state, now, prepare = false, natural = false, random = Math.ran
   delete state.transitionStartedAt;
   state.playbackVersion++;
   state.queueFinished = !state.queue.length;
+  if (solo) solo.finishedNaturally = state.queueFinished && natural;
   if (!state.queue.length) {
     state.position = elapsed(state, now);
     state.playing = false;
@@ -560,15 +563,17 @@ function settleTransition(state, transition, now) {
 }
 
 function snapshot(row, online, now, transition, roomId) {
-  const { recent, transitionStartedAt, queueFinished, activities, xenoRequests, xenoSkipVotes, soloPlayback, roomPlayback: _roomPlayback, ...publicState } = row.state;
+  const { recent, transitionStartedAt, queueFinished, activities, xenoRequests, xenoSkipVotes, soloPlayback, roomPlayback: _roomPlayback, savedRoomPlaylists, ...publicState } = row.state;
   return {
     ...clone(publicState), revision: row.revision, members: online.members, threshold: majority(online.members.length),
     activities: [...activities, ...online.joins].sort((a, b) => b.time - a.time).slice(0, ROOM_ACTIVITY_LIMIT),
     transition,
     startAt: row.state.playing && row.state.updatedAt > now ? row.state.updatedAt : null,
-    ...(soloPlayback ? { playbackOrder: playbackOrder(row.state), sleepAfterTrack: Boolean(soloPlayback.sleepAfter) }
+    ...(soloPlayback ? { playbackOrder: playbackOrder(row.state), sleepAfterTrack: Boolean(soloPlayback.sleepAfter),
+      soloFinishedNaturally: queueFinished === true && soloPlayback.finishedNaturally === true }
       : { roomPlayback: clone(roomPlayback(row.state)) }),
     ...(!soloPlayback && roomId !== ROOM_ID ? {
+      roomPlaylists: roomPlaylists(row.state).map(playlistSummary),
       recentPlayed: (Array.isArray(recent) ? recent : []).filter(track => track?.id && track.id !== row.state.current?.id)
         .slice(0, 15).map(({ id, title, artist }) => ({ id, title, artist })),
     } : {}),
@@ -620,11 +625,17 @@ function normalizeTrack(track) {
   const sourceId = String(track?.sourceId ?? '');
   const idPattern = { netease: /^\d{1,24}$/, qq: /^[a-zA-Z0-9]{1,40}$/, bilibili: BILIBILI_SOURCE_ID };
   if (!Object.hasOwn(idPattern, platform) || !idPattern[platform].test(sourceId)) return null;
+  const catalogId = value => typeof value === 'string' && platform !== 'bilibili' && idPattern[platform].test(value);
+  const artists = Array.isArray(track.artists) ? track.artists.flatMap(artist =>
+    catalogId(artist?.id) && typeof artist.name === 'string' && artist.name.trim()
+      ? [{ id: artist.id, name: artist.name.trim().slice(0, 150) }] : []).slice(0, 8) : [];
   return {
     id: `${platform}:${sourceId}`, platform, sourceId,
     title: String(track.title || '未命名歌曲').slice(0, 300),
     artist: String(track.artist || '未知艺术家').slice(0, 300),
     album: String(track.album || '').slice(0, 300),
+    ...(catalogId(track.albumId) ? { albumId: track.albumId } : {}),
+    ...(artists.length ? { artists } : {}),
     duration: Math.max(0, Math.min(24 * 60 * 60, Number(track.duration) || 0)),
     cover: String(track.cover || '').slice(0, 2000),
     ...(typeof track.vip === 'boolean' ? { vip: track.vip } : {}),
@@ -950,7 +961,7 @@ async function knownTrack(db, username, trackId, now, searchedTrack, id = ROOM_I
     if (track) return track;
   }
   const row = await roomRow(db, now, { id });
-  const shared = [row.state.current, ...row.state.queue, ...roomPool(row.state), ...(row.state.recent || [])].find(track => track?.id === trackId);
+  const shared = [row.state.current, ...row.state.queue, ...roomPool(row.state), ...(row.state.recent || []), ...roomPlaylists(row.state).flatMap(playlist => playlist.tracks)].find(track => track?.id === trackId);
   if (shared) return shared;
   const own = await library(db, username);
   const saved = [...own.favorites, ...own.history].find(track => track.id === trackId);
@@ -1037,6 +1048,25 @@ function previousSoloTrack(state, time) {
 function changeSoloPlayback(state, data, revision, time, { track, playlist, random, sidHash, online }) {
   const solo = state.soloPlayback;
   if (data.action === 'previous') return previousSoloTrack(state, time);
+  if (data.action === 'solo-autoplay') {
+    if (typeof data.enabled !== 'boolean') bad('invalid-autoplay', '请选择是否自动续播。');
+    if (Boolean(solo.autoContinue) === data.enabled) return false;
+    solo.autoContinue = data.enabled;
+    return true;
+  }
+  if (data.action === 'radio-continue') {
+    if (!solo.autoContinue || solo.repeat !== 'off' || !state.queueFinished || !solo.finishedNaturally || state.playing
+      || state.transitionStartedAt != null || state.queue.length || playlist.seedId !== state.current?.id) {
+      bad('radio-intent-changed', '播放已更新，已取消本次自动续播。', 409);
+    }
+    const recent = [state.current, ...(state.recent || []).slice(0, 8)].filter(Boolean);
+    const next = playlist.tracks.filter(track => !recent.some(previous => previous.id === track.id || sameRecording(previous, track))).slice(0, 12);
+    if (!next.length) bad('radio-empty', '暂时没有新的相似歌曲。', 409);
+    state.queue = next;
+    for (const item of next) queueSoloTrack(solo, item.id);
+    state.playing = true;
+    return advance(state, time, true, false, random);
+  }
   if (data.action === 'playback-order') {
     if ((!Object.hasOwn(data, 'shuffle') && !Object.hasOwn(data, 'repeat')) ||
       (Object.hasOwn(data, 'shuffle') && typeof data.shuffle !== 'boolean') ||
@@ -1063,7 +1093,7 @@ function changeSoloPlayback(state, data, revision, time, { track, playlist, rand
     solo.sleepAfter = { sidHash, trackId: state.current.id };
     return true;
   }
-  if (data.action === 'play-list') {
+  if (['play-list', 'play-catalog'].includes(data.action)) {
     const [current, ...pending] = beginSoloPlaylist(solo, playlist, random);
     if (pending.length > SOLO_QUEUE_LIMIT) bad('queue-full', `待播列表最多容纳 ${SOLO_QUEUE_LIMIT} 首歌曲。`, 409);
     stageSoloTrack(state, current, pending, time);
@@ -1199,29 +1229,29 @@ async function xenoVoteEvents(db, id, params, now) {
 }
 
 async function mutateRoom(db, username, online, data, now, searchedTrack, readiness, withTrackVip, {
-  bridge, sidHash, device, verifiedReplacement, random = Math.random, recordXenoVotes = false, space = { kind: 'legacy', id: ROOM_ID, key: db },
+  bridge, sidHash, device, verifiedReplacement, catalogSelection, random = Math.random, recordXenoVotes = false, space = { kind: 'legacy', id: ROOM_ID, key: db },
 } = {}) {
   const solo = space.kind === 'solo';
   const soloAction = SOLO_ACTIONS.has(data.action);
   if (soloAction && !solo) bad('unknown-action', '未知房间操作。');
+  if (['room-playlist-edit', 'room-playlist-start'].includes(data.action) && space.kind !== 'room') {
+    bad('room-required', '请先加入一起听房间。', 409);
+  }
   if (data.action === 'room-playback-mode') {
     if (solo) bad('unknown-action', '独听请使用个人播放模式。');
     if (!['sequential', 'random'].includes(data.mode)) bad('invalid-room-mode', '请选择按点歌顺序播放或随机播放。');
   }
-  if (['previous', 'playback-order', 'sleep-after-track', 'replace-source', 'takeover'].includes(data.action) &&
+  if (['previous', 'playback-order', 'sleep-after-track', 'replace-source', 'takeover', 'room-playlist-start', 'play-catalog', 'radio-continue', 'solo-autoplay'].includes(data.action) &&
       ((!Object.hasOwn(data, 'currentId') || (data.currentId !== null && typeof data.currentId !== 'string'))
         || !Number.isSafeInteger(data.playbackVersion))) {
     bad('missing-playback-intent', '请先同步最新播放状态。');
   }
   const track = bridge ? bridge.track
     : data.action === 'replace-source' ? verifiedReplacement
-    : data.action === 'enqueue' || (solo && ['select', 'play-next'].includes(data.action))
+    : data.action === 'enqueue' || (data.action === 'room-playlist-edit' && data.operation === 'append') || (solo && ['select', 'play-next'].includes(data.action))
       ? await knownTrack(db, username, data.trackId, now, searchedTrack, space.id) : null;
-  let playlist = null;
-  if (data.action === 'play-list') {
-    playlist = await soloPlaylistTracks(db, username, data);
-    playlist.tracks = playlist.tracks.map(track => ({ ...withTrackVip(track), requestedBy: username }));
-  }
+  const list = data.action === 'play-list' ? await soloPlaylistTracks(db, username, data) : catalogSelection;
+  const playlist = list ? { ...list, tracks: list.tracks.map(track => ({ ...withTrackVip(track), requestedBy: username })) } : null;
   for (let attempt = 0; attempt < 4; attempt++) {
     const row = await roomRow(db, now, { id: space.id });
     const state = row.state;
@@ -1250,7 +1280,29 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
       state.queueFinished = false;
     }
     let skipped = false;
-    if (data.action === 'takeover') {
+    let editedPlaylist;
+    if (data.action === 'room-playlist-edit') {
+      const { playlist, changed } = editRoomPlaylist(state, data, track && { ...withTrackVip(track), requestedBy: username }, bad);
+      editedPlaylist = playlist;
+      if (!changed) return {
+        room: snapshot(row, online, now, transitionStatus(space.key, state, online, readiness), space.id),
+        playlist, skipped: false,
+      };
+    } else if (data.action === 'room-playlist-start') {
+      const playlist = roomPlaylist(state, data.playlistId, bad);
+      verifyPlaylistVersion(playlist, data.playlistVersion, bad);
+      if (state.playing || state.transitionStartedAt != null) bad('room-playing', '房间当前正在播放，请先共享暂停。', 409);
+      if (!playlist.tracks.length) bad('room-playlist-empty', '先向歌单加一首歌。', 409);
+      const [first, ...queue] = playlist.tracks.map(withTrackVip);
+      if (state.position > 0 || state.queueFinished) rememberCurrent(state, first);
+      state.current = first;
+      state.lastRoomPlaylistId = playlist.id;
+      delete state.lastVoteSkip;
+      if (randomRoom(state)) state.roomPlayback.pool = [first, ...queue];
+      state.queue = randomRoom(state) ? [] : queue;
+      restartTrack(state, now, true);
+      prepareRoomDraw(state, random);
+    } else if (data.action === 'takeover') {
       if (!device) bad('solo-transfer-unavailable', '此设备暂时无法接续播放。', 409);
       if (!ownsSoloOutput(state.soloDevice, sidHash, device)) delete state.soloPlayback.sleepAfter;
       state.soloDevice = { sidHash, device };
@@ -1368,16 +1420,24 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
     if (await saveCAS(db, row.revision, state, space.id)) {
       if (bridge) return { track: xenoTrack(track) };
       const transition = transitionStatus(space.key, state, online, readiness);
-      return { room: snapshot({ revision: row.revision + 1, state }, online, now, transition, space.id), skipped };
+      return { room: snapshot({ revision: row.revision + 1, state }, online, now, transition, space.id),
+        skipped, ...(editedPlaylist !== undefined ? { playlist: editedPlaylist } : {}) };
     }
   }
   bad('room-busy', '房间正在更新，请稍后再试。', 409);
 }
 
-export function createHandler({ importPlaylist = providerImport, resolveTrack = providerResolve, checkMembership = providerMembership, fetchLyrics = providerLyrics, fetchArtwork = providerArtwork, searchTracks = providerSearch, loadBilibiliLink = readBilibiliVideo, loadBilibiliTrack = readBilibiliTrack, fetchBilibiliAudio = streamBilibiliAudio, now = () => Date.now(), random = Math.random, resolverCache = new ResolverCache({ now }), homeCharts = createHomeCharts({ now }), homeDaily = createHomeDaily({ now }), requireAccountDevice } = {}) {
+export function createHandler({ importPlaylist = providerImport, resolveTrack = providerResolve, checkMembership = providerMembership, fetchLyrics = providerLyrics, fetchArtwork = providerArtwork, searchTracks = providerSearch, readMusicPage = providerMusicPage, loadBilibiliLink = readBilibiliVideo, loadBilibiliTrack = readBilibiliTrack, fetchBilibiliAudio = streamBilibiliAudio, now = () => Date.now(), random = Math.random, resolverCache = new ResolverCache({ now }), homeCharts = createHomeCharts({ now }), homeDaily = createHomeDaily({ now }), requireAccountDevice } = {}) {
   const clientDiagnostics = createClientDiagnostics({ now });
   const spaces = createPlaybackSpaces({ bad, initialRoom });
   const discoverTracks = createTrackDiscovery({ searchTracks, now });
+  const openMusicPages = new Map();
+  const musicPageReceipts = new Map();
+
+  function catalogReceipt(id, sidHash, spaceId) {
+    const receipt = musicPageReceipts.get(id);
+    return receipt?.sidHash === sidHash && receipt.spaceId === spaceId && receipt.expires > now() ? receipt : null;
+  }
   const qqDailyWrites = new Map();
   // Older stored tracks can pick up authoritative metadata from normal use
   // without a migration or background requests to the music platforms.
@@ -1585,6 +1645,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
           url, kind: 'full', quality: source.quality, expiresAt: source.expiresAt,
           requestedQuality: source.requestedQuality, qualityLimited: source.qualityLimited,
           fallbackReason: source.fallbackReason, shared: true,
+          ...(Number.isFinite(source.loudnessGainDb) ? { loudnessGainDb: source.loudnessGainDb } : {}),
         } };
       } catch { if (request.signal.aborted) return null; }
     }
@@ -2045,6 +2106,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         resolverCache.invalidate(session.sidHash);
         searchCatalog.clear(session.sidHash);
         activeSearches.get(session.sidHash)?.abort();
+        openMusicPages.get(session.sidHash)?.abort();
         await env.MUSIC_ACCOUNTS?.clearSession(session);
         await env.DB.prepare('DELETE FROM sessions WHERE sid_hash = ?').bind(session.sidHash).run();
         env.PRESENCE?.forget(session.sidHash);
@@ -2052,6 +2114,76 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         const response = timedJson({ ok: true }, 200, { 'set-cookie': cookieValue(request, '', 0, env) });
         if (deviceHeaders['set-cookie']) response.headers.append('set-cookie', deviceHeaders['set-cookie']);
         return response;
+      }
+      if (path === '/api/music-page' && request.method === 'GET') {
+        const view = url.searchParams.get('view');
+        const trackId = url.searchParams.get('trackId');
+        const id = url.searchParams.get('catalogId');
+        const seed = trackId ? await knownTrack(env.DB, username, trackId, time, searchedTrack, scope.id) : null;
+        const platform = seed?.platform ?? url.searchParams.get('platform');
+        const validId = platform === 'qq' ? /^[A-Za-z0-9]{10,24}$/ : /^[1-9][0-9]{0,23}$/;
+        if (!['album', 'artist', 'radio'].includes(view) || !SEARCH_PLATFORMS.includes(platform)
+          || (id && !validId.test(id)) || (!id && !seed) || (view === 'radio' && (!seed || id))
+          || (view !== 'radio' && platform === 'bilibili')) {
+          bad('invalid-music-page', '这首歌没有可用的歌手或专辑资料。');
+        }
+        const key = session.sidHash;
+        const previous = openMusicPages.get(key);
+        if (!previous && openMusicPages.size >= 8) bad('music-page-busy', '资料请求较多，请稍后重试。', 429);
+        previous?.abort();
+        const controller = new AbortController();
+        openMusicPages.set(key, controller);
+        const signal = AbortSignal.any([request.signal, controller.signal, AbortSignal.timeout(8500)]);
+        try {
+          const read = platform === 'bilibili' ? Promise.resolve({}) : Promise.resolve().then(() =>
+            readMusicPage({ view, platform, id, seed }, { signal }));
+          const similar = view === 'radio' && seed.artist && seed.artist !== '未知艺术家'
+            ? discoverTracks(seed.artist.split(' / ')[0]) : Promise.resolve([]);
+          const [page, suggested] = await Promise.all([
+            view === 'radio' ? read.catch(() => ({})) : read, similar,
+          ]);
+          if (signal.aborted) bad('music-page-cancelled', '歌曲资料请求已取消或超时。', 499);
+          const unique = [];
+          const ids = new Set(seed && view === 'radio' ? [seed.id] : []);
+          for (const row of [...(page.tracks || []), ...suggested]) {
+            const track = normalizeTrack(row);
+            if (!track || ids.has(track.id) || (view === 'radio' && (sameRecording(seed, track)
+              || unique.some(item => sameRecording(item, track))))) continue;
+            ids.add(track.id);
+            unique.push(withTrackVip(track));
+            if (unique.length >= (view === 'radio' ? 30 : MAX_IMPORT_TRACKS)) break;
+          }
+          let fromLibrary = false;
+          if (view === 'radio' && unique.length < 8) {
+            const personal = await library(env.DB, username);
+            for (const row of [...personal.favorites, ...personal.history, ...STARTER_TRACKS]) {
+              const track = normalizeTrack(row);
+              if (!track || ids.has(track.id) || sameRecording(seed, track) || unique.some(item => sameRecording(item, track))) continue;
+              ids.add(track.id);
+              unique.push(withTrackVip(track));
+              fromLibrary = true;
+              if (unique.length >= 8) break;
+            }
+          }
+          await recheckMediaScope();
+          const pageId = randomToken().slice(0, 32);
+          const expires = now() + SEARCH_TTL;
+          musicPageReceipts.set(pageId, { view, sidHash: key, spaceId: scope.id, seedId: seed?.id, tracks: unique, expires });
+          while (musicPageReceipts.size > 96) musicPageReceipts.delete(musicPageReceipts.keys().next().value);
+          searchCatalog.add(key, unique.slice(0, SEARCH_TRACKS), now());
+          const albums = (page.albums || []).filter(album => typeof album.id === 'string' && validId.test(album.id) && album.title).slice(0, 16);
+          return timedJson({ pageId, view, platform, tracks: unique, albums, truncated: Boolean(page.truncated),
+            cover: page.cover || seed?.cover || '', fromLibrary,
+            title: view === 'radio' ? (seed.title + ' · 单曲电台') : page.title || (view === 'album' ? seed?.album : seed?.artist) || '音乐资料' });
+        } finally {
+          if (openMusicPages.get(key) === controller) openMusicPages.delete(key);
+        }
+      }
+      if (path === '/api/room-playlists' && request.method === 'GET') {
+        if (scope.kind !== 'room') bad('room-required', '请先加入一起听房间。', 409);
+        const { state } = await roomRow(env.DB, time, { id: scope.id });
+        const playlist = roomPlaylist(state, url.searchParams.get('id'), bad);
+        return timedJson({ playlist: { ...playlist, tracks: playlist.tracks.map(withTrackVip) } });
       }
       if (path === '/api/search' && request.method === 'GET') {
         for (const key of ['q', 'platform', 'limit']) if (url.searchParams.getAll(key).length > 1) bad('INVALID_SEARCH_QUERY', '搜索参数重复，请重新搜索。');
@@ -2196,8 +2328,19 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
             const room = await readRoom(env.DB, online, now, readinessByRoom, report, { ...space, random });
             result = { room, skipped: false };
           } else {
-            result = await mutateRoom(env.DB, currentSession.username, online, data, currentTime, searchedTrack, readinessByRoom, withTrackVip, {
-              space, random, sidHash: currentSession.sidHash, device, verifiedReplacement,
+            let catalogSelection;
+            const receipt = data.pageId ? catalogReceipt(data.pageId, currentSession.sidHash, space.id) : null;
+            if (['play-catalog', 'radio-continue'].includes(data.action)) {
+              if (!receipt?.tracks.length || (data.action === 'radio-continue' && receipt.view !== 'radio')) {
+                bad('music-page-expired', '歌曲列表已更新，请重新打开页面。', 409);
+              }
+              const offset = data.trackId === undefined ? undefined : receipt.tracks.findIndex(track => track.id === data.trackId);
+              if (offset === -1) bad('invalid-track', '该歌曲已不在此列表中。');
+              catalogSelection = { ...receipt, offset };
+            }
+            const selectedTrack = id => receipt?.tracks.find(track => track.id === id) || searchedTrack(id);
+            result = await mutateRoom(env.DB, currentSession.username, online, data, currentTime, selectedTrack, readinessByRoom, withTrackVip, {
+              space, random, sidHash: currentSession.sidHash, device, verifiedReplacement, catalogSelection,
               recordXenoVotes: space.kind !== 'solo' && xenoBridgeConfigured(env) && space.id === xenoBridgeRoomId(env),
             });
           }
