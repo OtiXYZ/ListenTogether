@@ -4,12 +4,27 @@
 
 | 看到的现象 | 优先检查 |
 | --- | --- |
+| 网卡时音频忽快忽慢，或进度来回跳 | 先记两端实际音频进度，再对照对时样本、纠偏和音源交接。 |
+| 开启「弱网优化」仍卡顿 | 看实际音质、当前音频缓冲、换档和预加载，分别核对房间与媒体链路。 |
 | 出现「正在恢复同步」且音乐还在响 | 看 HTTP 房间读失败、媒体缓冲和随后收到的新鲜房间版本。 |
 | 一直「正在重连」且音频停了 | 同时在另一台设备看房间，再查登录、网络和服务状态。 |
 | 起播慢、重新取源、从头就失败 | 看解析阶段、HTTP 状态、是否拿到了完整版，以及媒体能否解码。 |
 | 播到一半没有声音 | 先看歌曲或版本是否已变，再区分本机暂停、缓冲耗尽和下载失败。 |
 | QQ 或其他平台授权失效 | 检查同频会话和平台授权各自的状态，到官方入口重新确认。 |
 | 切歌时两台进度不同 | 对齐快照版本后比较两个媒体的实际时间，再看缓冲与起播准备。 |
+
+## 网卡时音频忽快忽慢
+
+1. 记录同一首歌、两台听众、出现问题的时段及弱网开关状态。听到节拍变化时查 `drift-correction[action=rate]`，直到下一段才出声时查 `action=seek` 与 `media-seeking/seeked`，有静音间隙时查 `media-waiting/stalled` 和纠偏前缓冲。音质标签变化时对照 `alternate-source-load`。
+2. 隔离复现时先让当前曲有连续缓冲，再只对一位听众延迟房间响应。分开复测音频限速、两种故障叠加和正常网络。记录浏览器实际 `currentTime`、`playbackRate` 与事件，另一台同房听众使用无注入的网络。通过可信、同曲同播放版本的窗口比较媒体进度。
+3. Web／Android 只用播放状态的 HTTP 响应校准时钟。`clock-sample` 记录可信状态转换，`held` 表示保持之前的估计。在可信样本不一致时，原音轨有缓冲就按 1× 播放。确认同方向偏差持续后才短时变速，偏差较大时等目标位置有缓冲再对齐。`playback-intent` 对应切曲、拖动或明确跟回等即时操作。失权、共享暂停和失联宽限到期仍按房间状态执行。
+4. 正常网络恢复后核对两端媒体进度。若一台仍不同步，可在这台设备使用「仅暂停本机」再「跟回房间」。复测时确认其他成员没有暂停或变更曲目。iOS 原生使用 AVPlayer，分别核对实际 `rate/currentTime` 和跳转，Web 的变速阈值只适用于 Web／Android。
+
+## 弱网优化开启后仍卡顿
+
+1. 查看实际音质和来源。对有完整标准档的 QQ／网易云曲目，选「自动」「无损」或「Hi-Res」时，弱网开关允许先用标准档起播，再视缓冲升档。平台只提供试听、地址过期或明确拒绝授权时，按下文的取源分支处理。
+2. 当当前音轨缓冲下降，检查 `media-waiting` 顺序、备用音轨和预加载请求。隔离复测同录音的标准与无损档，确认两轨时长与片头对齐，备用轨交接前无声。观察降档后同一首歌是否继续，以及另一位成员的房间版本是否保持。实播使用同一个浏览器或 APK 版本进行开关对照。
+3. 检查 `clock-sample.rtt` 和 `serverWorkMs`，再查音频请求的 TTFB、下载速率和解码事件。高客户端耗时有时来自网络或设备调度。只有后端延迟与数据库等待同窗出现时，才继续检查 SQLite。可临时选可用的标准档验证带宽不足，恢复网络后同曲复测。
 
 ## 重连时断音
 
@@ -72,7 +87,9 @@ tail -n 2000 "$diag_dir/playback-diagnostics-$day.jsonl" |
       media:{action:.data.action,code:.data.code,status:.data.status,stage:.data.resolveStage,
         authorization:.data.platformLogin,buffer:.data.bufferedAhead,position:.data.currentTime,
         expected:.data.expectedPosition,drift:.data.drift,version:.data.playbackVersion,
-        revision:.data.revision,rtt:.data.rtt,ready:.data.readyState,error:.data.mediaErrorCode}}' |
+        revision:.data.revision,rtt:.data.rtt,serverWorkMs:.data.serverWorkMs,
+        clockOffset:.data.clockOffset,clockTrusted:.data.clockTrusted,rate:.data.playbackRate,
+        ready:.data.readyState,error:.data.mediaErrorCode}}' |
   head -n 60
 ```
 
