@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ServerClock, driftCorrection } from '../public/playback-sync.js';
+import { ServerClock, PlaybackDrift } from '../public/playback-sync.js';
 import { AudioPlayer } from '../public/audio-player.js';
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -34,23 +34,57 @@ test('a slow response and an older response cannot replace a recent low-delay cl
   assert.equal(clock.offset, 5000);
 });
 
-test('drift uses separate start and stop thresholds, steady rates, and hard correction for explicit changes', () => {
-  assert.deepEqual(driftCorrection(10, 10.05), { playbackRate: 1, seek: null });
-  assert.deepEqual(driftCorrection(10, 10.15), { playbackRate: 1, seek: null });
-  assert.deepEqual(driftCorrection(10, 10.15, { playbackRate: 1.02 }), { playbackRate: 1.02, seek: null });
-  assert.deepEqual(driftCorrection(10, 10.05, { playbackRate: 1.02 }), { playbackRate: 1, seek: null });
-  assert.deepEqual(driftCorrection(10, 10.5), { playbackRate: 1.02, seek: null });
-  assert.deepEqual(driftCorrection(10.5, 10), { playbackRate: .98, seek: null });
-  assert.deepEqual(driftCorrection(10, 10.8), { playbackRate: 1, seek: 10.8 });
-  assert.deepEqual(driftCorrection(10, 10.2, { playing: false }), { playbackRate: 1, seek: 10.2 });
-  assert.deepEqual(driftCorrection(10, 10.2, { force: true }), { playbackRate: 1, seek: 10.2 });
+test('an asymmetric high-delay sample or one contradictory offset leaves the trusted time base in place', () => {
+  let mono = 0;
+  const clock = new ServerClock({ wallNow: () => 100_000, monotonicNow: () => mono });
+  let sequence = 0;
+  const sample = (offset, delay) => {
+    const sent = clock.begin();
+    mono += delay;
+    const serverTime = sent.localTime + offset + delay / 2;
+    return clock.observe(sent, { serverReceivedAt: serverTime, serverTime }, ++sequence);
+  };
+  assert.equal(sample(5000, 20), true);
+  assert.equal(clock.trusted, true);
+  assert.equal(sample(5240, 480), false);
+  assert.equal(clock.offset, 5000);
+  assert.equal(clock.trusted, false);
+  assert.equal(sample(5240, 20), false);
+  assert.equal(sample(4760, 20), false);
+  assert.equal(clock.offset, 5000);
+  assert.equal(sample(5000, 20), true);
+  assert.equal(clock.trusted, true);
+  assert.equal(sample(5240, 20), false);
+  assert.equal(sample(5250, 20), true);
+  assert.equal(clock.offset, 5245);
+  assert.equal(clock.trusted, true);
+});
+
+test('room corrections hold through alternating errors and apply a new explicit intent immediately', () => {
+  const drift = new PlaybackDrift();
+  const sample = (target, now, extra = {}) => drift.observe(10, target, {
+    now, playing: true, trusted: true, targetBuffered: true, ...extra,
+  });
+  for (let index = 0; index < 12; index++) {
+    assert.deepEqual(sample(index % 2 ? 9.76 : 10.24, index * 250), { playbackRate: 1, seek: null });
+  }
+  assert.equal(sample(10.45, 3000).playbackRate, 1);
+  assert.equal(sample(10.45, 4000).playbackRate, 1.02);
+  assert.equal(sample(8.9, 4250, { trusted: false }).playbackRate, 1);
+  assert.equal(sample(8.9, 5500).seek, null, 'no immediate reverse correction');
+  assert.equal(sample(8.9, 7300).seek, null, 'new stable evidence starts after the cooldown');
+  assert.equal(sample(8.9, 8300, { targetBuffered: false }).seek, null, 'never discard usable audio for an unbuffered target');
+  assert.equal(sample(8.9, 8550).seek, 8.9);
+  assert.equal(sample(12.6, 8600).seek, null);
+  assert.equal(sample(15, 8750, { force: true, trusted: false }).seek, 15);
 });
 
 class Audio extends EventTarget {
   constructor() {
     super();
     Object.assign(this, { readyState: 1, currentTime: 0, duration: 100, paused: true, ended: false,
-      src: '', volume: 1, muted: false, playbackRate: 1, plays: 0 });
+      src: '', volume: 1, muted: false, playbackRate: 1, plays: 0,
+      buffered: { length: 1, start: () => 0, end: () => 100 } });
   }
   play() { this.plays++; this.paused = false; this.ended = false; return Promise.resolve(); }
   pause() { this.paused = true; }
@@ -141,18 +175,20 @@ test('the queue head preloads silently and its resolved URL is reused at the nex
   } finally { player.destroy(); }
 });
 
-test('the periodic controller corrects drift even without another room update', async () => {
+test('the periodic controller corrects drift even without another room update', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
   const client = new Client();
   const audio = new Audio();
-  const player = new AudioPlayer(client, { audio, syncInterval: 5 });
+  let now = 0;
+  const player = new AudioPlayer(client, { audio, syncInterval: 5, monotonicNow: () => now += 250 });
   try {
     await flush();
     audio.currentTime = 9.5;
-    await new Promise(resolve => setTimeout(resolve, 15));
+    for (let tick = 0; tick < 6; tick++) t.mock.timers.tick(5);
     assert.equal(audio.currentTime, 9.5);
     assert.equal(audio.playbackRate, 1.02);
     audio.currentTime = 5;
-    await new Promise(resolve => setTimeout(resolve, 15));
+    for (let tick = 0; tick < 6; tick++) t.mock.timers.tick(5);
     assert.equal(audio.currentTime, 10);
     assert.equal(audio.playbackRate, 1);
   } finally { player.destroy(); }
@@ -163,7 +199,8 @@ test('pause, large drift after buffering or visibility changes, and reconnection
   const audio = new Audio();
   const visibility = new EventTarget();
   visibility.hidden = false;
-  const player = new AudioPlayer(client, { audio, syncInterval: 0, visibilityTarget: visibility });
+  let now = 0;
+  const player = new AudioPlayer(client, { audio, syncInterval: 0, visibilityTarget: visibility, monotonicNow: () => now });
   try {
     await flush();
     audio.currentTime = 9.5;
@@ -175,10 +212,13 @@ test('pause, large drift after buffering or visibility changes, and reconnection
     audio.dispatchEvent(new Event('waiting'));
     client.state.expectedPosition = 20;
     audio.dispatchEvent(new Event('canplay'));
+    assert.equal(audio.currentTime, 10.2, 'confirmation survives multiple media events at the same time');
+    now = 1000;
+    client.emit({});
     assert.equal(audio.currentTime, 20);
     client.state.expectedPosition = 25;
     visibility.dispatchEvent(new Event('visibilitychange'));
-    assert.equal(audio.currentTime, 25);
+    assert.equal(audio.currentTime, 20, 'a second automatic seek waits for the cooldown');
     client.emit({ connected: false });
     assert.equal(audio.paused, true);
     client.emit({ connected: true, expectedPosition: 40 });

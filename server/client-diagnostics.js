@@ -11,13 +11,13 @@ const EVENT_TYPES = new Set([
   'session-start', 'sse-open', 'sse-error', 'sse-session-error', 'http-result', 'room-state',
   'media-pause', 'media-waiting', 'media-stalled', 'media-playing', 'media-canplay',
   'media-seeking', 'media-seeked', 'media-ended', 'media-error', 'playback-stall',
-  'visibility', 'source-load', 'room-sync', 'source-recovery', 'drift-correction', 'user-action',
+  'visibility', 'source-load', 'room-sync', 'source-recovery', 'drift-correction', 'clock-sample', 'alternate-source-load', 'user-action',
 ]);
 const NUMBER_FIELDS = new Set([
   'currentTime', 'expectedPosition', 'drift', 'bufferedAhead', 'readyState', 'networkState',
-  'playbackRate', 'revision', 'playbackVersion', 'startAt', 'duration', 'rtt', 'status', 'mediaErrorCode',
+  'playbackRate', 'revision', 'playbackVersion', 'startAt', 'duration', 'rtt', 'clockOffset', 'serverWorkMs', 'status', 'mediaErrorCode',
 ]);
-const BOOLEAN_FIELDS = new Set(['paused', 'playing', 'connected', 'hidden', 'shared']);
+const BOOLEAN_FIELDS = new Set(['paused', 'playing', 'connected', 'hidden', 'shared', 'clockTrusted']);
 const STRING_FIELDS = {
   trackId: TRACK_ID, code: SAFE_CODE, action: SAFE_CODE, sourceHost: HOSTNAME,
   resolveStage: /^(track-details|audio-format|audio-url)$/,

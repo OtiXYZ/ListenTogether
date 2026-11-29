@@ -367,6 +367,7 @@ export class RoomClient {
       sourceSharing: room.sourceSharing || null,
       connected: this._connected,
       recoveringSync: this._recoveringSync(),
+      clockTrusted: this._serverClock.trusted,
       localRoomPaused: this._localRoomPaused,
       scopeChanging: this._scopeChanging,
       scopeVersion: this._scopeGeneration,
@@ -605,8 +606,20 @@ export class RoomClient {
       if (!current()) throw staleRequest();
       if (controller.signal.aborted) throw new DOMException('请求已取消。', 'AbortError');
       if (path === '/api/room' || path === '/api/bootstrap') this._validatePlaybackScope(data);
-      // A late snapshot cannot adjust either the room or the time base of a newer snapshot.
-      if (!data?.room || this._canApplyRoom(data.room, data.serverTime)) this._serverClock.observe(sent, data, sequence);
+      // Catalog and media requests use different paths and cannot steer the room clock.
+      if ((path === '/api/room' || path === '/api/bootstrap') && data?.serverTime > this._roomServerTime
+        && this._canApplyRoom(data.room, data.serverTime)) {
+        const previouslyTrusted = this._serverClock.trusted;
+        const observed = this._serverClock.observe(sent, data, sequence);
+        const clockTrusted = this._serverClock.trusted;
+        if (previouslyTrusted !== clockTrusted) {
+          this.reportDiagnostic('clock-sample', {
+            action: observed ? 'accepted' : 'held', rtt: this._monotonicClock() - sent.monotonicTime,
+            clockOffset: this._serverClock.offset, clockTrusted,
+            serverWorkMs: Number.isFinite(data.serverReceivedAt) ? data.serverTime - data.serverReceivedAt : undefined,
+          });
+        }
+      }
       if (!['request', 'room-read'].includes(action) || (path === '/api/room' && options?.method)) {
         this.reportDiagnostic('http-result', { action, ...resolveFields, rtt: this._monotonicClock() - sent.monotonicTime, status: 200 });
       }
