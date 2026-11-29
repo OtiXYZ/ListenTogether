@@ -345,7 +345,8 @@
 .mobile-shell .ms-room-member > div, .mobile-shell .ms-room-activity-item > div { min-width: 0; overflow-wrap: anywhere; }
 .mobile-shell .ms-room-member strong, .mobile-shell .ms-room-activity-item strong { color: var(--theme-ink); font-weight: 650; }
 .mobile-shell .ms-room-member strong { font-size: 15px; }
-.mobile-shell .ms-room-self { margin-inline-start: 6px; padding: 2px 5px; border-radius: 4px; background: var(--theme-soft); color: var(--theme-muted); font-size: 10px; }
+.mobile-shell .ms-room-self, .mobile-shell .ms-room-weak-network { margin-inline-start: 6px; padding: 2px 5px; border-radius: 4px; background: var(--theme-soft); color: var(--theme-muted); font-size: 10px; }
+.mobile-shell .ms-room-weak-network { white-space: nowrap; background: var(--theme-warning-bg); color: var(--theme-warning-ink); }
 .mobile-shell .ms-room-member p, .mobile-shell .ms-room-activity-item time { margin: 4px 0 0; color: var(--theme-muted); font-size: 12px; }
 .mobile-shell .ms-room-activity { margin-top: 15px; padding-top: 19px; border-top: 1px solid var(--theme-line); }
 .mobile-shell .ms-room-activity-item { align-items: flex-start; }

@@ -127,7 +127,11 @@ test('an activated listener reports actual preparation once and waits for the sh
     await flush();
     assert.equal(audio.preload, 'auto');
     assert.deepEqual(client.calls.filter(([action]) => action === 'ready'), []);
+    client.emit({ localRoomPaused: true });
     audio.readyState = 3;
+    audio.dispatchEvent(new Event('canplay'));
+    assert.deepEqual(client.calls.filter(([action]) => action === 'ready'), [], 'a locally paused listener cannot start the room');
+    client.emit({ localRoomPaused: false });
     audio.dispatchEvent(new Event('canplay'));
     audio.dispatchEvent(new Event('canplay'));
     assert.deepEqual(client.calls.filter(([action]) => action === 'ready'), [['ready', next.id, 2]]);
@@ -142,6 +146,32 @@ test('an activated listener reports actual preparation once and waits for the sh
     assert.equal(audio.plays, 2);
     assert.equal(audio.currentTime, 0);
     assert.equal(audio.paused, false);
+  } finally { player.destroy(); }
+});
+
+test('a freshly loaded listener reports buffered audio for a joined room before its first play', async () => {
+  const client = new Client();
+  const audio = new Audio();
+  Object.assign(client.state, { playing: false, expectedPosition: 0,
+    transition: { deadlineAt: 8_000, ready: 0, total: 2, quorum: 1 } });
+  client.reportReady = async (...args) => client.calls.push(['ready', ...args]);
+  const player = new AudioPlayer(client, { audio, syncInterval: 0 });
+  try {
+    await flush();
+    audio.readyState = 3;
+    audio.dispatchEvent(new Event('canplay'));
+    assert.deepEqual(client.calls.filter(([action]) => action === 'ready'), []);
+    client.emit({ joinedRoomId: 'room-1' });
+    audio.dispatchEvent(new Event('canplay'));
+    audio.dispatchEvent(new Event('canplay'));
+    assert.deepEqual(client.calls.filter(([action]) => action === 'ready'), [['ready', track.id, 1]]);
+    assert.equal(audio.plays, 0);
+
+    client.emit({ transition: null, playing: true, startAt: 9_000, startInMs: 500 });
+    assert.equal(audio.plays, 0);
+    client.emit({ startInMs: 0, expectedPosition: .18 });
+    await flush();
+    assert.equal(audio.plays, 1);
   } finally { player.destroy(); }
 });
 

@@ -31,9 +31,9 @@ async function fixture(t, { random = () => 0, availableTracks = tracks, readMusi
   }
   start();
   t.after(async () => { env.DB.close(); await rm(directory, { recursive: true, force: true }); });
-  async function request(path, cookie, data) {
+  async function request(path, cookie, data, headers = {}) {
     const response = await handle(new Request(origin + path, { method: data === undefined ? 'GET' : 'POST',
-      headers: { ...(cookie ? { Cookie: cookie } : {}), ...(data === undefined ? {} : { Origin: origin, 'Content-Type': 'application/json' }) },
+      headers: { ...(cookie ? { Cookie: cookie } : {}), ...(data === undefined ? {} : { Origin: origin, 'Content-Type': 'application/json' }), ...headers },
       ...(data === undefined ? {} : { body: JSON.stringify(data) }),
     }), env);
     return { status: response.status, headers: response.headers, data: await response.json() };
@@ -63,6 +63,83 @@ async function fixture(t, { random = () => 0, availableTracks = tracks, readMusi
     get db() { return env.DB; },
   };
 }
+
+test('the first ready room listener starts the next track while an unready listener catches up to the same anchor', async t => {
+  const f = await fixture(t);
+  const host = await f.login();
+  const slow = await f.login('乙');
+  const late = await f.login('丙');
+  await f.load(host);
+  const path = await f.create(host);
+  assert.equal((await f.request('/api/spaces', slow, { action: 'join', code: 'Pool-room' })).status, 200);
+  await f.request(path, slow);
+  for (const track of tracks.slice(0, 3)) await f.mutate(path, host, { action: 'enqueue', trackId: track.id });
+  const first = await f.mutate(path, host, { action: 'play' });
+  f.advance(10_000);
+  const next = (await f.request(path, host)).data.room;
+  assert.equal(next.transition.total, 2);
+  assert.equal(next.transition.quorum, 1);
+  assert.equal((await f.mutate(path, slow, { action: 'ready', ...intent(first) })).transition.ready, 0);
+  const startResponse = await f.request(path, host, { action: 'ready', ...intent(next) });
+  const started = startResponse.data.room;
+  assert.equal(started.transition, null);
+  assert.equal(started.playing, true);
+  assert.equal(started.startAt, startResponse.data.serverTime + 750);
+  assert.equal(started.playbackVersion, next.playbackVersion);
+  f.advance(3_000);
+  const caughtUp = await f.mutate(path, slow, { action: 'ready', ...intent(next) });
+  assert.equal(caughtUp.current.id, started.current.id);
+  assert.equal(caughtUp.revision, started.revision);
+  assert.equal(caughtUp.updatedAt, started.updatedAt);
+  f.advance(7_750);
+  const third = (await f.request(path, host)).data.room;
+  assert.equal(third.transition.total, 2);
+  assert.equal((await f.request('/api/spaces', late, { action: 'join', code: 'Pool-room' })).status, 200);
+  const lateRoom = (await f.request(path, late)).data.room;
+  assert.equal(lateRoom.transition.total, 2, 'joining does not increase the waiting roster');
+  const startedByLate = await f.mutate(path, late, { action: 'ready', ...intent(third) });
+  assert.equal(startedByLate.playing, true);
+  assert.equal(startedByLate.playbackVersion, third.playbackVersion);
+});
+
+test('a weak network badge is ephemeral, scoped to current room sessions and clears when a second device is normal', async t => {
+  const f = await fixture(t);
+  const host = await f.login();
+  const guest = await f.login('乙');
+  const second = await f.login('乙');
+  const outsider = await f.login('丙');
+  const path = await f.create(host);
+  const otherRoom = await f.create(outsider, 'Other-room');
+  const join = cookie => f.request('/api/spaces', cookie, { action: 'join', code: 'Pool-room' });
+  const report = (cookie, status, extra = {}) => f.request(path, cookie, undefined, { 'X-Tongpin-Room-Network': status, ...extra });
+  const guestBadge = room => room.members.find(member => member.id === '乙')?.weakNetwork;
+  assert.equal((await join(guest)).status, 200);
+  const original = (await f.request(path, host)).data.room;
+  assert.notEqual((await report(outsider, 'weak')).status, 200);
+  await report(guest, 'weak', { 'Sec-Fetch-Site': 'cross-site' });
+  assert.equal(guestBadge((await f.request(path, host)).data.room), undefined);
+  await report(guest, 'weak');
+  const flagged = (await f.request(path, host)).data.room;
+  assert.equal(guestBadge(flagged), true);
+  assert.equal(flagged.revision, original.revision, 'presence must not write playback state');
+  assert.equal(guestBadge((await f.request(otherRoom, outsider)).data.room), undefined);
+
+  assert.equal((await join(second)).status, 200);
+  await report(second, 'normal');
+  assert.equal(guestBadge((await f.request(path, host)).data.room), undefined);
+  assert.equal((await f.request('/api/spaces', second, { action: 'leave' })).status, 200);
+  assert.equal(guestBadge((await f.request(path, host)).data.room), true);
+  await report(guest, 'normal');
+  assert.equal(guestBadge((await f.request(path, host)).data.room), undefined);
+
+  await report(guest, 'weak');
+  f.advance(20_000);
+  await f.request(path, guest);
+  f.advance(25_000);
+  const expired = (await f.request(path, host)).data.room;
+  assert.ok(expired.members.some(member => member.id === '乙'), 'the member is still online when the older badge expires');
+  assert.equal(guestBadge(expired), undefined);
+});
 
 test('room playlists persist, await a manual start and keep the same timeline for a listener arriving ten minutes later', async t => {
   const songs = tracks.slice(0, 3).map(track => ({ ...track, duration: 1200 }));

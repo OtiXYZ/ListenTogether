@@ -515,8 +515,9 @@ export class AudioPlayer {
   }
 
   _reportReady(state) {
-    if (!state.transition || state.connected === false || state.currentId !== this._currentId || this.currentTime >= .1
-      || !this._playbackActivated || !this.client.reportReady || !this._url
+    // Media in a joined room can be ready before this document has ever started playback.
+    if (!state.transition || state.connected === false || state.localRoomPaused || state.currentId !== this._currentId || this.currentTime >= .1
+      || (!state.joinedRoomId && !this._playbackActivated) || !this.client.reportReady || !this._url
       || this._kind !== 'full' || this.audio.readyState < 3 || this.audio.seeking || this.audio.error
       || (this.audio.currentSrc && this.audio.currentSrc !== this._url) || ['error', 'blocked'].includes(this._status.state)) return;
     const duration = Number(this.audio.duration);
@@ -990,7 +991,6 @@ export class AudioPlayer {
     }
     if (!state.currentId || this._loading || this._sourceRecovery || this._ending) return;
     if (state.localRoomPaused) {
-      if (state.transition) this._reportReady(state);
       if (state.playing) this._preloadNext(state);
       if (this._kind === 'full' && !['error', 'blocked'].includes(this._status.state)) this._setStatus('local-paused');
       this._observeTime();
