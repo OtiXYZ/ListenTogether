@@ -13,7 +13,7 @@ import { BILIBILI_SOURCE_ID, bilibiliVideoURL, readBilibiliTrack, readBilibiliVi
 
 import { createPlaybackSpaces, LEGACY_ROOM_ID } from './playback-spaces.js';
 import { changeRoomMode, prepareRoomDraw, randomRoom, roomPlayback, roomPool, ROOM_POOL_LIMIT } from './room-playback.js';
-import { createTrackDiscovery, STARTER_TRACKS } from './recommendations.js';
+import { createTrackDiscovery, discoveryArtists, rankDiscovery, STARTER_TRACKS } from './recommendations.js';
 import { editRoomPlaylist, playlistSummary, roomPlaylist, roomPlaylists, verifyPlaylistVersion } from './room-playlists.js';
 import { createHomeCharts } from './home-charts.js';
 import { createHomeDaily, QQ_DAILY_KEY_URL, validQQDailyKey } from './home-daily.js';
@@ -1954,6 +1954,25 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
       }
       if (path === '/api/recommendations' && request.method === 'GET') {
         const artists = url.searchParams.getAll('artist');
+        if (url.searchParams.get('view') === 'discover') {
+          const [own, playlists] = await Promise.all([library(env.DB, username), listPlaylists(env.DB, username)]);
+          const seeds = discoveryArtists(own.favorites, playlists);
+          const matches = await Promise.all(seeds.map(async seed => ({
+            reason: seed.reason,
+            tracks: (await discoverTracks(seed.artist)).map(normalizeTrack)
+              .filter(track => track?.duration > 0 && MUSIC_PLATFORMS.includes(track.platform)),
+          })));
+          if (request.signal.aborted) bad('request-cancelled', '推荐请求已取消。', 499);
+          const owner = await authenticate(request, env, now(), { touchPresence: false });
+          if (owner.sidHash !== session.sidHash || owner.username !== username) {
+            bad('request-cancelled', '登录状态已更新，请重试。', 409);
+          }
+          const known = [...own.favorites, ...own.history.slice(0, 20), ...playlists.flatMap(list => (list.tracks || []).slice(0, 50))];
+          const tracks = rankDiscovery(matches, known);
+          searchCatalog.add(owner.sidHash, tracks, now());
+          for (const track of tracks) rememberTrackVip(track.id, track.vip);
+          return timedJson({ tracks: tracks.map(withTrackVip), view: 'discover' });
+        }
         if (!artists.length) return timedJson({ tracks: STARTER_TRACKS });
         const artist = artists[0].trim();
         if (artists.length !== 1 || !artist || [...artist].length > 80 || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(artists[0])) {
