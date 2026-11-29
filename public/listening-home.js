@@ -54,6 +54,10 @@ export function homeMusicTitle(id) {
   return feed ? `${feed.source} · ${feed.label}` : '热歌榜';
 }
 
+const DISCOVERY_REASONS = new Map([
+  ['favorite', '来自收藏歌手'], ['playlist', '来自歌单歌手'], ['editorial', '同频精选'],
+]);
+
 function trackRows({ attr, image, icon, badge, currentId, queue = [], connected = true, saveTrack = false, inRoom = false }) {
   const queued = new Set(queue);
   return (items, { discovery = false, ranked = false } = {}) => {
@@ -63,12 +67,13 @@ function trackRows({ attr, image, icon, badge, currentId, queue = [], connected 
     const title = escape(track.title);
     const current = track.id === currentId;
     const added = current || queued.has(track.id);
+    const reason = discovery && DISCOVERY_REASONS.get(track.discoveryReason);
     return `<li class="listening-track" data-listening-track="${id}">
       ${ranked ? `<span class="listening-track-rank" aria-label="第 ${index + 1} 名">${index + 1}</span>` : ''}
       <button type="button" class="listening-track-play" ${attr}-action="${inRoom ? 'add' : 'solo-play'}" ${attr}-id="${id}"
         aria-label="${inRoom ? '点歌' : '播放'}：${title}" ${connected === false || (inRoom && added) ? 'disabled' : ''}>
         <span class="listening-art">${image(track)}<span>${icon(current ? 'wave' : 'play')}</span></span>
-        <span class="listening-copy"><strong>${title}</strong><small><span class="listening-artist">${escape(track.artist)}</span>${badge(track.platform)}</small></span>
+        <span class="listening-copy"><strong>${title}</strong><small><span class="listening-artist">${escape(track.artist)}</span>${badge(track.platform)}</small>${reason ? `<small>${reason}</small>` : ''}</span>
       </button>
       <div class="listening-track-meta">
         <button type="button" class="listening-queue-add" ${attr}-action="${inRoom ? 'add' : 'solo-add'}" ${attr}-id="${id}"
@@ -79,7 +84,7 @@ function trackRows({ attr, image, icon, badge, currentId, queue = [], connected 
         ${saveTrack ? `<button type="button" class="listening-queue-add" ${attr}-action="save-track" ${attr}-id="${id}"
           aria-label="存到歌单：${title}" title="存到歌单" aria-haspopup="dialog" ${connected === false ? 'disabled' : ''}>${icon('save')}</button>` : ''}
         ${discovery ? `<button type="button" class="listening-queue-add" ${attr}-action="suppress-discovery" ${attr}-id="${id}"
-          aria-label="少推荐这类歌曲：${title}" title="少推荐这类">${icon('minus')}</button>` : ''}
+          aria-label="少推荐这首：${title}" title="少推荐这首">${icon('minus')}</button>` : ''}
       </div>
     </li>`;
     }).join('')}</${tag}>`;
@@ -146,6 +151,7 @@ export function renderListeningHome({
       </section>
       <section class="listening-recommendations listening-discovery" aria-labelledby="${scope}-listening-discovery">
         <h2 id="${scope}-listening-discovery" tabindex="-1">发现新歌</h2>
+        ${discoveries.lastHidden ? `<button type="button" class="button outline" ${attr}-action="undo-discovery" aria-label="撤销少推荐：${escape(discoveries.lastHidden)}">撤销少推荐</button>` : ''}
         ${discovered.length ? rows(discovered, { discovery: true })
           : discoveries.loading ? '<p class="listening-empty listening-discovery-progress" role="status"><span class="playlist-spinner" aria-hidden="true"></span>正在找新歌…</p>'
             : '<p class="listening-empty">暂时没有新歌推荐。</p>'}

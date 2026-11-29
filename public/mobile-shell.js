@@ -470,8 +470,8 @@ export class MobileShell {
         replacement?.setSelectionRange(searchInput.selectionStart, searchInput.selectionEnd, searchInput.selectionDirection);
       } else if (focusAction) {
         const replacement = [...page.querySelectorAll('[data-ms-action]')].find(b => b.dataset.msAction === focusAction && b.dataset.msId === focusId && b.dataset.msTab === focusTab && b.dataset.msView === focusView && !b.disabled);
-        const nextDiscovery = focusAction === 'suppress-discovery'
-          ? (page.querySelector('.listening-discovery [data-ms-action="suppress-discovery"]') || page.querySelector('.listening-discovery h2'))
+        const nextDiscovery = ['suppress-discovery', 'undo-discovery'].includes(focusAction)
+          ? (page.querySelector('.listening-discovery [data-ms-action="undo-discovery"]') || page.querySelector('.listening-discovery h2'))
           : null;
         const back = focused?.closest('.ms-home-feed-page') ? page.querySelector('.ms-detail-header [data-ms-action="back"]') : null;
         (replacement || nextDiscovery || back)?.focus({ preventScroll: true });
@@ -1624,7 +1624,7 @@ export class MobileShell {
     }
     const callback = { 'room-playlists': 'onRoomPlaylists', 'local-room-pause': 'onLocalRoomPause', 'add-room-history': 'onAddRoomHistory', play: 'onPlay', vote: 'onVote', mute: 'onMute', add: 'onAdd', remove: 'onRemove', like: 'onLike',
       'solo-play': 'onPlaySolo', 'solo-add': 'onAddSolo', 'room-leave': 'onRoomLeave', 'play-next': 'onPlayNext',
-      'play-collection': 'onPlayCollection', continue: 'onContinue', 'suppress-discovery': 'onSuppressDiscovery', 'copy-invite': 'onCopyInvite',
+      'play-collection': 'onPlayCollection', continue: 'onContinue', 'suppress-discovery': 'onSuppressDiscovery', 'undo-discovery': 'onUndoDiscovery', 'copy-invite': 'onCopyInvite',
       'solo-autoplay': 'onSoloAutoplay', 'shuffle-queue': 'onPlaybackOrder', 'repeat-queue': 'onPlaybackOrder', 'clear-solo-queue': 'onClearSoloQueue', 'save-track': 'onSaveTrack',
       'bilibili-preview': 'onPreviewBilibili', 'delete-playlist': 'onDeletePlaylist', 'playlist-remove-track': 'onRemovePlaylistTrack',
       'organize-playlist': 'onOrganizePlaylist', 'copy-imported-playlist': 'onCopyImportedPlaylist', 'save-queue-playlist': 'onSaveQueuePlaylist',

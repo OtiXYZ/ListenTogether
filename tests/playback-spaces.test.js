@@ -8,13 +8,15 @@ import { LocalDatabase } from '../server/local-db.js';
 import { MemoryPresence } from '../server/memory-presence.js';
 import { ROOM_ABSENCE_LIMIT } from '../server/playback-spaces.js';
 import { STARTER_TRACKS } from '../server/recommendations.js';
+import { sameRecording } from '../public/song-versions.js';
+import { discoveryFeedback } from '../public/discovery-feedback.js';
 
 const ownTrack = { id: 'netease:9001', platform: 'netease', sourceId: '9001', title: '私密房间歌曲', artist: '测试', duration: 180 };
 const bilibili = { id: 'bilibili:BV1xK4y1C7V8', platform: 'bilibili', sourceId: 'BV1xK4y1C7V8', title: '私密 B 站歌曲', artist: '测试', duration: 180 };
 const origin = 'http://localhost:4180';
 const solo = '?space=solo';
 const inRoom = room => '?space=room&roomId=' + room.id;
-async function fixture(t, { usernames = '甲,乙,丙,旧端', playlist, searchTracks, random } = {}) {
+async function fixture(t, { usernames = '甲,乙,丙,旧端', playlist, searchTracks, resolveTrack, homeDaily, musicAccounts, random } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'tongpin-playback-spaces-'));
   const dbPath = join(directory, 'room.sqlite');
   let now = Date.UTC(2026, 10, 12, 0, 0, 0);
@@ -26,15 +28,16 @@ async function fixture(t, { usernames = '甲,乙,丙,旧端', playlist, searchTr
       random,
       importPlaylist: async () => playlist || ({ platform: 'netease', id: '321', title: '私人歌单', tracks: [ownTrack], total: 1 }),
       ...(searchTracks ? { searchTracks } : {}),
+      ...(homeDaily ? { homeDaily } : {}),
       loadBilibiliLink: async () => bilibili,
       fetchBilibiliAudio: async () => new Response('media'),
       fetchLyrics: async () => ({ lrc: '[00:01]歌词' }),
       fetchArtwork: async () => ({ bytes: Buffer.from('cover'), contentType: 'image/png' }),
-      resolveTrack: async track => track.platform === 'bilibili'
+      resolveTrack: resolveTrack ?? (async track => track.platform === 'bilibili'
         ? { url: 'https://a.bilivideo.com/audio.m4s', kind: 'full', expiresAt: now + 60_000 }
-        : { url: 'https://m10.music.126.net/test.mp3', kind: 'full', expiresAt: now + 60_000 },
+        : { url: 'https://m10.music.126.net/test.mp3', kind: 'full', expiresAt: now + 60_000 }),
     });
-    env = { DB: new LocalDatabase({ dbPath }), ALLOWED_USERNAMES: usernames, PRESENCE: new MemoryPresence() };
+    env = { DB: new LocalDatabase({ dbPath }), ALLOWED_USERNAMES: usernames, PRESENCE: new MemoryPresence(), MUSIC_ACCOUNTS: musicAccounts };
   }
   start();
   t.after(async () => { env.DB.close(); await rm(directory, { recursive: true, force: true }); });
@@ -622,6 +625,121 @@ test('artist discovery admits normalized tracks to the requesting session only',
   assert.equal((await f.request(route, bob, selected)).status, 403);
   assert.equal((await f.request(route, alice, selected)).data.room.current.id, ownTrack.id);
   assert.deepEqual(calls, [artist]);
+});
+
+test('homepage discovery improves authorized fixtures and lets each account hide or restore one recording', async t => {
+  const song = (id, artist, title, extra) => ({
+    id: `netease:${id}`, sourceId: String(id), platform: 'netease', artist, title, duration: 185, ...extra,
+  });
+  const lone = song(9301, '青岩', '收藏一');
+  const extra = song(9302, '溪歌', '收藏二');
+  const recent = song(9303, '远岸', '归途');
+  const roomOnly = song(9304, '房间乐队', '一起听');
+  const named = song(9310, '青岩', '归途', { vip: true });
+  const free = song(9311, '青岩', '归途', { id: 'qq:QAtest0001', sourceId: 'QAtest0001', platform: 'qq', vip: false });
+  const namesake = song(9312, '溪歌', '归途');
+  const stations = new Map([
+    ['青岩', [named, free, ...Array.from({ length: 10 }, (_, i) =>
+      song(9400 + i, '青岩', `青岩曲${i}`, i === 1 ? { vip: true } : {}))]],
+    ['溪歌', [namesake, ...Array.from({ length: 10 }, (_, i) => song(9500 + i, '溪歌', `溪歌曲${i}`))]],
+    ['远岸', [song(9600, '远岸', '远岸曲')]],
+    ['房间乐队', [song(9601, '房间乐队', '房间其他曲')]],
+    [STARTER_TRACKS[0].artist, Array.from({ length: 8 }, (_, i) => song(9700 + i, STARTER_TRACKS[0].artist, `试听新歌${i}`))],
+  ]);
+  const f = await fixture(t, {
+    usernames: '冷启动,单歌手,混合口味,房间听歌多,缺少授权,授权失效',
+    musicAccounts: { cookie: (owner, platform) => owner.username === '授权失效' && platform === 'netease' ? 'expired-fixture' : '' },
+    homeDaily: async () => ({ status: 'authorization-required', tracks: [] }),
+    searchTracks: async artist => ({ tracks: stations.get(artist) || [] }),
+    resolveTrack: async track => ({
+      kind: track.vip || track.id === 'netease:9401' ? 'preview' : 'full',
+      url: 'https://m10.music.126.net/test.mp3',
+      quality: { level: 'standard', format: 'mp3', bitrate: 128000 },
+    }),
+  });
+  const profiles = [
+    ['冷启动', [], []],
+    ['单歌手', [lone], []],
+    ['混合口味', [lone, extra], [recent]],
+    ['房间听歌多', [lone, extra], [roomOnly, recent]],
+    ['缺少授权', [lone, extra], []],
+    ['授权失效', [lone, extra], []],
+  ];
+  const legacyDiscovery = async (cookie, liked, history) => {
+    const knownNames = new Set([...liked, ...history, ...STARTER_TRACKS].map(track => track.title.normalize('NFKC').toLowerCase()));
+    const seed = [...history, ...liked, ...STARTER_TRACKS][0].artist;
+    const { data } = await f.request('/api/recommendations?artist=' + encodeURIComponent(seed), cookie);
+    return data.tracks.filter(track => {
+      const name = track.title.normalize('NFKC').toLowerCase();
+      if (knownNames.has(name)) return false;
+      knownNames.add(name);
+      return true;
+    }).slice(0, 6);
+  };
+  async function measure(tracks, history, liked, cookie) {
+    const actual = tracks.slice(0, 10);
+    const resolved = await Promise.all(actual.map(track => f.request('/api/resolve?space=solo&trackId=' + encodeURIComponent(track.id), cookie)));
+    return { returned: actual.length, full: resolved.filter(result => result.data.kind === 'full').length,
+      artists: new Set(actual.map(track => track.artist)).size,
+      new: actual.filter(track => ![...history, ...liked].some(item => item.id === track.id || sameRecording(item, track))).length,
+      recent: actual.filter(track => history.some(item => sameRecording(item, track))).length,
+      duplicates: actual.filter((track, index) => actual.slice(0, index).some(item => sameRecording(item, track))).length };
+  }
+  const memory = new Map();
+  const storage = { getItem: key => memory.get(key), setItem: (key, value) => memory.set(key, value) };
+  const evidence = {};
+  for (const [username, liked, history] of profiles) {
+    const cookie = await f.login(username);
+    await f.db.prepare('UPDATE user_library SET favorites_json = ?, history_json = ? WHERE username = ?')
+      .bind(JSON.stringify(liked), JSON.stringify(history), username).run();
+    const startLegacy = performance.now();
+    const before = await legacyDiscovery(cookie, liked, history);
+    const beforeMs = performance.now() - startLegacy;
+    const startCandidate = performance.now();
+    const { status, data } = await f.request('/api/recommendations?view=discover', cookie);
+    const afterMs = performance.now() - startCandidate;
+    assert.equal(status, 200);
+    assert.equal(data.view, 'discover');
+    assert.equal(data.tracks.some(track => track.artist === roomOnly.artist), false);
+    const feedback = discoveryFeedback(storage, username);
+    const visible = feedback.visible(data.tracks);
+    assert.equal(visible.length, liked.length ? 10 : 6);
+    const next = await measure(visible, history, liked, cookie);
+    const previous = await measure(before, history, liked, cookie);
+    assert.equal(next.duplicates, 0);
+    assert.ok(next.full / next.returned >= previous.full / previous.returned, JSON.stringify({ username, previous, next }));
+    if (liked.length === 2) {
+      assert.equal(visible.some(track => track.id === free.id), true);
+      assert.equal(visible.some(track => track.id === named.id), false);
+      assert.equal(visible.some(track => track.id === namesake.id), true);
+    }
+    if (username === '混合口味') {
+      feedback.hide(free);
+      const reopened = discoveryFeedback(storage, username);
+      const hidden = reopened.visible(data.tracks);
+      assert.equal(hidden.length, 10);
+      assert.equal(hidden.some(track => track.id === free.id), false);
+      assert.equal(hidden.some(track => track.id === namesake.id), true);
+      assert.equal(reopened.visible([named]).length, 0);
+      assert.equal(discoveryFeedback(storage, '另一帐号').visible([free]).length, 1);
+      reopened.undo();
+      assert.deepEqual(discoveryFeedback(storage, username).visible(data.tracks), visible);
+      const selected = await f.request('/api/room' + solo, cookie, { action: 'select', trackId: free.id });
+      assert.equal(selected.data.room.current.id, free.id);
+      const stranger = await f.login('冷启动');
+      assert.equal((await f.request('/api/room' + solo, stranger, { action: 'select', trackId: free.id })).status, 403);
+      const room = await f.request('/api/spaces', cookie, { action: 'create', name: '推荐夹具', code: 'fixture-code-5' });
+      const queued = await f.request('/api/room' + inRoom(room.data.room), cookie, { action: 'enqueue', trackId: namesake.id });
+      assert.equal(queued.data.room.current.id, namesake.id);
+    }
+    if (username === '缺少授权' || username === '授权失效') {
+      const daily = await f.request('/api/home-music?platform=netease&kind=daily', cookie);
+      assert.equal(daily.data.status, 'authorization-required');
+      assert.equal(daily.data.connected, username === '授权失效');
+    }
+    evidence[username] = { before: { ...previous, ms: Number(beforeMs.toFixed(1)) }, after: { ...next, ms: Number(afterMs.toFixed(1)) } };
+  }
+  if (process.env.TONGPIN_DISCOVERY_AUDIT === '1') t.diagnostic(JSON.stringify(evidence));
 });
 
 test('parallel private rooms and same-account second devices receive only their own transport mutations', async t => {
