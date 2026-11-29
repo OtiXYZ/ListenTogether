@@ -1,5 +1,7 @@
 // Presence is short-lived transport state, not durable user data. Each local
 // server owns one instance; authorization still checks SQLite on every request.
+const NETWORK_REPORT_AGE_MS = 45_000;
+
 export class MemoryPresence {
   constructor({ lifetime = 30_000, maxSessions = 4096 } = {}) {
     this.lifetime = lifetime;
@@ -17,22 +19,35 @@ export class MemoryPresence {
     // A slow request can finish after a newer heartbeat for this session.
     if (this.sessions.get(sidHash)?.lastSeen > now) return;
     this.prune(now);
+    const previous = this.sessions.get(sidHash);
     // A visit belongs to the member's online window, including their other
     // sessions. Keeping the object also preserves a visit across a rename.
-    let visit = this.sessions.get(sidHash)?.visit;
+    let visit = previous?.visit;
     if (!visit) {
       for (const entry of this.sessions.values()) {
         if (entry.username === username) { visit = entry.visit; break; }
       }
     }
     this.sessions.delete(sidHash);
-    if (expiresAt > now) this.sessions.set(sidHash, { username, expiresAt, lastSeen: now, visit: visit || { time: now } });
+    if (expiresAt > now) this.sessions.set(sidHash, { username, expiresAt, lastSeen: now,
+      visit: visit || { time: now }, network: previous?.network });
     while (this.sessions.size > this.maxSessions) this.sessions.delete(this.sessions.keys().next().value);
   }
 
   forget(sidHash) { this.sessions.delete(sidHash); }
 
   visit(sidHash) { return this.sessions.get(sidHash)?.visit; }
+
+  reportNetwork(sidHash, status, receivedAt) {
+    const entry = this.sessions.get(sidHash);
+    if (!entry || (entry.network && entry.network.receivedAt > receivedAt)) return;
+    entry.network = { status, receivedAt };
+  }
+
+  hasWeakNetwork(sidHash, now) {
+    const report = this.sessions.get(sidHash)?.network;
+    return report?.status === 'weak' && now - report.receivedAt < NETWORK_REPORT_AGE_MS;
+  }
 
   isOnline(sidHash, now) {
     const entry = this.sessions.get(sidHash);

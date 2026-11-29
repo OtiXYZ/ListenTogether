@@ -521,7 +521,8 @@ test('a slow seek resumes buffered audio before catching up to the moving room c
   audio.readyState = 4;
   let bufferedEnd = 42;
   audio.buffered = { length: 1, start: () => 40, end: () => bufferedEnd };
-  const player = new AudioPlayer(client, { audio, syncInterval: 0 });
+  let now = 0;
+  const player = new AudioPlayer(client, { audio, syncInterval: 0, monotonicNow: () => now });
   t.after(() => player.destroy());
   await flush();
 
@@ -540,8 +541,9 @@ test('a slow seek resumes buffered audio before catching up to the moving room c
   client.emit({ expectedPosition: 46 });
   assert.equal(player.getStatus().state, 'playing');
   assert.equal(audio.currentTime, 40, 'an unbuffered automatic correction cannot restart the wait');
-  assert.equal(audio.playbackRate, 1.02);
+  assert.equal(audio.playbackRate, 1, 'keep the current buffered source at its original rate');
 
+  now = 1000;
   bufferedEnd = 50;
   client.emit({ expectedPosition: 47 });
   assert.equal(audio.currentTime, 47, 'the room clock wins once buffered locally');

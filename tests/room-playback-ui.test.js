@@ -49,6 +49,18 @@ function shell(changes = {}) {
   });
 }
 
+test('room member rows show the weak network badge only for current confirmed room state', () => {
+  const ui = shell();
+  const members = [{ id: '听众' }, { id: '普通成员' }, { id: '慢网成员', weakNetwork: true }];
+  const render = () => MobileShell.prototype.renderRoomMembers.call(ui, members);
+  assert.match(render(), /慢网成员<span class="ms-room-weak-network" title="房间连接较慢，缓冲后自动跟上">弱网<\/span>/);
+  assert.equal((render().match(/ms-room-weak-network/g) || []).length, 1);
+  ui.state.connected = false;
+  ui.state.recoveringSync = true;
+  assert.match(render(), /正在恢复同步/);
+  assert.doesNotMatch(render(), /ms-room-weak-network/);
+});
+
 test('random room shows the editable entire pool, including current and unprepared songs', () => {
   const ui = shell({ queue: [tracks[2].id] });
   const html = ui.renderRoom();

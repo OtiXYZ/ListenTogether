@@ -1,3 +1,5 @@
+import { sameRecording } from '../public/song-versions.js';
+
 // Editorial fallback for listeners who have not saved or played any music yet.
 export const STARTER_TRACKS = [
   ['1330348068', '起风了', '冯沁苑(买辣椒也用券)', '起风了', 325.868, 'diGAyEmpymX8G7JcnElncQ==/109951163699673355.jpg'],
@@ -50,4 +52,46 @@ export function createTrackDiscovery({ searchTracks, now = Date.now }) {
     try { return await request; }
     finally { inFlight.delete(key); }
   };
+}
+
+const artistKey = value => value.normalize('NFKC').trim().toLowerCase();
+
+export function discoveryArtists(favorites, playlists) {
+  const seeds = new Map();
+  const add = (track, reason) => {
+    const artist = String(track?.artist || '').split(/\s+[&/·]\s+|[、]/u)[0].trim();
+    if (track?.platform === 'bilibili' || !artist || [...artist].length > 80
+      || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(artist) || artist === '未知艺术家') return;
+    const key = artistKey(artist);
+    if (!seeds.has(key)) seeds.set(key, { artist, reason });
+  };
+  // The historical list includes shared rooms. Only explicit library choices
+  // seed personal suggestions. Recent plays still help avoid repetitions.
+  for (const track of favorites.slice(0, 20)) add(track, 'favorite');
+  for (const list of playlists.slice(0, 12)) {
+    for (const track of list.tracks?.slice(0, 3) || []) add(track, 'playlist');
+  }
+  return Array.from(seeds.values()).slice(0, 2);
+}
+
+export function rankDiscovery(sources, known, editorial = STARTER_TRACKS) {
+  const groups = [...sources, { tracks: editorial, reason: 'editorial' }];
+  const available = groups.map(({ tracks, reason }) => ({
+    tracks: tracks.filter(track => !known.some(other => track.id === other.id || sameRecording(track, other))),
+    reason,
+  }));
+  const tracks = [];
+  for (let index = 0; index < 12; index++) {
+    for (const group of available) {
+      const candidate = group.tracks[index];
+      if (!candidate) continue;
+      const duplicate = tracks.findIndex(track => track.id === candidate.id || sameRecording(track, candidate));
+      if (duplicate < 0) tracks.push({ ...candidate, discoveryReason: group.reason });
+      else if (candidate.vip === false && tracks[duplicate].vip === true) {
+        tracks[duplicate] = { ...candidate, discoveryReason: tracks[duplicate].discoveryReason };
+      }
+    }
+  }
+  // Keep membership-marked tracks as fallback without claiming others are playable.
+  return tracks.sort((first, second) => Number(first.vip === true) - Number(second.vip === true)).slice(0, 24);
 }

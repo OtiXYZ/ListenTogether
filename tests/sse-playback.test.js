@@ -241,6 +241,7 @@ async function installAppExpiryHandler(client, player) {
   const target = new EventTarget();
   const noop = () => {};
   let timerDestroyed = false;
+  let discoveryCleared = false;
   const context = vm.createContext({ window: target, returningToLogin: false, cancelSearch: noop,
     platformAuth: null, mobileShell: null, bilibiliLibrary: null, lyricsPage: { close: noop, update: noop },
     sleepTimer: { destroy: () => { timerDestroyed = true; } },
@@ -249,9 +250,11 @@ async function installAppExpiryHandler(client, player) {
     document: { body: { classList: { remove: noop } }, querySelectorAll: () => [] },
     unsubscribe: null, audio: player, clearAndroidMediaState: noop, clearWebMediaState: noop,
     store: client, state: client.getState(), androidShell: false, $: () => ({}),
+    resetDiscovery: () => { discoveryCleared = true; },
     readSession: async () => ({}), renderLogin: noop, renderBrowserConnectionError: noop });
   vm.runInContext(`${teardown}\n${listener}`, context);
-  return { dispatch: event => target.dispatchEvent(event), context, timerDestroyed: () => timerDestroyed };
+  return { dispatch: event => target.dispatchEvent(event), context, timerDestroyed: () => timerDestroyed,
+    discoveryCleared: () => discoveryCleared };
 }
 
 test('explicit SSE and HTTP authentication failures invoke app teardown and stop native audio', async t => {
@@ -281,6 +284,7 @@ test('explicit SSE and HTTP authentication failures invoke app teardown and stop
       assert.equal(app.context.store, null);
       assert.equal(app.context.audio, null);
       assert.equal(app.timerDestroyed(), true);
+      assert.equal(app.discoveryCleared(), true);
       assert.equal(f.audio.paused, true);
       assert.equal(f.audio.src, '');
       f.sources[0].send('room', { room: { ...f.snapshot().room, revision: 99 } });

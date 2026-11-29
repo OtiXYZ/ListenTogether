@@ -56,6 +56,7 @@ const listeningSeconds = value => Number.isFinite(value) && value >= 0 ? value :
 const DEFAULT_VOLUME = .65;
 const PLAYLIST_OPEN_TIMEOUT = 14_000;
 const ROOM_SYNC_GRACE_MS = 5_000;
+const ROOM_NETWORK_SAMPLE_MAX_AGE = 45_000;
 const browserStorage = (name = 'localStorage') => { try { return globalThis[name] ?? null; } catch { return null; } };
 const browserSessionStorage = () => typeof window === 'undefined' ? null : browserStorage('sessionStorage');
 const storedVolume = value => Number.isFinite(value) ? clamp(value, 0, 1) : null;
@@ -143,7 +144,7 @@ export class ApiError extends Error {
 }
 
 /** Same-origin JSON only. A resolve response contains a CDN URL, never audio. */
-export async function apiRequest(path, { method = 'GET', body, signal, keepalive = false, fetchImpl = globalThis.fetch } = {}) {
+export async function apiRequest(path, { method = 'GET', body, signal, keepalive = false, roomNetwork, fetchImpl = globalThis.fetch } = {}) {
   if (!path.startsWith('/api/')) throw new ApiError('无效的请求地址。', { code: 'INVALID_PATH' });
   // The API requires JSON even for body-less mutations such as logout/DELETE.
   if (!['GET', 'HEAD'].includes(method.toUpperCase()) && body === undefined) body = {};
@@ -152,7 +153,11 @@ export async function apiRequest(path, { method = 'GET', body, signal, keepalive
     response = await fetchImpl(appPath(path), {
       method,
       credentials: 'same-origin',
-      headers: body === undefined ? { Accept: 'application/json' } : { Accept: 'application/json', 'Content-Type': 'application/json' },
+      headers: {
+        Accept: 'application/json',
+        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+        ...(roomNetwork ? { 'X-Tongpin-Room-Network': roomNetwork } : {}),
+      },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       cache: 'no-store',
       ...(keepalive ? { keepalive: true } : {}),
@@ -255,6 +260,7 @@ export class RoomClient {
     this._nextStreamAttemptAt = 0;
     this._streamFailures = 0;
     this._lastPollAt = -Infinity;
+    this._resetRoomNetwork();
     this._resume = () => {
       if (!this._active || this._visibilityTarget?.hidden) return;
       this._poll(true, { reactivate: true });
@@ -262,6 +268,7 @@ export class RoomClient {
     };
     this._saveListeningOnHide = () => {
       if (this._visibilityTarget?.hidden) {
+        this._resetRoomNetwork();
         this._saveListeningTime();
         void this._accountListening.sync({ force: true, keepalive: true });
       }
@@ -367,7 +374,9 @@ export class RoomClient {
       sourceSharing: room.sourceSharing || null,
       connected: this._connected,
       recoveringSync: this._recoveringSync(),
+      clockTrusted: this._serverClock.trusted,
       localRoomPaused: this._localRoomPaused,
+      joinedRoomId: this._joinedRoom?.id ?? null,
       scopeChanging: this._scopeChanging,
       scopeVersion: this._scopeGeneration,
     });
@@ -573,6 +582,32 @@ export class RoomClient {
     }
   }
 
+  _resetRoomNetwork() {
+    this._roomNetworkGeneration = (this._roomNetworkGeneration ?? 0) + 1;
+    this._roomNetwork = null;
+    this._roomNetworkReported = null;
+    this._roomNetworkPending = null;
+    this._roomNetworkSampleAt = -Infinity;
+    this._roomNetworkServerTime = -Infinity;
+  }
+
+  _sampleRoomNetwork(data, receivedAt, elapsed) {
+    const { serverReceivedAt, serverTime } = data;
+    if (!Number.isFinite(serverReceivedAt) || !Number.isFinite(serverTime) || serverTime <= this._roomNetworkServerTime) return;
+    const serverWork = serverTime - serverReceivedAt;
+    const delay = elapsed - serverWork;
+    if (serverWork < 0 || !Number.isFinite(delay) || delay < -5) return;
+    this._roomNetworkServerTime = serverTime;
+    this._roomNetworkSampleAt = receivedAt;
+    const level = delay >= 450 ? 'weak' : delay <= 250 ? 'normal' : null;
+    const pending = this._roomNetworkPending;
+    if (!level || level === this._roomNetwork) this._roomNetworkPending = null;
+    else if (pending?.level === level && receivedAt - pending.at <= ROOM_NETWORK_SAMPLE_MAX_AGE) {
+      this._roomNetwork = level;
+      this._roomNetworkPending = null;
+    } else this._roomNetworkPending = { level, at: receivedAt };
+  }
+
   async _request(path, options, timeout = this._requestTimeout) {
     const generation = this._generation;
     const scoped = this._soloFirst && (scopedPlaybackRequest.test(path)
@@ -582,6 +617,18 @@ export class RoomClient {
     const staleRequest = cause => new ApiError(generation !== this._generation ? '登录状态已更新，请重试。' : '播放环境已更新，请重试。', { code: 'SESSION_CHANGED', cause });
     const sequence = ++this._requestSequence;
     const sent = this._serverClock.begin();
+    const measureRoomNetwork = scoped && this._joinedRoom && this._user && path === '/api/room'
+      && (options?.method ?? 'GET') === 'GET' && !this._visibilityTarget?.hidden;
+    if (measureRoomNetwork && sent.monotonicTime - this._roomNetworkSampleAt > ROOM_NETWORK_SAMPLE_MAX_AGE) this._resetRoomNetwork();
+    const roomNetworkGeneration = this._roomNetworkGeneration;
+    const roomNetwork = measureRoomNetwork ? this._roomNetwork : null;
+    let roomResponseAt;
+    const send = this._fetch;
+    const fetchImpl = measureRoomNetwork ? async (url, init) => {
+      const response = await send(url, init);
+      roomResponseAt = this._monotonicClock();
+      return response;
+    } : send;
     const resolveQuery = path.startsWith('/api/resolve?') ? new URLSearchParams(path.slice('/api/resolve?'.length)) : null;
     const action = resolveQuery ? 'resolve' : path === '/api/bootstrap' ? 'bootstrap' : path === '/api/room' && !options?.method ? 'room-read' : 'request';
     const resolveFields = resolveQuery ? {
@@ -601,12 +648,31 @@ export class RoomClient {
     try {
       const requestPath = scoped ? this.playbackPath(path) : path;
       const observe = scoped && path === '/api/room' && options?.observe;
-      const data = await apiRequest(observe ? `${requestPath}&observe=1` : requestPath, { ...options, signal: controller.signal, fetchImpl: this._fetch });
+      const data = await apiRequest(observe ? `${requestPath}&observe=1` : requestPath, { ...options, roomNetwork, signal: controller.signal, fetchImpl });
       if (!current()) throw staleRequest();
       if (controller.signal.aborted) throw new DOMException('请求已取消。', 'AbortError');
       if (path === '/api/room' || path === '/api/bootstrap') this._validatePlaybackScope(data);
-      // A late snapshot cannot adjust either the room or the time base of a newer snapshot.
-      if (!data?.room || this._canApplyRoom(data.room, data.serverTime)) this._serverClock.observe(sent, data, sequence);
+      if (measureRoomNetwork && roomNetworkGeneration === this._roomNetworkGeneration
+        && !this._visibilityTarget?.hidden && Number.isFinite(data.room?.revision)) {
+        if (roomNetwork) this._roomNetworkReported = roomNetwork;
+        // An SSE snapshot may arrive first. That affects playback ordering, but
+        // the authenticated HTTP exchange still measures this room's transport.
+        this._sampleRoomNetwork(data, roomResponseAt, roomResponseAt - sent.monotonicTime);
+      }
+      // Catalog and media requests use different paths and cannot steer the room clock.
+      if ((path === '/api/room' || path === '/api/bootstrap') && data?.serverTime > this._roomServerTime
+        && this._canApplyRoom(data.room, data.serverTime)) {
+        const previouslyTrusted = this._serverClock.trusted;
+        const observed = this._serverClock.observe(sent, data, sequence);
+        const clockTrusted = this._serverClock.trusted;
+        if (previouslyTrusted !== clockTrusted) {
+          this.reportDiagnostic('clock-sample', {
+            action: observed ? 'accepted' : 'held', rtt: this._monotonicClock() - sent.monotonicTime,
+            clockOffset: this._serverClock.offset, clockTrusted,
+            serverWorkMs: Number.isFinite(data.serverReceivedAt) ? data.serverTime - data.serverReceivedAt : undefined,
+          });
+        }
+      }
       if (!['request', 'room-read'].includes(action) || (path === '/api/room' && options?.method)) {
         this.reportDiagnostic('http-result', { action, ...resolveFields, rtt: this._monotonicClock() - sent.monotonicTime, status: 200 });
       }
@@ -782,6 +848,7 @@ export class RoomClient {
     for (const controller of this._scopeRequests) controller.abort();
     this._scopeRequests.clear();
     this._joinedRoom = room;
+    this._resetRoomNetwork();
     const savedPause = restoreLocalPause && readPlayerPreferences(this._sessionStorage, LOCAL_ROOM_PAUSE_KEY);
     this._localRoomPaused = Boolean(room && savedPause?.roomId === room.id && savedPause?.user === this._user?.username);
     this._persistLocalRoomPause();
@@ -826,6 +893,7 @@ export class RoomClient {
   _suspendPlaybackSpace() {
     ++this._scopeGeneration;
     this._scopeSuspended = true;
+    this._resetRoomNetwork();
     this._resetRoomSync();
     this._closeStream();
     for (const controller of this._scopeRequests) controller.abort();
@@ -925,6 +993,7 @@ export class RoomClient {
     if (this._soloFirst) ++this._scopeGeneration;
     this._active = false;
     this._joinedRoom = null;
+    this._resetRoomNetwork();
     this._localRoomPaused = false;
     this._scopeChanging = false;
     this._scopeSuspended = false;
@@ -1100,7 +1169,11 @@ export class RoomClient {
       if (this._monotonicClock() >= staleAt) this._loseRoomSync('STALE_ROOM_SNAPSHOT', staleAt);
     }
     if (this._polling) return this._polling;
-    if (!force && this._streamOpen && this._connected && this._monotonicClock() - this._lastPollAt < this._heartbeatInterval) return Promise.resolve(this.getState());
+    const pendingNetworkCheck = this._joinedRoom && !this._visibilityTarget?.hidden
+      && (this._roomNetwork !== this._roomNetworkReported || this._roomNetworkPending?.level === 'weak'
+        || this._roomNetwork === 'weak' && this._roomNetworkPending !== null);
+    if (!force && !pendingNetworkCheck && this._streamOpen && this._connected
+      && this._monotonicClock() - this._lastPollAt < this._heartbeatInterval) return Promise.resolve(this.getState());
     const generation = this._generation;
     const scopeGeneration = this._scopeGeneration;
     const current = () => generation === this._generation && scopeGeneration === this._scopeGeneration;

@@ -25,7 +25,8 @@ import { MusicPagePanel } from './music-page-ui.js';
 import { OfflineLibrary } from './offline-library.js';
 import { SoloRadio } from './solo-radio.js';
 import { RoomPlaylistsPanel } from './room-playlists-ui.js';
-import { groupSongVersions } from './song-versions.js';
+import { groupSongVersions, sameRecording } from './song-versions.js';
+import { discoveryFeedback } from './discovery-feedback.js';
 
 initializeTheme(theme => {
   const selected = document.querySelector(`#info-dialog[open] .theme-picker input[value="${theme}"]`);
@@ -76,9 +77,10 @@ const sourceSharingPlatforms = [['netease', '网易云'], ['qq', 'QQ 音乐'], [
 let mobileShell=null,platformAuth=null,bilibiliLibrary=null;
 let returningToLogin=false;
 let starterTracks=[], soloPlayIntent=null, selectingSolo=false, roomInvite=null;
-let discovery={ tracks:[], artist:'', loading:false, expiresAt:0 };
+let discovery={ tracks:[], loading:false, lastHidden:'' };
+let discoveryTracks=null, discoveryPreference, discoveryUser, discoveryRequest, discoveryExpiresAt=0;
+let discoveryMutedArtists=[];
 let homeMusic={ feeds:{}, version:0 };
-let discoveryMuted=[];
 const DISCOVERY_FEEDBACK_KEY='tongpin-discovery-muted-artists:';
 let pendingFeedback, feedbackRetryAt=0;
 let usageExiting=false, connectingClient=null;
@@ -148,8 +150,8 @@ async function loadRecommendations(client) {
     const result=await apiRequest('/api/recommendations');
     if(client!==store)return;
     starterTracks=Array.isArray(result.tracks)?result.tracks:[];
-    if (!discovery.artist) discovery.expiresAt=0;
-    if (state) mobileShell?.update(state,audioStatus);
+    if (state && discoveryPreference && discoveryTracks===null) publishDiscovery(discovery.loading);
+    else if (state) mobileShell?.update(state,audioStatus);
   } catch { /* The personal library and search remain available. */ }
   if(client===store) void loadDiscoveries();
 }
@@ -207,60 +209,102 @@ function qqHomeAuthorizationChanged(result) {
 }
 
 document.addEventListener('visibilitychange', ()=>{
-  if (!document.hidden) void loadHomeMusic();
+  if (!document.hidden) { void loadHomeMusic(); void loadDiscoveries(); }
+  else discoveryRequest?.abort();
 });
 
-const primaryArtist=track=>track?.artist?.split(/\s+[&/·]\s+|、/u)[0]?.trim() || '';
+function resetDiscovery(username) {
+  discoveryRequest?.abort();
+  discoveryRequest=null;
+  discoveryExpiresAt=0;
+  discoveryTracks=null;
+  discoveryUser=username;
+  discoveryMutedArtists=[];
+  let storage;
+  if (username) {
+    try {
+      storage=globalThis.localStorage;
+      const saved=JSON.parse(storage?.getItem(DISCOVERY_FEEDBACK_KEY+username) || '[]');
+      if (Array.isArray(saved)) discoveryMutedArtists=saved.filter(artist=>typeof artist==='string');
+    } catch { /* Feedback remains available in memory with storage disabled. */ }
+  }
+  discoveryPreference=username ? discoveryFeedback(storage,username) : null;
+  discovery={ tracks:[], loading:false, lastHidden:discoveryPreference?.lastHidden || '' };
+}
 
-function mutedDiscoveryArtists() {
+function publishDiscovery(loading=false) {
+  const known=[...state.history.slice(0,20).map(trackById), ...state.liked.map(trackById)].filter(Boolean);
+  const tracks=(discoveryTracks ?? starterTracks.map(track=>({ ...track, discoveryReason:'editorial' })))
+    .filter(track=>!discoveryMutedArtists.includes(track.artist?.split(/\s+[&/·]\s+|、/u)[0]?.trim()))
+    .filter(track=>!known.some(item=>item.id===track.id || sameRecording(item,track)));
+  discovery={
+    tracks:discoveryPreference.visible(tracks),
+    loading,
+    lastHidden:discoveryPreference.lastHidden,
+  };
+  mobileShell?.update(state,audioStatus);
+}
+
+function discoveryCanLoad() {
+  if (state?.connected===false || state?.recoveringSync || state?.scopeChanging) return false;
+  const connection=navigator.connection;
+  if (connection?.saveData || /2g$/.test(connection?.effectiveType || '')) return false;
+  if (audioStatus.state==='loading' || audioStatus.pendingStart) return false;
+  const media=audio?.audio;
+  if (!audioStatus.weakNetwork || media?.paused!==false) return true;
   try {
-    const saved=JSON.parse(localStorage.getItem(DISCOVERY_FEEDBACK_KEY + state.user.username) || '[]');
-    return Array.isArray(saved) ? saved.filter(value=>typeof value==='string') : [];
-  } catch { return []; }
+    for (let index=0;index<media.buffered.length;index++) {
+      if (media.buffered.start(index)<=media.currentTime && media.buffered.end(index)-media.currentTime>=8) return true;
+    }
+  } catch { /* Invalidated media buffers take priority over discovery. */ }
+  return false;
 }
 
 async function loadDiscoveries() {
   const client=store;
-  if(!client || !state?.user || mobileShell?.tab!=='home' || document.hidden
-    || discovery.loading || Date.now()<discovery.expiresAt) return;
-  const candidates=[...state.history.slice(0, 12).map(trackById), ...state.liked.slice(0, 12).map(trackById),
-    ...state.playlists.flatMap(list=>list.tracks.slice(0, 4)), ...starterTracks];
-  const artist=candidates.map(primaryArtist).find(name=>name && [...name].length<=80 && !discoveryMuted.includes(name));
-  if(!artist) { discovery.expiresAt=Date.now()+45_000; return; }
-  const request={ tracks:[], artist, loading:true, expiresAt:0 };
-  discovery=request;
-  mobileShell.update(state,audioStatus);
+  const username=state?.user?.username;
+  if(!client || !username || mobileShell?.tab!=='home' || document.hidden) return;
+  if(discoveryUser!==username) resetDiscovery(username);
+  if(!discoveryRequest && Date.now()<discoveryExpiresAt) return;
+  if(!discoveryCanLoad()) {
+    discoveryRequest?.abort();
+    if(!discovery.loading && !discovery.tracks.length && starterTracks.length) publishDiscovery();
+    return;
+  }
+  if(discoveryRequest) return;
+  const controller=new AbortController();
+  discoveryRequest=controller;
+  const timeout=setTimeout(()=>controller.abort(),6500);
+  publishDiscovery(true);
   try {
-    const result=await apiRequest(`/api/recommendations?artist=${encodeURIComponent(artist)}`);
-    if(client!==store || discovery!==request) return;
-    const tracks=Array.isArray(result.tracks)?result.tracks:[];
-    const known=[...state.history.map(trackById), ...state.liked.map(trackById),
-      ...starterTracks, ...state.playlists.flatMap(list=>list.tracks)].filter(Boolean);
-    const names=new Set(known.map(track=>track.title.normalize('NFKC').toLowerCase()));
-    request.tracks=tracks.filter(track=>{
-      const title=track.title.normalize('NFKC').toLowerCase();
-      if (names.has(title)) return false;
-      names.add(title);
-      return true;
-    }).slice(0, 6);
-  } catch { /* The home recommendations and direct search stay available. */ }
-  finally {
-    if(client===store && discovery===request) {
-      request.loading=false;
-      request.expiresAt=Date.now()+(request.tracks.length?480_000:45_000);
-      mobileShell?.update(state,audioStatus);
+    const result=await apiRequest('/api/recommendations?view=discover',{ signal:controller.signal });
+    if(controller.signal.aborted || client!==store || discoveryRequest!==controller || state?.user?.username!==username) return;
+    const tracks=Array.isArray(result.tracks) ? result.tracks : [];
+    discoveryTracks=tracks.map(track=>({ ...track, discoveryReason:track.discoveryReason || 'editorial' }));
+    discoveryExpiresAt=Date.now()+480_000;
+  } catch {
+    if(!controller.signal.aborted) discoveryExpiresAt=Date.now()+45_000;
+  } finally {
+    clearTimeout(timeout);
+    if(client===store && discoveryRequest===controller && state?.user?.username===username) {
+      discoveryRequest=null;
+      if(discoveryExpiresAt<=Date.now()) discoveryExpiresAt=Date.now()+20_000;
+      publishDiscovery();
     }
   }
 }
 
 function suppressDiscovery(id) {
-  if (!discovery.tracks.some(track=>track.id===id)) return;
-  discoveryMuted=[...new Set([...discoveryMuted,discovery.artist])].slice(-40);
-  try { localStorage.setItem(DISCOVERY_FEEDBACK_KEY + state.user.username,JSON.stringify(discoveryMuted)); }
-  catch { /* The current list can still be dismissed. */ }
-  discovery={ tracks:[], artist:'', loading:false, expiresAt:0 };
-  mobileShell?.update(state,audioStatus);
-  void loadDiscoveries();
+  const track=discovery.tracks.find(item=>item.id===id);
+  if(!track || discoveryUser!==state?.user?.username) return;
+  discoveryPreference.hide(track);
+  publishDiscovery(discovery.loading);
+}
+
+function undoDiscovery() {
+  if(!discoveryPreference || discoveryUser!==state?.user?.username) return;
+  discoveryPreference.undo();
+  publishDiscovery(discovery.loading);
 }
 
 function continuation(snapshot) {
@@ -485,6 +529,7 @@ async function returnToLogin() {
   store?.disconnect();
   store=null;
   state=null;
+  resetDiscovery();
   homeMusic={ feeds:{}, version:0 };
   document.querySelectorAll('dialog[open]').forEach(d=>d.close());
   if (androidShell) renderAndroidConnection();
@@ -517,9 +562,8 @@ async function startSession(){
   if(usageExiting||!hasAcceptedUsage()){client.disconnect();return;}
   soloRadio.reset();
   store=client;state=store.getState();audioStatus={state:'idle',kind:null};starterTracks=[];soloPlayIntent=null;
-  discovery={ tracks:[], artist:'', loading:false, expiresAt:0 };
+  resetDiscovery(state.user.username);
   homeMusic={ feeds:{}, version:0 };
-  discoveryMuted=mutedDiscoveryArtists();
   roomInvite=null;
   sleepTimer=new SleepTimer({
     getState:()=>store===client ? state : null,
@@ -540,7 +584,7 @@ async function startSession(){
   mountMobileShell();
   audio=new AudioPlayer(store,{
     resolvePublicAudioURL: androidShell ? window.TongpinResolveNetEasePublicAudio : null,
-    onStatus:status=>{audioStatus=status;renderPlayback();maybeStartSoloTrack();},
+    onStatus:status=>{audioStatus=status;renderPlayback();maybeStartSoloTrack();void loadDiscoveries();},
     onError:report,onBlocked:()=>notify('浏览器需要你点一下播放，才能开始收听。'),
   });
   audioStatus=audio.getStatus();
@@ -956,6 +1000,7 @@ function mountMobileShell() {
     onMoveQueue:moveSoloQueue,
     onContinue:()=>state?.currentId && playSoloTrack(state.currentId),
     onSuppressDiscovery:suppressDiscovery,
+    onUndoDiscovery:undoDiscovery,
     onHome:()=>{ void loadDiscoveries(); void loadHomeMusic(); },
     onAddSolo:addTrackToRoom,
     onRoomResume:()=>store.resumeRoom(),
@@ -1036,6 +1081,7 @@ function renderPlayback() {
 function render(nextState) {
   if (!nextState?.user) return;
   state=nextState;
+  if (discoveryUser!==state.user.username) resetDiscovery(state.user.username);
   sleepTimer?.update(state);
   soloRadio.update(store,state);
   document.title=inSharedRoom()?`同频 · ${state.roomName}`:'同频 · 音乐播放器';
@@ -1600,6 +1646,7 @@ function stopForUsageExit(){
   connectingClient?.disconnect();
   connectingClient = null;
   state = null;
+  resetDiscovery();
   clearAndroidMediaState();
   clearWebMediaState();
   mobileShell?.destroy();
