@@ -775,7 +775,9 @@ export class MobileShell {
       <div class="ms-room-info-heading"><h2 id="ms-members-title">${icon('users')}一起听的人</h2><span class="ms-room-presence">${connected ? `${members.length} 人在线` : this.state.recoveringSync ? '正在恢复同步…' : '正在重连…'}</span></div>
       <ul class="ms-room-info-list">${members.length ? members.map(member => {
         const self = member.id === this.state.user.username;
-        return `<li class="ms-room-member">${this.avatar(member)}<div><strong>${escape(member.name || member.id)}${self ? '<span class="ms-room-self">你</span>' : ''}</strong>${connected ? memberVipBadges(member) : ''}<p>${self ? '已经在同一个房间' : '音乐让我们待在一起'}</p></div></li>`;
+        const networkBadge = connected && member.weakNetwork === true
+          ? '<span class="ms-room-weak-network" title="房间连接较慢，缓冲后自动跟上">弱网</span>' : '';
+        return `<li class="ms-room-member">${this.avatar(member)}<div><strong>${escape(member.name || member.id)}${self ? '<span class="ms-room-self">你</span>' : ''}${networkBadge}</strong>${connected ? memberVipBadges(member) : ''}<p>${self ? '已经在同一个房间' : '音乐让我们待在一起'}</p></div></li>`;
       }).join('') : '<li class="ms-room-info-empty">暂时没有在线成员</li>'}</ul>
     </section>`;
   }

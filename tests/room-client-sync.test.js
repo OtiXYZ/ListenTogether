@@ -329,6 +329,72 @@ test('visibility restoration, online and pageshow immediately fetch the latest r
   assert.equal(calls, 4);
 });
 
+test('room network reports require sustained transport delay and stay within the current room', async t => {
+  let now = 100_000;
+  let delay = 50;
+  let serverWork = 0;
+  const requests = [];
+  const roomId = 'cba0b410-ca69-45bf-949d-2d46ae95b3c4';
+  const sources = [];
+  const client = new RoomClient({ ...clientOptions, soloFirst: true, heartbeatInterval: 15_000, diagnostics: null,
+    clock: () => now,
+    eventSourceFactory: () => {
+      const source = new Source();
+      sources.push(source);
+      return source;
+    },
+    fetchImpl: async (path, options) => {
+      const target = new URL(path, 'http://localhost');
+      const scope = target.searchParams.get('space');
+      requests.push({ path: target.pathname, scope, method: options.method, report: options.headers['X-Tongpin-Room-Network'] });
+      if (target.pathname === '/api/spaces') return json({ room: { id: roomId, name: '房间' } });
+      const incoming = now + 10;
+      now += delay + serverWork;
+      return json(envelope({ playbackScope: scope, ...(scope === 'room' ? { roomId } : {}),
+        serverReceivedAt: incoming, serverTime: incoming + serverWork }));
+    } });
+  t.after(() => client.disconnect());
+  await client.connect();
+  await client.joinRoom('fixture-room');
+  sources.at(-1).dispatchEvent(new Event('open'));
+  assert.equal(requests.at(-1).report, undefined);
+
+  serverWork = 1_000;
+  await client.refresh();
+  assert.equal(requests.at(-1).report, undefined, 'one sample is insufficient');
+  await client._poll();
+  assert.equal(requests.at(-1).report, 'normal', 'server work is excluded and changes ride the next polling tick');
+  serverWork = 0;
+  delay = 490;
+  await client.refresh();
+  delay = 350;
+  await client._poll();
+  assert.equal(requests.at(-1).report, 'normal', 'one slow sample cannot label a listener');
+
+  delay = 480;
+  await client.refresh();
+  delay = 470;
+  await client._poll();
+  assert.equal(requests.at(-1).report, 'normal', 'the confirming sample was sent with the previous status');
+  delay = 350;
+  await client._poll();
+  assert.equal(requests.at(-1).report, 'weak');
+  await client.setRoomPlaybackMode('random');
+  assert.deepEqual(requests.at(-1), { path: '/api/room', scope: 'room', method: 'POST', report: undefined });
+
+  delay = 100;
+  await client.refresh();
+  assert.equal(requests.at(-1).report, 'weak');
+  await client._poll();
+  assert.equal(requests.at(-1).report, 'weak', 'one fast response does not clear a weak label');
+  await client._poll();
+  assert.equal(requests.at(-1).report, 'normal');
+  await client.goSolo();
+  assert.deepEqual(requests.at(-1), { path: '/api/room', scope: 'solo', method: 'GET', report: undefined });
+  await client.joinRoom('fixture-room');
+  assert.equal(requests.at(-1).report, undefined, 're-entry samples the new visit before reporting');
+});
+
 test('a previous session response cannot replace a new user, library, or clock', async () => {
   let finishOld;
   let calls = 0;

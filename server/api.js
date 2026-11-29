@@ -89,6 +89,7 @@ const UNKNOWN_RECHECK_MS = 60_000;
 const TRANSITION_GRACE_MS = 1_250;
 const TRANSITION_TIMEOUT_MS = 8_000;
 const TRANSITION_LEAD_MS = 750;
+const ROOM_NETWORK_HEADER = 'X-Tongpin-Room-Network';
 
 function stopSharing(offers, sidHash, platform) {
   if (!platform) { offers?.delete(sidHash); return; }
@@ -351,8 +352,13 @@ async function members(env, names, now, roomId) {
   const avatars = new Map(profiles.map(row => [row.username, parseJSON(row.avatar_json, null)]));
   // Use the full account roster so a listener arriving or leaving never reassigns colors.
   const colors = new Map(names.map((name, index) => [name, DEFAULT_AVATAR_COLORS[index] || `#${index.toString(16).padStart(6, '0')}`]));
+  // An active unclassified or normal device keeps its account from being marked weak.
+  const notWeak = roomId && new Set(onlineRows.filter(row => !env.PRESENCE?.hasWeakNetwork?.(row.sid_hash, now))
+    .map(row => row.username));
   return {
-    members: usernames.map(name => ({ id: name, name, color: colors.get(name), initials: [...name][0], avatar: avatars.get(name) || null })),
+    members: usernames.map(name => ({ id: name, name, color: colors.get(name), initials: [...name][0], avatar: avatars.get(name) || null,
+      ...(notWeak && !notWeak.has(name) ? { weakNetwork: true } : {}),
+    })),
     sessions: new Set(onlineRows.map(row => row.sid_hash)),
     visits: new Map(onlineRows.map(row => [row.username, env.PRESENCE?.visit?.(row.sid_hash)])),
   };
@@ -521,17 +527,18 @@ function playbackListeners(state, online) {
   return owner ? { ...online, sessions: new Set(online.sessions.has(owner) ? [owner] : []) } : online;
 }
 
-function transitionStatus(db, state, online, readiness, report) {
+function transitionStatus({ id, key }, state, online, readiness, report) {
   online = playbackListeners(state, online);
+  const firstReadyStarts = id !== ROOM_ID && !state.soloPlayback;
   const startedAt = state.transitionStartedAt;
   if (!Number.isSafeInteger(startedAt) || !state.current?.id) {
-    readiness.delete(db);
+    readiness.delete(key);
     return null;
   }
-  let barrier = readiness.get(db);
+  let barrier = readiness.get(key);
   if (barrier?.playbackVersion !== state.playbackVersion || barrier.currentId !== state.current.id || barrier.startedAt !== startedAt) {
     barrier = { playbackVersion: state.playbackVersion, currentId: state.current.id, startedAt, participants: new Set(online.sessions), ready: new Set() };
-    readiness.set(db, barrier);
+    readiness.set(key, barrier);
   }
   // Freeze the initial roster. A new or returning session can catch the shared
   // start without keeping the original listeners waiting for another report.
@@ -541,18 +548,22 @@ function transitionStatus(db, state, online, readiness, report) {
       barrier.ready.delete(sidHash);
     }
   }
-  if (report?.currentId === barrier.currentId && report.playbackVersion === barrier.playbackVersion && barrier.participants.has(report.sidHash)) {
-    barrier.ready.add(report.sidHash);
+  if (report?.currentId === barrier.currentId && report.playbackVersion === barrier.playbackVersion) {
+    // A late entrant can start a scoped room if it is ready; an unready
+    // entrant never enlarges the waiting roster.
+    if (firstReadyStarts && online.sessions.has(report.sidHash)) barrier.participants.add(report.sidHash);
+    if (barrier.participants.has(report.sidHash)) barrier.ready.add(report.sidHash);
   }
   const total = barrier.participants.size;
-  return { deadlineAt: startedAt + TRANSITION_TIMEOUT_MS, ready: barrier.ready.size, total, quorum: Math.ceil(total * 2 / 3) };
+  const quorum = firstReadyStarts && total > 0 ? 1 : Math.ceil(total * 2 / 3);
+  return { deadlineAt: startedAt + TRANSITION_TIMEOUT_MS, ready: barrier.ready.size, total, quorum };
 }
 
 function settleTransition(state, transition, now) {
   if (!transition) return false;
   const { deadlineAt, ready, total, quorum } = transition;
   const allReady = total > 0 && ready === total;
-  const quorumReady = total > 0 && ready >= quorum && now >= state.transitionStartedAt + TRANSITION_GRACE_MS;
+  const quorumReady = total > 0 && ready >= quorum && (quorum === 1 || now >= state.transitionStartedAt + TRANSITION_GRACE_MS);
   if (!allReady && !quorumReady && now < deadlineAt) return false;
   delete state.transitionStartedAt;
   state.playing = true;
@@ -594,6 +605,7 @@ async function saveCAS(db, revision, state, id = ROOM_ID) {
 }
 
 async function readRoom(db, online, clock, readiness, report, { id = ROOM_ID, key = db, random = Math.random } = {}) {
+  const space = { id, key };
   for (let attempt = 0; attempt < 4; attempt++) {
     const row = await roomRow(db, clock(), { id });
     // Choose a future start after the SQL reads so slow storage cannot eat
@@ -605,7 +617,7 @@ async function readRoom(db, online, clock, readiness, report, { id = ROOM_ID, ke
     const votes = row.state.votes.filter(name => active.has(name));
     let changed = previousNext !== row.state.queue[0]?.id || JSON.stringify(votes) !== JSON.stringify(row.state.votes);
     row.state.votes = votes;
-    const transition = transitionStatus(key, row.state, online, readiness, report);
+    const transition = transitionStatus(space, row.state, online, readiness, report);
     changed = clearInactiveSleepTimer(row.state, online) || changed;
     changed = settleTransition(row.state, transition, now) || changed;
     changed = reconcilePlayback(row.state, now, random) || changed;
@@ -614,7 +626,7 @@ async function readRoom(db, online, clock, readiness, report, { id = ROOM_ID, ke
     if (!changed && !qualified) return snapshot(row, online, now, transition, id);
     if (qualified) advanceFromVote(row, now, threshold, random);
     if (await saveCAS(db, row.revision, row.state, id)) {
-      return snapshot({ revision: row.revision + 1, state: row.state }, online, now, transitionStatus(key, row.state, online, readiness), id);
+      return snapshot({ revision: row.revision + 1, state: row.state }, online, now, transitionStatus(space, row.state, online, readiness), id);
     }
   }
   bad('room-busy', '房间正在更新，请稍后再试。', 409);
@@ -1285,7 +1297,7 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
       const { playlist, changed } = editRoomPlaylist(state, data, track && { ...withTrackVip(track), requestedBy: username }, bad);
       editedPlaylist = playlist;
       if (!changed) return {
-        room: snapshot(row, online, now, transitionStatus(space.key, state, online, readiness), space.id),
+        room: snapshot(row, online, now, transitionStatus(space, state, online, readiness), space.id),
         playlist, skipped: false,
       };
     } else if (data.action === 'room-playlist-start') {
@@ -1325,7 +1337,7 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
       if (state.soloPlayback.sleepAfter) state.soloPlayback.sleepAfter.trackId = track.id;
     } else if (data.action === 'room-playback-mode') {
       if (!changeRoomMode(state, data.mode, random) && !sleepChanged) {
-        return { room: snapshot(row, online, now, transitionStatus(space.key, state, online, readiness), space.id), skipped: false };
+        return { room: snapshot(row, online, now, transitionStatus(space, state, online, readiness), space.id), skipped: false };
       }
     } else if (data.action === 'enqueue' && randomRoom(state)) {
       const pool = roomPool(state);
@@ -1362,7 +1374,7 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
     } else if (soloAction) {
       const requested = track ? { ...withTrackVip(track), requestedBy: username } : null;
       if (!changeSoloPlayback(state, data, row.revision, now, { track: requested, playlist, random, sidHash, online: playbackListeners(state, online) }) && !sleepChanged) {
-        const transition = transitionStatus(space.key, state, online, readiness);
+        const transition = transitionStatus(space, state, online, readiness);
         return { room: snapshot(row, online, now, transition, space.id), skipped: false };
       }
     } else if (data.action === 'next' && solo) {
@@ -1419,7 +1431,7 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
     if (solo) boundSoloOrder(state, SOLO_QUEUE_LIMIT);
     if (await saveCAS(db, row.revision, state, space.id)) {
       if (bridge) return { track: xenoTrack(track) };
-      const transition = transitionStatus(space.key, state, online, readiness);
+      const transition = transitionStatus(space, state, online, readiness);
       return { room: snapshot({ revision: row.revision + 1, state }, online, now, transition, space.id),
         skipped, ...(editedPlaylist !== undefined ? { playlist: editedPlaylist } : {}) };
     }
@@ -2305,7 +2317,15 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         }, 200, headers);
       }
       if (path === '/api/room' && request.method === 'GET') {
-        const { room, space, owner } = await roomSnapshot(env, snapshotScope);
+        const network = request.headers.get(ROOM_NETWORK_HEADER);
+        const { room, space, owner } = await roomSnapshot(env, async time => {
+          const current = await snapshotScope(time);
+          if (current.space.kind === 'room' && scopedRequest && !request.signal.aborted
+            && request.headers.get('sec-fetch-site') !== 'cross-site' && (network === 'weak' || network === 'normal')) {
+            current.space.env.PRESENCE.reportNetwork(current.owner.sidHash, network, receivedAt);
+          }
+          return current;
+        });
         return timedJson({ ...playbackScopeReceipt(space), user: { username: owner.username }, room: withSharing(room, space, owner), serverTime: time });
       }
       if (path === '/api/room' && request.method === 'POST') {
