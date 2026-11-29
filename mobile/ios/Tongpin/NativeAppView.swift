@@ -2,6 +2,48 @@ import AVFoundation
 import MediaPlayer
 import SwiftUI
 
+private struct NativeRoomClock {
+    private struct Sample {
+        let at: ContinuousClock.Instant
+        let serverTime: Double
+        let networkDelay: Double
+    }
+
+    private var fallback: Sample?
+    private var samples: [Sample] = []
+
+    mutating func estimate(serverTime: Double, serverReceivedAt: Double?,
+                           requestStartedAt: ContinuousClock.Instant?, now: ContinuousClock.Instant) -> Double {
+        if fallback == nil { fallback = Sample(at: now, serverTime: serverTime, networkDelay: .infinity) }
+        if let requestStartedAt {
+            let serverDuration = serverTime - (serverReceivedAt ?? serverTime)
+            let delay = Self.milliseconds(requestStartedAt.duration(to: now)) - serverDuration
+            if serverDuration >= 0, (-5...1_000).contains(delay) {
+                samples.removeAll { $0.at.duration(to: now) > .seconds(120) }
+                let networkDelay = max(0, delay)
+                let bestDelay = min(networkDelay, samples.map(\.networkDelay).min() ?? .infinity)
+                if networkDelay <= bestDelay + max(10, bestDelay * 0.25) {
+                    samples.append(Sample(at: now, serverTime: serverTime + networkDelay / 2, networkDelay: networkDelay))
+                    if samples.count > 12 { samples.removeFirst(samples.count - 12) }
+                    let estimates = samples.filter { $0.networkDelay <= bestDelay + max(10, bestDelay * 0.25) }
+                        .map { $0.serverTime + Self.milliseconds($0.at.duration(to: now)) }.sorted()
+                    let midpoint = estimates.count / 2
+                    let center = estimates.count.isMultiple(of: 2)
+                        ? (estimates[midpoint - 1] + estimates[midpoint]) / 2 : estimates[midpoint]
+                    fallback = Sample(at: now, serverTime: center, networkDelay: bestDelay)
+                }
+            }
+        }
+        // Push frames describe playback intent. They cannot measure their own delivery delay.
+        return fallback.map { $0.serverTime + Self.milliseconds($0.at.duration(to: now)) } ?? serverTime
+    }
+
+    private static func milliseconds(_ duration: Duration) -> Double {
+        let parts = duration.components
+        return Double(parts.seconds) * 1_000 + Double(parts.attoseconds) / 1e15
+    }
+}
+
 
 private final class NetEaseRedirectDelegate: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
@@ -287,6 +329,7 @@ final class NativeAppModel: ObservableObject {
     private var snapshotGeneration = 0
     private var revision = 0
     private var acceptedServerTime = -Double.infinity
+    private var roomClock = NativeRoomClock()
     private var scopeGeneration = 0
     private var startAt: ContinuousClock.Instant?
     private var startTimestamp: Double?
@@ -542,6 +585,7 @@ final class NativeAppModel: ObservableObject {
         let generation = snapshotGeneration
         let playbackScope = scopeGeneration
         if roomId != nil { lastRoomRead = .now }
+        let requestStartedAt = ContinuousClock.now
         let result = try await request(scoped(includeLibrary ? "/api/bootstrap" : "/api/room"),
                                        timeout: roomId != nil && !includeLibrary ? 5 : 25)
         guard generation == snapshotGeneration, playbackScope == scopeGeneration else { return }
@@ -554,10 +598,10 @@ final class NativeAppModel: ObservableObject {
                 profileAvatar = user["avatar"] as? [String: Any]
             }
         }
-        applySnapshot(result, sync: sync)
+        applySnapshot(result, sync: sync, requestStartedAt: requestStartedAt)
     }
 
-    private func applySnapshot(_ result: [String: Any], sync: Bool = true) {
+    private func applySnapshot(_ result: [String: Any], sync: Bool = true, requestStartedAt: ContinuousClock.Instant? = nil) {
         guard let room = result["room"] as? [String: Any],
               result["playbackScope"] as? String == scope,
               result["roomId"] as? String == roomId,
@@ -572,7 +616,11 @@ final class NativeAppModel: ObservableObject {
         acceptedServerTime = serverTime
         lastRoomSnapshot = .now
         endRoomSyncRecovery()
-        applyRoom(room, serverTime: serverTime, sync: sync, recovered: recovering)
+        let estimatedTime = roomId == nil || measured?.isFinite != true ? serverTime : roomClock.estimate(
+            serverTime: serverTime, serverReceivedAt: (result["serverReceivedAt"] as? NSNumber)?.doubleValue,
+            requestStartedAt: requestStartedAt, now: lastRoomSnapshot
+        )
+        applyRoom(room, serverTime: estimatedTime, sync: sync, recovered: recovering)
     }
 
     private func applyRoom(_ room: [String: Any], serverTime: Double, sync: Bool, recovered: Bool) {
@@ -1326,7 +1374,8 @@ final class NativeAppModel: ObservableObject {
     }
 
     private func synchronizedPosition(of track: MusicTrack) -> Double {
-        let anchor = startAt ?? playbackSampleAt
+        guard isPlaying else { return playTime }
+        let anchor = max(startAt ?? playbackSampleAt, playbackSampleAt)
         let elapsed = anchor.duration(to: .now).components
         let progress = playTime + max(0, Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18)
         return track.duration > 0 ? min(progress, track.duration) : progress
@@ -1755,6 +1804,7 @@ final class NativeAppModel: ObservableObject {
         snapshotGeneration += 1
         revision = 0
         acceptedServerTime = -.infinity
+        roomClock = NativeRoomClock()
         endRoomSyncRecovery()
         lastRoomSnapshot = .now
         lastRoomRead = .now

@@ -9,7 +9,7 @@ import { dismissDialog, openSlidingDialog } from './dialog-slide.js';
 import { VoteProgress, voteProgressMarkup } from './vote-progress.js';
 import { homeDailyVisible, homeMusicSections, homeMusicTitle, renderHomeMusicPage, renderListeningHome, renderPrivateRoomGate } from './listening-home.js';
 
-export const TONGPIN_VERSION = '1.3.7';
+export const TONGPIN_VERSION = '1.3.8';
 export const ANDROID_DOWNLOAD_URL = 'https://music-direct.otisuki.xyz/music/downloads/Tongpin-Android-latest.apk';
 
 const GLYPHS = {
@@ -470,8 +470,8 @@ export class MobileShell {
         replacement?.setSelectionRange(searchInput.selectionStart, searchInput.selectionEnd, searchInput.selectionDirection);
       } else if (focusAction) {
         const replacement = [...page.querySelectorAll('[data-ms-action]')].find(b => b.dataset.msAction === focusAction && b.dataset.msId === focusId && b.dataset.msTab === focusTab && b.dataset.msView === focusView && !b.disabled);
-        const nextDiscovery = focusAction === 'suppress-discovery'
-          ? (page.querySelector('.listening-discovery [data-ms-action="suppress-discovery"]') || page.querySelector('.listening-discovery h2'))
+        const nextDiscovery = ['suppress-discovery', 'undo-discovery'].includes(focusAction)
+          ? (page.querySelector('.listening-discovery [data-ms-action="undo-discovery"]') || page.querySelector('.listening-discovery h2'))
           : null;
         const back = focused?.closest('.ms-home-feed-page') ? page.querySelector('.ms-detail-header [data-ms-action="back"]') : null;
         (replacement || nextDiscovery || back)?.focus({ preventScroll: true });
@@ -775,7 +775,9 @@ export class MobileShell {
       <div class="ms-room-info-heading"><h2 id="ms-members-title">${icon('users')}一起听的人</h2><span class="ms-room-presence">${connected ? `${members.length} 人在线` : this.state.recoveringSync ? '正在恢复同步…' : '正在重连…'}</span></div>
       <ul class="ms-room-info-list">${members.length ? members.map(member => {
         const self = member.id === this.state.user.username;
-        return `<li class="ms-room-member">${this.avatar(member)}<div><strong>${escape(member.name || member.id)}${self ? '<span class="ms-room-self">你</span>' : ''}</strong>${connected ? memberVipBadges(member) : ''}<p>${self ? '已经在同一个房间' : '音乐让我们待在一起'}</p></div></li>`;
+        const networkBadge = connected && member.weakNetwork === true
+          ? '<span class="ms-room-weak-network" title="房间连接较慢，缓冲后自动跟上">弱网</span>' : '';
+        return `<li class="ms-room-member">${this.avatar(member)}<div><strong>${escape(member.name || member.id)}${self ? '<span class="ms-room-self">你</span>' : ''}${networkBadge}</strong>${connected ? memberVipBadges(member) : ''}<p>${self ? '已经在同一个房间' : '音乐让我们待在一起'}</p></div></li>`;
       }).join('') : '<li class="ms-room-info-empty">暂时没有在线成员</li>'}</ul>
     </section>`;
   }
@@ -1624,7 +1626,7 @@ export class MobileShell {
     }
     const callback = { 'room-playlists': 'onRoomPlaylists', 'local-room-pause': 'onLocalRoomPause', 'add-room-history': 'onAddRoomHistory', play: 'onPlay', vote: 'onVote', mute: 'onMute', add: 'onAdd', remove: 'onRemove', like: 'onLike',
       'solo-play': 'onPlaySolo', 'solo-add': 'onAddSolo', 'room-leave': 'onRoomLeave', 'play-next': 'onPlayNext',
-      'play-collection': 'onPlayCollection', continue: 'onContinue', 'suppress-discovery': 'onSuppressDiscovery', 'copy-invite': 'onCopyInvite',
+      'play-collection': 'onPlayCollection', continue: 'onContinue', 'suppress-discovery': 'onSuppressDiscovery', 'undo-discovery': 'onUndoDiscovery', 'copy-invite': 'onCopyInvite',
       'solo-autoplay': 'onSoloAutoplay', 'shuffle-queue': 'onPlaybackOrder', 'repeat-queue': 'onPlaybackOrder', 'clear-solo-queue': 'onClearSoloQueue', 'save-track': 'onSaveTrack',
       'bilibili-preview': 'onPreviewBilibili', 'delete-playlist': 'onDeletePlaylist', 'playlist-remove-track': 'onRemovePlaylistTrack',
       'organize-playlist': 'onOrganizePlaylist', 'copy-imported-playlist': 'onCopyImportedPlaylist', 'save-queue-playlist': 'onSaveQueuePlaylist',

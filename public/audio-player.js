@@ -1,5 +1,5 @@
 import { isBilibiliMediaURL } from './app-path.js';
-import { driftCorrection, NEXT_PRELOAD_WINDOW } from './playback-sync.js';
+import { PlaybackDrift, NEXT_PRELOAD_WINDOW } from './playback-sync.js';
 import { LOUDNESS_STORAGE_KEY, loudnessGain, normalizedVolume } from './loudness.js';
 
 export const AUDIO_QUALITY_STORAGE_KEY = 'tongpin.audio-quality.v1';
@@ -159,6 +159,7 @@ function temporaryResolveFailure(error) {
 export class AudioPlayer {
   constructor(client, {
     onStatus, onError, onBlocked, onTrackEnded, audio = null, syncInterval = 250,
+    monotonicNow = () => performance.now(),
     resolvePublicAudioURL = null,
     eventTarget = typeof window !== 'undefined' ? window : null,
     visibilityTarget = typeof document !== 'undefined' ? document : null,
@@ -167,6 +168,8 @@ export class AudioPlayer {
   } = {}) {
     this.client = client;
     this.audio = audio || new Audio();
+    this._drift = new PlaybackDrift();
+    this._monotonicNow = monotonicNow;
     this._resolvePublicAudioURL = resolvePublicAudioURL;
     this.audio.preload = 'metadata';
     this._storage = storage;
@@ -229,16 +232,19 @@ export class AudioPlayer {
     this._playbackKey = null;
     this._endedKey = null;
     this._wasConnected = true;
-    this._heldRoomAudio = false;
     this._wasLocallyPaused = false;
     this._buffering = false;
     this._needsAlignment = false;
-    this._recoveringSeek = false;
     this._eventTarget = eventTarget;
     this._visibilityTarget = visibilityTarget;
     this._resume = () => {
       if (this._destroyed) return;
-      if (this._visibilityTarget?.hidden) { this._discardAlternate(); return; }
+      if (this._visibilityTarget?.hidden) {
+        this._discardAlternate();
+        this._drift.reset();
+        this._setRate(1);
+        return;
+      }
       this._sync(this._readPlaybackState());
     };
     this._stallSample = null;
@@ -264,7 +270,6 @@ export class AudioPlayer {
         this._listeningSample = null;
         this._finishAudioFade();
         this._buffering = true;
-        if (this.audio.seeking) this._recoveringSeek = true;
         this._bufferingSince ??= Date.now();
         if (this._alternate?.tier === 'lossless') this._discardAlternate(ALTERNATE_RETRY);
         this._releasePreload(this._next);
@@ -510,8 +515,9 @@ export class AudioPlayer {
   }
 
   _reportReady(state) {
-    if (!state.transition || state.connected === false || state.currentId !== this._currentId || this.currentTime >= .1
-      || !this._playbackActivated || !this.client.reportReady || !this._url
+    // Media in a joined room can be ready before this document has ever started playback.
+    if (!state.transition || state.connected === false || state.localRoomPaused || state.currentId !== this._currentId || this.currentTime >= .1
+      || (!state.joinedRoomId && !this._playbackActivated) || !this.client.reportReady || !this._url
       || this._kind !== 'full' || this.audio.readyState < 3 || this.audio.seeking || this.audio.error
       || (this.audio.currentSrc && this.audio.currentSrc !== this._url) || ['error', 'blocked'].includes(this._status.state)) return;
     const duration = Number(this.audio.duration);
@@ -887,33 +893,32 @@ export class AudioPlayer {
     this.audio.muted = muted;
     const connected = state.connected !== false;
     if (state.localRoomPaused) {
+      this._drift.reset();
       this._pause('pause-local-room');
       this._setRate(1);
     } else if (this._wasLocallyPaused) this._needsAlignment = true;
     this._wasLocallyPaused = state.localRoomPaused === true;
     if (this._sourceRecovery && this._sourceRecovery.scope !== state.scopeVersion) this._finishSourceRecovery();
     if (!connected && this._canHoldRoomAudio(state)) {
-      this._heldRoomAudio = true;
+      this._drift.reset();
       this._discardAlternate();
       this._setRate(1);
       this._observeTime();
       return;
     }
     if (!connected && !(state.scopeChanging && !state.currentId)) {
+      this._drift.reset();
       this._clearScheduledStart();
       this._discardNext();
       this._discardAlternate();
       this._pause('disconnected');
       this._setRate(1);
       this._wasConnected = false;
-      this._heldRoomAudio = false;
       if (state.currentId && !['error', 'blocked'].includes(this._status.state)) this._setStatus('disconnected', { message: '连接已中断，重连后将自动跟上房间。' });
       this._observeTime();
       return;
     }
     const reconnected = !this._wasConnected;
-    const heldRoomAudio = this._heldRoomAudio;
-    this._heldRoomAudio = false;
     if (!state.playing || this._scheduledStart?.at !== state.startAt) this._clearScheduledStart();
     this._wasConnected = true;
     const sharingAvailable = state.sourceSharing?.[state.current?.platform]?.active === true;
@@ -986,7 +991,6 @@ export class AudioPlayer {
     }
     if (!state.currentId || this._loading || this._sourceRecovery || this._ending) return;
     if (state.localRoomPaused) {
-      if (state.transition) this._reportReady(state);
       if (state.playing) this._preloadNext(state);
       if (this._kind === 'full' && !['error', 'blocked'].includes(this._status.state)) this._setStatus('local-paused');
       this._observeTime();
@@ -1011,7 +1015,7 @@ export class AudioPlayer {
       // A background WebView may recover media readiness without delivering canplay.
       this._buffering = false;
       this._bufferingSince = null;
-      this._correctDrift(heldRoomAudio && Math.abs(this.client.getExpectedPosition() - this.currentTime) > .55);
+      this._correctDrift();
       this._tryPlay();
       this._syncAlternate(state);
       this._preloadNext(state);
@@ -1194,20 +1198,17 @@ export class AudioPlayer {
     }
     const duration = Number(this.audio.duration);
     const target = Number.isFinite(duration) ? Math.min(expected, Math.max(0, duration)) : expected;
-    const correction = driftCorrection(this.currentTime, target, {
-      force: this._needsAlignment, playing: state.playing, playbackRate: this.audio.playbackRate,
+    const correction = this._drift.observe(this.currentTime, target, {
+      now: this._monotonicNow(), force: this._needsAlignment, playing: state.playing,
+      trusted: state.clockTrusted !== false && !this._visibilityTarget?.hidden,
+      targetBuffered: bufferedAhead(this.audio, target) >= .25,
     });
-    // Slow seeks can finish behind the moving room clock. Resume the decoded
-    // audio while the current room position loads, then realign within the buffer.
-    // A new playback intent still takes priority over this recovery.
-    if (this._recoveringSeek && !this._needsAlignment && state.playing && correction.seek !== null
-      && bufferedAhead(this.audio, correction.seek) < .25) {
-      this._setRate(target > this.currentTime ? 1.02 : .98);
-      return;
-    }
-    this._recoveringSeek = false;
     if (correction.seek !== null || correction.playbackRate !== this.audio.playbackRate) {
-      this._reportDiagnostic('drift-correction', { drift: target - this.currentTime, action: correction.seek !== null ? 'seek' : 'rate', playbackRate: correction.playbackRate });
+      this._reportDiagnostic('drift-correction', {
+        drift: target - this.currentTime, action: correction.seek !== null ? 'seek' : 'rate',
+        code: correction.reason || (state.clockTrusted === false ? 'clock-uncertain' : 'return-to-normal'),
+        playbackRate: correction.playbackRate,
+      });
     }
     this._setRate(correction.playbackRate);
     if (correction.seek !== null) {
