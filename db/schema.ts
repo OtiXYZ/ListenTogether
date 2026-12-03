@@ -74,6 +74,7 @@ export const userLibrary = sqliteTable("user_library", {
   username: text("username").primaryKey(),
   favoritesJson: text("favorites_json").notNull().default("[]"),
   historyJson: text("history_json").notNull().default("[]"),
+  soloListensJson: text("solo_listens_json").notNull().default("[]"),
 });
 
 export const accountListeningStats = sqliteTable("account_listening_stats", {
@@ -113,3 +114,13 @@ export const privateRoomSessions = sqliteTable("private_room_sessions", {
   sidHash: text("sid_hash").notNull().primaryKey().references(() => sessions.sidHash, { onDelete: "cascade" }),
   roomId: text("room_id").notNull().references(() => privateRooms.id, { onDelete: "cascade" }),
 }, (table) => [index("private_room_sessions_room_idx").on(table.roomId)]);
+
+export const roomRecapTracks = sqliteTable("room_recap_tracks", {
+  roomId: text("room_id").notNull().references(() => privateRooms.id, { onDelete: "cascade" }),
+  sequence: integer("sequence").notNull(),
+  sessionStartedAt: integer("session_started_at").notNull(),
+  sessionId: integer("session_id").notNull(),
+  ordinal: integer("ordinal").notNull(),
+  startedAt: integer("started_at").notNull(),
+  trackJson: text("track_json").notNull(),
+}, table => [primaryKey({ columns: [table.roomId, table.sequence] })]);

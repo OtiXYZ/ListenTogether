@@ -1,0 +1,1 @@
+ALTER TABLE `user_library` ADD `solo_listens_json` text DEFAULT '[]' NOT NULL;

@@ -868,18 +868,19 @@ export async function readPublicMusicPage({ platform, view, id, seed }, options 
   }
 
   if (view === 'album') {
+    const limit = Number.isInteger(options.trackLimit) ? Math.max(1, Math.min(MAX_IMPORT_TRACKS, options.trackLimit)) : MAX_IMPORT_TRACKS;
     let songs = [];
     let begin = 0;
     let total = 0;
     do {
-      const page = await qq('music.musichallAlbum.AlbumSongList', 'GetAlbumSongList', { albumMid: catalogId, begin, num: 100, order: 2 });
+      const page = await qq('music.musichallAlbum.AlbumSongList', 'GetAlbumSongList', { albumMid: catalogId, begin, num: Math.min(100, limit - begin), order: 2 });
       if (page.albumMid !== catalogId || !Array.isArray(page.songList)) throw unavailable();
       songs = songs.concat(page.songList);
       begin += page.songList.length;
       total = Number(page.totalNum);
       if (!page.songList.length) break;
-    } while (begin < total && begin < MAX_IMPORT_TRACKS);
-    const tracks = songs.slice(0, MAX_IMPORT_TRACKS).map(normalizeQQTrack);
+    } while (begin < total && begin < limit);
+    const tracks = songs.slice(0, limit).map(normalizeQQTrack);
     return { title: tracks.find(Boolean)?.album || (anchor?.albumId === catalogId ? anchor.album : ''),
       cover: qqAlbumCover(catalogId), tracks, truncated: songs.length < total };
   }

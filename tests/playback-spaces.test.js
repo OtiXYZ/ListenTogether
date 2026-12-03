@@ -16,7 +16,7 @@ const bilibili = { id: 'bilibili:BV1xK4y1C7V8', platform: 'bilibili', sourceId: 
 const origin = 'http://localhost:4180';
 const solo = '?space=solo';
 const inRoom = room => '?space=room&roomId=' + room.id;
-async function fixture(t, { usernames = '甲,乙,丙,旧端', playlist, searchTracks, resolveTrack, homeDaily, musicAccounts, random } = {}) {
+async function fixture(t, { usernames = '甲,乙,丙,旧端', playlist, searchTracks, resolveTrack, homeDaily, homeCharts, similarTracks, musicAccounts, random } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'tongpin-playback-spaces-'));
   const dbPath = join(directory, 'room.sqlite');
   let now = Date.UTC(2026, 10, 12, 0, 0, 0);
@@ -29,6 +29,8 @@ async function fixture(t, { usernames = '甲,乙,丙,旧端', playlist, searchTr
       importPlaylist: async () => playlist || ({ platform: 'netease', id: '321', title: '私人歌单', tracks: [ownTrack], total: 1 }),
       ...(searchTracks ? { searchTracks } : {}),
       ...(homeDaily ? { homeDaily } : {}),
+      ...(homeCharts ? { homeCharts } : {}),
+      ...(similarTracks ? { similarTracks } : {}),
       loadBilibiliLink: async () => bilibili,
       fetchBilibiliAudio: async () => new Response('media'),
       fetchLyrics: async () => ({ lrc: '[00:01]歌词' }),
@@ -651,6 +653,8 @@ test('homepage discovery improves authorized fixtures and lets each account hide
     musicAccounts: { cookie: (owner, platform) => owner.username === '授权失效' && platform === 'netease' ? 'expired-fixture' : '' },
     homeDaily: async () => ({ status: 'authorization-required', tracks: [] }),
     searchTracks: async artist => ({ tracks: stations.get(artist) || [] }),
+    homeCharts: async () => [],
+    similarTracks: async seed => stations.get(seed.artist) || [],
     resolveTrack: async track => ({
       kind: track.vip || track.id === 'netease:9401' ? 'preview' : 'full',
       url: 'https://m10.music.126.net/test.mp3',
@@ -773,4 +777,350 @@ test('parallel private rooms and same-account second devices receive only their 
     assert.ok(audit.some(event => event.kind === 'solo' && event.id === `solo:${usernames[i]}` && event.username === usernames[i]));
   }
   assert.equal(audit.length, 16);
+});
+
+for (const [mode, fixed] of [['sequential', false], ['random', true]]) {
+  test(`room suggestions for a ${fixed ? 'fixed' : 'private'} ${mode} room are scoped, manual and recording-aware`, async t => {
+    const artist = '房间歌手';
+    const makeTrack = (platform, sourceId, title, extra) => ({
+      platform, sourceId, id: `${platform}:${sourceId}`, title, artist, album: '录音室', duration: 180, ...extra,
+    });
+    const seed = makeTrack('qq', 'Seed', '第一首');
+    const pending = makeTrack('qq', 'Queued', '现有待播');
+    const candidate = makeTrack('netease', '10012', '晚风');
+    const counterpart = makeTrack('qq', 'Breeze', '晚风', { duration: 181 });
+    const live = makeTrack('qq', 'Live', '晚风', { album: 'Live' });
+    const provider = [makeTrack('netease', '10010', seed.title), makeTrack('netease', '10011', pending.title),
+      candidate, counterpart, live, makeTrack('qq', 'New', '白昼')];
+    const lookedUp = [];
+    const f = await fixture(t, { random: () => 0, searchTracks: async query => {
+      lookedUp.push(query);
+      return { tracks: provider, platforms: [] };
+    }, playlist: { platform: 'qq', id: '321', title: '我的', tracks: [seed, pending, counterpart], total: 3 } });
+    const alice = await f.login('甲'), bob = await f.login('乙'), outside = await f.login('丙');
+    const { room } = (await f.request('/api/spaces', alice, { action: 'create', name: '建议房间', code: 'SuggestionRoom' })).data;
+    if (fixed) await f.db.prepare("UPDATE room SET state_json = json_set(state_json, '$.fixedRoom', json('true')) WHERE id = ?").bind(room.id).run();
+    const route = '/api/room' + inRoom(room), url = '/api/room-suggestions' + inRoom(room);
+    if (mode === 'random') await f.request(route, alice, { action: 'room-playback-mode', mode });
+    await f.request('/api/spaces', bob, { action: 'join', code: 'SuggestionRoom' });
+    assert.equal((await f.request(url)).status, 401);
+    assert.equal((await f.request(url, outside)).status, 409);
+    assert.equal((await f.request('/api/room-suggestions' + solo, outside)).status, 409);
+    const empty = await f.request(url, alice);
+    assert.deepEqual(empty.data.tracks.map(track => track.reason), Array(3).fill('同频精选'));
+    assert.equal((await f.request(route, alice)).data.room.current, null);
+
+    await f.request('/api/playlists/import', alice, { url: 'qq:321' });
+    for (const track of [seed, pending]) assert.equal((await f.request(route, alice, { action: 'enqueue', trackId: track.id })).status, 200);
+    const before = (await f.request(route, alice)).data.room;
+    const { tracks, suggestionId } = (await f.request(url, alice)).data;
+    assert.deepEqual(lookedUp, [artist]);
+    assert.equal(tracks.length, 3);
+    assert.ok(tracks.some(track => track.id === candidate.id && track.reason.includes(artist)));
+    assert.ok(tracks.some(track => track.id === live.id));
+    assert.ok(tracks.every(track => ![seed.title, pending.title].includes(track.title)));
+    assert.equal(tracks.filter(track => sameRecording(track, candidate)).length, 1);
+    const after = (await f.request(route, alice)).data.room;
+    assert.equal(after.revision, before.revision);
+    assert.equal(after.playing, false);
+    const request = { action: 'enqueue', suggestionId, trackId: candidate.id };
+    assert.equal((await f.request(route, bob, request)).data.error.code, 'room-suggestions-stale');
+    assert.equal((await f.request('/api/room' + solo, alice, request)).status, 409);
+    await f.request(route, alice); // Restore this session to the room.
+    assert.equal((await f.request(route, alice, { ...request, trackId: pending.id })).data.error.code, 'room-suggestions-stale');
+    assert.equal((await f.request(route, alice, { action: 'enqueue', trackId: counterpart.id })).status, 200);
+    assert.equal((await f.request(route, alice, request)).data.error.code, 'already-queued');
+    assert.deepEqual((await f.request(url, alice)).data.tracks, []);
+    const other = { ...request, trackId: live.id };
+    assert.equal((await f.request(route, alice, other)).data.error.code, 'room-suggestions-stale');
+    assert.equal((await f.request(route, alice, { action: 'remove', trackId: counterpart.id })).status, 200);
+    const attempts = await Promise.all([f.request(route, alice, request), f.request(route, alice, request)]);
+    assert.deepEqual(attempts.map(item => item.status).sort(), [200, 409]);
+    const latest = (await f.request(route, bob)).data.room;
+    const list = mode === 'random' ? latest.roomPlayback.pool : latest.queue;
+    assert.equal(list.filter(track => sameRecording(track, candidate)).length, 1);
+    assert.equal(latest.current.id, seed.id);
+    assert.equal(latest.playing, false);
+    assert.equal((await f.request('/api/spaces', alice, { action: 'leave' })).status, 200);
+    assert.equal((await f.request(url, alice)).status, 409);
+  });
+}
+
+test('fixed room recaps record starts by session, survive restart and enqueue without moving the playing song', async t => {
+  const f = await fixture(t);
+  const alice = await f.login('甲');
+  const bob = await f.login('乙');
+  const outsider = await f.login('丙');
+  const { room } = (await f.request('/api/spaces', alice, { action: 'create', name: '共听回顾', code: 'recap-room' })).data;
+  const path = '/api/room' + inRoom(room);
+  const recaps = '/api/room-recaps' + inRoom(room);
+  const [a, b] = STARTER_TRACKS;
+  const action = async (cookie, body) => {
+    const result = await f.request(path, cookie, body);
+    assert.equal(result.status, 200, JSON.stringify(result.data));
+    return result.data.room;
+  };
+  const read = async cookie => {
+    const result = await f.request(recaps, cookie);
+    assert.equal(result.status, 200, JSON.stringify(result.data));
+    return result.data.entries;
+  };
+  assert.equal((await f.request(recaps, alice)).status, 409, 'ordinary rooms do not expose recaps');
+  await f.db.prepare("UPDATE room SET state_json = json_set(state_json, '$.fixedRoom', 1, '$.recent', json(?)) WHERE id = ?")
+    .bind(JSON.stringify([b]), room.id).run();
+  assert.equal((await f.request('/api/spaces', bob, { action: 'join', code: 'recap-room' })).status, 200);
+  await action(alice, { action: 'enqueue', trackId: a.id });
+  await action(bob, { action: 'enqueue', trackId: b.id });
+  assert.deepEqual(await read(alice), [], 'queued songs and legacy recent rows cannot become dated play events');
+  const initial = await action(alice, { action: 'play' });
+  assert.ok(initial.recapRevision > 0);
+  assert.equal(initial.recapMarker, undefined);
+  f.advance(1_000);
+  await action(alice, { action: 'pause' });
+  f.advance(10_000);
+  await action(alice, { action: 'play' });
+  await action(alice, { action: 'seek', position: a.duration - 1 });
+  f.advance(1_500);
+  const next = await action(alice);
+  assert.equal(next.current.id, b.id);
+  assert.equal(next.playing, false);
+  assert.equal((await read(bob)).length, 1, 'preparing alone is not a start');
+  await Promise.all([alice, bob].map(cookie => action(cookie, { action: 'ready', currentId: b.id, playbackVersion: next.playbackVersion })));
+  const [latest, first] = await read(alice);
+  assert.deepEqual([first.track.requestedBy, latest.track.requestedBy], ['甲', '乙']);
+  assert.deepEqual([first.ordinal, latest.ordinal], [1, 2]);
+  assert.equal(first.sessionId, latest.sessionId);
+  assert.ok(latest.startedAt > first.startedAt);
+  assert.equal((await f.request(recaps, outsider)).status, 409);
+  assert.equal((await f.request('/api/room-recaps' + solo, alice)).status, 409);
+  const unauthorized = await f.request(recaps, null);
+  assert.equal(unauthorized.status, 401);
+  f.restart();
+  assert.deepEqual(await read(bob), [latest, first]);
+  const playing = await action(bob);
+  const replay = { action: 'enqueue', trackId: first.track.id, recapSequence: first.sequence };
+  const updated = await action(bob, replay);
+  assert.equal(updated.current.id, playing.current.id);
+  assert.equal(updated.updatedAt, playing.updatedAt);
+  assert.equal(updated.playbackVersion, playing.playbackVersion);
+  assert.equal(updated.queue[0].requestedBy, '乙');
+  assert.equal((await f.request(path, bob, replay)).status, 409);
+  assert.equal((await f.request(path, bob, { ...replay, trackId: b.id })).status, 404);
+  const more = await f.request(recaps + '&before=' + latest.sequence, alice);
+  assert.deepEqual(more.data.entries, [first]);
+  await action(bob, { action: 'pause' });
+  f.advance(30 * 60 * 1_000);
+  await action(bob, { action: 'play' });
+  const newSession = (await read(bob))[0];
+  assert.equal(newSession.ordinal, 1);
+  assert.notEqual(newSession.sessionId, latest.sessionId);
+  assert.equal(newSession.track.requestedBy, '乙');
+  assert.equal((await f.request('/api/spaces', alice, { action: 'leave' })).status, 200);
+  assert.equal((await f.request(recaps, alice)).status, 409);
+  assert.equal((await f.request(path, alice, replay)).status, 409);
+  const other = (await f.request('/api/spaces', alice, { action: 'create', name: '另一个固定房间', code: 'another-recap' })).data.room;
+  await f.db.prepare("UPDATE room SET state_json = json_set(state_json, '$.fixedRoom', json('true')) WHERE id = ?").bind(other.id).run();
+  assert.deepEqual((await f.request('/api/room-recaps' + inRoom(other), alice)).data.entries, []);
+  assert.equal((await f.request('/api/room' + inRoom(other), alice, replay)).status, 404);
+});
+
+test('recap paging includes complete orders across midnight and replays an archived song into a random pool', async t => {
+  const f = await fixture(t);
+  const alice = await f.login('甲');
+  const { room } = (await f.request('/api/spaces', alice, { action: 'create', name: '跨天听', code: 'recap-midnight' })).data;
+  const path = '/api/room' + inRoom(room);
+  const recaps = '/api/room-recaps' + inRoom(room);
+  const first = { ...ownTrack, id: 'netease:98765000', sourceId: '98765000', requestedBy: '旧昵称' };
+  await f.db.prepare("UPDATE room SET state_json = json_set(state_json, '$.fixedRoom', json('true'), '$.current', json(?)) WHERE id = ?")
+    .bind(JSON.stringify(first), room.id).run();
+  f.advance((16 * 60 * 60 - 5) * 1000); // 23:59:55 in Shanghai
+  const action = async body => {
+    const result = await f.request(path, alice, body);
+    assert.equal(result.status, 200, JSON.stringify(result.data));
+    return result.data.room;
+  };
+  await action({ action: 'play' });
+  const tracks = STARTER_TRACKS.slice(0, 2);
+  for (let index = 0; index < 51; index++) {
+    const selected = tracks[index % tracks.length];
+    await action({ action: 'enqueue', trackId: selected.id });
+    const next = await action({ action: 'vote' });
+    f.advance(6000);
+    await action({ action: 'ready', currentId: selected.id, playbackVersion: next.playbackVersion });
+  }
+  const page = (await f.request(recaps, alice)).data;
+  assert.equal(page.entries.length, 50);
+  assert.deepEqual(page.entries.map(entry => entry.ordinal), Array.from({ length: 50 }, (_, i) => 52 - i));
+  const older = (await f.request(recaps + '&before=' + page.before, alice)).data;
+  assert.deepEqual(older.entries.map(entry => entry.ordinal), [2, 1]);
+  assert.equal(older.before, null);
+  const archived = older.entries.at(-1);
+  assert.equal(archived.track.id, first.id);
+  assert.equal(archived.track.requestedBy, '旧昵称');
+  assert.equal(archived.sessionId, page.entries[0].sessionId, 'midnight does not split continuous playback');
+  const dayInShanghai = at => new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai' }).format(at);
+  assert.notEqual(dayInShanghai(archived.startedAt), dayInShanghai(page.entries[0].startedAt));
+  await f.db.prepare("UPDATE room SET state_json = json_remove(state_json, '$.recent') WHERE id = ?").bind(room.id).run();
+  const playing = await action({ action: 'room-playback-mode', mode: 'random' });
+  const result = await action({ action: 'enqueue', trackId: archived.track.id, recapSequence: archived.sequence });
+  assert.equal(result.playbackVersion, playing.playbackVersion);
+  assert.equal(result.current.id, playing.current.id);
+  assert.equal(result.updatedAt, playing.updatedAt);
+  assert.equal(result.roomPlayback.pool.at(-1).requestedBy, '甲');
+  assert.equal(result.roomPlayback.pool.at(-1).id, archived.track.id);
+});
+
+test('a copied invitation cannot join an unrelated room that later reused its code', async t => {
+  const f = await fixture(t);
+  const owner = await f.login('甲'), visitor = await f.login('乙'), replacementOwner = await f.login('丙');
+  const code = '中文#&+旧口令';
+  const create = (cookie, name, code) => f.request('/api/spaces', cookie, { action: 'create', name, code });
+  const original = (await create(owner, '早先房间', code)).data.room;
+  const present = (await create(visitor, '另一个房间', '保持当前房间')).data.room;
+  await f.db.prepare('UPDATE private_rooms SET last_active_at = last_active_at - ? WHERE id = ?').bind(ROOM_ABSENCE_LIMIT + 1, original.id).run();
+  const replacement = (await create(replacementOwner, '后来房间', code)).data.room;
+  assert.notEqual(original.id, replacement.id);
+  const join = expectedRoomId => f.request('/api/spaces', visitor, { action: 'join', code, expectedRoomId });
+  const expired = await join(original.id);
+  assert.equal(expired.status, 404);
+  assert.equal(expired.data.error.code, 'room-code-not-found');
+  assert.equal((await f.request('/api/spaces', visitor)).data.room.id, present.id);
+  assert.equal((await join(replacement.id)).data.room.id, replacement.id);
+});
+
+test('leaving while room suggestion lookups are pending invalidates the response', async t => {
+  let notify, finish;
+  const started = new Promise(resolve => { notify = resolve; });
+  const f = await fixture(t, { searchTracks: () => new Promise(resolve => { finish = resolve; notify(); }) });
+  const cookie = await f.login('甲');
+  const { room } = (await f.request('/api/spaces', cookie, { action: 'create', code: 'Suggestion-pending', name: '请求中的房间' })).data;
+  await f.request('/api/room' + inRoom(room), cookie, { action: 'enqueue', trackId: STARTER_TRACKS[0].id });
+  const late = f.request('/api/room-suggestions' + inRoom(room), cookie);
+  await started;
+  await f.request('/api/spaces', cookie, { action: 'leave' });
+  finish({ tracks: [], platforms: [] });
+  const response = await late;
+  assert.equal(response.status, 409);
+  assert.equal(response.data.suggestionId, undefined);
+});
+
+test('confirmed solo completions survive playlist changes, process restart and rename, retaining repeated recordings in play order', async t => {
+  const { tracks: [a, b, c], f, alice, playlistId, read, change } = await transportFixture(t, 3);
+  const secondDevice = await f.login('甲');
+  const report = (track, version, cookie = alice, query = solo) => f.request('/api/history' + query, cookie,
+    { trackId: track.id, ...(version === undefined ? {} : { playbackVersion: version }) });
+  const saved = async (name = '甲') => JSON.parse((await f.db.prepare('SELECT solo_listens_json FROM user_library WHERE username = ?').bind(name).first()).solo_listens_json);
+  const play = async track => {
+    const staged = await change('play-list', { playlistId, trackId: track.id, ...intent(await read()) });
+    return change('play', intent(staged));
+  };
+  const end = async (track, version, reconcileFirst = false) => {
+    f.advance(Math.ceil(track.duration * 1000) + 1000);
+    if (reconcileFirst) await read();
+    const attempts = await Promise.all([report(track, version), report(track, version, secondDevice)]);
+    for (const result of attempts) assert.equal(result.data.soloListenVersion, version, JSON.stringify(result.data));
+  };
+
+  let active = await play(a);
+  await report(a); // Pre-upgrade clients and native clients may report history before an audio end.
+  await report(a, active.playbackVersion);
+  assert.deepEqual(await saved(), []);
+  const skipped = active.playbackVersion;
+  await change('next', intent(active));
+  await report(a, skipped);
+  assert.deepEqual(await saved(), []);
+
+  const room = (await f.request('/api/spaces', alice, { action: 'create', name: '共听', code: 'PrivateSoloHistory' })).data.room;
+  await f.request('/api/room' + inRoom(room), alice, { action: 'enqueue', trackId: c.id });
+  await report(c, 10, alice, inRoom(room));
+  assert.deepEqual(await saved(), []);
+  await f.request('/api/spaces', alice, { action: 'leave' });
+  active = await play(a);
+  await end(a, active.playbackVersion, true); // SSE has already transitioned to the next track.
+  active = await play(b); await end(b, active.playbackVersion);
+  active = await play(a); await end(a, active.playbackVersion, true);
+  const events = await saved();
+  assert.deepEqual(events.map(e => e.track.id), [a.id, b.id, a.id]);
+  assert.deepEqual(events.map(e => e.version), [...new Set(events.map(e => e.version))].sort((x, y) => y - x));
+  await change('play-list', { playlistId, trackId: c.id, ...intent(await read()) });
+  f.restart();
+  assert.deepEqual(await saved(), events);
+  const renamed = await f.request('/api/profile/name' + solo, alice, { username: '新昵称' });
+  assert.equal(renamed.status, 200, JSON.stringify(renamed.data));
+  assert.deepEqual(await saved('新昵称'), events);
+});
+
+test('a device without the solo output cannot confirm a playback generation for the listening profile', async t => {
+  const f = await fixture(t);
+  const owner = await f.login('甲'), peer = await f.login('甲');
+  const track = STARTER_TRACKS[0];
+  const first = solo + '&device=' + 'a'.repeat(32), second = solo + '&device=' + 'b'.repeat(32);
+  const start = await f.request('/api/room' + first, owner, { action: 'select', trackId: track.id });
+  const active = await f.request('/api/room' + first, owner, { action: 'play', ...intent(start.data.room) });
+  f.advance(Math.ceil(track.duration * 1000) + 1000);
+  const data = { trackId: track.id, playbackVersion: active.data.room.playbackVersion };
+  const wrong = await f.request('/api/history' + second, peer, data);
+  assert.equal(wrong.status, 200);
+  assert.equal(wrong.data.soloListenVersion, undefined);
+  const right = await f.request('/api/history' + first, owner, data);
+  assert.equal(right.data.soloListenVersion, data.playbackVersion);
+  const report = await f.request('/api/history' + first, owner, data);
+  assert.deepEqual(report.data, right.data);
+});
+
+test('solo listen history caps at fifty distinct playback generations and a retry does not write to SQLite', async t => {
+  const { tracks: [track], f, alice, read, change } = await transportFixture(t, 1);
+  const stored = async () => JSON.parse((await f.db.prepare('SELECT solo_listens_json FROM user_library WHERE username = ?').bind('甲').first()).solo_listens_json);
+  let current = await change('select', { trackId: track.id });
+  current = await change('playback-order', { repeat: 'one', ...intent(current) });
+  current = await change('play', intent(current));
+  const versions = [];
+  const send = version => f.request('/api/history' + solo, alice, { trackId: track.id, playbackVersion: version });
+  for (let i = 0; i < 52; i++) {
+    versions.unshift(current.playbackVersion);
+    f.advance(Math.ceil(track.duration * 1000) + 1000);
+    assert.equal((await send(current.playbackVersion)).data.soloListenVersion, current.playbackVersion);
+    if (i < 51) { current = await read(); current = await change('ready', intent(current)); }
+  }
+  assert.deepEqual((await stored()).map(entry => entry.version), versions.slice(0, 50));
+  const changes = async () => (await f.db.prepare('SELECT total_changes() AS total').first()).total;
+  const before = await changes();
+  assert.equal((await send(current.playbackVersion)).data.soloListenVersion, current.playbackVersion);
+  assert.equal(await changes(), before);
+});
+
+test('homepage candidates use a verified solo listen after restart and never use a room listen followed by a solo skip', async t => {
+  const [a, b] = STARTER_TRACKS;
+  const queries = [];
+  const f = await fixture(t, { homeCharts: async () => [], searchTracks: async () => ({ tracks: [] }),
+    similarTracks: async track => { queries.push(track.id); return [ownTrack]; } });
+  const who = await f.login('甲');
+  const privateRoom = (await f.request('/api/spaces', who, { action: 'create', name: '已听过', code: 'Room-history-only' })).data.room;
+  await f.request('/api/room' + inRoom(privateRoom), who, { action: 'enqueue', trackId: a.id });
+  assert.equal((await f.request('/api/history' + inRoom(privateRoom), who, { trackId: a.id })).status, 200);
+  await f.request('/api/spaces', who, { action: 'leave' });
+  const transport = async (action, data) => {
+    const response = await f.request('/api/room' + solo, who, { action, ...data });
+    assert.equal(response.status, 200, JSON.stringify(response.data));
+    return response.data.room;
+  };
+  let active = await transport('select', { trackId: a.id });
+  active = await transport('enqueue', { trackId: b.id });
+  active = await transport('play', intent(active));
+  f.advance(1000);
+  active = await transport('next', intent(active));
+  assert.equal(active.current.id, b.id);
+  if (active.transition) active = await transport('ready', intent(active));
+  assert.equal((await f.request('/api/recommendations?view=discover', who)).status, 200);
+  assert.deepEqual(queries, []);
+  f.advance(Math.ceil(b.duration*1000) + 1000);
+  const record = await f.request('/api/history' + solo, who, { trackId: b.id, playbackVersion: active.playbackVersion });
+  assert.equal(record.data.soloListenVersion, active.playbackVersion);
+  active = (await f.request('/api/room' + solo, who)).data.room;
+  await transport('play-list', { playlistId: 'history', trackId: a.id, ...intent(active) });
+  f.restart();
+  const home = await f.request('/api/recommendations?view=discover', who);
+  assert.equal(home.status, 200, JSON.stringify(home.data));
+  assert.deepEqual(queries, [b.id]);
+  assert.ok(home.data.tracks.some(track => track.id === ownTrack.id && track.reasonDetail === b.title));
 });

@@ -1,5 +1,6 @@
 import { isRandomRoom, roomRequestIds, roomTrackAdded, roomCanAdvance, roomPlaybackSettings } from './room-playback.js';
 import { BilibiliLibrary } from './bilibili-library.js';
+import { readRoomInvite, inviteLink, inviteAppIntent } from './room-invite.js';
 import { APP_BASE, appPath, appURL } from './app-path.js';
 import { RoomClient, soloDeviceId, clearSessionVolume, CATALOG, MEMBERS, formatTime, formatRoomActivityTime, apiRequest, playlistImportSummary, libraryPlaylists, canRefreshPlaylist } from './room-client.js';
 import { AudioPlayer, formatAudioQuality, updateAudioQualitySelect, audioQualityExplanation } from './audio-player.js';
@@ -24,6 +25,7 @@ import { applyHomeCoverContrast, refreshHomeCoverContrast } from './home-cover-c
 import { MusicPagePanel } from './music-page-ui.js';
 import { OfflineLibrary } from './offline-library.js';
 import { SoloRadio } from './solo-radio.js';
+import { RoomRecapsPanel } from './room-recaps-ui.js';
 import { RoomPlaylistsPanel } from './room-playlists-ui.js';
 import { groupSongVersions, sameRecording } from './song-versions.js';
 import { discoveryFeedback } from './discovery-feedback.js';
@@ -67,7 +69,7 @@ const platformMark = platform => ({ netease: '云', qq: 'Q', bilibili: 'B' })[pl
 const badge=p=>`<span class="platform-badge ${{ netease: 'netease', qq: 'qq', bilibili: 'bilibili' }[p] || ''}" title="${platformName(p)}" aria-label="来自${platformName(p)}"><i aria-hidden="true">${platformMark(p)}</i>${platformShortName(p)}</span>`;
 const safeImage=url=>{const fallback=appPath('assets/favicon.svg');if(!url)return fallback;try{const source=String(url).startsWith('/assets/')?appPath(url):url;const u=new URL(source,appURL(''));return u.protocol==='https:'||u.origin===location.origin?esc(u.href):fallback;}catch{return fallback;}};
 const $=s=>document.querySelector(s);
-const trackById=id=>CATALOG.find(t=>t.id===id)||starterTracks.find(t=>t.id===id)||discovery.tracks.find(t=>t.id===id)||homeMusicTrack(id);
+const trackById=id=>CATALOG.find(t=>t.id===id)||starterTracks.find(t=>t.id===id)||forYouTracks?.find(t=>t.id===id)||discovery.tracks.find(t=>t.id===id)||homeMusicTrack(id);
 const neteaseArtworkPath=id=>trackArtworkPath(id,path=>store?.playbackPath(path)||path);
 const homePath=location.pathname.endsWith('/music.html')?appPath('music.html'):APP_BASE;
 let store=null,audio=null,state=null,unsubscribe=null,toastTimer;
@@ -77,7 +79,12 @@ const sourceSharingPlatforms = [['netease', '网易云'], ['qq', 'QQ 音乐'], [
 let mobileShell=null,platformAuth=null,bilibiliLibrary=null;
 let returningToLogin=false;
 let starterTracks=[], soloPlayIntent=null, selectingSolo=false, roomInvite=null;
+const inviteCacheKey = 'tongpin.room-invite';
+let pendingRoomInvite = readRoomInvite(new URL(location.href));
+let inviteDialog = null;
+let nativeInviteSequence = null;
 let discovery={ tracks:[], loading:false, lastHidden:'' };
+let forYouTracks=null, discoveryProfileKey='';
 let discoveryTracks=null, discoveryPreference, discoveryUser, discoveryRequest, discoveryExpiresAt=0;
 let discoveryMutedArtists=[];
 let homeMusic={ feeds:{}, version:0 };
@@ -129,6 +136,7 @@ const lyricsPage=new LyricsPage({
 });
 
 const inSharedRoom=()=>state?.playbackScope==='room';
+const roomRecapsPanel = new RoomRecapsPanel({ escape: esc, closeIcon: icon('close') });
 const roomPlaylistsPanel = new RoomPlaylistsPanel({ escape: esc,
   renderClose: () => `<button class="icon-button" data-room-list="close" aria-label="关闭">${icon('close')}</button>`,
 });
@@ -140,9 +148,10 @@ const soloRadio = new SoloRadio({
   onUnavailable: () => notify('暂时没有新的相似歌曲。'),
 });
 function recommendations(snapshot) {
-  const libraryTracks = [...snapshot.liked.slice(0, 12).map(trackById), ...snapshot.history.slice(0, 12).map(trackById),
+  const fallback = [...snapshot.liked.slice(0, 6).map(trackById), ...starterTracks,
     ...snapshot.playlists.flatMap(list=>list.tracks.slice(0, 2))].filter(Boolean);
-  return [...new Map([...libraryTracks, ...starterTracks].map(track=>[track.id,track])).values()].slice(0, 12);
+  const rows = forYouTracks ?? [...new Map(fallback.map(track => [track.id, track])).values()];
+  return discoveryPreference ? discoveryPreference.visible(rows.filter(allowedDiscoveryArtist), 12) : rows.slice(0, 12);
 }
 
 async function loadRecommendations(client) {
@@ -218,6 +227,8 @@ function resetDiscovery(username) {
   discoveryRequest=null;
   discoveryExpiresAt=0;
   discoveryTracks=null;
+  forYouTracks=null;
+  discoveryProfileKey='';
   discoveryUser=username;
   discoveryMutedArtists=[];
   let storage;
@@ -232,15 +243,21 @@ function resetDiscovery(username) {
   discovery={ tracks:[], loading:false, lastHidden:discoveryPreference?.lastHidden || '' };
 }
 
+function allowedDiscoveryArtist(track) {
+  const primary=track.artist?.split(/\s+[&/·]\s+|、/u)[0]?.trim();
+  return !discoveryMutedArtists.includes(primary);
+}
+
 function publishDiscovery(loading=false) {
   const known=[...state.history.slice(0,20).map(trackById), ...state.liked.map(trackById)].filter(Boolean);
   const tracks=(discoveryTracks ?? starterTracks.map(track=>({ ...track, discoveryReason:'editorial' })))
-    .filter(track=>!discoveryMutedArtists.includes(track.artist?.split(/\s+[&/·]\s+|、/u)[0]?.trim()))
+    .filter(allowedDiscoveryArtist)
     .filter(track=>!known.some(item=>item.id===track.id || sameRecording(item,track)));
   discovery={
     tracks:discoveryPreference.visible(tracks),
     loading,
     lastHidden:discoveryPreference.lastHidden,
+    lastHiddenShelf:discoveryPreference.lastHiddenShelf,
   };
   mobileShell?.update(state,audioStatus);
 }
@@ -265,6 +282,17 @@ async function loadDiscoveries() {
   const username=state?.user?.username;
   if(!client || !username || mobileShell?.tab!=='home' || document.hidden) return;
   if(discoveryUser!==username) resetDiscovery(username);
+  const profileKey=JSON.stringify([state.soloListenVersion, state.liked.slice(0, 48), state.history.slice(0, 12),
+    state.playlists.map(list=>[list.id, list.updatedAt, list.tracks.length])]);
+  if(profileKey!==discoveryProfileKey) {
+    discoveryProfileKey=profileKey;
+    discoveryExpiresAt=0;
+    if(discoveryRequest) {
+      discoveryRequest.abort();
+      discoveryRequest=null;
+      publishDiscovery();
+    }
+  }
   if(!discoveryRequest && Date.now()<discoveryExpiresAt) return;
   if(!discoveryCanLoad()) {
     discoveryRequest?.abort();
@@ -280,6 +308,7 @@ async function loadDiscoveries() {
     const result=await apiRequest('/api/recommendations?view=discover',{ signal:controller.signal });
     if(controller.signal.aborted || client!==store || discoveryRequest!==controller || state?.user?.username!==username) return;
     const tracks=Array.isArray(result.tracks) ? result.tracks : [];
+    forYouTracks=Array.isArray(result.forYou) ? result.forYou : null;
     discoveryTracks=tracks.map(track=>({ ...track, discoveryReason:track.discoveryReason || 'editorial' }));
     discoveryExpiresAt=Date.now()+480_000;
   } catch {
@@ -294,10 +323,10 @@ async function loadDiscoveries() {
   }
 }
 
-function suppressDiscovery(id) {
-  const track=discovery.tracks.find(item=>item.id===id);
+function suppressDiscovery(id, shelf) {
+  const track=discovery.tracks.find(item=>item.id===id) || recommendations(state).find(item=>item.id===id);
   if(!track || discoveryUser!==state?.user?.username) return;
-  discoveryPreference.hide(track);
+  discoveryPreference.hide(track, shelf);
   publishDiscovery(discovery.loading);
 }
 
@@ -421,7 +450,8 @@ function renderLogin(){
     <form id="login-form" class="login-form">
       <span class="room-eyebrow">WELCOME TO OUR LITTLE ROOM</span>
       <h2>好久不见，来听歌吧。</h2>
-      <p>输入你的名字，打开个人音乐首页。</p>
+      <p>${pendingRoomInvite?.code ? '登录后即可加入' + esc(pendingRoomInvite.name ? '「' + pendingRoomInvite.name + '」' : '邀请的房间') + '。' : '输入你的名字，打开个人音乐首页。'}</p>
+      ${openInviteInAppButton()}
       <label class="form-label" for="username">你的名字</label>
       <input class="text-input" id="username" name="username" autocomplete="username" maxlength="24" placeholder="例如：听众" required autofocus/>
       <p class="form-error" id="login-error" role="alert"></p>
@@ -506,7 +536,7 @@ async function returnToLogin() {
   returningToLogin = true;
   feedbackRetryAt = 0;
   clearSessionVolume();
-  roomInvite=null;
+  rememberRoomInvite(null);
   sleepTimer?.destroy();
   sleepTimer=null;
   cancelSearch();
@@ -564,7 +594,7 @@ async function startSession(){
   store=client;state=store.getState();audioStatus={state:'idle',kind:null};starterTracks=[];soloPlayIntent=null;
   resetDiscovery(state.user.username);
   homeMusic={ feeds:{}, version:0 };
-  roomInvite=null;
+  roomInvite=savedRoomInvite(state.user.username);
   sleepTimer=new SleepTimer({
     getState:()=>store===client ? state : null,
     pause:intent=>client.pauseSoloForTimer(intent),
@@ -591,6 +621,7 @@ async function startSession(){
   audio.audio.id='client-audio';audio.audio.hidden=true;$('#app').append(audio.audio);
   if (offlineDialog?.open) releaseOnlineAudio = audio.silenceForPreview();
   unsubscribe=store.subscribe(render);render(state);
+  showPendingRoomInvite();
   void loadRecommendations(client);
   void client.watchPlaylistImports();
   if (androidShell) {
@@ -598,6 +629,108 @@ async function startSession(){
     catch { /* The room can open without native diagnostics. */ }
   }
 }
+function openInviteInAppButton() {
+  if (!pendingRoomInvite?.code || androidShell || !/Android/i.test(navigator.userAgent)) return '';
+  if (!['otisuki.xyz', 'music-direct.otisuki.xyz'].includes(location.hostname)) return '';
+  return `<a class="button outline" href="${esc(inviteAppIntent(pendingRoomInvite))}">用安卓应用打开</a>`;
+}
+
+function finishRoomInvite() {
+  pendingRoomInvite = null;
+  if (nativeInviteSequence !== null) {
+    window.TongpinNative?.postMessage(JSON.stringify({ type: 'TONGPIN_INVITE_HANDLED', sequence: nativeInviteSequence }));
+    nativeInviteSequence = null;
+  }
+  const url = new URL(location.href);
+  if (new URLSearchParams(url.hash.slice(1)).has('code')) url.hash = '';
+  for (const key of ['code', 'room', 'name']) url.searchParams.delete(key);
+  history.replaceState(history.state, '', url);
+}
+
+function rememberRoomInvite(invite) {
+  roomInvite = invite;
+  try {
+    if (invite) sessionStorage.setItem(inviteCacheKey, JSON.stringify({ username: state.user.username, ...invite }));
+    else sessionStorage.removeItem(inviteCacheKey);
+  } catch { /* Sharing still works until the tab closes. */ }
+}
+
+function savedRoomInvite(username) {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(inviteCacheKey));
+    return saved?.username === username && typeof saved.code === 'string' ? saved : null;
+  } catch { return null; }
+}
+
+function showPendingRoomInvite() {
+  const invite = pendingRoomInvite;
+  if (!invite || !state?.user || !store) return;
+  inviteDialog?.close();
+  const dialog = document.createElement('dialog');
+  dialog.className = 'music-library-dialog';
+  dialog.setAttribute('aria-labelledby', 'invite-heading');
+  inviteDialog = dialog;
+  const heading = invite.name ? '加入「' + invite.name + '」' : '加入一起听房间';
+  const clientAtOpen = store;
+  const currentRoom = state.joinedRoom;
+  const switching = currentRoom && currentRoom.id !== invite.id;
+  dialog.innerHTML = `<header class="dialog-header"><h2 id="invite-heading">${invite.invalid ? '这份房间邀请无效' : esc(heading)}</h2></header>
+    <div class="dialog-body"><p data-invite-description>${invite.invalid ? '请让朋友重新复制房间邀请。' : switching ? '加入后将离开当前房间。' : '加入后即可和朋友一起听。'}</p>
+    <p role="alert" class="form-error"></p><div class="settings-actions"><button type="button" class="button outline" data-dismiss>关闭</button>
+    ${invite.invalid ? '' : openInviteInAppButton() + '<button type="button" class="button primary" data-join>加入房间</button>'}</div></div>`;
+  if (!invite.invalid && !currentRoom) {
+    void apiRequest('/api/spaces').then(({ room }) => {
+      if (dialog.open && clientAtOpen === store && room && room.id !== invite.id) {
+        dialog.querySelector('[data-invite-description]').textContent = '加入后将离开「' + room.name + '」。';
+      }
+    }).catch(() => {});
+  }
+  dialog.querySelector('[data-dismiss]').onclick = () => dialog.close();
+  dialog.addEventListener('close', () => {
+    if (inviteDialog === dialog) {
+      inviteDialog = null;
+      if (store && !returningToLogin && pendingRoomInvite === invite) finishRoomInvite();
+    }
+    dialog.remove();
+  }, { once: true });
+  const join = dialog.querySelector('[data-join]');
+  if (join) join.onclick = async () => {
+    const client = store;
+    const errorNode = dialog.querySelector('[role="alert"]');
+    join.disabled = true;
+    dialog.querySelector('[data-dismiss]').disabled = true;
+    errorNode.textContent = '';
+    try {
+      await enterTogether(() => client.joinRoom(invite.code, invite.id), invite.code);
+      if (client !== store || pendingRoomInvite !== invite) return;
+      await mobileShell?.selectTab('room');
+      mobileShell?.showRoomTab('listen');
+      dialog.close();
+    } catch (error) {
+      if (error.status === 401) { void returnToLogin(); return; }
+      errorNode.textContent = error.code === 'room-code-not-found' ? '房间已过期或口令无效，请让朋友重新发一份邀请。' : (error.message || '暂时无法加入，请重试。');
+    } finally {
+      join.disabled = false;
+      dialog.querySelector('[data-dismiss]').disabled = false;
+    }
+  };
+  dialog.addEventListener('cancel', event => { if (join?.disabled) event.preventDefault(); });
+  document.body.append(dialog);
+  openSlidingDialog(dialog, 'up');
+}
+
+if (androidShell) window.TongpinOpenRoomInvite = (parameters, sequence) => {
+  const url = new URL(location.href);
+  url.hash = parameters;
+  const invite = readRoomInvite(url) || { invalid: true };
+  nativeInviteSequence = sequence;
+  pendingRoomInvite = invite;
+  history.replaceState(history.state, '', url);
+  if (store && state?.user) showPendingRoomInvite();
+  else if ($('#login-form')) renderLogin();
+  return true;
+};
+
 function currentPlaylist(){return state && libraryPlaylists(state).find(p=>`playlist:${p.id}`===state.view);}
 
 function refreshCompanionViews() {
@@ -826,20 +959,21 @@ async function enterTogether(action, code) {
   cancelSearch();
   await action();
   if(state?.joinedRoom?.id) {
-    roomInvite={ id:state.joinedRoom.id, code:code.trim() };
+    rememberRoomInvite({ id:state.joinedRoom.id, code:code.trim() });
     mobileShell?.update(state,audioStatus);
   }
 }
 
 async function leaveTogether() {
   await store.leaveRoom();
-  roomInvite=null;
+  rememberRoomInvite(null);
 }
 
 const canCopyInvite=snapshot=>Boolean(roomInvite && snapshot.joinedRoom?.id===roomInvite.id);
 async function copyRoomInvite() {
   if(!canCopyInvite(state))return;
-  const invite=`来同频一起听「${state.roomName}」\n房间口令：${roomInvite.code}\n打开同频，进入「一起听」并输入口令。`;
+  const url=inviteLink(appURL(''), { ...roomInvite, name: state.roomName });
+  const invite=`来同频一起听「${state.roomName}」\n${url}\n房间口令：${roomInvite.code}`;
   try {
     await navigator.clipboard.writeText(invite);
     notify('邀请已复制。');
@@ -1005,8 +1139,11 @@ function mountMobileShell() {
     onAddSolo:addTrackToRoom,
     onRoomResume:()=>store.resumeRoom(),
     onLocalRoomPause:toggleLocalRoomPause,
+    onRoomRecaps:()=>roomRecapsPanel.open(store),
     onRoomPlaylists:()=>roomPlaylistsPanel.open(store),
     onAddRoomHistory:addRoomHistoryTrack,
+    loadRoomSuggestions:signal=>store.roomSuggestions(signal),
+    onAddRoomSuggestion:(id,suggestionId)=>store.addRoomSuggestion(id,suggestionId),
     onRoomJoin:code=>enterTogether(()=>store.joinRoom(code),code),
     onRoomCreate:details=>enterTogether(()=>store.createRoom(details),details.code),
     onRoomLeave:leaveTogether,
@@ -1628,7 +1765,7 @@ function closeDialogs(){cancelSearch();document.querySelectorAll('dialog[open]')
 function stopForUsageExit(){
   usageExiting = true;
   clearSessionVolume();
-  roomInvite=null;
+  rememberRoomInvite(null);
   sleepTimer?.destroy();
   sleepTimer=null;
   cancelSearch();
