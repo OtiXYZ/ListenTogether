@@ -1372,7 +1372,7 @@ export class AudioPlayer {
     this._observeTime();
     this._setStatus('paused');
     this._onTrackEnded?.({ currentId: trackId, preview: false });
-    try { await this.client.recordHistory(trackId); }
+    try { await this.client.recordHistory(trackId, state.playbackVersion); }
     catch (error) { if (current()) this._onError?.(error); }
     if (!current() || this._readPlaybackState().localRoomPaused || this._readPlaybackState().connected === false) return;
     // Keep the version captured at the media event; a later seek must not be mistaken for its end.

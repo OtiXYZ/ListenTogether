@@ -64,6 +64,20 @@
       "when": 1795008849843,
       "tag": "0008_account_listening",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1796313733658,
+      "tag": "0009_room_recaps",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1796314221931,
+      "tag": "0010_solo_completed_listens",
+      "breakpoints": true
     }
   ]
 }

@@ -242,7 +242,7 @@ async function installAppExpiryHandler(client, player) {
   const noop = () => {};
   let timerDestroyed = false;
   let discoveryCleared = false;
-  const context = vm.createContext({ window: target, returningToLogin: false, cancelSearch: noop,
+  const context = vm.createContext({ window: target, returningToLogin: false, cancelSearch: noop, rememberRoomInvite: noop,
     platformAuth: null, mobileShell: null, bilibiliLibrary: null, lyricsPage: { close: noop, update: noop },
     sleepTimer: { destroy: () => { timerDestroyed = true; } },
     desktopVoteProgress: { destroy: noop },

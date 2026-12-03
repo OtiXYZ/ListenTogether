@@ -132,3 +132,35 @@ test('a solo client cannot mutate room playback mode', async () => {
   assert.equal(requests, 0);
   client.disconnect();
 });
+
+test('room suggestions hide stale loads, use the actual random pool and only add on click', async () => {
+  const { RoomSuggestions } = await import('../public/room-suggestions.js');
+  const pending = [];
+  let refreshes = 0;
+  const suggestions = new RoomSuggestions(signal => new Promise(resolve => pending.push({ signal, resolve })), () => refreshes++);
+  const state = { playbackScope: 'room', joinedRoom: { id: 'first' }, scopeVersion: 1, connected: true,
+    currentId: tracks[0].id, queue: [tracks[1].id], roomPlayback: { mode: 'random', pool: tracks } };
+  suggestions.update(state, true);
+  assert.equal(pending.length, 0, 'the prepared draw is one track even when the pool has two pending');
+  state.roomPlayback.pool = tracks.slice(0, 2);
+  suggestions.update(state, false);
+  assert.equal(pending.length, 0, 'background tabs are quiet');
+  suggestions.update(state, true);
+  suggestions.update(state, true);
+  assert.equal(pending.length, 1);
+  suggestions.update({ ...state, joinedRoom: { id: 'second' } }, true);
+  assert.ok(pending[0].signal.aborted);
+  const result = { suggestionId: 'new', tracks: [{ ...tracks[2], reason: '同频精选' }] };
+  pending[0].resolve({ ...result, suggestionId: 'old' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(suggestions.result, null);
+  pending[1].resolve(result);
+  await new Promise(resolve => setImmediate(resolve));
+  const ui = shell();
+  ui.roomSuggestions = suggestions;
+  assert.match(ui.renderRoom(), /同频精选/);
+  assert.match(ui.renderRoom(), /data-ms-action="add-room-suggestion" data-ms-id="netease:3" data-suggestion-id="new"/);
+  suggestions.update({ ...state, playbackScope: 'solo', joinedRoom: null }, true);
+  assert.doesNotMatch(ui.renderRoom(), /data-ms-action="add-room-suggestion"/);
+  assert.equal(refreshes, 1);
+});

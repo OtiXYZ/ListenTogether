@@ -1,0 +1,31 @@
+const roomIdPattern = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
+const codePattern = /^[^\p{C}\p{Z}]{4,64}$/u;
+
+export function readRoomInvite(url) {
+  const fragment = new URLSearchParams(url.hash.slice(1));
+  const params = fragment.has('code') ? fragment : url.searchParams;
+  if (!params.has('code')) return null;
+  const code = params.get('code').normalize('NFC');
+  const id = params.get('room') || '';
+  if (!codePattern.test(code) || (id && !roomIdPattern.test(id))
+    || ['code', 'room', 'name'].some(key => params.getAll(key).length > 1)) return { invalid: true };
+  const name = (params.get('name') || '').trim();
+  return { code, id, name: [...name].length <= 24 && !/[\p{C}]/u.test(name) ? name : '' };
+}
+
+export function inviteParameters({ code, id, name }) {
+  const params = new URLSearchParams({ code });
+  if (id) params.set('room', id);
+  if (name) params.set('name', name);
+  return params.toString();
+}
+
+export function inviteLink(appBase, invite) {
+  const url = new URL('join.html', appBase);
+  url.hash = inviteParameters(invite);
+  return url.href;
+}
+
+export function inviteAppIntent(invite) {
+  return 'intent://room?' + inviteParameters(invite) + '#Intent;scheme=tongpin;package=xyz.otisuki.tongpin;end';
+}

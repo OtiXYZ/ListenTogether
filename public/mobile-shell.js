@@ -1,3 +1,4 @@
+import { RoomSuggestions } from './room-suggestions.js';
 import { isRandomRoom, roomRequestIds, roomCanAdvance } from './room-playback.js';
 import { appPath, appURL } from './app-path.js';
 import { formatAudioQuality, isPlayingSharedAudio } from './audio-player.js';
@@ -147,6 +148,7 @@ function animateDiscoveries(page, before) {
 export class MobileShell {
   constructor(callbacks = {}) {
     this.callbacks = callbacks;
+    this.roomSuggestions = new RoomSuggestions(callbacks.loadRoomSuggestions, () => this.update(this.state, this.status));
     this.tab = 'home';
     this.roomTabs = document.documentElement.hasAttribute('data-tongpin-android');
     this.roomTab = 'listen';
@@ -290,6 +292,7 @@ export class MobileShell {
   }
 
   destroy() {
+    this.roomSuggestions.clear();
     this.media.removeEventListener('change', this.onResize);
     this.queueRailMedia.removeEventListener('change', this.onResize);
     document.fonts?.removeEventListener('loadingdone', this.onTitleResize);
@@ -362,6 +365,7 @@ export class MobileShell {
     this.root.classList.toggle('ms-dock-gradient', state.showDockGradient !== false);
     const roomVisible = this.tab === 'room' && this.inRoom;
     const gateVisible = this.tab === 'room' && !this.inRoom;
+    this.roomSuggestions.update(state, (roomVisible && (!this.roomTabs || this.roomTab === 'listen')) || this.sheet.open || this.queueRailOpen);
     this.recommendations = this.tab === 'home' ? this.callbacks.getRecommendations?.(state) || [] : [];
     this.continuation = this.tab === 'home' ? this.callbacks.getContinuation?.(state) : null;
     this.discoveries = this.tab === 'home' ? this.callbacks.getDiscoveries?.(state) || {} : {};
@@ -384,7 +388,9 @@ export class MobileShell {
         room: state.roomName, current: state.current, queue: state.queue, roomPlayback: state.roomPlayback, queueVip: state.queueVip, liked: state.liked, connected: state.connected,
         history: state.history, members: state.members,
         recentPlayed: roomVisible ? state.recentPlayed : undefined,
+        suggestions: roomVisible ? this.roomSuggestions.result : undefined,
         localRoomPaused: state.localRoomPaused, recoveringSync: state.recoveringSync,
+        hasRoomRecaps: Number.isSafeInteger(state.recapRevision),
         hasRoomPlaylists: Array.isArray(state.roomPlaylists),
         canCopyInvite: this.copyInviteAvailable, newRoomId: this.newRoomId,
         activities: roomVisible && (!this.roomTabs || this.roomTab === 'info') ? state.activities : undefined,
@@ -470,8 +476,10 @@ export class MobileShell {
         replacement?.setSelectionRange(searchInput.selectionStart, searchInput.selectionEnd, searchInput.selectionDirection);
       } else if (focusAction) {
         const replacement = [...page.querySelectorAll('[data-ms-action]')].find(b => b.dataset.msAction === focusAction && b.dataset.msId === focusId && b.dataset.msTab === focusTab && b.dataset.msView === focusView && !b.disabled);
+        const shelf = focused?.closest('[data-home-shelf]')?.dataset.homeShelf;
+        const feedbackSection = shelf && page.querySelector(`[data-home-shelf="${shelf}"]`);
         const nextDiscovery = ['suppress-discovery', 'undo-discovery'].includes(focusAction)
-          ? (page.querySelector('.listening-discovery [data-ms-action="undo-discovery"]') || page.querySelector('.listening-discovery h2'))
+          ? (feedbackSection?.querySelector('[data-ms-action="undo-discovery"]') || feedbackSection?.querySelector('h2'))
           : null;
         const back = focused?.closest('.ms-home-feed-page') ? page.querySelector('.ms-detail-header [data-ms-action="back"]') : null;
         (replacement || nextDiscovery || back)?.focus({ preventScroll: true });
@@ -807,7 +815,9 @@ export class MobileShell {
     const destination = random ? '点歌池' : '队列';
     const queued = new Set([this.state.currentId, ...roomRequestIds(this.state)]);
     const played = (this.state.recentPlayed || []).slice(0, 15);
-    return `<details class="ms-room-history">
+    const recap = Number.isSafeInteger(this.state.recapRevision) && this.callbacks.onRoomRecaps
+      ? '<button type="button" class="ms-room-command" data-ms-action="room-recaps" aria-haspopup="dialog">共听回顾</button>' : '';
+    return `${recap}<details class="ms-room-history">
       <summary>房间播放记录</summary>
       ${played.length ? `<ol>${played.map(track => `<li>
         <div><strong>${escape(track.title)}</strong>${track.artist ? `<span>${escape(track.artist)}</span>` : ''}</div>
@@ -868,8 +878,19 @@ export class MobileShell {
           hasPlaylists ? 'library-tab' : '',
           '从我的音乐点歌',
         )}
+        ${this.renderRoomSuggestions()}
       </section>
       </main>`;
+  }
+
+  renderRoomSuggestions() {
+    const result = this.roomSuggestions?.result;
+    if (!this.inRoom || !result) return '';
+    return `<section class="ms-room-suggestions" aria-label="点歌建议">
+      <h3>点歌建议</h3><ul>${result.tracks.map(track => `<li>
+        <div><strong>${escape(track.title)}</strong><span>${escape(track.artist)}</span><small>${escape(track.reason)}</small></div>
+        <button type="button" class="ms-text-button" data-ms-action="add-room-suggestion" data-ms-id="${escape(track.id)}" data-suggestion-id="${escape(result.suggestionId)}" aria-label="点播${escape(track.title)}">点这首</button>
+      </li>`).join('')}</ul></section>`;
   }
 
   renderRoomPoolNote() {
@@ -1214,7 +1235,7 @@ export class MobileShell {
     const { current, queueVip, playbackScope, connected, roomPlayback } = this.state;
     const random = isRandomRoom(this.state);
     const queue = roomRequestIds(this.state);
-    const key = JSON.stringify([playbackScope, current, queue, queueVip, connected, roomPlayback, random ? this.state.queue[0] : null]);
+    const key = JSON.stringify([playbackScope, current, queue, queueVip, connected, roomPlayback, random ? this.state.queue[0] : null, this.roomSuggestions?.result]);
     if (key === target.dataset.signature) {
       this.updateQueueOrder(target);
       return;
@@ -1251,6 +1272,7 @@ export class MobileShell {
         <div class="ms-sheet-list">${rows}</div>
         ${modal ? `<div class="ms-sheet-queue-blur" aria-hidden="true" inert><div>${rows}</div></div>` : ''}
       </div>` : ''}
+      ${this.renderRoomSuggestions()}
       ${count || current ? `<div class="ms-sheet-footer"><button class="ms-primary" data-ms-action="search">${icon('plus')}${random ? '添加到点歌池' : this.inRoom ? '继续点歌' : '搜索歌曲'}</button></div>`
         : `<div class="ms-sheet-list ms-sheet-empty">${this.inRoom
           ? this.empty(random ? '点歌池还是空的' : '下一首，等你来点', random ? '添加歌曲，和大家随机听。' : '把喜欢的歌，放给同频的人听。', 'search', '点一首歌')
@@ -1328,6 +1350,7 @@ export class MobileShell {
     }
     if (this.sheet.open) return;
     this.sheet.toggleAttribute('data-player-queue', modal);
+    this.roomSuggestions.update(this.state, true);
     this.renderQueue(this.sheet);
     openSlidingDialog(this.sheet, 'bottom');
     this.updateQueueToggle();
@@ -1339,6 +1362,7 @@ export class MobileShell {
     this.queueRail.inert = !open;
     this.queueRail.setAttribute('aria-hidden', String(!open));
     if (open) {
+      this.roomSuggestions.update(this.state, true);
       this.renderQueue(this.queueRail);
       this.queueRail.querySelector('[data-ms-action="close-queue"]').focus({ preventScroll: true });
     } else {
@@ -1624,7 +1648,7 @@ export class MobileShell {
       }[action]]?.();
       return;
     }
-    const callback = { 'room-playlists': 'onRoomPlaylists', 'local-room-pause': 'onLocalRoomPause', 'add-room-history': 'onAddRoomHistory', play: 'onPlay', vote: 'onVote', mute: 'onMute', add: 'onAdd', remove: 'onRemove', like: 'onLike',
+    const callback = { 'add-room-suggestion': 'onAddRoomSuggestion', 'room-recaps': 'onRoomRecaps', 'room-playlists': 'onRoomPlaylists', 'local-room-pause': 'onLocalRoomPause', 'add-room-history': 'onAddRoomHistory', play: 'onPlay', vote: 'onVote', mute: 'onMute', add: 'onAdd', remove: 'onRemove', like: 'onLike',
       'solo-play': 'onPlaySolo', 'solo-add': 'onAddSolo', 'room-leave': 'onRoomLeave', 'play-next': 'onPlayNext',
       'play-collection': 'onPlayCollection', continue: 'onContinue', 'suppress-discovery': 'onSuppressDiscovery', 'undo-discovery': 'onUndoDiscovery', 'copy-invite': 'onCopyInvite',
       'solo-autoplay': 'onSoloAutoplay', 'shuffle-queue': 'onPlaybackOrder', 'repeat-queue': 'onPlaybackOrder', 'clear-solo-queue': 'onClearSoloQueue', 'save-track': 'onSaveTrack',
@@ -1635,7 +1659,17 @@ export class MobileShell {
     this.pending.add(key);
     button.setAttribute('aria-busy', 'true');
     try {
-      if (action === 'play-collection') await this.callbacks[callback]?.(button.dataset.msPlaylistId, id);
+      if (action === 'add-room-suggestion') {
+        if (button.dataset.suggestionId !== this.roomSuggestions.result?.suggestionId) return;
+        try { await this.callbacks[callback](id, button.dataset.suggestionId); }
+        catch (error) {
+          if (!['already-queued', 'room-suggestions-stale'].includes(error.code)) throw error;
+          this.roomSuggestions.clear();
+          this.update(this.state, this.status);
+          if (error.code !== 'already-queued') throw error;
+        }
+      } else if (action === 'play-collection') await this.callbacks[callback]?.(button.dataset.msPlaylistId, id);
+      else if (action === 'suppress-discovery') await this.callbacks[callback]?.(id, button.closest('[data-home-shelf]')?.dataset.homeShelf);
       else if (action === 'solo-autoplay') await this.callbacks[callback]?.(this.state.playbackOrder?.autoContinue !== true);
       else if (action === 'shuffle-queue') await this.callbacks[callback]?.({ shuffle: this.state.playbackOrder?.shuffle !== true });
       else if (action === 'repeat-queue') await this.callbacks[callback]?.({ repeat: NEXT_REPEAT[button.dataset.mode] });

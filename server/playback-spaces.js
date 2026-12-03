@@ -245,7 +245,7 @@ export function createPlaybackSpaces({ bad, initialRoom }) {
         FROM private_rooms AS p JOIN room AS r ON r.id = p.id
         WHERE p.code_hash = ? AND (json_extract(r.state_json, '$.fixedRoom') = 1 OR p.last_active_at > ?)`)
         .bind(codeHash, time - ROOM_ABSENCE_LIMIT).first();
-      if (!room) {
+      if (!room || (data.expectedRoomId !== undefined && data.expectedRoomId !== room.id)) {
         recordCodeMiss(db, session.username, time);
         bad('room-code-not-found', '没有找到这个房间，请检查房间码。', 404);
       }
