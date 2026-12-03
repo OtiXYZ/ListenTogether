@@ -61,7 +61,7 @@ const browserStorage = (name = 'localStorage') => { try { return globalThis[name
 const browserSessionStorage = () => typeof window === 'undefined' ? null : browserStorage('sessionStorage');
 const storedVolume = value => Number.isFinite(value) ? clamp(value, 0, 1) : null;
 const pendingPlaylistImport = job => job.status === 'queued' || job.status === 'running';
-const scopedPlaybackRequest = /^\/api\/(?:bootstrap|room|room-playlists|music-page|resolve|artwork|lyrics|versions|favorites(?:\/bilibili)?|history)(?:\?|$)/;
+const scopedPlaybackRequest = /^\/api\/(?:bootstrap|room|room-recaps|room-playlists|room-suggestions|music-page|resolve|artwork|lyrics|versions|favorites(?:\/bilibili)?|history)(?:\?|$)/;
 
 export function soloDeviceId(storage, navigation = globalThis.performance) {
   const key = 'tongpin-solo-output-device';
@@ -210,6 +210,7 @@ export class RoomClient {
     this._visibilityTarget = visibilityTarget;
     this._resolvePublicQQ = resolvePublicQQ;
     this._soloFirst = soloFirst;
+    this._soloListenVersion = 0;
     this._deviceId = deviceId;
     this._syncListeningStats = syncListeningStats;
     this._joinedRoom = null;
@@ -413,6 +414,7 @@ export class RoomClient {
       liked: this._library.favorites.map(track => track.id),
       bilibiliVideos: this._library.favorites.filter(track => track.platform === 'bilibili'),
       history: this._library.history.map(track => track.id),
+      soloListenVersion: this._soloListenVersion,
       requestedBy: Object.fromEntries([room.current, ...room.queue, ...(room.roomPlayback?.pool || [])].filter(Boolean).map(track => [track.id, track.requestedBy])),
       view: this._view,
       roomName: room.roomName || '把日子慢慢听',
@@ -441,6 +443,7 @@ export class RoomClient {
       scopeVersion: this._scopeGeneration,
       roomPlaylists: this._joinedRoom && Array.isArray(room.roomPlaylists) ? room.roomPlaylists : null,
       lastRoomPlaylistId: this._joinedRoom ? room.lastRoomPlaylistId ?? null : null,
+      recapRevision: this._joinedRoom && Number.isSafeInteger(room.recapRevision) ? room.recapRevision : null,
       recentPlayed: this._joinedRoom && Array.isArray(room.recentPlayed) ? room.recentPlayed : [],
       roomPlayback: this._soloFirst && !this._joinedRoom ? null : room.roomPlayback || null,
       playbackOrder: this._soloFirst && !this._joinedRoom ? room.playbackOrder || null : null,
@@ -744,7 +747,7 @@ export class RoomClient {
   }
 
   createRoom({ name, code } = {}) { return this._changeSpace({ action: 'create', name, code }); }
-  joinRoom(code) { return this._changeSpace({ action: 'join', code }); }
+  joinRoom(code, expectedRoomId) { return this._changeSpace({ action: 'join', code, ...(expectedRoomId ? { expectedRoomId } : {}) }); }
   resumeRoom() {
     if (this._joinedRoom && !this._scopeSuspended) return Promise.resolve(this.getState());
     return this._changeSpace();
@@ -1293,6 +1296,10 @@ export class RoomClient {
     return this._roomAction({ action: 'seek', position: Math.max(0, position) });
   }
   addTrack(trackId, { pageId } = {}) { return this._roomAction({ action: 'enqueue', trackId, pageId }); }
+  roomSuggestions(signal) { return this._request('/api/room-suggestions', { signal }, 10_000); }
+  addRoomSuggestion(trackId, suggestionId) {
+    return this._roomAction({ action: 'enqueue', trackId, suggestionId });
+  }
   musicPage(query, { signal } = {}) {
     return this._request('/api/music-page?' + new URLSearchParams(query), { signal }, 10_000);
   }
@@ -1380,6 +1387,11 @@ export class RoomClient {
   removeTrack(trackId) { return this._roomAction({ action: 'remove', trackId }); }
   voteSkip() { return this._roomAction({ action: 'vote', currentId: this._room.current?.id ?? null }); }
   setRoomName(name) { return this._roomAction({ action: 'rename', name }); }
+  readRoomRecaps(before, signal) {
+    const query = before == null ? '' : '?before=' + encodeURIComponent(before);
+    return this._request('/api/room-recaps' + query, { signal });
+  }
+  enqueueRecapTrack(trackId, recapSequence) { return this._roomAction({ action: 'enqueue', trackId, recapSequence }); }
   async readRoomPlaylist(id, { signal } = {}) {
     const data = await this._request('/api/room-playlists?id=' + encodeURIComponent(id), { signal });
     return data.playlist;
@@ -1420,8 +1432,11 @@ export class RoomClient {
     this._emit();
     return { ok: true, ...data };
   }
-  async recordHistory(trackId) {
-    const data = await this._request('/api/history', { method: 'POST', body: { trackId } });
+  async recordHistory(trackId, playbackVersion) {
+    const soloEnd = this._soloFirst && !this._joinedRoom && Number.isSafeInteger(playbackVersion);
+    const body = soloEnd ? { trackId, playbackVersion } : { trackId };
+    const data = await this._request('/api/history', { method: 'POST', body });
+    if (Number.isSafeInteger(data.soloListenVersion)) this._soloListenVersion = Math.max(this._soloListenVersion, data.soloListenVersion);
     this._library.history = data.history || [];
     this._rebuildCatalog();
     this._emit();

@@ -56,7 +56,24 @@ export function homeMusicTitle(id) {
 
 const DISCOVERY_REASONS = new Map([
   ['favorite', '来自收藏歌手'], ['playlist', '来自歌单歌手'], ['editorial', '同频精选'],
+  ['favorite-track', '你收藏的歌'], ['solo-track', '最近独听过'], ['solo-repeat', '独听时反复播放'],
+  ['solo-transition', '你曾接着听'], ['album-next', '同专辑后续曲目'], ['solo-artist', '最近独听的歌手'],
+  ['playlist-track', '来自你的歌单'], ['playlist-neighbor', '和喜欢的歌收在同一张歌单'],
+  ['playlist-neighbor-artist', '来自相关歌单中的歌手'], ['similar-track', '相似歌曲'], ['shared-seeds', '符合多首歌的偏好'], ['chart', '来自热歌榜'],
 ]);
+
+function recommendationReason(track) {
+  const label = DISCOVERY_REASONS.get(track.discoveryReason);
+  if (!label) return '';
+  const detail = track.reasonDetail;
+  if (!detail) return label;
+  if (['similar-track', 'shared-seeds'].includes(track.discoveryReason)) {
+    return `和《${detail}》相似` + (track.alsoReason ? ' · ' + track.alsoReason : '');
+  }
+  if (track.discoveryReason === 'chart') return detail;
+  if (track.discoveryReason === 'solo-transition') return `你曾在《${detail}》之后播放`;
+  return label + ' · ' + detail;
+}
 
 function trackRows({ attr, image, icon, badge, currentId, queue = [], connected = true, saveTrack = false, inRoom = false }) {
   const queued = new Set(queue);
@@ -67,13 +84,13 @@ function trackRows({ attr, image, icon, badge, currentId, queue = [], connected 
     const title = escape(track.title);
     const current = track.id === currentId;
     const added = current || queued.has(track.id);
-    const reason = discovery && DISCOVERY_REASONS.get(track.discoveryReason);
+    const reason = discovery && recommendationReason(track);
     return `<li class="listening-track" data-listening-track="${id}">
       ${ranked ? `<span class="listening-track-rank" aria-label="第 ${index + 1} 名">${index + 1}</span>` : ''}
       <button type="button" class="listening-track-play" ${attr}-action="${inRoom ? 'add' : 'solo-play'}" ${attr}-id="${id}"
         aria-label="${inRoom ? '点歌' : '播放'}：${title}" ${connected === false || (inRoom && added) ? 'disabled' : ''}>
         <span class="listening-art">${image(track)}<span>${icon(current ? 'wave' : 'play')}</span></span>
-        <span class="listening-copy"><strong>${title}</strong><small><span class="listening-artist">${escape(track.artist)}</span>${badge(track.platform)}</small>${reason ? `<small>${reason}</small>` : ''}</span>
+        <span class="listening-copy"><strong>${title}</strong><small><span class="listening-artist">${escape(track.artist)}</span>${badge(track.platform)}</small>${reason ? `<small>${escape(reason)}</small>` : ''}</span>
       </button>
       <div class="listening-track-meta">
         <button type="button" class="listening-queue-add" ${attr}-action="${inRoom ? 'add' : 'solo-add'}" ${attr}-id="${id}"
@@ -125,6 +142,8 @@ export function renderListeningHome({
   const continuedSeconds = Number.isFinite(continuation?.elapsed) && continuation.elapsed > 0 ? Math.floor(continuation.elapsed) : 0;
   const continuedTime = `${Math.floor(continuedSeconds / 60)}:${String(continuedSeconds % 60).padStart(2, '0')}`;
   const discovered = discoveries.tracks || [];
+  const undo = shelf => discoveries.lastHidden && (discoveries.lastHiddenShelf || 'discovery') === shelf
+    ? `<button type="button" class="button outline" ${attr}-action="undo-discovery" aria-label="撤销少推荐：${escape(discoveries.lastHidden)}">撤销少推荐</button>` : '';
   return `
     <div class="listening-home">
       <button type="button" class="listening-search" ${attr}-action="solo-search" aria-haspopup="dialog">
@@ -145,13 +164,14 @@ export function renderListeningHome({
         </button>
       </section>` : ''}
       ${renderHomeMusic({ feeds, attr, scope, icon, image })}
-      <section class="listening-recommendations" aria-labelledby="${scope}-listening-recommendations">
-        <h2 id="${scope}-listening-recommendations">为你推荐</h2>
-        ${tracks.length ? rows(tracks) : '<p class="listening-empty">可以先搜索一首想听的歌。</p>'}
+      <section class="listening-recommendations" data-home-shelf="for-you" aria-labelledby="${scope}-listening-recommendations">
+        <h2 id="${scope}-listening-recommendations" tabindex="-1">为你推荐</h2>
+        ${undo('for-you')}
+        ${tracks.length ? rows(tracks, { discovery: true }) : '<p class="listening-empty">可以先搜索一首想听的歌。</p>'}
       </section>
-      <section class="listening-recommendations listening-discovery" aria-labelledby="${scope}-listening-discovery">
+      <section class="listening-recommendations listening-discovery" data-home-shelf="discovery" aria-labelledby="${scope}-listening-discovery">
         <h2 id="${scope}-listening-discovery" tabindex="-1">发现新歌</h2>
-        ${discoveries.lastHidden ? `<button type="button" class="button outline" ${attr}-action="undo-discovery" aria-label="撤销少推荐：${escape(discoveries.lastHidden)}">撤销少推荐</button>` : ''}
+        ${undo('discovery')}
         ${discovered.length ? rows(discovered, { discovery: true })
           : discoveries.loading ? '<p class="listening-empty listening-discovery-progress" role="status"><span class="playlist-spinner" aria-hidden="true"></span>正在找新歌…</p>'
             : '<p class="listening-empty">暂时没有新歌推荐。</p>'}

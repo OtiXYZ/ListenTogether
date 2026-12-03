@@ -78,6 +78,8 @@ public final class MainActivity extends Activity {
     private LoadingPanel loading;
     private WebView web;
     private String pageReadiness;
+    private String pendingInvite;
+    private long inviteSequence;
     private PageLoad pageLoad;
     private long nextPageId;
     private int diagnosticsLeft = 48;
@@ -129,6 +131,11 @@ public final class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        if (state == null) receiveInvite(getIntent());
+        else {
+            pendingInvite = state.getString("pendingRoomInvite");
+            inviteSequence = state.getLong("roomInviteSequence");
+        }
         updates = new AppUpdates(this, this::focusedForeground);
         surface = ShellUi.mainSurface(this, this::updateWebInsets);
         loading = new LoadingPanel(this, this::startWebLoad);
@@ -139,6 +146,40 @@ public final class MainActivity extends Activity {
         }
         // Give the local panel a frame before initializing the WebView provider.
         surface.postOnAnimation(() -> surface.postOnAnimation(startupUpdates::start));
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        receiveInvite(intent);
+        if (pageLoad != null && pageLoad.done) deliverInvite();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putString("pendingRoomInvite", pendingInvite);
+        state.putLong("roomInviteSequence", inviteSequence);
+    }
+
+    private void receiveInvite(Intent intent) {
+        if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction())) return;
+        Uri uri = intent.getData();
+        if (uri == null || !uri.isHierarchical()) return;
+        boolean webLink = (TrustedWebClient.httpsHost(uri, "otisuki.xyz")
+            || TrustedWebClient.httpsHost(uri, "music-direct.otisuki.xyz"))
+            && "/music/join.html".equals(uri.getEncodedPath());
+        boolean appLink = "tongpin".equals(uri.getScheme()) && "room".equals(uri.getEncodedAuthority())
+            && (uri.getPath() == null || uri.getPath().isEmpty());
+        if (!webLink && !appLink) return;
+        String parameters = webLink && uri.getEncodedFragment() != null ? uri.getEncodedFragment() : uri.getEncodedQuery();
+        pendingInvite = parameters != null && parameters.length() <= 2048 ? parameters : "code=";
+        inviteSequence++;
+    }
+
+    private void deliverInvite() {
+        if (pendingInvite == null || !connectorPage()) return;
+        web.evaluateJavascript("window.TongpinOpenRoomInvite?.(" + JSONObject.quote(pendingInvite)
+            + "," + inviteSequence + ")", null);
     }
 
     private void openWebBundle(WebAssetUpdates.Bundle bundle) {
@@ -432,6 +473,7 @@ public final class MainActivity extends Activity {
                             startupUpdates.pageReady(selectedWeb);
                         }
                         loading.dismiss();
+                        deliverInvite();
                         diagnostic(page, "ready", 0);
                     }
                 });
@@ -469,6 +511,11 @@ public final class MainActivity extends Activity {
             JSONObject json = new JSONObject(data);
             if ("TONGPIN_MEDIA_STATE".equals(json.opt("type"))) {
                 if (Integer.valueOf(1).equals(json.opt("version"))) updateMedia(json);
+                return;
+            }
+            if ("TONGPIN_INVITE_HANDLED".equals(json.opt("type")) && json.optLong("sequence", -1) == inviteSequence) {
+                pendingInvite = null;
+                setIntent(new Intent(this, MainActivity.class));
                 return;
             }
             if (data.length() > 640) return;
