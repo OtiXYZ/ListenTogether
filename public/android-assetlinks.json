@@ -1,0 +1,8 @@
+[{
+  "relation": ["delegate_permission/common.handle_all_urls"],
+  "target": {
+    "namespace": "android_app",
+    "package_name": "xyz.otisuki.tongpin",
+    "sha256_cert_fingerprints": ["87:96:2E:20:DB:33:7D:DF:91:AB:5C:1A:2A:B8:CB:B4:69:CB:AF:BA:89:B6:E1:FC:2C:DF:83:6C:37:97:20:28"]
+  }
+}]

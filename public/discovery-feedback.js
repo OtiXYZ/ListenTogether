@@ -18,13 +18,14 @@ export function discoveryFeedback(storage, username) {
   };
   return {
     get lastHidden() { return hidden.at(-1)?.title || ''; },
-    visible(tracks) {
-      return tracks.filter(track => !hidden.some(item => matches(item, track))).slice(0, 10);
+    get lastHiddenShelf() { return hidden.at(-1)?.shelf === 'for-you' ? 'for-you' : 'discovery'; },
+    visible(tracks, limit = 10) {
+      return tracks.filter(track => !hidden.some(item => matches(item, track))).slice(0, limit);
     },
-    hide(track) {
+    hide(track, shelf = 'discovery') {
       if (!track?.id || hidden.some(item => matches(item, track))) return;
       const { id, title, artist, duration, album } = track;
-      hidden = [...hidden, { id, title, artist, duration, album }].slice(-MAX_HIDDEN);
+      hidden = [...hidden, { id, title, artist, duration, album, shelf }].slice(-MAX_HIDDEN);
       persist();
     },
     undo() { hidden.pop(); persist(); },

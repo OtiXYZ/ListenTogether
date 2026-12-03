@@ -111,6 +111,7 @@ struct MusicTrack: Identifiable, Hashable {
     let platform: String
     let vip: Bool
     let requestedBy: String?
+    let recommendationReason: String?
 
     init?(_ value: Any?) {
         guard let item = value as? [String: Any], let id = item["id"] as? String, !id.isEmpty else { return nil }
@@ -124,6 +125,7 @@ struct MusicTrack: Identifiable, Hashable {
         self.platform = item["platform"] as? String ?? id.split(separator: ":").first.map(String.init) ?? ""
         self.vip = item["vip"] as? Bool ?? false
         self.requestedBy = item["requestedBy"] as? String
+        self.recommendationReason = nativeRecommendationReason(item)
     }
 }
 
@@ -310,7 +312,7 @@ final class NativeAppModel: ObservableObject {
     @Published var searchText = ""
     @Published var roomCode = ""
     @Published var newRoomName = "一起听"
-    @Published var createdRoomCode: String?
+    @Published var roomInviteCode: String?
     @Published var tab = 0
 
     let baseURL: URL
@@ -375,6 +377,16 @@ final class NativeAppModel: ObservableObject {
     private var searchGeneration = 0
     private var qualityTask: Task<Void, Never>?
     private var discoveryArtist: String?
+    @Published private var soloListenVersion = 0
+    private var recommendationRequest: UUID?
+    private var recommendationProfile: [String] = []
+    private var recommendationRefreshAt = Date.distantPast
+    @Published private(set) var roomRecapRevision: Int?
+    @Published private(set) var loadingRecommendations = false
+    var homeProfile: [String] {
+        [username ?? "", String(soloListenVersion), "favorites"] + favorites.prefix(20).map(\.id) + ["history"] + history.prefix(20).map(\.id)
+            + ["playlists"] + playlists.map { "\($0["id"] ?? ""):\($0["updatedAt"] ?? "")" }
+    }
     private var homeFeedRequests: [NativeHomeFeed: UUID] = [:]
     private var homeSession = UUID()
     private var sleepTask: Task<Void, Never>?
@@ -427,6 +439,21 @@ final class NativeAppModel: ObservableObject {
                 }
                 guard self.player.currentItem === endedItem, self.isPlaying, !self.isWaitingForRoomStart,
                       !self.localRoomPaused, !self.recoveringRoomSync, !self.roomConnectionLost else { return }
+                let scope = self.scopeGeneration
+                let intent = self.currentIntent
+                if self.roomId == nil, !self.playsElsewhere, let track = self.current, let intent,
+                   self.loadedTrackId == track.id, endedItem.duration.seconds.isFinite,
+                   track.duration > 0, endedItem.duration.seconds + 3 >= track.duration {
+                    let path = self.scoped("/api/history")
+                    let result = try? await self.request(path, method: "POST",
+                        body: ["trackId": track.id, "playbackVersion": intent.version], timeout: 4)
+                    guard self.scopeGeneration == scope else { return }
+                    if let version = result?["soloListenVersion"] as? Int {
+                        self.soloListenVersion = max(self.soloListenVersion, version)
+                    }
+                }
+                guard self.scopeGeneration == scope, self.currentIntent == intent, self.player.currentItem === endedItem,
+                      self.isPlaying, !self.playsElsewhere else { return }
                 try? await self.mutate("ended")
                 try? await self.refresh()
             }
@@ -647,6 +674,7 @@ final class NativeAppModel: ObservableObject {
         roomName = room["roomName"] as? String ?? "独自听"
         roomMembers = room["members"] as? [[String: Any]] ?? []
         roomActivities = room["activities"] as? [[String: Any]] ?? []
+        roomRecapRevision = roomId == nil ? nil : room["recapRevision"] as? Int
         recentRoomTracks = roomId == nil ? [] : Array((room["recentPlayed"] as? [Any] ?? []).prefix(15)).compactMap(MusicTrack.init)
         if roomSourceSharing != sharing { roomSourceSharing = sharing }
         if let track, priorSharing?[track.platform] != true, sharing?[track.platform] == true {
@@ -699,9 +727,51 @@ final class NativeAppModel: ObservableObject {
         if roomId != nil { tab = 1 }
     }
 
-    func loadRecommendations() async throws {
-        let result = try await request("/api/recommendations")
-        tracks = (result["tracks"] as? [Any] ?? []).compactMap(MusicTrack.init)
+    func loadRecommendations(refresh: Bool = false) async {
+        let profile = homeProfile
+        guard username != nil, !Task.isCancelled else { return }
+        if !refresh, recommendationProfile == profile, Date() < recommendationRefreshAt { return }
+        let token = UUID()
+        recommendationRequest = token
+        let session = homeSession
+        func active() -> Bool { !Task.isCancelled && recommendationRequest == token && homeSession == session }
+        loadingRecommendations = true
+        defer {
+            if recommendationRequest == token {
+                recommendationRequest = nil
+                loadingRecommendations = false
+            }
+        }
+        let result = try? await request("/api/recommendations?view=discover")
+        guard active() else { return }
+        if let fresh = result?["tracks"] as? [Any], result?["view"] as? String == "discover" {
+            discoveryTracks = fresh.compactMap(MusicTrack.init)
+            if let personal = result?["forYou"] as? [Any] {
+                tracks = personal.compactMap(MusicTrack.init)
+                recommendationProfile = profile
+                recommendationRefreshAt = Date().addingTimeInterval(480)
+                return
+            }
+        }
+        // Legacy servers return a starter shelf separately. Preserve a loaded
+        // personal shelf during transient failures and retry on the next refresh.
+        if tracks.isEmpty || result != nil {
+            let starter = try? await request("/api/recommendations")
+            guard active() else { return }
+            if let items = starter?["tracks"] as? [Any] { tracks = items.compactMap(MusicTrack.init) }
+        }
+        if result?["view"] as? String != "discover", result != nil || discoveryTracks.isEmpty { await loadLegacyDiscovery() }
+        if active() {
+            recommendationProfile = profile
+            recommendationRefreshAt = Date().addingTimeInterval(result == nil ? 30 : 300)
+        }
+    }
+
+    func enqueueRoomSelection(_ track: MusicTrack, from id: String, receipt: [String: Any]) async throws {
+        guard roomId == id, !isQueued(track) else { return }
+        var fields = receipt
+        fields["trackId"] = track.id
+        try await mutate("enqueue", fields)
     }
 
     func loadHomeDailyFeeds(refresh: Bool = false) async {
@@ -772,7 +842,7 @@ final class NativeAppModel: ObservableObject {
         await loadHomeFeed(feed, refresh: true)
     }
 
-    func loadDiscovery() async {
+    private func loadLegacyDiscovery() async {
         let candidates = favorites + history
         guard let artist = candidates.map(\.artist).first(where: { !$0.isEmpty && $0.count <= 80 && $0 != "未知艺术家" }),
               artist != discoveryArtist, let username else { return }
@@ -1705,11 +1775,23 @@ final class NativeAppModel: ObservableObject {
             stopPreview(restore: false)
             cancelSleepTimer()
             setPlaybackRoom((result["room"] as? [String: Any])?["id"] as? String)
-            createdRoomCode = code
+            roomInviteCode = code
             tab = 1
             try await refresh()
             startRoomStream()
         } catch { errorMessage = error.localizedDescription }
+    }
+
+    func verifyRoomInvite(_ code: String, roomId expected: String) async throws {
+        let generation = scopeGeneration
+        guard roomId == expected else { throw CancellationError() }
+        let result = try await request(spacesActionPath, method: "POST",
+            body: ["action": "verify-invite", "expectedRoomId": expected, "code": code])
+        guard scopeGeneration == generation, roomId == expected else { throw CancellationError() }
+        guard (result["room"] as? [String: Any])?["id"] as? String == expected else {
+            throw NSError(domain: "TongpinAPI", code: 409, userInfo: [NSLocalizedDescriptionKey: "当前房间已改变，请重新打开邀请。"])
+        }
+        roomInviteCode = code
     }
 
     func joinRoom() async {
@@ -1725,6 +1807,7 @@ final class NativeAppModel: ObservableObject {
             stopPreview(restore: false)
             cancelSleepTimer()
             setPlaybackRoom((result["room"] as? [String: Any])?["id"] as? String)
+            roomInviteCode = code
             try await refresh()
             startRoomStream()
         } catch { errorMessage = error.localizedDescription }
@@ -1743,7 +1826,6 @@ final class NativeAppModel: ObservableObject {
             stopPreview(restore: false)
             cancelSleepTimer()
             setPlaybackRoom(nil)
-            createdRoomCode = nil
             try await refresh()
         } catch {
             guard playbackScope == scopeGeneration, roomId == leavingRoom else { return }
@@ -1775,6 +1857,11 @@ final class NativeAppModel: ObservableObject {
         listeningTime.setUser(nil)
         lastSavedListenedSeconds = 0
         discoveryArtist = nil
+        recommendationRequest = nil
+        recommendationProfile = []
+        soloListenVersion = 0
+        recommendationRefreshAt = .distantPast
+        loadingRecommendations = false
         discoveryTracks = []
         homeSession = UUID()
         homeFeedRequests = [:]
@@ -1799,6 +1886,7 @@ final class NativeAppModel: ObservableObject {
 
     private func setPlaybackRoom(_ id: String?, force: Bool = false, restoreLocalPause: Bool = false) {
         guard force || roomId != id else { return }
+        roomInviteCode = nil
         stopRoomStream()
         scopeGeneration += 1
         snapshotGeneration += 1
@@ -1815,6 +1903,7 @@ final class NativeAppModel: ObservableObject {
         recoveringSource = false
         sourceRecoveryUsed = false
         recentRoomTracks = []
+        roomRecapRevision = nil
         seekTask?.cancel()
         seekTask = nil
         pendingSeek = nil

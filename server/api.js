@@ -13,7 +13,10 @@ import { BILIBILI_SOURCE_ID, bilibiliVideoURL, readBilibiliTrack, readBilibiliVi
 
 import { createPlaybackSpaces, LEGACY_ROOM_ID } from './playback-spaces.js';
 import { changeRoomMode, prepareRoomDraw, randomRoom, roomPlayback, roomPool, ROOM_POOL_LIMIT } from './room-playback.js';
-import { createTrackDiscovery, discoveryArtists, rankDiscovery, STARTER_TRACKS } from './recommendations.js';
+import { createTrackDiscovery, STARTER_TRACKS } from './recommendations.js';
+import { createHomeRecommendations, readSimilarTracks } from './home-recommendations.js';
+import { chooseRoomSuggestions, roomKnowsRecording, roomNeedsSuggestions, roomSuggestionSources } from './room-suggestions.js';
+import { fixedRecapRoom, prepareRecapEntry, readRoomRecaps, recapPlayback, recapTrack } from './room-recaps.js';
 import { editRoomPlaylist, playlistSummary, roomPlaylist, roomPlaylists, verifyPlaylistVersion } from './room-playlists.js';
 import { createHomeCharts } from './home-charts.js';
 import { createHomeDaily, QQ_DAILY_KEY_URL, validQQDailyKey } from './home-daily.js';
@@ -385,7 +388,8 @@ async function roomRow(db, now, { initialize = true, id = ROOM_ID } = {}) {
   // Older rooms recorded natural completion as paused at the track's duration.
   state.queueFinished ??= !state.playing && state.current?.duration > 0 && state.position === state.current.duration;
   if (id.startsWith('solo:')) state.soloPlayback ??= initialSoloPlayback();
-  return { revision: row.revision, state };
+  return { revision: row.revision, state,
+    recapPlayback: id !== ROOM_ID && !id.startsWith('solo:') && fixedRecapRoom(state) ? recapPlayback(state) : null };
 }
 
 function elapsed(state, now) {
@@ -475,6 +479,11 @@ function reconcilePlayback(state, now, random = Math.random) {
     return advance(state, now, true, false, random);
   }
   if (!state.current?.duration || elapsed(state, now) < state.current.duration) return false;
+  if (state.soloPlayback) {
+    // An SSE read can advance the server just before the media element reports its end.
+    // This marker corroborates that report. The server clock alone never counts a listen.
+    state.soloPlayback.lastNaturalEnd = { track: state.current, version: state.playbackVersion, output: state.soloDevice || null };
+  }
   if (state.soloPlayback?.sleepAfter?.trackId === state.current.id) {
     delete state.soloPlayback.sleepAfter;
     state.position = state.current.duration;
@@ -574,7 +583,7 @@ function settleTransition(state, transition, now) {
 }
 
 function snapshot(row, online, now, transition, roomId) {
-  const { recent, transitionStartedAt, queueFinished, activities, xenoRequests, xenoSkipVotes, soloPlayback, roomPlayback: _roomPlayback, savedRoomPlaylists, ...publicState } = row.state;
+  const { recent, transitionStartedAt, queueFinished, activities, xenoRequests, xenoSkipVotes, soloPlayback, roomPlayback: _roomPlayback, savedRoomPlaylists, recapMarker, ...publicState } = row.state;
   return {
     ...clone(publicState), revision: row.revision, members: online.members, threshold: majority(online.members.length),
     activities: [...activities, ...online.joins].sort((a, b) => b.time - a.time).slice(0, ROOM_ACTIVITY_LIMIT),
@@ -585,6 +594,7 @@ function snapshot(row, online, now, transition, roomId) {
       : { roomPlayback: clone(roomPlayback(row.state)) }),
     ...(!soloPlayback && roomId !== ROOM_ID ? {
       roomPlaylists: roomPlaylists(row.state).map(playlistSummary),
+      ...(fixedRecapRoom(row.state) ? { recapRevision: recapMarker?.sequence || 0 } : {}),
       recentPlayed: (Array.isArray(recent) ? recent : []).filter(track => track?.id && track.id !== row.state.current?.id)
         .slice(0, 15).map(({ id, title, artist }) => ({ id, title, artist })),
     } : {}),
@@ -599,8 +609,11 @@ function addRoomActivity(activities, entry) {
 const playbackScopeReceipt = space => space.kind === 'legacy' ? {}
   : space.kind === 'room' ? { playbackScope: 'room', roomId: space.id } : { playbackScope: 'solo' };
 
-async function saveCAS(db, revision, state, id = ROOM_ID) {
-  const result = await db.prepare('UPDATE room SET state_json = ?, revision = revision + 1 WHERE id = ? AND revision = ?').bind(JSON.stringify(state), id, revision).run();
+async function saveCAS(db, row, id, now) {
+  const entry = prepareRecapEntry(db, id, row, now);
+  const update = db.prepare('UPDATE room SET state_json = ?, revision = revision + 1 WHERE id = ? AND revision = ?')
+    .bind(JSON.stringify(row.state), id, row.revision);
+  const result = entry ? (await db.batch([entry, update]))[1] : await update.run();
   return Number(result.meta?.changes ?? result.changes ?? 0) > 0;
 }
 
@@ -625,7 +638,7 @@ async function readRoom(db, online, clock, readiness, report, { id = ROOM_ID, ke
     const qualified = row.state.queue.length && row.state.votes.length >= threshold;
     if (!changed && !qualified) return snapshot(row, online, now, transition, id);
     if (qualified) advanceFromVote(row, now, threshold, random);
-    if (await saveCAS(db, row.revision, row.state, id)) {
+    if (await saveCAS(db, row, id, now)) {
       return snapshot({ revision: row.revision + 1, state: row.state }, online, now, transitionStatus(space, row.state, online, readiness), id);
     }
   }
@@ -956,13 +969,16 @@ async function playlistEditConflict(db, { username, sidHash }, time) {
   bad('playlist-stale', '歌单已更新，请重新打开整理窗口。', 409);
 }
 
-async function library(db, username) {
-  let row = await db.prepare('SELECT favorites_json, history_json FROM user_library WHERE username = ?').bind(username).first();
+async function library(db, username, { includeSoloListens = false } = {}) {
+  const columns = includeSoloListens ? 'favorites_json, history_json, solo_listens_json' : 'favorites_json, history_json';
+  const read = db.prepare(`SELECT ${columns} FROM user_library WHERE username = ?`).bind(username);
+  let row = await read.first();
   if (!row) {
     await db.prepare('INSERT OR IGNORE INTO user_library (username, favorites_json, history_json) VALUES (?, ?, ?)').bind(username, '[]', '[]').run();
-    row = await db.prepare('SELECT favorites_json, history_json FROM user_library WHERE username = ?').bind(username).first();
+    row = await read.first();
   }
-  return { favorites: parseJSON(row?.favorites_json, []), history: parseJSON(row?.history_json, []) };
+  return { favorites: parseJSON(row?.favorites_json, []), history: parseJSON(row?.history_json, []),
+    ...(includeSoloListens ? { solo: parseJSON(row?.solo_listens_json, []).map(event => event.track) } : {}) };
 }
 
 async function knownTrack(db, username, trackId, now, searchedTrack, id = ROOM_ID) {
@@ -1163,6 +1179,41 @@ async function mutateLibrary(db, username, key, transform) {
   bad('library-busy', '音乐库正在更新，请稍后再试。', 409);
 }
 
+function confirmedSoloEnd(state, data, sidHash, device, now) {
+  const marker = state.soloPlayback?.lastNaturalEnd;
+  if (marker && marker.track?.id === data.trackId && marker.version === data.playbackVersion) {
+    return !marker.output || ownsSoloOutput(marker.output, sidHash, device) ? marker.track : null;
+  }
+  if (state.current?.id !== data.trackId || state.playbackVersion !== data.playbackVersion || !state.playing
+      || (state.soloDevice && !ownsSoloOutput(state.soloDevice, sidHash, device))) return null;
+  // Public track durations and the decoded media can differ slightly.
+  const duration = state.current.duration;
+  return duration > 0 && duration - elapsed(state, now) <= Math.min(2, duration * .02) ? state.current : null;
+}
+
+async function recordConfirmedSoloListen(db, username, track, version) {
+  const read = db.prepare('SELECT history_json, solo_listens_json FROM user_library WHERE username = ?').bind(username);
+  let row = await read.first();
+  if (!row) { await library(db, username); row = await read.first(); }
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const events = parseJSON(row.solo_listens_json, []);
+    const previous = parseJSON(row.history_json, []);
+    const newest = events[0]?.version ?? -1;
+    if (events.some(event => event.version === version) || (events.length >= 50 && version <= events.at(-1).version)) {
+      return { history: previous, soloListenVersion: newest };
+    }
+    const listens = [...events, { version, track }].sort((a, b) => b.version - a.version).slice(0, 50);
+    const history = version >= newest ? [track, ...previous.filter(item => item.id !== track.id)].slice(0, 100) : previous;
+    const result = await db.prepare(`UPDATE user_library SET history_json = ?, solo_listens_json = ?
+      WHERE username = ? AND history_json = ? AND solo_listens_json = ?`)
+      .bind(JSON.stringify(history), JSON.stringify(listens), username, row.history_json, row.solo_listens_json).run();
+    if (Number(result.meta?.changes ?? result.changes ?? 0)) return { history, soloListenVersion: listens[0].version };
+    row = await read.first();
+    if (!row) break;
+  }
+  bad('library-busy', '音乐库正在更新，请稍后再试。', 409);
+}
+
 function xenoRecords(state, key) {
   return Array.isArray(state?.[key]) ? state[key] : [];
 }
@@ -1241,7 +1292,7 @@ async function xenoVoteEvents(db, id, params, now) {
 }
 
 async function mutateRoom(db, username, online, data, now, searchedTrack, readiness, withTrackVip, {
-  bridge, sidHash, device, verifiedReplacement, catalogSelection, random = Math.random, recordXenoVotes = false, space = { kind: 'legacy', id: ROOM_ID, key: db },
+  bridge, sidHash, device, verifiedReplacement, catalogSelection, suggestedTrack, random = Math.random, recordXenoVotes = false, space = { kind: 'legacy', id: ROOM_ID, key: db },
 } = {}) {
   const solo = space.kind === 'solo';
   const soloAction = SOLO_ACTIONS.has(data.action);
@@ -1258,10 +1309,11 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
         || !Number.isSafeInteger(data.playbackVersion))) {
     bad('missing-playback-intent', '请先同步最新播放状态。');
   }
-  const track = bridge ? bridge.track
+  const track = suggestedTrack ?? (bridge ? bridge.track
+    : data.action === 'enqueue' && data.recapSequence !== undefined ? await recapTrack(db, space, data, bad)
     : data.action === 'replace-source' ? verifiedReplacement
     : data.action === 'enqueue' || (data.action === 'room-playlist-edit' && data.operation === 'append') || (solo && ['select', 'play-next'].includes(data.action))
-      ? await knownTrack(db, username, data.trackId, now, searchedTrack, space.id) : null;
+      ? await knownTrack(db, username, data.trackId, now, searchedTrack, space.id) : null);
   const list = data.action === 'play-list' ? await soloPlaylistTracks(db, username, data) : catalogSelection;
   const playlist = list ? { ...list, tracks: list.tracks.map(track => ({ ...withTrackVip(track), requestedBy: username })) } : null;
   for (let attempt = 0; attempt < 4; attempt++) {
@@ -1277,7 +1329,7 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
     }
     const sleepChanged = clearInactiveSleepTimer(state, online);
     if (data.action !== 'ended' && reconcilePlayback(state, now, random)) {
-      await saveCAS(db, row.revision, state, space.id);
+      await saveCAS(db, row, space.id, now);
       continue;
     }
     if (PLAYBACK_INTENT_ACTIONS.has(data.action)) assertPlaybackIntent(data, state);
@@ -1293,6 +1345,10 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
     }
     let skipped = false;
     let editedPlaylist;
+    if (suggestedTrack) {
+      if (roomKnowsRecording(state, track)) bad('already-queued', '这首歌已在房间中播放或点过。', 409);
+      if (!roomNeedsSuggestions(state)) bad('room-suggestions-stale', '房间已有新的点歌。', 409);
+    }
     if (data.action === 'room-playlist-edit') {
       const { playlist, changed } = editRoomPlaylist(state, data, track && { ...withTrackVip(track), requestedBy: username }, bad);
       editedPlaylist = playlist;
@@ -1429,7 +1485,7 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
       state.roomName = data.name.trim();
     } else bad('unknown-action', '未知房间操作。');
     if (solo) boundSoloOrder(state, SOLO_QUEUE_LIMIT);
-    if (await saveCAS(db, row.revision, state, space.id)) {
+    if (await saveCAS(db, row, space.id, now)) {
       if (bridge) return { track: xenoTrack(track) };
       const transition = transitionStatus(space, state, online, readiness);
       return { room: snapshot({ revision: row.revision + 1, state }, online, now, transition, space.id),
@@ -1439,15 +1495,24 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
   bad('room-busy', '房间正在更新，请稍后再试。', 409);
 }
 
-export function createHandler({ importPlaylist = providerImport, resolveTrack = providerResolve, checkMembership = providerMembership, fetchLyrics = providerLyrics, fetchArtwork = providerArtwork, searchTracks = providerSearch, readMusicPage = providerMusicPage, loadBilibiliLink = readBilibiliVideo, loadBilibiliTrack = readBilibiliTrack, fetchBilibiliAudio = streamBilibiliAudio, now = () => Date.now(), random = Math.random, resolverCache = new ResolverCache({ now }), homeCharts = createHomeCharts({ now }), homeDaily = createHomeDaily({ now }), requireAccountDevice } = {}) {
+export function createHandler({ importPlaylist = providerImport, resolveTrack = providerResolve, checkMembership = providerMembership, fetchLyrics = providerLyrics, fetchArtwork = providerArtwork, searchTracks = providerSearch, similarTracks = readSimilarTracks, readMusicPage = providerMusicPage, loadBilibiliLink = readBilibiliVideo, loadBilibiliTrack = readBilibiliTrack, fetchBilibiliAudio = streamBilibiliAudio, now = () => Date.now(), random = Math.random, resolverCache = new ResolverCache({ now }), homeCharts = createHomeCharts({ now }), homeDaily = createHomeDaily({ now }), requireAccountDevice } = {}) {
   const clientDiagnostics = createClientDiagnostics({ now });
   const spaces = createPlaybackSpaces({ bad, initialRoom });
   const discoverTracks = createTrackDiscovery({ searchTracks, now });
+  const homeRecommendations = createHomeRecommendations({ discoverTracks, similarTracks, searchTracks, homeCharts, readMusicPage, normalizeTrack, now });
   const openMusicPages = new Map();
   const musicPageReceipts = new Map();
+  const roomSuggestionReceipts = new Map();
 
-  function catalogReceipt(id, sidHash, spaceId) {
-    const receipt = musicPageReceipts.get(id);
+  function saveCatalogReceipt(receipts, data) {
+    const id = randomToken().slice(0, 32);
+    receipts.set(id, { ...data, expires: now() + SEARCH_TTL });
+    while (receipts.size > 96) receipts.delete(receipts.keys().next().value);
+    return id;
+  }
+
+  function catalogReceipt(receipts, id, sidHash, spaceId) {
+    const receipt = receipts.get(id);
     return receipt?.sidHash === sidHash && receipt.spaceId === spaceId && receipt.expires > now() ? receipt : null;
   }
   const qqDailyWrites = new Map();
@@ -1967,23 +2032,19 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
       if (path === '/api/recommendations' && request.method === 'GET') {
         const artists = url.searchParams.getAll('artist');
         if (url.searchParams.get('view') === 'discover') {
-          const [own, playlists] = await Promise.all([library(env.DB, username), listPlaylists(env.DB, username)]);
-          const seeds = discoveryArtists(own.favorites, playlists);
-          const matches = await Promise.all(seeds.map(async seed => ({
-            reason: seed.reason,
-            tracks: (await discoverTracks(seed.artist)).map(normalizeTrack)
-              .filter(track => track?.duration > 0 && MUSIC_PLATFORMS.includes(track.platform)),
-          })));
+          const [own, playlists] = await Promise.all([
+            library(env.DB, username, { includeSoloListens: true }), listPlaylists(env.DB, username),
+          ]);
+          const { tracks, forYou } = await homeRecommendations({ ...own, playlists });
           if (request.signal.aborted) bad('request-cancelled', '推荐请求已取消。', 499);
           const owner = await authenticate(request, env, now(), { touchPresence: false });
           if (owner.sidHash !== session.sidHash || owner.username !== username) {
             bad('request-cancelled', '登录状态已更新，请重试。', 409);
           }
-          const known = [...own.favorites, ...own.history.slice(0, 20), ...playlists.flatMap(list => (list.tracks || []).slice(0, 50))];
-          const tracks = rankDiscovery(matches, known);
-          searchCatalog.add(owner.sidHash, tracks, now());
-          for (const track of tracks) rememberTrackVip(track.id, track.vip);
-          return timedJson({ tracks: tracks.map(withTrackVip), view: 'discover' });
+          const admitted = [...tracks, ...forYou].map(normalizeTrack);
+          searchCatalog.add(owner.sidHash, admitted, now());
+          for (const track of admitted) rememberTrackVip(track.id, track.vip);
+          return timedJson({ tracks: tracks.map(withTrackVip), forYou: forYou.map(withTrackVip), view: 'discover' });
         }
         if (!artists.length) return timedJson({ tracks: STARTER_TRACKS });
         const artist = artists[0].trim();
@@ -2197,10 +2258,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
             }
           }
           await recheckMediaScope();
-          const pageId = randomToken().slice(0, 32);
-          const expires = now() + SEARCH_TTL;
-          musicPageReceipts.set(pageId, { view, sidHash: key, spaceId: scope.id, seedId: seed?.id, tracks: unique, expires });
-          while (musicPageReceipts.size > 96) musicPageReceipts.delete(musicPageReceipts.keys().next().value);
+          const pageId = saveCatalogReceipt(musicPageReceipts, { view, sidHash: key, spaceId: scope.id, seedId: seed?.id, tracks: unique });
           searchCatalog.add(key, unique.slice(0, SEARCH_TRACKS), now());
           const albums = (page.albums || []).filter(album => typeof album.id === 'string' && validId.test(album.id) && album.title).slice(0, 16);
           return timedJson({ pageId, view, platform, tracks: unique, albums, truncated: Boolean(page.truncated),
@@ -2209,6 +2267,29 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         } finally {
           if (openMusicPages.get(key) === controller) openMusicPages.delete(key);
         }
+      }
+      if (path === '/api/room-suggestions' && request.method === 'GET') {
+        if (scope.kind !== 'room') bad('room-required', '请先加入一起听房间。', 409);
+        const { state } = await roomRow(env.DB, time, { id: scope.id });
+        if (!roomNeedsSuggestions(state)) return timedJson({ tracks: [] });
+        const sources = await roomSuggestionSources(state, discoverTracks, normalizeTrack);
+        await authenticate(request, env, now(), { touchPresence: false });
+        await recheckMediaScope();
+        if (request.signal.aborted) bad('request-cancelled', '点歌建议请求已取消。', 499);
+        const latest = await roomRow(env.DB, now(), { id: scope.id });
+        const tracks = chooseRoomSuggestions(latest.state, sources).map(withTrackVip);
+        if (!tracks.length) return timedJson({ tracks: [] });
+        const suggestionId = saveCatalogReceipt(roomSuggestionReceipts, { sidHash: session.sidHash, spaceId: scope.id,
+          tracks: tracks.map(({ reason, ...track }) => track) });
+        return timedJson({ suggestionId, tracks });
+      }
+      if (path === '/api/room-recaps' && request.method === 'GET') {
+        if (scope.kind !== 'room') bad('fixed-room-required', '共听回顾只在固定房间提供。', 409);
+        const { state } = await roomRow(env.DB, time, { id: scope.id });
+        if (!fixedRecapRoom(state)) bad('fixed-room-required', '共听回顾只在固定房间提供。', 409);
+        const recap = await readRoomRecaps(env.DB, scope.id, url.searchParams.get('before'), bad);
+        await recheckMediaScope();
+        return timedJson(recap);
       }
       if (path === '/api/room-playlists' && request.method === 'GET') {
         if (scope.kind !== 'room') bad('room-required', '请先加入一起听房间。', 409);
@@ -2368,7 +2449,15 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
             result = { room, skipped: false };
           } else {
             let catalogSelection;
-            const receipt = data.pageId ? catalogReceipt(data.pageId, currentSession.sidHash, space.id) : null;
+            let suggestedTrack;
+            if (Object.hasOwn(data, 'suggestionId')) {
+              const suggestions = catalogReceipt(roomSuggestionReceipts, data.suggestionId, currentSession.sidHash, space.id);
+              suggestedTrack = suggestions?.tracks.find(track => track.id === data.trackId);
+              if (space.kind !== 'room' || data.action !== 'enqueue' || !suggestedTrack) {
+                bad('room-suggestions-stale', '点歌建议已更新，请重新选择。', 409);
+              }
+            }
+            const receipt = data.pageId ? catalogReceipt(musicPageReceipts, data.pageId, currentSession.sidHash, space.id) : null;
             if (['play-catalog', 'radio-continue'].includes(data.action)) {
               if (!receipt?.tracks.length || (data.action === 'radio-continue' && receipt.view !== 'radio')) {
                 bad('music-page-expired', '歌曲列表已更新，请重新打开页面。', 409);
@@ -2379,7 +2468,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
             }
             const selectedTrack = id => receipt?.tracks.find(track => track.id === id) || searchedTrack(id);
             result = await mutateRoom(env.DB, currentSession.username, online, data, currentTime, selectedTrack, readinessByRoom, withTrackVip, {
-              space, random, sidHash: currentSession.sidHash, device, verifiedReplacement, catalogSelection,
+              space, random, sidHash: currentSession.sidHash, device, verifiedReplacement, catalogSelection, suggestedTrack,
               recordXenoVotes: space.kind !== 'solo' && xenoBridgeConfigured(env) && space.id === xenoBridgeRoomId(env),
             });
           }
@@ -2488,6 +2577,18 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
       }
       if (path === '/api/history' && request.method === 'POST') {
         const data = await body(request);
+        if (url.searchParams.get('space') === 'solo' && scope.kind === 'solo'
+            && Number.isSafeInteger(data.playbackVersion) && data.playbackVersion >= 0) {
+          const recorded = await serializeRoom(env.DB, async () => {
+            const moment = now();
+            const owner = await authenticate(request, env, moment, { touchPresence: false });
+            const active = await resolveSpace(moment, owner, { touchPresence: false, passivePresence: true });
+            const { state } = await roomRow(env.DB, moment, { id: active.id, initialize: false });
+            const track = confirmedSoloEnd(state, data, owner.sidHash, device, moment);
+            return track && recordConfirmedSoloListen(env.DB, owner.username, withTrackVip(track), data.playbackVersion);
+          });
+          if (recorded) return timedJson(recorded);
+        }
         const track = withTrackVip(await knownTrack(env.DB, username, data.trackId, time, searchedTrack, scope.id));
         const history = await mutateLibrary(env.DB, username, 'history', list => [track, ...list.filter(item => item.id !== track.id)].slice(0, 100));
         return timedJson({ history });
