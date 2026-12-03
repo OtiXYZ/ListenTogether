@@ -969,20 +969,64 @@ async function leaveTogether() {
   rememberRoomInvite(null);
 }
 
-const canCopyInvite=snapshot=>Boolean(roomInvite && snapshot.joinedRoom?.id===roomInvite.id);
-async function copyRoomInvite() {
-  if(!canCopyInvite(state))return;
-  const url=inviteLink(appURL(''), { ...roomInvite, name: state.roomName });
-  const invite=`来同频一起听「${state.roomName}」\n${url}\n房间口令：${roomInvite.code}`;
+const canCopyInvite=snapshot=>Boolean(snapshot?.joinedRoom?.id);
+
+async function copyVerifiedInvite(invite, name, verificationDialog) {
+  const url = inviteLink(appURL(''), { ...invite, name });
+  const text = `来同频一起听「${name}」\n${url}\n房间口令：${invite.code}`;
   try {
-    await navigator.clipboard.writeText(invite);
+    await navigator.clipboard.writeText(text);
+    if (verificationDialog?.open) await dismissDialog(verificationDialog);
     notify('邀请已复制。');
   } catch {
-    const dialog=openDialog('info',`${dialogHeader('info','复制邀请')}<div class="dialog-body"><textarea class="text-input" rows="4" readonly aria-label="房间邀请">${esc(invite)}</textarea></div>`,{slide:'up'});
-    const field=dialog.querySelector('textarea');
-    field.focus();
-    field.select();
+    const dialog = openDialog('info', `${dialogHeader('info','复制邀请')}<div class="dialog-body">
+      <textarea class="text-input" rows="4" readonly aria-label="房间邀请">${esc(text)}</textarea>
+      <button type="button" class="button primary" data-copy-verified>复制邀请</button>
+      <p class="form-hint" role="status"></p></div>`, { slide: 'up' });
+    const field = dialog.querySelector('textarea');
+    const select = () => { field.focus(); field.select(); };
+    select();
+    dialog.querySelector('[data-copy-verified]').onclick = async () => {
+      try { await navigator.clipboard.writeText(text); await dismissDialog(dialog); notify('邀请已复制。'); }
+      catch { select(); dialog.querySelector('[role=status]').textContent = '邀请已选中，可使用系统复制。'; }
+    };
   }
+}
+
+function copyRoomInvite() {
+  const id = state?.joinedRoom?.id;
+  if (!id) return;
+  if (roomInvite?.id === id) return copyVerifiedInvite(roomInvite, state.roomName);
+  const scope = state.scopeVersion;
+  const client = store;
+  const dialog = openDialog('info', `${dialogHeader('info','复制房间邀请')}
+    <form class="dialog-body" data-verify-invite><label class="form-label" for="share-room-code">「${esc(state.roomName)}」的房间口令</label>
+      <input class="text-input" id="share-room-code" name="code" type="password" autocomplete="off" required>
+      <p class="form-error" role="alert"></p>
+      <button class="button primary" type="submit">验证并复制邀请</button></form>`, { slide: 'up' });
+  const form = dialog.querySelector('[data-verify-invite]');
+  const current = () => dialog.open && form.isConnected && client === store && scope === state?.scopeVersion && state.joinedRoom?.id === id;
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (!current()) { await dismissDialog(dialog); return; }
+    const button = form.querySelector('button[type=submit]');
+    if (button.disabled) return;
+    button.disabled = true;
+    form.querySelector('[role=alert]').textContent = '';
+    const code = form.elements.code.value.trim();
+    try {
+      const { room } = await apiRequest('/api/spaces', { method: 'POST', body: { action: 'verify-invite', expectedRoomId: id, code } });
+      if (!current() || room?.id !== id) return;
+      rememberRoomInvite({ id, code });
+      await copyVerifiedInvite(roomInvite, room.name, dialog);
+    } catch (error) {
+      if (current()) {
+        form.querySelector('[role=alert]').textContent = error.message || '未能核对口令，请重试。';
+        form.elements.code.focus();
+        form.elements.code.select();
+      }
+    } finally { button.disabled = false; }
+  };
 }
 
 async function playNextSolo(id) {

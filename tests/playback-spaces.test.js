@@ -1124,3 +1124,35 @@ test('homepage candidates use a verified solo listen after restart and never use
   assert.deepEqual(queries, [b.id]);
   assert.ok(home.data.tracks.some(track => track.id === ownTrack.id && track.reasonDetail === b.title));
 });
+
+test('verifying room invites after reopening preserves membership, playback and storage', async t => {
+  const f = await fixture(t);
+  const owner = await f.login('甲'), other = await f.login('乙');
+  const code = '当前#&+房间', otherCode = '另一#&+房间';
+  const create = async (cookie, name, code) => (await f.request('/api/spaces', cookie, { action: 'create', name, code })).data.room;
+  const room = await create(owner, '在播房间', code);
+  const second = await create(other, '另一个房间', otherCode);
+  const route = '/api/room' + inRoom(room);
+  const staged = (await f.request(route, owner, { action: 'enqueue', trackId: STARTER_TRACKS[0].id })).data.room;
+  const playing = (await f.request(route, owner, { action: 'play', ...intent(staged) })).data.room;
+  assert.ok(playing.playing);
+  const verify = (cookie, id, input) => f.request('/api/spaces', cookie, { action: 'verify-invite', expectedRoomId: id, code: input });
+  const writes = () => f.db.prepare('SELECT total_changes() AS writes').first();
+  const before = await writes();
+  for (const [cookie, id, input] of [[owner, room.id, otherCode], [owner, second.id, otherCode], [other, room.id, code]]) {
+    const result = await verify(cookie, id, input);
+    assert.equal(result.status, 404);
+    assert.equal(result.data.error.code, 'room-invite-mismatch');
+  }
+  assert.equal((await verify(null, room.id, code)).status, 401);
+  assert.deepEqual((await verify(owner, room.id, code)).data.room, room);
+  assert.deepEqual(await writes(), before);
+  assert.deepEqual((await f.request('/api/spaces', owner)).data.room, room);
+  const active = (await f.request(route, owner)).data.room;
+  assert.ok(active.playing);
+  assert.deepEqual(intent(active), intent(playing));
+  assert.equal(active.updatedAt, playing.updatedAt);
+  assert.equal((await f.request('/api/spaces', owner, { action: 'join', code: otherCode })).status, 200);
+  assert.equal((await verify(owner, room.id, code)).status, 404);
+  assert.deepEqual((await f.request('/api/spaces', owner)).data.room, second);
+});
