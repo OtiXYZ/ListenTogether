@@ -673,16 +673,18 @@ function showPendingRoomInvite() {
   const heading = invite.name ? '加入「' + invite.name + '」' : '加入一起听房间';
   const clientAtOpen = store;
   const currentRoom = state.joinedRoom;
-  const switching = currentRoom && currentRoom.id !== invite.id;
+  const joiningMessage = '加入后即可和朋友一起听。';
+  const membershipNotice = !currentRoom ? '如果你已加入其他房间，确认后将离开原房间。'
+    : currentRoom.id === invite.id ? joiningMessage : '加入后将离开当前房间。';
   dialog.innerHTML = `<header class="dialog-header"><h2 id="invite-heading">${invite.invalid ? '这份房间邀请无效' : esc(heading)}</h2></header>
-    <div class="dialog-body"><p data-invite-description>${invite.invalid ? '请让朋友重新复制房间邀请。' : switching ? '加入后将离开当前房间。' : '加入后即可和朋友一起听。'}</p>
+    <div class="dialog-body"><p data-invite-description>${invite.invalid ? '请让朋友重新复制房间邀请。' : membershipNotice}</p>
     <p role="alert" class="form-error"></p><div class="settings-actions"><button type="button" class="button outline" data-dismiss>关闭</button>
     ${invite.invalid ? '' : openInviteInAppButton() + '<button type="button" class="button primary" data-join>加入房间</button>'}</div></div>`;
   if (!invite.invalid && !currentRoom) {
     void apiRequest('/api/spaces').then(({ room }) => {
-      if (dialog.open && clientAtOpen === store && room && room.id !== invite.id) {
-        dialog.querySelector('[data-invite-description]').textContent = '加入后将离开「' + room.name + '」。';
-      }
+      if (!dialog.open || clientAtOpen !== store) return;
+      dialog.querySelector('[data-invite-description]').textContent = room && room.id !== invite.id
+        ? '加入后将离开「' + room.name + '」。' : joiningMessage;
     }).catch(() => {});
   }
   dialog.querySelector('[data-dismiss]').onclick = () => dialog.close();
