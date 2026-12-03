@@ -133,6 +133,12 @@ python3 /root/listentogether-deploy/android-update-next/publish-android-update.p
 
 发布脚本复核 APK 字节与现网基线后，原子切换清单和下载入口。已分发的版本化路径继续可下载，收到旧提示的设备仍可完成下载。同一版本的重复发布可重试，修复版使用更高版本码。发布后用两个公网域名分别检查清单及 APK 摘要。
 
+### 房间邀请唤起 Android
+
+从 1.3.9 起，房间的「复制邀请」会生成带口令的 HTTPS 链接。首次启用时，先部署包含 `public/join.html` 和 `public/android-assetlinks.json` 的 Web 版本。在主站和直连站共用的 `/etc/listentogether/nginx-music.conf` 中合入仓库同名配置的精确路径 `location = /.well-known/assetlinks.json`，运行 `nginx -t` 后平滑 reload。常规 `upgrade-selfhost.py` 只替换应用版本，现有站点需要单独合入这段 Nginx 配置。
+
+分别从公网请求两个域名的 `https://域名/.well-known/assetlinks.json`，两者均应直接返回 HTTP 200 和 JSON。检查其中的包名与实际分发 APK 的签名指纹。最后在安装该 APK 的 Android 设备上从聊天或浏览器点一条房间邀请，确认打开对应房间的加入弹窗，再点普通音乐网页确认仍由浏览器打开。
+
 ## Android 网页资源更新
 
 Android 1.2.0 起可独立发布整套网页资源。发布包从 Gradle 同步后的 `tongpin-web` 目录生成，带 Android 页面标记和安全区样式。网页修订号独立于 APK 版本码。兼容范围由资源清单指定，新 APK 可通过 `-PtongpinWebBaselineRevision` 内置同一修订号。

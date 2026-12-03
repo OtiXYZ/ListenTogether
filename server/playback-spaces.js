@@ -96,7 +96,7 @@ export function createPlaybackSpaces({ bad, initialRoom }) {
     return { ...space, key: entry, env: { ...env, PRESENCE: entry.presence } };
   }
 
-  async function membership(db, session, time, roomId = null, withName = false) {
+  async function membership(db, session, time, roomId = null, withName = false, codeHash = null) {
     return db.prepare(`SELECT p.id, p.last_active_at${withName ? ", json_extract(r.state_json, '$.roomName') AS name" : ''}
       FROM private_room_sessions AS b
       JOIN private_rooms AS p ON p.id = b.room_id
@@ -104,8 +104,8 @@ export function createPlaybackSpaces({ bad, initialRoom }) {
       JOIN sessions AS s ON s.sid_hash = b.sid_hash
       WHERE b.sid_hash = ? AND s.username = ? AND s.expires_at > ?
         AND (json_extract(r.state_json, '$.fixedRoom') = 1 OR p.last_active_at > ?)
-        AND (? IS NULL OR p.id = ?)`)
-      .bind(session.sidHash, session.username, time, time - ROOM_ABSENCE_LIMIT, roomId, roomId).first();
+        AND (? IS NULL OR p.id = ?)${codeHash ? ' AND p.code_hash = ?' : ''}`)
+      .bind(session.sidHash, session.username, time, time - ROOM_ABSENCE_LIMIT, roomId, roomId, ...(codeHash ? [codeHash] : [])).first();
   }
 
   async function lease(db, row, time) {
@@ -207,6 +207,17 @@ export function createPlaybackSpaces({ bad, initialRoom }) {
       await db.prepare('DELETE FROM private_room_sessions WHERE sid_hash = ?').bind(session.sidHash).run();
       forget(env, session.sidHash);
       return null;
+    }
+    if (data.action === 'verify-invite') {
+      if (!ROOM_ID_PATTERN.test(data.expectedRoomId || '')) bad('invalid-space', '请选择当前的一起听房间。');
+      checkCodeAttempts(db, session.username);
+      const codeHash = await validateCode(data.code);
+      const room = await membership(db, session, time, data.expectedRoomId, true, codeHash);
+      if (!room) {
+        recordCodeMiss(db, session.username, time);
+        bad('room-invite-mismatch', '口令与当前房间不符，或你已离开此房间。', 404);
+      }
+      return publicRoom(room);
     }
     if (data.action !== 'create' && data.action !== 'join') bad('unknown-space-action', '未知房间操作。');
     const codeHash = validateCode(data.code);

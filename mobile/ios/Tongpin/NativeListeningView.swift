@@ -15,6 +15,7 @@ struct NativeAppView: View {
     @State private var showLeave = false
     @State private var roomInfo = false
     @State private var roomHistoryOpen = false
+    @State private var showingRoomRecaps = false
     @State private var registering = false
     @State private var homeFeedPath: [NativeHomeFeed] = []
 
@@ -52,6 +53,12 @@ struct NativeAppView: View {
         } message: { Text(model.errorMessage ?? "") }
         .fullScreenCover(isPresented: $showPlayer) { NativePlaybackView(model: model) }
         .sheet(isPresented: $showSearch) { NativeSearchView(model: model, palette: palette) }
+        .sheet(isPresented: $showingRoomRecaps) {
+            if let id = model.roomId {
+                NativeRoomRecapsView(model: model, roomId: id).id(id)
+            }
+        }
+        .onChange(of: model.roomId) { _, _ in showingRoomRecaps = false }
         .sheet(isPresented: $showTerms) {
             NavigationStack {
                 ScrollView {
@@ -216,7 +223,7 @@ struct NativeAppView: View {
                     platformMusic
                     sectionTitle("为你推荐")
                     if model.tracks.isEmpty {
-                        Text(model.isLoading ? "正在找推荐歌曲…" : "可以先搜索一首想听的歌。").font(.subheadline).foregroundStyle(palette.muted).padding(.vertical, 15)
+                        Text(model.loadingRecommendations ? "正在找推荐歌曲…" : "可以先搜索一首想听的歌。").font(.subheadline).foregroundStyle(palette.muted).padding(.vertical, 15)
                     }
                     ForEach(model.tracks) { track in nativeTrackRow(track, fromSearch: false) }
                     sectionTitle("发现新歌")
@@ -228,15 +235,11 @@ struct NativeAppView: View {
             }
             .refreshable {
                 async let homeFeeds: Void = model.loadHomeDailyFeeds(refresh: true)
-                try? await model.loadRecommendations()
-                await model.loadDiscovery()
+                await model.loadRecommendations(refresh: true)
                 await homeFeeds
             }
         }
-        .task {
-            if model.tracks.isEmpty { try? await model.loadRecommendations() }
-            await model.loadDiscovery()
-        }
+        .task(id: model.homeProfile) { await model.loadRecommendations() }
         .task { await model.loadHomeDailyFeeds() }
     }
 
@@ -350,6 +353,11 @@ struct NativeAppView: View {
                             .accessibilityIdentifier("room.localPause")
                         }
                         if roomInfo {
+                            if model.roomRecapRevision != nil {
+                                Button { showingRoomRecaps = true } label: {
+                                    Label("共听回顾", systemImage: "clock.arrow.circlepath").frame(minHeight: 44)
+                                }.accessibilityIdentifier("room.recaps")
+                            }
                             roomHistory
                             roomPlaybackSettings
                             roomSourceSharing
@@ -364,9 +372,8 @@ struct NativeAppView: View {
                                 .padding(.vertical, 6)
                                 .accessibilityElement(children: .combine)
                             }
-                            if let code = model.createdRoomCode {
-                                ShareLink(item: "来同频和我一起听，房间口令：\(code)") { Label("分享房间口令", systemImage: "square.and.arrow.up") }
-                                    .buttonStyle(NativeActionStyle(palette: palette))
+                            if let id = model.roomId {
+                                NativeRoomInviteView(model: model, roomId: id, palette: palette).id(id)
                             }
                             Button("离开房间", role: .destructive) { showLeave = true }.buttonStyle(NativeActionStyle(palette: palette))
                             sectionTitle("最近动态")
@@ -438,6 +445,9 @@ struct NativeAppView: View {
                                 }.frame(maxWidth: .infinity).padding(28).foregroundStyle(palette.muted)
                             }
                             ForEach(model.roomTracks) { track in roomQueueRow(track) }
+                            if let id = model.roomId {
+                                NativeRoomSuggestionsView(model: model, roomId: id, palette: palette).id(id)
+                            }
                         }
                     }.padding(.horizontal, 20).padding(.bottom, 22)
                 }
@@ -1182,6 +1192,9 @@ private struct NativeSongRow: View {
                             Text(track.artist).font(.caption).foregroundStyle(palette.muted).lineLimit(1)
                             Text(track.platformLabel).font(.system(size: 10, weight: .semibold)).foregroundStyle(Color(hex: track.platformColor)).fixedSize()
                             if track.vip, fromSearch { Text("VIP").font(.system(size: 9, weight: .bold)).padding(.horizontal, 4).padding(.vertical, 2).foregroundStyle(Color(hex: track.platformColor)).background(Color(hex: track.platformColor).opacity(0.13), in: RoundedRectangle(cornerRadius: 4)) }
+                        }
+                        if !fromSearch, let reason = track.recommendationReason {
+                            Text(reason).font(.caption2).foregroundStyle(palette.muted).lineLimit(2)
                         }
                         if fromSearch, model.searchPlatform == "bilibili", let quality = model.searchQualities[track.id] {
                             Text(quality).font(.caption2).foregroundStyle(palette.muted).lineLimit(1)
