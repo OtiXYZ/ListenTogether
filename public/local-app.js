@@ -390,6 +390,10 @@ setInterval(() => client?.tick(), 500);
 async function boot() {
   try {
     const session = await apiRequest('/api/session');
+    if (session.passwordAuth) {
+      location.replace(appPath('music.html'));
+      return;
+    }
     fillIdentities(session.whitelist);
     if (session.user) await enterRoom();
     else {

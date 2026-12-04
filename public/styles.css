@@ -106,3 +106,9 @@
 .music-page-albums { display: flex; flex-wrap: wrap; gap: 8px; }
 .music-page-albums .button { max-width: 100%; gap: 8px; white-space: normal; text-align: start; }
 .music-page-albums img { width: 34px; height: 34px; border-radius: 5px; object-fit: cover; }
+
+.account-password-form .form-label { margin-top: 16px; margin-bottom: 7px; }
+.account-password-form .account-password-length { margin: 7px 0 0; }
+.account-password-form .account-auth-note { margin: 10px 0 0; }
+.account-auth-actions { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 8px; }
+.account-auth-actions .button { padding-inline: 0; }
