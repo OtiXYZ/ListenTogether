@@ -1,36 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { DatabaseSync } from 'node:sqlite';
 import { createHandler } from '../server/api.js';
-
-class Statement {
-  constructor(db, sql, values = []) { this.db = db; this.sql = sql; this.values = values; }
-  bind(...values) { return new Statement(this.db, this.sql, values); }
-  async first() { return this.db.prepare(this.sql).get(...this.values) || null; }
-  async all() { return { results: this.db.prepare(this.sql).all(...this.values) }; }
-  async run() { return { meta: { changes: Number(this.db.prepare(this.sql).run(...this.values).changes) } }; }
-}
+import { LocalD1 } from '../server/local-db.js';
 const track = (id, platform = 'netease') => ({ id: `${platform}:${id}`, sourceId: String(id), platform, title: `搜索歌曲${id}`, artist: '艺术家', album: '专辑', duration: 120, cover: '', sourceUrl: 'https://untrusted.invalid/', requestedBy: '不得继承' });
 const result = (tracks = [track('901')]) => ({ tracks, platforms: [{ platform: 'netease', state: 'ok', total: 12 }], query: 'unused', platform: 'all' });
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
 
 function fixture(t, search = async () => result()) {
   let now = 1_800_000_000_000;
-  const sqlite = new DatabaseSync(':memory:');
-  t.after(() => sqlite.close());
-  sqlite.exec(`CREATE TABLE sessions(sid_hash TEXT PRIMARY KEY, username TEXT NOT NULL, expires_at INTEGER NOT NULL, last_seen INTEGER NOT NULL);
-    CREATE TABLE user_playlists(id TEXT PRIMARY KEY, username TEXT NOT NULL, platform TEXT NOT NULL, source_id TEXT NOT NULL, name TEXT NOT NULL, data_json TEXT NOT NULL, updated_at INTEGER NOT NULL, refresh_on_open INTEGER NOT NULL DEFAULT 0, UNIQUE(username,platform,source_id));
-    CREATE TABLE user_library(username TEXT PRIMARY KEY, favorites_json TEXT NOT NULL DEFAULT '[]', history_json TEXT NOT NULL DEFAULT '[]');
-    CREATE TABLE user_profiles(username TEXT PRIMARY KEY, avatar_json TEXT NOT NULL, updated_at INTEGER NOT NULL);
-    CREATE TABLE user_accounts(username TEXT PRIMARY KEY, created_at INTEGER NOT NULL, last_renamed_at INTEGER NOT NULL DEFAULT 0, signup_client_hash TEXT);
-    CREATE TABLE retired_names(username TEXT PRIMARY KEY, retired_at INTEGER NOT NULL);
-    CREATE TABLE registration_throttle(client_hash TEXT PRIMARY KEY, last_registered_at INTEGER NOT NULL);
-    CREATE TABLE room(id TEXT PRIMARY KEY, revision INTEGER NOT NULL,state_json TEXT NOT NULL);`);
-  const DB = { prepare: sql => new Statement(sqlite, sql), batch: async statements => {
-    sqlite.exec('BEGIN');
-    try { const data = []; for (const statement of statements) data.push(await statement.run()); sqlite.exec('COMMIT'); return data; }
-    catch (error) { sqlite.exec('ROLLBACK'); throw error; }
-  } };
+  const DB = new LocalD1({ dbPath: ':memory:' });
+  const sqlite = DB.database;
+  t.after(() => DB.close());
   const calls = [];
   const callWaiters = [];
   const env = { DB, ALLOWED_USERNAMES: '柠七,叶舟' };

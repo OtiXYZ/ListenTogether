@@ -1,42 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { DatabaseSync } from 'node:sqlite';
 import { createHandler } from '../server/api.js';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AccountVault } from '../server/account-vault.js';
 import { MusicAccountService } from '../server/music-account-service.js';
-
-class D1Statement {
-  constructor(database, query, values = []) { this.database = database; this.query = query; this.values = values; }
-  bind(...values) { return new D1Statement(this.database, this.query, values); }
-  execute() { const result = this.database.prepare(this.query).run(...this.values); return { success: true, meta: { changes: Number(result.changes) } }; }
-  async run() { return this.execute(); }
-  async first(column) { const result = this.database.prepare(this.query).get(...this.values); return column ? result?.[column] ?? null : result ? { ...result } : null; }
-  async all() { return { results: this.database.prepare(this.query).all(...this.values).map(row => ({ ...row })) }; }
-}
-class LocalD1 {
-  constructor() {
-    this.database = new DatabaseSync(':memory:');
-    this.database.exec(`
-      CREATE TABLE sessions(sid_hash TEXT PRIMARY KEY, username TEXT NOT NULL, expires_at INTEGER NOT NULL, last_seen INTEGER NOT NULL);
-      CREATE TABLE user_playlists(id TEXT PRIMARY KEY, username TEXT NOT NULL, platform TEXT NOT NULL, source_id TEXT NOT NULL, name TEXT NOT NULL, data_json TEXT NOT NULL, updated_at INTEGER NOT NULL, refresh_on_open INTEGER NOT NULL DEFAULT 0, UNIQUE(username, platform, source_id));
-      CREATE TABLE user_library(username TEXT PRIMARY KEY, favorites_json TEXT NOT NULL DEFAULT '[]', history_json TEXT NOT NULL DEFAULT '[]');
-      CREATE TABLE user_profiles(username TEXT PRIMARY KEY, avatar_json TEXT NOT NULL, updated_at INTEGER NOT NULL);
-    CREATE TABLE user_accounts(username TEXT PRIMARY KEY, created_at INTEGER NOT NULL, last_renamed_at INTEGER NOT NULL DEFAULT 0, signup_client_hash TEXT);
-    CREATE TABLE retired_names(username TEXT PRIMARY KEY, retired_at INTEGER NOT NULL);
-    CREATE TABLE registration_throttle(client_hash TEXT PRIMARY KEY, last_registered_at INTEGER NOT NULL);
-      CREATE TABLE room(id TEXT PRIMARY KEY, revision INTEGER NOT NULL, state_json TEXT NOT NULL);
-    `);
-  }
-  prepare(query) { return new D1Statement(this.database, query); }
-  async batch(statements) {
-    this.database.exec('BEGIN');
-    try { const results = statements.map(statement => statement.execute()); this.database.exec('COMMIT'); return results; }
-    catch (error) { this.database.exec('ROLLBACK'); throw error; }
-  }
-}
+import { LocalD1 } from '../server/local-db.js';
 
 const sampleTrack = (id, platform = 'netease') => ({ id: `${platform}:${id}`, platform, sourceId: String(id), title: `歌曲 ${id}`, artist: '测试艺术家', album: '测试专辑', duration: 120, cover: '', sourceUrl: '' });
 function fixture(environment = {}, handlerOptions = {}, requestOrigin = 'https://listen.test') {
@@ -44,7 +14,7 @@ function fixture(environment = {}, handlerOptions = {}, requestOrigin = 'https:/
   let resolveCalls = 0;
   let importCalls = 0;
   let resolveOptions;
-  const DB = new LocalD1();
+  const DB = new LocalD1({ dbPath: ':memory:' });
   const handle = createHandler({
     now: () => time,
     importPlaylist: async input => {
@@ -583,7 +553,7 @@ test('all four default identities can enter and a whitelist change revokes only 
   const names = ['柠七', '叶舟', '丰年听雨', '奶冻'];
   const environment = { ALLOWED_USERNAMES: ['阿澈', ...names].join(',') };
   const f = fixture(environment);
-  t.after(() => f.DB.database.close());
+  t.after(() => f.DB.close());
   const oldCookie = await f.login('阿澈');
   await f.importOwn(oldCookie);
   const retained = [];
