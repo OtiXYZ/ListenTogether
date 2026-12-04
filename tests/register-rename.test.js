@@ -1,39 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { DatabaseSync } from 'node:sqlite';
-import { readFileSync } from 'node:fs';
 import { createHandler } from '../server/api.js';
-
-class Statement {
-  constructor(db, sql, args = []) { this.db = db; this.sql = sql; this.args = args; }
-  bind(...args) { return new Statement(this.db, this.sql, args); }
-  async run() { const result = this.db.prepare(this.sql).run(...this.args); return { meta: { changes: Number(result.changes) } }; }
-  async first() { const row = this.db.prepare(this.sql).get(...this.args); return row ? { ...row } : null; }
-  async all() { return { results: this.db.prepare(this.sql).all(...this.args).map(row => ({ ...row })) }; }
-}
+import { LocalD1 } from '../server/local-db.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 
 function fixture() {
   let now = 1_800_000_000_000;
-  const db = new DatabaseSync(':memory:');
-  db.exec(`CREATE TABLE sessions(sid_hash TEXT PRIMARY KEY, username TEXT NOT NULL, expires_at INTEGER NOT NULL, last_seen INTEGER NOT NULL);
-    CREATE TABLE user_playlists(id TEXT PRIMARY KEY, username TEXT NOT NULL, platform TEXT NOT NULL, source_id TEXT NOT NULL, name TEXT NOT NULL, data_json TEXT NOT NULL, updated_at INTEGER NOT NULL, refresh_on_open INTEGER NOT NULL DEFAULT 0, UNIQUE(username,platform,source_id));
-    CREATE TABLE user_library(username TEXT PRIMARY KEY, favorites_json TEXT NOT NULL DEFAULT '[]', history_json TEXT NOT NULL DEFAULT '[]');
-    CREATE TABLE user_profiles(username TEXT PRIMARY KEY, avatar_json TEXT NOT NULL, updated_at INTEGER NOT NULL);
-    CREATE TABLE user_accounts(username TEXT PRIMARY KEY, created_at INTEGER NOT NULL, last_renamed_at INTEGER NOT NULL DEFAULT 0, signup_client_hash TEXT);
-    CREATE TABLE retired_names(username TEXT PRIMARY KEY, retired_at INTEGER NOT NULL);
-    CREATE TABLE registration_throttle(client_hash TEXT PRIMARY KEY, last_registered_at INTEGER NOT NULL);
-    CREATE TABLE room(id TEXT PRIMARY KEY, revision INTEGER NOT NULL, state_json TEXT NOT NULL);`);
-  db.exec(readFileSync(new URL('../drizzle/0008_account_listening.sql', import.meta.url), 'utf8'));
-  const DB = {
-    prepare: sql => new Statement(db, sql),
-    batch: async statements => {
-      db.exec('BEGIN');
-      try { const rows = await Promise.all(statements.map(statement => statement.run())); db.exec('COMMIT'); return rows; }
-      catch (error) { db.exec('ROLLBACK'); throw error; }
-    },
-  };
+  const DB = new LocalD1({ dbPath: ':memory:' });
   const handler = createHandler({ now: () => now });
   const env = { DB, ALLOWED_USERNAMES: '柠七,叶舟', PRESENCE: null };
   const request = async (path, { method = 'GET', cookie, data, urlOrigin = 'https://listen.test', headerOrigin = urlOrigin } = {}) => {
@@ -50,7 +24,7 @@ function fixture() {
     return [result.setCookie.split(';')[0], extraCookie].filter(Boolean).join('; ');
   };
   const register = async (username, cookie = '') => request('/api/register', { method: 'POST', data: { username }, cookie });
-  return { request, login, register, advance: ms => { now += ms; }, close: () => db.close() };
+  return { request, login, register, advance: ms => { now += ms; }, close: () => DB.close() };
 }
 
 test('registration adds a name to the login list and is limited to once per device per day', async t => {

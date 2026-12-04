@@ -15,7 +15,7 @@ function fixture(t, providers = {}) {
   const DB = new LocalD1({ dbPath: ':memory:' });
   t.after(() => DB.close());
   const connected = new Set();
-  const handle = createHandler({ ...providers, now: () => TIME, requireAccountDevice: true });
+  const handle = createHandler({ ...providers, now: () => TIME, requireAccountDevice: true, requireAccountPassword: false });
   const env = {
     DB, PRESENCE: new MemoryPresence(), COOKIE_PATH: '/music/', SESSION_COOKIE_NAME: 'tongpin_music_sid',
     ALLOWED_USERNAMES: LEGACY_NAME,

@@ -1,35 +1,18 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { DatabaseSync } from 'node:sqlite';
 import { createHandler } from '../server/api.js';
-
-class Statement {
-  constructor(db, sql, args = []) { this.db = db; this.sql = sql; this.args = args; }
-  bind(...args) { return new Statement(this.db, this.sql, args); }
-  async run() { const result = this.db.prepare(this.sql).run(...this.args); return { meta: { changes: Number(result.changes) } }; }
-  async first() { const row = this.db.prepare(this.sql).get(...this.args); return row ? { ...row } : null; }
-  async all() { return { results: this.db.prepare(this.sql).all(...this.args).map(row => ({ ...row })) }; }
-}
+import { LocalD1 } from '../server/local-db.js';
 
 function fixture() {
   let now = 1_800_000_000_000;
-  const db = new DatabaseSync(':memory:');
-  db.exec(`CREATE TABLE sessions(sid_hash TEXT PRIMARY KEY, username TEXT NOT NULL, expires_at INTEGER NOT NULL, last_seen INTEGER NOT NULL);
-    CREATE TABLE user_playlists(id TEXT PRIMARY KEY, username TEXT NOT NULL, platform TEXT NOT NULL, source_id TEXT NOT NULL, name TEXT NOT NULL, data_json TEXT NOT NULL, updated_at INTEGER NOT NULL, refresh_on_open INTEGER NOT NULL DEFAULT 0, UNIQUE(username,platform,source_id));
-    CREATE TABLE user_library(username TEXT PRIMARY KEY, favorites_json TEXT NOT NULL DEFAULT '[]', history_json TEXT NOT NULL DEFAULT '[]');
-    CREATE TABLE user_profiles(username TEXT PRIMARY KEY, avatar_json TEXT NOT NULL, updated_at INTEGER NOT NULL);
-    CREATE TABLE user_accounts(username TEXT PRIMARY KEY, created_at INTEGER NOT NULL, last_renamed_at INTEGER NOT NULL DEFAULT 0, signup_client_hash TEXT);
-    CREATE TABLE retired_names(username TEXT PRIMARY KEY, retired_at INTEGER NOT NULL);
-    CREATE TABLE registration_throttle(client_hash TEXT PRIMARY KEY, last_registered_at INTEGER NOT NULL);
-    CREATE TABLE room(id TEXT PRIMARY KEY, revision INTEGER NOT NULL, state_json TEXT NOT NULL);`);
-  const DB = { prepare: sql => new Statement(db, sql), batch: async statements => { db.exec('BEGIN'); try { const rows = await Promise.all(statements.map(s => s.run())); db.exec('COMMIT'); return rows; } catch (error) { db.exec('ROLLBACK'); throw error; } } };
+  const DB = new LocalD1({ dbPath: ':memory:' });
   const handler = createHandler({ now: () => now });
   const request = async (path, { method = 'GET', cookie, data, urlOrigin = 'https://listen.test', headerOrigin = urlOrigin } = {}) => {
     const response = await handler(new Request(`${urlOrigin}${path}`, { method, headers: { ...(cookie ? { cookie } : {}), ...(method !== 'GET' ? { origin: headerOrigin, 'content-type': 'application/json' } : {}) , ...(data !== undefined ? { 'content-length': String(Buffer.byteLength(JSON.stringify(data))) } : {}) }, ...(method !== 'GET' ? { body: JSON.stringify(data ?? {}) } : {}) }), { DB, ALLOWED_USERNAMES: '柠七,叶舟', PRESENCE: null });
     return { response, status: response.status, data: await response.json() };
   };
   const login = async username => (await request('/api/login', { method: 'POST', data: { username } })).response.headers.get('set-cookie').split(';')[0];
-  return { request, login, close: () => db.close(), setNow: value => { now = value; } };
+  return { request, login, close: () => DB.close(), setNow: value => { now = value; } };
 }
 
 test('avatar is stored per whitelisted username and shared through room member snapshots', async t => {
