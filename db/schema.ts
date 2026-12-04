@@ -49,6 +49,17 @@ export const userAccounts = sqliteTable("user_accounts", {
   signupClientHash: text("signup_client_hash"),
 });
 
+export const accountPasswords = sqliteTable("account_passwords", {
+  username: text("username").primaryKey(),
+  passwordHash: text("password_hash").notNull(),
+});
+
+export const accountPasswordAttempts = sqliteTable("account_password_attempts", {
+  username: text("username").primaryKey(),
+  windowStartedAt: integer("window_started_at").notNull(),
+  attempts: integer("attempts").notNull(),
+});
+
 export const accountDevices = sqliteTable("account_devices", {
   username: text("username").notNull(),
   clientHash: text("client_hash").notNull(),

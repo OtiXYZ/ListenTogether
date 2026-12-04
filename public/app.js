@@ -78,6 +78,7 @@ const busy=new Set();
 const sourceSharingPlatforms = [['netease', '网易云'], ['qq', 'QQ 音乐'], ['bilibili', 'B 站']];
 let mobileShell=null,platformAuth=null,bilibiliLibrary=null;
 let returningToLogin=false;
+let passwordAuth=false;
 let starterTracks=[], soloPlayIntent=null, selectingSolo=false, roomInvite=null;
 const inviteCacheKey = 'tongpin.room-invite';
 let pendingRoomInvite = readRoomInvite(new URL(location.href));
@@ -440,13 +441,55 @@ function openDeviceMusic() {
   void offlineLibrary.open();
 }
 
-function renderLogin(){
+function accountInviteText() {
+  if (!pendingRoomInvite?.code) return '';
+  return pendingRoomInvite.name ? '登录后即可加入「' + pendingRoomInvite.name + '」。' : '登录后即可加入邀请的房间。';
+}
+
+function accountPasswordForm({ mode = 'login', username = '', signedIn = false, message = '' } = {}) {
+  const registering = mode === 'register';
+  const settingPassword = mode === 'setup';
+  const creatingPassword = registering || settingPassword;
+  const title = settingPassword ? '为原账号设置密码' : registering ? '注册同频' : '好久不见，来听歌吧。';
+  const invite = accountInviteText();
+  const note = settingPassword
+    ? (signedIn ? '完成后继续使用同频，原有歌单和收藏会保留。' : '请在注册或已登录过原账号的设备上继续。')
+    : registering ? '每台设备每 24 小时可以注册一次。' : '';
+  return `
+    <form id="login-form" class="login-form account-password-form" data-account-mode="${mode}"${signedIn ? ' data-signed-in' : ''}>
+      <h2>${title}</h2>
+      <p id="auth-invite-note"${invite ? '' : ' hidden'}>${esc(invite)}</p>
+      ${openInviteInAppButton()}
+      <label class="form-label" for="username">用户名</label>
+      <input class="text-input" id="username" name="username" autocomplete="username" maxlength="${registering ? 16 : 60}"
+        value="${esc(username)}" required${signedIn ? ' readonly' : ''}/>
+      <label class="form-label" for="account-password">${settingPassword ? '新密码' : '密码'}</label>
+      <input class="text-input" id="account-password" name="password" type="password"
+        autocomplete="${creatingPassword ? 'new-password' : 'current-password'}" maxlength="256" required
+        ${creatingPassword ? 'aria-describedby="account-password-length"' : ''}/>
+      ${creatingPassword ? `
+        <p class="account-password-length" id="account-password-length">使用 12 至 128 个字符。</p>
+        <label class="form-label" for="confirm-account-password">确认密码</label>
+        <input class="text-input" id="confirm-account-password" name="confirmPassword" type="password"
+          autocomplete="new-password" maxlength="256" required/>
+      ` : ''}
+      <p class="form-error" id="login-error" role="alert">${esc(message)}</p>
+      <button type="submit" class="button primary wide">${settingPassword ? '设置密码并继续' : registering ? '注册并进入' : '登录'} ${icon('arrow')}</button>
+      ${note ? `<p class="account-auth-note">${note}</p>` : ''}
+      ${signedIn ? '' : `<div class="account-auth-actions">${creatingPassword
+        ? '<button type="button" class="button ghost" data-account-screen="login">返回登录</button>'
+        : '<button type="button" class="button ghost" data-account-screen="register">注册新账号</button><button type="button" class="button ghost" data-account-screen="setup">老账号设置密码</button>'
+      }</div>`}
+    </form>`;
+}
+
+function renderLogin(account = {}){
   clearSessionVolume();
   clearAndroidMediaState();
   clearWebMediaState();
   document.body.classList.remove('is-playing','session-active','responsive-listening-ui');
   // The shipped Android shell recognizes #login-form as ready for interaction.
-  const panel = `
+  const panel = passwordAuth ? `${accountPasswordForm(account)}${deviceMusicButton()}` : `
     <form id="login-form" class="login-form">
       <span class="room-eyebrow">WELCOME TO OUR LITTLE ROOM</span>
       <h2>好久不见，来听歌吧。</h2>
@@ -473,6 +516,14 @@ function renderLogin(){
   $('#app').innerHTML=`<main class="login-layout"><section class="login-art"><a class="brand" href="${homePath}">${brand}<div><div class="brand-name">同频</div><p class="brand-sub">TOGETHER IN TUNE</p></div></a><div class="login-art-copy"><span class="label">GOOD MUSIC, GOOD COMPANY.</span><h1>把耳机里的世界，<br>分你一半。</h1><p>一个房间，几位朋友。<br>让喜欢的歌，陪我们待一会儿。</p><div class="login-platforms">${badge('netease')}${badge('qq')}</div></div><div class="login-record" aria-hidden="true"><span>同频<br><small>SIDE A · TOGETHER</small></span></div><span class="login-art-footer">A LITTLE MUSIC, A LITTLE CLOSER.</span></section><section class="login-panel">${panel}${download}<span class="login-footer">同频 · 因为音乐，所以靠近。</span></section></main>`;
 }
 
+document.addEventListener('click', event => {
+  const button = event.target.closest('[data-account-screen]');
+  const form = button?.form;
+  if (!form || form.querySelector('[type="submit"]').disabled) return;
+  renderLogin({ mode: button.dataset.accountScreen, username: form.elements.username.value.trim() });
+  $('#username')?.focus();
+});
+
 async function startupRequest(path, options, timeoutMs) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
@@ -484,12 +535,17 @@ async function startupRequest(path, options, timeoutMs) {
   finally { clearTimeout(timeout); }
 }
 
-function readSession() { return startupRequest('/api/session?space=solo', undefined, androidShell ? 6000 : 12000); }
+async function readSession() {
+  const session = await startupRequest('/api/session?space=solo', undefined, androidShell ? 6000 : 12000);
+  passwordAuth = session.passwordAuth === true;
+  return session;
+}
 
 async function openBrowserRoom() {
   try {
     const session = await readSession();
-    if (!session.user) renderLogin();
+    if (session.user && session.passwordSetupRequired) renderLogin({ mode: 'setup', username: session.user.username, signedIn: true });
+    else if (!session.user) renderLogin();
     else await startSession();
   } catch (error) {
     if (error?.status === 401) await returnToLogin();
@@ -566,8 +622,9 @@ async function returnToLogin() {
   else $('#app').innerHTML='<div class="boot-screen">同频 · 正在连接房间…</div>';
   try {
     await oldPlatformAuth?.destroy();
-    await readSession();
-    renderLogin();
+    const session = await readSession();
+    if (session.user && session.passwordSetupRequired) renderLogin({ mode: 'setup', username: session.user.username, signedIn: true });
+    else renderLogin();
   } catch {
     if(androidShell)renderAndroidConnection(true);
     else renderBrowserConnectionError();
@@ -590,6 +647,13 @@ async function startSession(){
   }
   if(connectingClient===client)connectingClient=null;
   if(usageExiting||!hasAcceptedUsage()){client.disconnect();return;}
+  const connectedUser = client.getState().user;
+  if (connectedUser?.passwordSetupRequired) {
+    client.disconnect();
+    passwordAuth = true;
+    renderLogin({ mode: 'setup', username: connectedUser.username, signedIn: true });
+    return;
+  }
   soloRadio.reset();
   store=client;state=store.getState();audioStatus={state:'idle',kind:null};starterTracks=[];soloPlayIntent=null;
   resetDiscovery(state.user.username);
@@ -729,7 +793,11 @@ if (androidShell) window.TongpinOpenRoomInvite = (parameters, sequence) => {
   pendingRoomInvite = invite;
   history.replaceState(history.state, '', url);
   if (store && state?.user) showPendingRoomInvite();
-  else if ($('#login-form')) renderLogin();
+  else if ($('#auth-invite-note')) {
+    const note = $('#auth-invite-note');
+    note.textContent = accountInviteText();
+    note.hidden = !note.textContent;
+  } else if ($('#login-form')) renderLogin();
   return true;
 };
 
@@ -2008,7 +2076,60 @@ document.addEventListener('change',event=>{
     if (creating) field.focus();
   }
 });
+async function submitPasswordForm(form) {
+  const mode = form.dataset.accountMode;
+  const fields = new FormData(form);
+  const username = fields.get('username').trim();
+  const password = fields.get('password');
+  const confirmPassword = fields.get('confirmPassword');
+  const button = form.querySelector('[type="submit"]');
+  const message = form.querySelector('#login-error');
+  if (button.disabled) return;
+  message.textContent = '';
+  if (mode !== 'login' && password !== confirmPassword) {
+    message.textContent = '两次输入的密码不一致。';
+    form.elements.confirmPassword.focus();
+    return;
+  }
+  const buttonText = button.innerHTML;
+  button.disabled = true;
+  for (const action of form.querySelectorAll('[data-account-screen]')) action.disabled = true;
+  button.textContent = mode === 'login' ? '正在登录…' : mode === 'register' ? '正在注册…' : '正在设置密码…';
+  let readyToLogin = false;
+  try {
+    if (mode === 'register') {
+      await startupRequest('/api/register?space=solo', { method: 'POST', body: { username, password, confirmPassword } }, 12000);
+      readyToLogin = true;
+    } else if (mode === 'setup') {
+      const result = await startupRequest('/api/account/password', { method: 'POST', body: { username, password, confirmPassword } }, 12000);
+      readyToLogin = !result.signedIn;
+    }
+    if (readyToLogin || mode === 'login') {
+      await startupRequest('/api/login?space=solo', { method: 'POST', body: { username, password } }, 12000);
+    }
+    form.reset();
+    if (androidShell) await openAndroidRoom(); else await openBrowserRoom();
+  } catch (error) {
+    if (error?.code === 'account-password-already-set' && form.hasAttribute('data-signed-in')) {
+      if (androidShell) await openAndroidRoom(); else await openBrowserRoom();
+    } else if (readyToLogin || error?.code === 'account-password-already-set') {
+      renderLogin({ username, message: '账号已设置密码，请使用密码登录。' });
+    } else {
+      message.textContent = error.message || '操作失败，请重试。';
+    }
+  } finally {
+    button.disabled = false;
+    button.innerHTML = buttonText;
+    for (const action of form.querySelectorAll('[data-account-screen]')) action.disabled = false;
+  }
+}
+
 document.addEventListener('submit',async event=>{
+  if (event.target.id === 'login-form' && event.target.dataset.accountMode) {
+    event.preventDefault();
+    await submitPasswordForm(event.target);
+    return;
+  }
   if (event.target.id==='solo-save-form') {
     event.preventDefault();
     await submitSaveTrack(event.target);

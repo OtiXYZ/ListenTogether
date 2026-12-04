@@ -4,6 +4,10 @@
  * Hosted accounts use device credentials. Loopback development can use test names.
  */
 import { timingSafeEqual } from 'node:crypto';
+import {
+  clearPasswordAttempts, hashAccountPassword, matchesAccountPassword, MAX_ACCOUNT_PASSWORD,
+  MIN_ACCOUNT_PASSWORD, readAccountPassword, recordPasswordAttempt, setFirstAccountPassword, validAccountPassword,
+} from './account-passwords.js';
 import { ResolverCache } from './resolver-cache.js';
 import { MAX_IMPORT_TRACKS, MAX_QQ_IMPORT_TRACKS, normalizePlaylistImportInput, parseRequestedQuality, validateAudioUrl } from './music-providers.js';
 import { canRemovePlaylistDuplicates } from '../public/playlist-organization.js';
@@ -186,10 +190,28 @@ const clientCookieToken = request => {
 };
 const clientCookieValue = (request, value, env) => `${CLIENT_COOKIE}=${value}; Path=${sessionCookiePath(env)}; HttpOnly; SameSite=Lax; Max-Age=31536000${new URL(request.url).protocol === 'https:' ? '; Secure' : ''}`;
 const hoursUntil = (now, since) => Math.max(1, Math.ceil((NAME_WINDOW - (now - since)) / 3_600_000));
+const UPDATE_FOR_PASSWORDS = '请升级同频。已有账号请先设置密码，再继续登录。';
+const ACCOUNT_DEVICE_REQUIRED = '请在注册或已登录过此账号的设备上设置密码。';
+const INVALID_ACCOUNT_LOGIN = '用户名或密码不正确。老账号可先在原设备设置密码。';
+
+function confirmedAccountPassword(data) {
+  if (data.password === undefined) bad('account-password-required', UPDATE_FOR_PASSWORDS, 403);
+  if (!validAccountPassword(data.password)) {
+    bad('invalid-account-password', `密码需要 ${MIN_ACCOUNT_PASSWORD} 到 ${MAX_ACCOUNT_PASSWORD} 个字符。`);
+  }
+  if (data.password !== data.confirmPassword) bad('account-password-mismatch', '两次输入的密码不一致。');
+  return data.password;
+}
 
 async function signupClientHash(env, username) {
   const account = await env.DB.prepare('SELECT signup_client_hash FROM user_accounts WHERE username = ?').bind(username).first();
   return account?.signup_client_hash;
+}
+
+function isAccountDevice(db, username, ownerHash, clientHash) {
+  if (!clientHash) return false;
+  return ownerHash ? ownerHash === clientHash : db.prepare('SELECT 1 FROM account_devices WHERE username = ? AND client_hash = ?')
+    .bind(username, clientHash).first();
 }
 
 /** Configured names plus self-registered names, minus names a user has renamed away from. */
@@ -1495,7 +1517,7 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
   bad('room-busy', '房间正在更新，请稍后再试。', 409);
 }
 
-export function createHandler({ importPlaylist = providerImport, resolveTrack = providerResolve, checkMembership = providerMembership, fetchLyrics = providerLyrics, fetchArtwork = providerArtwork, searchTracks = providerSearch, similarTracks = readSimilarTracks, readMusicPage = providerMusicPage, loadBilibiliLink = readBilibiliVideo, loadBilibiliTrack = readBilibiliTrack, fetchBilibiliAudio = streamBilibiliAudio, now = () => Date.now(), random = Math.random, resolverCache = new ResolverCache({ now }), homeCharts = createHomeCharts({ now }), homeDaily = createHomeDaily({ now }), requireAccountDevice } = {}) {
+export function createHandler({ importPlaylist = providerImport, resolveTrack = providerResolve, checkMembership = providerMembership, fetchLyrics = providerLyrics, fetchArtwork = providerArtwork, searchTracks = providerSearch, similarTracks = readSimilarTracks, readMusicPage = providerMusicPage, loadBilibiliLink = readBilibiliVideo, loadBilibiliTrack = readBilibiliTrack, fetchBilibiliAudio = streamBilibiliAudio, now = () => Date.now(), random = Math.random, resolverCache = new ResolverCache({ now }), homeCharts = createHomeCharts({ now }), homeDaily = createHomeDaily({ now }), requireAccountDevice, requireAccountPassword } = {}) {
   const clientDiagnostics = createClientDiagnostics({ now });
   const spaces = createPlaybackSpaces({ bad, initialRoom });
   const discoverTracks = createTrackDiscovery({ searchTracks, now });
@@ -1849,6 +1871,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         return timedJson({ unlocked: true });
       }
       const deviceLogin = requireAccountDevice ?? Boolean(env.PUBLIC_ORIGIN);
+      const passwordAuth = requireAccountPassword ?? deviceLogin;
       const legacySharing = deviceLogin || env.LEGACY_ROOM_SHARING === '1';
       const isSession = path === '/api/session' && request.method === 'GET';
       const isRegistration = path === '/api/register' && request.method === 'POST';
@@ -1866,8 +1889,13 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         const data = await body(request);
         const wanted = cleanName(data.username);
         if (!wanted) bad('invalid-username', `名字需要 1 到 ${NAME_MAX} 个字。`, 400);
+        const password = passwordAuth ? confirmedAccountPassword(data) : null;
+        if (password && (names.includes(wanted) || whitelist(env).includes(wanted))) {
+          bad('username-taken', '这个名字已经有人用了，换一个吧。', 409);
+        }
         const clientToken = clientCookieToken(request) || randomToken();
         const clientHash = await deviceHash(clientToken);
+        const passwordHash = password ? await hashAccountPassword(password) : null;
         await serializeRoom(env.DB, async () => {
           const { registered, retired } = await nameRegistry(env.DB);
           if (whitelist(env).includes(wanted) || registered.has(wanted) || retired.has(wanted)) {
@@ -1881,6 +1909,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
           await env.DB.batch([
             env.DB.prepare('INSERT INTO user_accounts (username, created_at, last_renamed_at, signup_client_hash) VALUES (?, ?, 0, ?)')
               .bind(wanted, time, clientHash),
+            ...(passwordHash ? [env.DB.prepare('INSERT INTO account_passwords (username, password_hash) VALUES (?, ?)').bind(wanted, passwordHash)] : []),
             env.DB.prepare('INSERT INTO registration_throttle (client_hash, last_registered_at) VALUES (?, ?) ON CONFLICT(client_hash) DO UPDATE SET last_registered_at = excluded.last_registered_at').bind(clientHash, time),
           ]);
         });
@@ -1888,6 +1917,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
       }
       if (isSession) {
         const session = await authenticate(request, env, time, { required: false, names, revisionChecked: true, touchPresence: !deviceLogin && touchPresence });
+        const passwordSetupRequired = Boolean(session && passwordAuth && !await readAccountPassword(env.DB, session.username));
         let headers = {};
         if (session && deviceLogin && !await signupClientHash(env, session.username)) {
           if (touchPresence(session.sidHash)) await recordPresence(env, session, time);
@@ -1895,18 +1925,51 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         }
         const profile = session ? await env.DB.prepare('SELECT avatar_json FROM user_profiles WHERE username = ?').bind(session.username).first() : null;
         const visibleNames = deviceLogin ? (session ? [session.username] : []) : session?.allowedNames ?? names;
-        return timedJson({ user: session ? { username: session.username, avatar: profile ? parseJSON(profile.avatar_json, null) : null } : null, whitelist: visibleNames }, 200, headers);
+        return timedJson({
+          user: session ? { username: session.username, avatar: profile ? parseJSON(profile.avatar_json, null) : null } : null,
+          whitelist: visibleNames,
+          ...(passwordAuth ? { passwordAuth, passwordSetupRequired } : {}),
+        }, 200, headers);
+      }
+      if (path === '/api/account/password' && request.method === 'POST' && passwordAuth) {
+        const data = await body(request);
+        const session = await authenticate(request, env, time, { required: false, names, revisionChecked: true, touchPresence: false });
+        const username = data.username === undefined ? session?.username : typeof data.username === 'string' ? data.username.trim() : '';
+        const sidHash = session && session.username === username ? session.sidHash : null;
+        if (!username || !names.includes(username) || (session && !sidHash)) bad('account-device-required', ACCOUNT_DEVICE_REQUIRED, 403);
+        const clientToken = !sidHash && clientCookieToken(request);
+        const clientHash = clientToken ? await deviceHash(clientToken) : null;
+        if (!sidHash && !await isAccountDevice(env.DB, username, await signupClientHash(env, username), clientHash)) {
+          bad('account-device-required', ACCOUNT_DEVICE_REQUIRED, 403);
+        }
+        if (await readAccountPassword(env.DB, username)) bad('account-password-already-set', '这个账号已经设置了密码，请使用密码登录。', 409);
+        const passwordHash = await hashAccountPassword(confirmedAccountPassword(data));
+        const saved = await setFirstAccountPassword(env.DB, { username, passwordHash, sidHash, deviceHash: clientHash, time: now() });
+        if (!saved) {
+          if (await readAccountPassword(env.DB, username)) bad('account-password-already-set', '这个账号已经设置了密码，请使用密码登录。', 409);
+          bad('account-device-required', ACCOUNT_DEVICE_REQUIRED, 403);
+        }
+        return timedJson({ username, signedIn: Boolean(sidHash) });
       }
       if (isLogin) {
         const data = await body(request);
         const username = typeof data.username === 'string' ? data.username.trim() : '';
-        if (!names.includes(username)) bad('not-whitelisted', '没有找到这个名字，请先注册，或检查有没有输入正确。', 403);
+        if (passwordAuth && data.password === undefined) bad('account-password-required', UPDATE_FOR_PASSWORDS, 403);
+        if (!names.includes(username)) {
+          if (passwordAuth) bad('invalid-account-credentials', INVALID_ACCOUNT_LOGIN, 403);
+          bad('not-whitelisted', '没有找到这个名字，请先注册，或检查有没有输入正确。', 403);
+        }
+        const passwordHash = await readAccountPassword(env.DB, username);
         const ownerHash = await signupClientHash(env, username);
         const clientToken = clientCookieToken(request);
-        if (deviceLogin || ownerHash) {
-          const clientHash = clientToken && await deviceHash(clientToken);
-          const recognized = ownerHash ? clientHash === ownerHash : clientHash
-            && await env.DB.prepare('SELECT 1 FROM account_devices WHERE username = ? AND client_hash = ?').bind(username, clientHash).first();
+        let passwordAttempt;
+        if (passwordAuth || passwordHash) {
+          if (!passwordHash || !validAccountPassword(data.password)) bad('invalid-account-credentials', INVALID_ACCOUNT_LOGIN, 403);
+          passwordAttempt = await recordPasswordAttempt(env.DB, username, time);
+          if (!passwordAttempt) bad('account-password-rate-limited', '尝试次数过多，请稍后再登录。', 429);
+          if (!await matchesAccountPassword(data.password, passwordHash)) bad('invalid-account-credentials', INVALID_ACCOUNT_LOGIN, 403);
+        } else if (deviceLogin || ownerHash) {
+          const recognized = await isAccountDevice(env.DB, username, ownerHash, clientToken && await deviceHash(clientToken));
           if (!recognized) {
             const existing = await authenticate(request, env, time, { required: false, names, revisionChecked: true, touchPresence: false });
             if (existing?.username === username) {
@@ -1918,25 +1981,32 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         }
         const previous = cookieToken(request, env);
         const previousHash = /^[a-f0-9]{64}$/.test(previous) ? await tokenHash(previous) : null;
-        if (previousHash) {
-          const sidHash = previousHash;
-          stopSharing(legacyOffers, sidHash);
-          spaces.forget(env, sidHash);
-          resolverCache.invalidate(sidHash);
-          searchCatalog.clear(sidHash);
-          activeSearches.get(sidHash)?.abort();
-          await env.MUSIC_ACCOUNTS?.clearSession({ sidHash });
-          await env.DB.prepare('DELETE FROM sessions WHERE sid_hash = ?').bind(sidHash).run();
-        }
         const token = randomToken();
         const sidHash = await tokenHash(token);
-        await env.DB.batch([
-          env.DB.prepare('INSERT INTO sessions (sid_hash, username, expires_at, last_seen) VALUES (?, ?, ?, ?)').bind(sidHash, username, time + SESSION_AGE, legacyPresence && !(deviceLogin && ownerHash) ? time : 0),
-          env.DB.prepare('INSERT OR IGNORE INTO user_library (username, favorites_json, history_json) VALUES (?, ?, ?)').bind(username, '[]', '[]'),
-          env.DB.prepare('DELETE FROM sessions WHERE expires_at <= ?').bind(time),
-        ]);
-        if (legacyPresence && !(deviceLogin && ownerHash)) env.PRESENCE?.touch({ sidHash, username, expiresAt: time + SESSION_AGE }, time);
-        if (previousHash) env.PRESENCE?.forget(previousHash);
+        const loginTime = now();
+        const lastSeen = legacyPresence && !(deviceLogin && ownerHash) ? loginTime : 0;
+        await serializeRoom(env.DB, async () => {
+          if ((await readAccountPassword(env.DB, username)) !== passwordHash || !(await allowedNames(env)).includes(username)) {
+            bad('invalid-account-credentials', INVALID_ACCOUNT_LOGIN, 403);
+          }
+          await env.DB.batch([
+            ...(previousHash ? [env.DB.prepare('DELETE FROM sessions WHERE sid_hash = ?').bind(previousHash)] : []),
+            env.DB.prepare('INSERT INTO sessions (sid_hash, username, expires_at, last_seen) VALUES (?, ?, ?, ?)').bind(sidHash, username, loginTime + SESSION_AGE, lastSeen),
+            env.DB.prepare('INSERT OR IGNORE INTO user_library (username, favorites_json, history_json) VALUES (?, ?, ?)').bind(username, '[]', '[]'),
+            env.DB.prepare('DELETE FROM sessions WHERE expires_at <= ?').bind(loginTime),
+          ]);
+        });
+        if (previousHash) {
+          stopSharing(legacyOffers, previousHash);
+          spaces.forget(env, previousHash);
+          resolverCache.invalidate(previousHash);
+          searchCatalog.clear(previousHash);
+          activeSearches.get(previousHash)?.abort();
+          env.PRESENCE?.forget(previousHash);
+          await Promise.resolve().then(() => env.MUSIC_ACCOUNTS?.clearSession?.({ sidHash: previousHash })).catch(() => {});
+        }
+        if (passwordAttempt) await clearPasswordAttempts(env.DB, username, passwordAttempt).catch(() => {});
+        if (lastSeen) env.PRESENCE?.touch({ sidHash, username, expiresAt: loginTime + SESSION_AGE }, loginTime);
         const response = timedJson({ user: { username } }, 200, { 'set-cookie': cookieValue(request, token, SESSION_AGE / 1000, env) });
         if (clientToken && (deviceLogin || ownerHash)) response.headers.append('set-cookie', clientCookieValue(request, clientToken, env));
         return response;
@@ -2158,6 +2228,8 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
             env.DB.prepare('INSERT INTO user_accounts (username, created_at, last_renamed_at, signup_client_hash) VALUES (?, ?, ?, ?)').bind(wanted, time, time, account?.signup_client_hash ?? null),
             env.DB.prepare('UPDATE sessions SET username = ? WHERE username = ?').bind(wanted, username),
             ...(deviceLogin ? [env.DB.prepare('UPDATE account_devices SET username = ? WHERE username = ?').bind(wanted, username)] : []),
+            env.DB.prepare('UPDATE account_passwords SET username = ? WHERE username = ?').bind(wanted, username),
+            env.DB.prepare('UPDATE account_password_attempts SET username = ? WHERE username = ?').bind(wanted, username),
             env.DB.prepare('UPDATE user_library SET username = ? WHERE username = ?').bind(wanted, username),
             env.DB.prepare('UPDATE room SET id = ? WHERE id = ?').bind(`solo:${wanted}`, `solo:${username}`),
             env.DB.prepare('UPDATE user_playlists SET username = ? WHERE username = ?').bind(wanted, username),
@@ -2388,11 +2460,19 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
       if (path === '/api/bootstrap' && request.method === 'GET') {
         const snapshot = await roomSnapshot(env, snapshotScope);
         const { room, space, owner } = snapshot;
-        const [playlists, own, profile] = await Promise.all([listPlaylists(env.DB, owner.username), library(env.DB, owner.username), env.DB.prepare('SELECT avatar_json FROM user_profiles WHERE username = ?').bind(owner.username).first()]);
+        const [playlists, own, profile, passwordHash] = await Promise.all([
+          listPlaylists(env.DB, owner.username),
+          library(env.DB, owner.username),
+          env.DB.prepare('SELECT avatar_json FROM user_profiles WHERE username = ?').bind(owner.username).first(),
+          passwordAuth ? readAccountPassword(env.DB, owner.username) : null,
+        ]);
         const headers = deviceLogin && !await signupClientHash(env, owner.username) ? await enrollAccountDevice(request, env, owner, now()) : {};
         return timedJson({
           ...playbackScopeReceipt(space),
-          user: { username: owner.username, avatar: profile ? parseJSON(profile.avatar_json, null) : null },
+          user: {
+            username: owner.username, avatar: profile ? parseJSON(profile.avatar_json, null) : null,
+            ...(passwordAuth && !passwordHash ? { passwordSetupRequired: true } : {}),
+          },
           room: withSharing(room, space, owner), playlists: playlists.map(withPlaylistTrackVip),
           favorites: own.favorites.map(withTrackVip), history: own.history.map(withTrackVip), serverTime: time,
         }, 200, headers);
@@ -2669,6 +2749,9 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         } }, Number(error.status) || 502);
       }
       if (error?.name === 'MusicAccountError') return timedJson({ error: { code: error.code, message: error.publicMessage } }, Number(error.status) || 502);
+      if (error?.code === 'account-password-busy') {
+        return timedJson({ error: { code: error.code, message: '登录服务繁忙，请稍后再试。' } }, 503);
+      }
       console.error('Tongpin API request failed:', error?.name || 'Error');
       return timedJson({ error: { code: 'service-unavailable', message: '服务暂时不可用，请稍后再试。' } }, 503);
     }
