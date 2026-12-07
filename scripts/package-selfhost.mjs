@@ -160,6 +160,7 @@ async function serverModule(path) {
 try {
   await mkdir(packageRoot, { mode: 0o755 });
   await import('./build-folia.mjs');
+  await import('./build-liquid-glass.mjs');
   await import('./package-source.mjs');
   const frontend = await browserBundle();
   await publicFiles();
