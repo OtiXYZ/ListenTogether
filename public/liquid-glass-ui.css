@@ -259,6 +259,10 @@ html[data-tongpin-glass][data-theme="night"] {
 .mobile-shell, .mobile-shell .ms-page {
   background-color: var(--tg-page);
 }
+html[data-tongpin-glass] .mobile-shell .ms-page > :is(.ms-header, .ms-room-header),
+html[data-tongpin-glass] .mobile-shell .ms-room-header > .ms-header {
+  background-color: var(--tg-page);
+}
 .mobile-shell .ms-page:has(> .ms-home-page) > .ms-header {
   width: 100%;
   max-width: 1360px;
@@ -284,7 +288,8 @@ html[data-tongpin-glass][data-theme="night"] {
   text-align: start;
   background: var(--tg-soft);
   color: var(--theme-muted);
-  --glass-tint: var(--theme-panel);
+  --tp-coat: var(--tg-soft);
+  --glass-tint: var(--tg-soft);
 }
 .mobile-shell .ms-page:has(> .ms-home-page) .listening-search svg {
   width: 17px;
@@ -409,9 +414,9 @@ html[data-tongpin-glass] .responsive-listening-ui .mobile-shell .tg-home .tg-alb
   display: grid;
   grid-template-columns: none;
   grid-auto-flow: column;
-  grid-auto-columns: min(202px, calc((100% - 70px) / 4.55));
+  grid-auto-columns: clamp(132px, calc((100% - 70px) / 4.55), 202px);
   gap: clamp(14px, 1.7vw, 24px);
-  overflow-x: auto;
+  overflow: auto hidden;
   overscroll-behavior-inline: contain;
   scroll-snap-type: x proximity;
   scrollbar-width: thin;
@@ -446,19 +451,22 @@ html[data-tongpin-glass] .responsive-listening-ui .mobile-shell .tg-home .tg-alb
   box-shadow: var(--tg-track-elevation);
 }
 .tg-album-shelf .listening-art > span {
+  --tp-coat: color-mix(in srgb, var(--theme-panel) 84%, transparent);
+  --tp-coat-line: color-mix(in srgb, var(--theme-panel) 65%, transparent);
+  --glass-tint: var(--theme-panel);
   width: 34px;
   height: 34px;
   inset: auto auto 8px 8px;
-  background: color-mix(in srgb, var(--theme-panel) 84%, transparent);
+  isolation: isolate;
+  background: var(--tp-coat);
   color: var(--theme-ink);
-  backdrop-filter: blur(9px);
 }
+.tg-album-shelf .listening-art > span:has(> tongpin-glass-pane[data-glass-ready]) { background: transparent; }
 .tg-album-shelf .listening-art > span svg { width: 15px; height: 15px; }
 .tg-album-shelf .listening-copy { grid-column: 1; padding: 0 1px; gap: 3px; }
 .tg-album-shelf .listening-copy strong { font-size: 14px; font-weight: 680; }
 .tg-album-shelf .listening-copy small { font-size: 11px; }
 .tg-album-shelf .listening-copy > small:nth-child(3) { color: var(--theme-subtle); }
-.tg-album-shelf .listening-track-play > tongpin-glass-pane { opacity: 0; }
 .tg-track-actions { position: relative; z-index: 1; flex-shrink: 0; }
 .tg-album-shelf .tg-track-actions { position: absolute; top: 7px; right: 7px; }
 tongpin-glass-menu { display: block; }
@@ -528,7 +536,10 @@ tongpin-glass-menu { display: block; }
   color: var(--theme-ink);
 }
 
-.tg-mini-transport { display: flex; align-items: center; gap: 7px; }
+.tg-mini-transport, .tg-mini-utilities { display: flex; align-items: center; gap: 8px; }
+.tg-mini-utilities { min-inline-size: 0; }
+.tg-mini-utilities .ms-mini-queue { flex: none; }
+.compact-music-ui .tg-mini-utilities .ms-mini-badges { inline-size: auto; max-inline-size: 64px; }
 .mobile-shell .ms-mini .ms-mini-art { border-radius: 12px; border: 0; }
 .mobile-shell .ms-mini .ms-mini-progress {
   inset: 1px clamp(22px, 5%, 52px) auto;
@@ -563,6 +574,27 @@ tongpin-glass-menu { display: block; }
 .mobile-shell .ms-library-page .ms-playlist img { border-radius: 15px; }
 .mobile-shell .ms-library-page .ms-playlist { border: 0; }
 
+html[data-tongpin-glass] :is(.ms-sheet, .ms-queue-rail) .ms-sheet-queue {
+  margin-block-end: 0;
+}
+html[data-tongpin-glass] :is(.ms-sheet, .ms-queue-rail) .ms-sheet-queue > .ms-sheet-list {
+  padding-block-end: 12px;
+  scroll-padding-block-end: 12px;
+}
+html[data-tongpin-glass] .ms-sheet .ms-sheet-queue > .ms-sheet-list {
+  max-height: 50dvh;
+}
+html[data-tongpin-glass] :is(.ms-sheet, .ms-queue-rail) .ms-sheet-footer {
+  border-block-start: 1px solid var(--theme-line);
+  background: var(--theme-panel);
+}
+html[data-tongpin-glass] :is(.ms-sheet, .ms-queue-rail) .ms-sheet-queue + .ms-sheet-footer::before {
+  display: none;
+}
+html[data-tongpin-glass] :is(.ms-sheet, .ms-queue-rail) .ms-track-action {
+  margin-inline-end: 0;
+}
+
 @media (min-width: 721px) {
   .responsive-listening-ui:not(.compact-music-ui) .mobile-shell .ms-tabs[data-tp-glass-control="dock"] {
     background: var(--tg-rail) !important;
@@ -585,8 +617,17 @@ tongpin-glass-menu { display: block; }
   .responsive-listening-ui:not(.compact-music-ui) .ms-mini-controls { display: contents; }
   .responsive-listening-ui:not(.compact-music-ui) .ms-mini-song { grid-area: 1 / 1; }
   .responsive-listening-ui:not(.compact-music-ui) .tg-mini-transport { grid-area: 1 / 2; }
-  .responsive-listening-ui:not(.compact-music-ui) .ms-mini-badges { grid-area: 1 / 3; justify-self: end; margin-inline-end: 44px; }
-  .responsive-listening-ui:not(.compact-music-ui) .ms-mini-queue { grid-area: 1 / 3; justify-self: end; }
+  .responsive-listening-ui:not(.compact-music-ui) .tg-mini-utilities {
+    grid-area: 1 / 3;
+    justify-self: end;
+    max-inline-size: 100%;
+  }
+  .responsive-listening-ui:not(.compact-music-ui) .mobile-shell .tg-mini-utilities .ms-mini-badges {
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 3px;
+    margin-inline-end: 0;
+  }
   #search-dialog:not(.room-search-sheet):not(:has(.search-result, .search-pending)) { max-height: 440px; }
 }
 @media (max-width: 720px), (max-height: 540px) {

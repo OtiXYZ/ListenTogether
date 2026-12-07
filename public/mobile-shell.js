@@ -221,8 +221,11 @@ export class MobileShell {
       const controls = this.root.querySelector('.ms-mini-controls');
       const transport = document.createElement('div');
       transport.className = 'tg-mini-transport';
-      controls.insertBefore(transport, controls.querySelector('.ms-mini-play'));
       transport.append(...controls.querySelectorAll('.ms-mini-play, .ms-mini-next, .ms-mini-mute'));
+      const utilities = document.createElement('div');
+      utilities.className = 'tg-mini-utilities';
+      utilities.append(...controls.querySelectorAll('.ms-mini-badges, .ms-mini-queue'));
+      controls.append(transport, utilities);
     }
     this.queueRail = this.root.querySelector('.ms-queue-rail');
     this.queueRail.addEventListener('dragstart', event => this.startQueueDrag(event));
@@ -1218,9 +1221,10 @@ export class MobileShell {
     qualityNode.setAttribute('aria-label', qualityLabel ? `实际音质：${qualityNode.title}` : '');
     qualityNode.dataset.lossless = String(qualityStatus.quality?.lossless === true);
     qualityNode.dataset.limited = String(qualityStatus.qualityLimited === true);
-    const playing = !preparationLabel && this.status.currentId === state.currentId && this.status.state === 'playing';
+    const remoteSolo = this.glassLayout && state.soloNeedsTakeover;
+    const playing = !remoteSolo && !preparationLabel && this.status.currentId === state.currentId && this.status.state === 'playing';
     const play = this.root.querySelector('.ms-mini-play');
-    const showPause = state.playing && (state.localRoomPaused || !['blocked', 'error'].includes(this.status.state));
+    const showPause = !remoteSolo && state.playing && (state.localRoomPaused || !['blocked', 'error'].includes(this.status.state));
     const label = state.soloNeedsTakeover ? '在这台继续听' : preparationLabel
       || (this.status.state === 'blocked' && !state.localRoomPaused ? '开始收听' : this.inRoom ? (showPause ? '共享暂停' : '共享播放') : (showPause ? '暂停' : '播放'));
     const playLabel = failed && !state.soloNeedsTakeover && !state.localRoomPaused ? '重试播放' : label;
@@ -1285,7 +1289,7 @@ export class MobileShell {
       </button>` : ''}
       ${queue.length ? `<div class="ms-sheet-queue">
         <div class="ms-sheet-list">${rows}</div>
-        ${modal ? `<div class="ms-sheet-queue-blur" aria-hidden="true" inert><div>${rows}</div></div>` : ''}
+        ${modal && !this.glassLayout ? `<div class="ms-sheet-queue-blur" aria-hidden="true" inert><div>${rows}</div></div>` : ''}
       </div>` : ''}
       ${this.renderRoomSuggestions()}
       ${count || current ? `<div class="ms-sheet-footer"><button class="ms-primary" data-ms-action="search">${icon('plus')}${random ? '添加到点歌池' : this.inRoom ? '继续点歌' : '搜索歌曲'}</button></div>`
