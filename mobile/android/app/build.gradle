@@ -50,10 +50,15 @@ def buildFoliaWeb = tasks.register('buildFoliaWeb', Exec) {
     workingDir webProject
     commandLine providers.gradleProperty('tongpinNode').getOrElse('node'), 'scripts/build-folia.mjs'
 }
+def buildLiquidGlassWeb = tasks.register('buildLiquidGlassWeb', Exec) {
+    workingDir webProject
+    commandLine providers.gradleProperty('tongpinNode').getOrElse('node'), 'scripts/build-liquid-glass.mjs'
+}
 
 androidComponents.onVariants(androidComponents.selector().all()) { variant ->
     def localWebAssets = tasks.register("sync${variant.name.capitalize()}LocalWebAssets", SyncLocalWebAssets) {
         dependsOn buildFoliaWeb
+        dependsOn buildLiquidGlassWeb
         into assetsDirectory
         from(webUpdateKey)
         from(rootProject.file('../../public')) {

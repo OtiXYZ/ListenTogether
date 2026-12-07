@@ -8,7 +8,7 @@ import { hasPlaybackFailure, roomPreparationLabel } from './playback-actions.js'
 import { formatRoomActivity, libraryPlaylists, canRefreshPlaylist, PLAYLIST_REFRESH_FALLBACK } from './room-client.js';
 import { dismissDialog, openSlidingDialog } from './dialog-slide.js';
 import { VoteProgress, voteProgressMarkup } from './vote-progress.js';
-import { homeDailyVisible, homeMusicSections, homeMusicTitle, renderHomeMusicPage, renderListeningHome, renderPrivateRoomGate } from './listening-home.js';
+import { homeDailyVisible, homeMusicSections, homeMusicTitle, listeningSearch, renderHomeMusicPage, renderListeningHome, renderPrivateRoomGate } from './listening-home.js';
 
 export const TONGPIN_VERSION = '1.4.0';
 export const ANDROID_DOWNLOAD_URL = 'https://music-direct.otisuki.xyz/music/downloads/Tongpin-Android-latest.apk';
@@ -151,6 +151,7 @@ export class MobileShell {
     this.roomSuggestions = new RoomSuggestions(callbacks.loadRoomSuggestions, () => this.update(this.state, this.status));
     this.tab = 'home';
     this.roomTabs = document.documentElement.hasAttribute('data-tongpin-android');
+    this.glassLayout = !document.documentElement.hasAttribute('data-tongpin-ios');
     this.roomTab = 'listen';
     this.libraryMode = 'overview';
     this.state = null;
@@ -216,6 +217,13 @@ export class MobileShell {
         </div>
       </div>`;
     parent.append(this.root);
+    if (this.glassLayout) {
+      const controls = this.root.querySelector('.ms-mini-controls');
+      const transport = document.createElement('div');
+      transport.className = 'tg-mini-transport';
+      controls.insertBefore(transport, controls.querySelector('.ms-mini-play'));
+      transport.append(...controls.querySelectorAll('.ms-mini-play, .ms-mini-next, .ms-mini-mute'));
+    }
     this.queueRail = this.root.querySelector('.ms-queue-rail');
     this.queueRail.addEventListener('dragstart', event => this.startQueueDrag(event));
     this.queueRail.addEventListener('dragover', event => this.overQueueDrag(event));
@@ -412,6 +420,9 @@ export class MobileShell {
         this.collectionComposing = false;
       }
       const scrollPositions = samePage ? pageScrollAreas(page).map(area => area.scrollTop) : [];
+      const shelfScrollPositions = samePage && this.glassLayout
+        ? Array.from(page.querySelectorAll('.tg-album-shelf'), shelf => shelf.scrollLeft)
+        : [];
       const sharing = page.querySelector('.room-source-sharing');
       const importStatus = samePage ? page.querySelector('.playlist-import-status') : null;
       const inviteBanner = samePage ? page.querySelector('.ms-invite-banner') : null;
@@ -460,6 +471,9 @@ export class MobileShell {
         const scrollTop = scrollPositions[index] ?? 0;
         if (area.scrollTop !== scrollTop) area.scrollTop = scrollTop;
       });
+      if (shelfScrollPositions.length) {
+        page.querySelectorAll('.tg-album-shelf').forEach((shelf, index) => { shelf.scrollLeft = shelfScrollPositions[index] ?? 0; });
+      }
       if (previousDiscoveries) animateDiscoveries(page, previousDiscoveries);
       for (const button of this.root.querySelectorAll('.ms-tabs button')) {
         const active = button.dataset.msTab === this.tab;
@@ -682,13 +696,14 @@ export class MobileShell {
     const { connected } = this.state;
     const queue = roomRequestIds(this.state);
     const currentId = isRandomRoom(this.state) && !queue.includes(this.state.currentId) ? null : this.state.currentId;
-    return `${this.header('首页', { showSearch: false })}
+    return `${this.header('首页', { showSearch: false, extraActions: this.glassLayout ? listeningSearch('data-ms', icon) : '' })}
       <main class="ms-main ms-home-page">${renderListeningHome({
         tracks: this.recommendations, image: track => this.trackImage(track), icon, badge,
         continuation: this.inRoom ? null : this.continuation, discoveries: this.discoveries,
         takeover: this.state.soloNeedsTakeover, remoteTrack: this.state.current,
         feeds: this.homeMusic?.feeds,
         currentId, queue, connected, scope: 'mobile', inRoom: this.inRoom, saveTrack: !this.inRoom && Boolean(this.callbacks.onSaveTrack),
+        glass: this.glassLayout, headerSearch: this.glassLayout,
       })}</main>`;
   }
 
@@ -700,7 +715,7 @@ export class MobileShell {
       <main class="ms-main ms-home-feed-page">${renderHomeMusicPage({
         activeFeed: this.activeHomeFeed, chartPlatform: this.homeChartPlatform, feeds: this.homeMusic?.feeds,
         image: track => this.trackImage(track), icon, badge, currentId, queue, connected,
-        inRoom: this.inRoom, saveTrack: !this.inRoom && Boolean(this.callbacks.onSaveTrack),
+        inRoom: this.inRoom, saveTrack: !this.inRoom && Boolean(this.callbacks.onSaveTrack), glass: this.glassLayout,
       })}</main>`;
   }
 

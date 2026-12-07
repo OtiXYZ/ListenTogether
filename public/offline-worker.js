@@ -1,15 +1,22 @@
 /* Cache the local-file player only. Online sessions and media never enter Cache Storage. */
 const root = new URL(self.registration.scope);
 const prefix = 'tongpin-offline-' + root.pathname + '-';
-const cacheKey = prefix + '1';
-const assets = ['offline.html', 'offline-entry.js', 'offline-library.js', 'offline-library.css', 'loudness.js']
+const cacheKey = prefix + '2';
+const playerAssets = ['offline.html', 'offline-entry.js', 'offline-library.js', 'offline-library.css', 'loudness.js']
   .map(path => new URL(path, root).href);
+const glassAssets = ['liquid-glass-ui.js', 'liquid-glass-ui.css', 'liquid-glass.utilities.css', 'liquid-glass.bundle.js']
+  .map(path => new URL(path, root).href);
+const assets = [...playerAssets, ...glassAssets];
 const entry = assets[0];
 const onlineEntrances = [root.pathname, new URL('music.html', root).pathname];
 const fallback = async url => (await caches.open(cacheKey)).match(url);
 
 self.addEventListener('install', event => {
-  event.waitUntil(caches.open(cacheKey).then(cache => cache.addAll(assets)));
+  event.waitUntil(caches.open(cacheKey).then(async cache => {
+    await cache.addAll(playerAssets);
+    // A missing enhancement during deployment must not prevent offline playback.
+    await cache.addAll(glassAssets).catch(() => {});
+  }));
 });
 self.addEventListener('activate', event => {
   event.waitUntil(Promise.all([

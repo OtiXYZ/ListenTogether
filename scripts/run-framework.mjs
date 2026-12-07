@@ -7,6 +7,7 @@ if (!["dev", "build"].includes(command)) throw new Error("Expected dev or build.
 const managedLinux = readExecutionProfile() === "managed-linux";
 
 await import("./build-folia.mjs");
+await import("./build-liquid-glass.mjs");
 await import("./package-source.mjs");
 
 if (managedLinux && command === "build") {

@@ -493,7 +493,7 @@
   .listening-platform-grid .listening-platform-card:hover { border-color: var(--tile-accent); }
 }
 @media (min-width: 1150px) {
-  .responsive-listening-ui:not(.compact-music-ui) .mobile-shell:not([data-queue-open]) .listening-tracks:not(.listening-ranked-tracks) {
+  .responsive-listening-ui:not(.compact-music-ui) .mobile-shell:not([data-queue-open]) .listening-tracks:not(.listening-ranked-tracks, .tg-album-shelf) {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
   .responsive-listening-ui:not(.compact-music-ui) .mobile-shell:not([data-queue-open]) .ms-home-feed-page .listening-tracks { grid-template-columns: minmax(0, 1fr); }

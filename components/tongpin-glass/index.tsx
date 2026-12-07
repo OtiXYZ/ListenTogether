@@ -1,0 +1,322 @@
+import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { createRoot } from 'react-dom/client';
+import { Checkbox } from '../liquid-glass/controls/Checkbox';
+import { RangeSlider } from '../liquid-glass/controls/RangeSlider';
+import { Switch } from '../liquid-glass/controls/Switch';
+import { getGlassEngine } from '../liquid-glass/engine';
+import { GlassLayer, type GlassOptics } from '../liquid-glass/glass-layer';
+import { GlassLens } from '../liquid-glass/glass-lens';
+import { GlassMenu, GlassMenuContent, GlassMenuItem, GlassMenuTrigger } from '../liquid-glass/glass-menu';
+
+const actions = 'button, a[href], summary, [role="button"], [role="menuitem"], [role="tab"]';
+const fields = 'input:not([type="hidden"]), select, textarea';
+const panels = 'dialog:not(.lyrics-page), #toast, .ms-mini, .ms-tabs, .lp-transport, .listening-track-meta';
+const segments = '.search-scope-tabs[role="tablist"]';
+const menus = '[data-tp-track-menu]';
+const candidates = [actions, fields, panels, segments, menus].join(', ');
+const managed = 'tongpin-glass-pane, tongpin-glass-widget, tongpin-glass-menu, .tg-track-menu-popup';
+
+const fieldOptics: GlassOptics = {
+  bendMode: 'radial', bendDepth: 0.7, bendCurve: 12, dispersion: 0,
+  light: 0.35, rim: 0.8, reflection: 0.1, shadow: 0.12,
+  cursorLight: false, frostMix: 0.7, saturation: 1.12,
+};
+const actionOptics: GlassOptics = {
+  light: 0.63, rim: 0.68, rimWidth: 0.64, fresnel: 0.45, bevel: 0.56,
+  reflection: 0.18, inner: 0.26, caustic: 0.26, shadow: 0.2,
+};
+const shellOptics: GlassOptics = { ...fieldOptics, borderColor: '#ffffff', borderAlpha: 0.48, borderWidth: 0.8 };
+
+type Kind = 'action' | 'link' | 'field' | 'range' | 'switch' | 'check' | 'choice' | 'panel' | 'dock' | 'segments' | 'menu';
+type Control = {
+  id: string;
+  original: HTMLElement;
+  owner: HTMLElement;
+  kind: Kind;
+  widget?: HTMLInputElement;
+  pane?: HTMLElement;
+  visible: boolean;
+};
+
+function classify(element: HTMLElement): Kind {
+  if (element.matches(menus)) return 'menu';
+  if (element.matches(segments)) return 'segments';
+  if (element.matches('.ms-mini, .ms-tabs, .lp-transport, .listening-track-meta')) return 'dock';
+  if (element.matches(panels)) return 'panel';
+  if (element instanceof HTMLInputElement) {
+    if (element.type === 'range') return 'range';
+    if (element.type === 'checkbox' || element.type === 'radio') {
+      const style = getComputedStyle(element);
+      if (element.nextElementSibling?.matches('.ms-switch-track')) return 'switch';
+      if (style.display === 'none' || (style.position === 'absolute' && style.opacity === '0')) return 'choice';
+      return element.getAttribute('role') === 'switch' ? 'switch' : 'check';
+    }
+    if (/^(button|submit|reset|image)$/.test(element.type)) return 'action';
+  }
+  if (element.matches(fields)) return 'field';
+  if (element.matches('a:not(.button):not(.icon-button):not([role="button"]), .text-button, .ms-text-button, .pa-text-button')) return 'link';
+  return 'action';
+}
+
+function wrapField(input: HTMLElement) {
+  const wrapper = document.createElement('tongpin-glass-field');
+  const style = getComputedStyle(input);
+  const focused = document.activeElement === input;
+  const selection = focused && input instanceof HTMLInputElement && input.selectionStart !== null
+    ? [input.selectionStart, input.selectionEnd, input.selectionDirection ?? undefined] as const
+    : null;
+  if (Number(style.flexGrow) > 0) wrapper.style.flexGrow = style.flexGrow;
+  if (style.alignSelf !== 'auto') wrapper.style.alignSelf = style.alignSelf;
+  input.before(wrapper);
+  wrapper.append(input);
+  if (focused) {
+    input.focus({ preventScroll: true });
+    if (selection && input instanceof HTMLInputElement) input.setSelectionRange(...selection);
+  }
+  return wrapper;
+}
+
+function widgetFor(record: Control, dark: boolean, color: string) {
+  const input = record.widget!;
+  const theme = dark ? 'dark' : 'light';
+  if (record.kind === 'range') {
+    return <RangeSlider
+      label="" showValue={false} value={input.valueAsNumber}
+      min={input.min === '' ? 0 : Number(input.min)}
+      max={input.max === '' ? 100 : Number(input.max)}
+      step={input.step === '' || input.step === 'any' ? 1 : Number(input.step)}
+      color={color} theme={theme} size="sm"
+    />;
+  }
+  if (record.kind === 'switch') {
+    return <Switch label="" checked={input.checked} disabled={input.disabled} size="sm" color={color} theme={theme} />;
+  }
+  return <Checkbox label="" checked={input.checked} disabled={input.disabled} size="sm"
+    shape={input.type === 'radio' ? 'circle' : 'rounded'} color={color} theme={theme} />;
+}
+
+function createRecord(original: HTMLElement, id: string, graphics: boolean): Control | null {
+  const kind = classify(original);
+  let owner = original;
+  let widget: HTMLInputElement | undefined;
+  if (kind === 'choice') {
+    const label = original.closest('label') || (original instanceof HTMLInputElement ? original.labels?.[0] : null);
+    if (!label) return null;
+    owner = label;
+  } else if (kind === 'field' || (kind === 'action' && original instanceof HTMLInputElement)) {
+    // Keep the search form's integrated icon, field and submit target together.
+    owner = original.closest<HTMLElement>('.search-field, .ms-collection-filter') || wrapField(original);
+  } else if (kind === 'range' || kind === 'switch' || kind === 'check') {
+    if (!graphics) return null;
+    widget = original as HTMLInputElement;
+    owner = original.nextElementSibling?.matches('.ms-switch-track')
+      ? original.nextElementSibling as HTMLElement
+      : wrapField(original);
+  }
+
+  if (getComputedStyle(owner).position === 'static') owner.dataset.tpGlassPosition = '';
+  owner.dataset.tpGlassControl = kind;
+  return { id, original, owner, kind, widget, visible: false };
+}
+
+function attachPane(record: Control) {
+  const { widget, owner } = record;
+  if (record.kind === 'menu') {
+    const menu = record.pane ?? document.createElement('tongpin-glass-menu');
+    if (menu.parentElement !== owner) owner.prepend(menu);
+    record.pane = menu;
+    return menu;
+  }
+  const pane = record.pane ?? document.createElement(widget ? 'tongpin-glass-widget' : 'tongpin-glass-pane');
+  pane.setAttribute('aria-hidden', 'true');
+  if (widget) pane.inert = true;
+  else {
+    pane.dataset.glassHost = '';
+    pane.dataset.glassSkip = '';
+  }
+  if (pane.parentElement !== owner) {
+    // The first labelable descendant of an implicit label must stay the native input.
+    if (widget) owner.append(pane);
+    else owner.prepend(pane);
+  }
+  record.pane = pane;
+  return pane;
+}
+
+function renderSegments(group: HTMLElement) {
+  const selected = group.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+  group.querySelectorAll<HTMLElement>('[role="tab"]').forEach(option => {
+    const existing = option.querySelector(':scope > .tongpin-glass-highlight');
+    if (option === selected && !existing) {
+      const highlight = document.createElement('span');
+      highlight.className = 'tongpin-glass-highlight';
+      highlight.dataset.glassHighlight = '';
+      highlight.setAttribute('aria-hidden', 'true');
+      option.prepend(highlight);
+    } else if (option !== selected) existing?.remove();
+  });
+  return <GlassLens value={selected?.id ?? null} />;
+}
+
+function TrackMenu({ owner }: { owner: HTMLElement }) {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const goBack = (event: Event) => {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      setOpen(false);
+    };
+    window.addEventListener('tongpin:back', goBack, true);
+    return () => window.removeEventListener('tongpin:back', goBack, true);
+  }, [open]);
+  const actions = Array.from(owner.querySelectorAll<HTMLButtonElement>('.tg-menu-fallback button'));
+  return <GlassMenu tempo="quick" open={open} onOpenChange={setOpen}>
+    <GlassMenuTrigger className="tg-menu-trigger" aria-label={owner.dataset.menuLabel}>
+      <span aria-hidden="true">⋯</span>
+    </GlassMenuTrigger>
+    <GlassMenuContent className="tg-track-menu-popup" align="end" aria-label={owner.dataset.menuLabel}>
+      {actions.map(button => <GlassMenuItem
+        className="tg-track-menu-item" key={button.title} disabled={button.disabled} onSelect={() => button.click()}
+      >{button.title}</GlassMenuItem>)}
+    </GlassMenuContent>
+  </GlassMenu>;
+}
+
+export function mountTongpinGlass() {
+  const html = document.documentElement;
+  if (html.hasAttribute('data-tongpin-ios') || html.hasAttribute('data-tongpin-glass')) return;
+  html.dataset.tongpinGlass = '';
+  const graphics = getGlassEngine() !== null;
+  const host = document.createElement('div');
+  host.hidden = true;
+  document.body.append(host);
+  const root = createRoot(host);
+  const originals = new Map<HTMLElement, Control>();
+  const surfaces = new Map<HTMLElement, Control>();
+  const visible = new Set<Control>();
+  let nextId = 0;
+  let frame = 0;
+
+  const paint = () => {
+    frame = 0;
+    const color = getComputedStyle(html).getPropertyValue('--theme-accent').trim() || '#416b55';
+    const dark = getComputedStyle(html).colorScheme === 'dark';
+    const content = Array.from(visible, record => {
+      if (record.kind === 'segments') {
+        return createPortal(renderSegments(record.owner), record.owner, record.id);
+      }
+      if (record.kind === 'menu') {
+        return createPortal(<TrackMenu owner={record.owner} />, attachPane(record), record.id);
+      }
+      if (!graphics) return null;
+      const pane = attachPane(record);
+      if (record.widget) {
+        const fullPlayer = record.owner.closest('.lyrics-page') !== null;
+        return createPortal(widgetFor(record, dark || fullPlayer, fullPlayer ? '#eee9e1' : color), pane, record.id);
+      }
+      const isField = record.kind === 'field' || record.kind === 'panel' || record.kind === 'dock';
+      const clear = record.owner.matches('.ms-mini, .compact-music-ui .ms-tabs, .lp-transport, .search-field, .listening-search');
+      const dock = record.kind === 'dock';
+      return createPortal(
+        <GlassLayer
+          material={clear ? 'clear' : 'tinted'}
+          tint={dock ? 0.72 : 0.78}
+          blur={isField ? 6 : 0}
+          swell={!isField && record.kind !== 'link' && !record.owner.matches('.listening-track-meta > button, .ms-tabs > button, .lp-transport > button, .ms-mini-controls button, .dialog-header > button')}
+          pull={false}
+          optics={clear ? shellOptics : isField ? fieldOptics : actionOptics}
+          trigger="[data-tp-glass-control]"
+        />,
+        pane, record.id,
+      );
+    });
+    root.render(content);
+  };
+  const schedule = () => {
+    if (!frame) frame = requestAnimationFrame(paint);
+  };
+  const layout = new IntersectionObserver(entries => {
+    for (const { target, isIntersecting } of entries) {
+      const record = surfaces.get(target as HTMLElement);
+      if (!record || record.visible === isIntersecting) continue;
+      record.visible = isIntersecting;
+      if (isIntersecting) visible.add(record);
+      else visible.delete(record);
+    }
+    schedule();
+  }, { rootMargin: '120px 0px' });
+
+  const register = (element: Element) => {
+    if (!(element instanceof HTMLElement) || originals.has(element) || element.closest(managed + ', [data-tp-glass-ignore], .tg-menu-fallback')) return;
+    const record = createRecord(element, String(++nextId), graphics);
+    if (!record || surfaces.has(record.owner)) return;
+    originals.set(element, record);
+    surfaces.set(record.owner, record);
+    layout.observe(record.owner);
+  };
+  const visit = (element: Element) => {
+    if (element.closest(managed)) return;
+    if (element.matches(candidates)) register(element);
+    for (const candidate of element.querySelectorAll(candidates)) register(candidate);
+  };
+
+  const disposeRemoved = () => {
+    for (const [element, record] of originals) {
+      if (element.isConnected && record.owner.isConnected) continue;
+      layout.unobserve(record.owner);
+      visible.delete(record);
+      originals.delete(element);
+      surfaces.delete(record.owner);
+    }
+    schedule();
+  };
+  const refresh = (element: HTMLElement) => {
+    const record = originals.get(element) ?? surfaces.get(element);
+    if (record?.visible && record.widget) schedule();
+    record?.pane?.dispatchEvent(new Event('glass-measure'));
+    if (element.closest(segments)) schedule();
+  };
+  const changes = new MutationObserver(records => {
+    let removed = false;
+    for (const change of records) {
+      if (!(change.target instanceof HTMLElement)) continue;
+      if (change.target.closest(managed)) continue;
+      if (change.type === 'childList') {
+        let hasUIChange = false;
+        for (const node of change.addedNodes) {
+          if (node instanceof Element && !node.matches(managed + ', canvas, .tongpin-glass-highlight')) {
+            visit(node);
+            hasUIChange = true;
+          }
+        }
+        for (const node of change.removedNodes) {
+          if (node instanceof HTMLElement && !node.matches(managed + ', canvas, .tongpin-glass-highlight')) removed = true;
+        }
+        const record = surfaces.get(change.target);
+        if (record?.visible && graphics && record.kind !== 'segments') {
+          if (record.pane?.parentElement !== record.owner) schedule();
+          else if (hasUIChange) refresh(change.target);
+        }
+      } else if (change.target === html && change.attributeName === 'data-theme') {
+        for (const record of visible) refresh(record.original);
+        schedule();
+      } else refresh(change.target);
+    }
+    if (removed) disposeRemoved();
+  });
+  visit(document.body);
+  changes.observe(html, {
+    childList: true, subtree: true, attributes: true,
+    attributeFilter: ['class', 'data-theme', 'disabled', 'checked', 'hidden', 'open', 'value', 'min', 'max', 'step',
+      'aria-current', 'aria-selected', 'aria-pressed', 'aria-checked', 'aria-expanded', 'aria-valuetext'],
+  });
+  for (const type of ['input', 'change', 'tongpin:control-sync']) {
+    document.addEventListener(type, event => {
+      if (event.target instanceof HTMLElement) refresh(event.target);
+      if (event.target instanceof HTMLInputElement && event.target.type === 'radio') schedule();
+    }, true);
+  }
+  document.addEventListener('reset', schedule, true);
+}

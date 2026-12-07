@@ -8,6 +8,7 @@ export default function HomePage() {
     <dialog id="settings-dialog" aria-labelledby="settings-title" />
     <dialog id="import-dialog" aria-labelledby="import-title" />
     <dialog id="info-dialog" aria-labelledby="info-title" />
+    <Script src="/liquid-glass-ui.js" type="module" strategy="afterInteractive" />
     <Script src="/app.js" type="module" strategy="afterInteractive" />
   </>;
 }

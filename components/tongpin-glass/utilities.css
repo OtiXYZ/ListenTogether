@@ -1,0 +1,8 @@
+@layer theme, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
+@source "../liquid-glass/controls";
+@source "../liquid-glass/glass-card.tsx";
+@source "../liquid-glass/glass-menu.tsx";
+@source "../liquid-glass/glass-popup.tsx";
+@custom-variant dark (&:where([data-theme="night"], [data-theme="night"] *));
