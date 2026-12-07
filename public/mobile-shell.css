@@ -1268,16 +1268,16 @@
   margin-inline: auto;
 }
 @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
-  :where(html:not([data-tongpin-android]):not([data-tongpin-ios])) .mobile-shell .ms-page > :is(.ms-header, .ms-room-header) {
+  :where(html:not([data-tongpin-android], [data-tongpin-ios], [data-tongpin-glass])) .mobile-shell .ms-page > :is(.ms-header, .ms-room-header) {
     --ms-header-fade: clamp(32px, 6dvh, 56px);
     position: relative;
     z-index: 2;
     background: transparent;
   }
-  :where(html:not([data-tongpin-android]):not([data-tongpin-ios])) .mobile-shell .ms-room-header .ms-header {
+  :where(html:not([data-tongpin-android], [data-tongpin-ios], [data-tongpin-glass])) .mobile-shell .ms-room-header .ms-header {
     background: transparent;
   }
-  :where(html:not([data-tongpin-android]):not([data-tongpin-ios])) .mobile-shell .ms-page > :is(.ms-header, .ms-room-header)::before {
+  :where(html:not([data-tongpin-android], [data-tongpin-ios], [data-tongpin-glass])) .mobile-shell .ms-page > :is(.ms-header, .ms-room-header)::before {
     --ms-header-mask: linear-gradient(to bottom,
       #000 calc(100% - var(--ms-header-fade)),
       rgb(0 0 0 / .9) calc(100% - var(--ms-header-fade) * .65),
@@ -1297,14 +1297,14 @@
     mask-image: var(--ms-header-mask);
   }
   /* Let scrolled content pass behind the fade while keeping its starting position. */
-  :where(html:not([data-tongpin-android]):not([data-tongpin-ios])) .mobile-shell .ms-page > .ms-header + .ms-main {
+  :where(html:not([data-tongpin-android], [data-tongpin-ios], [data-tongpin-glass])) .mobile-shell .ms-page > .ms-header + .ms-main {
     --ms-header-overlap: clamp(32px, 6dvh, 56px);
     margin-block-start: calc(-1 * var(--ms-header-overlap));
     padding-block-start: var(--ms-header-overlap);
     scroll-padding-block-start: var(--ms-header-overlap);
   }
   @media (width < 1050px) {
-    :where(html:not([data-tongpin-android]):not([data-tongpin-ios])) .mobile-shell .ms-page:has(> .ms-room-page-combined) > .ms-room-header {
+    :where(html:not([data-tongpin-android], [data-tongpin-ios], [data-tongpin-glass])) .mobile-shell .ms-page:has(> .ms-room-page-combined) > .ms-room-header {
       background: transparent;
     }
   }

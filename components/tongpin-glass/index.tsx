@@ -14,6 +14,7 @@ const fields = 'input:not([type="hidden"]), select, textarea';
 const panels = 'dialog:not(.lyrics-page), #toast, .ms-mini, .ms-tabs, .lp-transport, .listening-track-meta';
 const segments = '.search-scope-tabs[role="tablist"]';
 const menus = '[data-tp-track-menu]';
+const shelfButton = '.tg-album-shelf .listening-track-play';
 const candidates = [actions, fields, panels, segments, menus].join(', ');
 const managed = 'tongpin-glass-pane, tongpin-glass-widget, tongpin-glass-menu, .tg-track-menu-popup';
 
@@ -135,10 +136,12 @@ function attachPane(record: Control) {
     pane.dataset.glassHost = '';
     pane.dataset.glassSkip = '';
   }
-  if (pane.parentElement !== owner) {
+  // The album button remains the click target, but only the play icon needs a glass surface.
+  const anchor = owner.matches(shelfButton) ? owner.querySelector('.listening-art > span') ?? owner : owner;
+  if (pane.parentElement !== anchor) {
     // The first labelable descendant of an implicit label must stay the native input.
-    if (widget) owner.append(pane);
-    else owner.prepend(pane);
+    if (widget) anchor.append(pane);
+    else anchor.prepend(pane);
   }
   record.pane = pane;
   return pane;
@@ -217,14 +220,18 @@ export function mountTongpinGlass() {
         return createPortal(widgetFor(record, dark || fullPlayer, fullPlayer ? '#eee9e1' : color), pane, record.id);
       }
       const isField = record.kind === 'field' || record.kind === 'panel' || record.kind === 'dock';
-      const clear = record.owner.matches('.ms-mini, .compact-music-ui .ms-tabs, .lp-transport, .search-field, .listening-search');
+      const clear = record.owner.matches('.ms-mini, .compact-music-ui .ms-tabs, .lp-transport, .search-field');
       const dock = record.kind === 'dock';
+      // The engine joins nearby shapes even when a scrollport clips one of them.
+      const independent = record.owner.matches(
+        shelfButton + ', .ms-sheet *, .ms-queue-rail *, .listening-track-meta > button, .ms-tabs > button, .lp-transport > button, .ms-mini-controls button, .dialog-header > button',
+      );
       return createPortal(
         <GlassLayer
           material={clear ? 'clear' : 'tinted'}
           tint={dock ? 0.72 : 0.78}
           blur={isField ? 6 : 0}
-          swell={!isField && record.kind !== 'link' && !record.owner.matches('.listening-track-meta > button, .ms-tabs > button, .lp-transport > button, .ms-mini-controls button, .dialog-header > button')}
+          swell={!isField && record.kind !== 'link' && !independent}
           pull={false}
           optics={clear ? shellOptics : isField ? fieldOptics : actionOptics}
           trigger="[data-tp-glass-control]"
