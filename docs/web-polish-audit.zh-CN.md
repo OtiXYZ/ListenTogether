@@ -4,7 +4,7 @@
 
 ## 测试入口与证据
 
-- `output/web-polish/source-inventory.json` 由 `inventory.mjs` 从入口、控件标记和弹窗触发点生成。`control-receipt-index.json` 能从所选回执关联 134 个文字标记中的 68 个。该索引只匹配被记录的动作；未匹配项仍需对照专项回执、条件渲染和独立入口逐条核对。
+- `output/web-polish/source-inventory.json` 由 `inventory.mjs` 从入口、控件标记和弹窗触发点生成，包含 8 个页面入口、134 个固定控件和弹窗标记及 13 个动态声明。`control-receipt-index.json` 从所选回执关联了 103 个标记。余下 31 个标记可按 `matchingBrowserCases` 为空定位，需逐条判定是已有专项证据、条件入口待验，还是实际环境限制。
 - `node output/web-polish/server-fixture.mjs . 43986` 启动使用模拟平台的本机服务，测试音频的 HTTP Range 同样由夹具处理。`node output/web-polish/browser-audit.mjs http://127.0.0.1:43986 candidate chromium` 运行浏览器验收。最后一个参数可换成 `webkit`，也可以再加正则表达式来选场景。结果按名称和浏览器写入 `output/web-polish/`。
 - [Liquid Glass 变更对照](web-polish-liquid-glass-delta.zh-CN.md) 逐项记录材质、共有修复和独立实验变体的归属。
 
@@ -25,6 +25,12 @@
 
 玻璃模式下音乐账号主按钮实测最低对比度由 1.12:1 提高到 6.28:1，在 Chromium 和 WebKit 的 320 px 五种配色中复验。740×390 和 560×330 横屏播放点歌曲目时保留房间名；桌面同时打开待播侧栏和沉浸播放器待播弹窗时，关闭操作先关闭前台弹窗，键盘焦点归还。切换两种外观时播放、队列顺序和滚动位置保留，行高变化可使桌面首个可见条目相差一行。
 
+短窗口的全平台搜索可从 30 条结果滚到末项并操作。B 站收藏的标题和操作在窄屏分行，试听打开后末项仍可收藏和加入待播；关闭搜索归还到原入口。歌词重试、返回当前歌词、历史点歌和建议点歌在原按钮消失后保留键盘焦点。两端用实际 WAV 验证从房间歌单开播，640×320 展开的点歌列表可滚到第 40 项并入队。
+
+实测 WebGL 上下文丢失后，Glass 歌曲菜单重开时原来会透明。修复后由 CSS 表面显示菜单，尺寸保持 150×174，加入待播成功；切回 Glass 后重新绘制。桌面和 390 px 开关在上下文丢失及恢复后各有 9 个采样点可点击，125% 缩放无横向溢出。
+
+WebKit 本地音频导入原先在数据库写入 File 失败后卡住。新版直接保存音频字节，读取时仍兼容已有 Blob。普通 WAV 和 159 MiB WAV 均完成保存、播放及重开。Chromium 断网重开后使用新版缓存播放；WebKit 通过真实 HTTP 503 降级和缓存播放，强制断网的浏览器模拟重开仍报引擎内部错误。
+
 ## 构建与浏览器证据
 
 - `output/web-polish/candidate-combined-chromium/browser-checks.json` 和 `output/web-polish/candidate-combined-webkit/browser-checks.json` 记录主流程和五种窗口尺寸。`layout-*-checks.json` 和 `playback-*-checks.json` 记录布局与播放设置专项。`theme-browser.json`、`theme-continuity-webkit.json`、`theme-nested-*.json` 记录玻璃卸载、重试、播放和焦点。
@@ -32,12 +38,14 @@
 - `candidate-room-draft-fixed-*` 记录协作歌单并发编辑。`source-versions-chromium.json` 和 `bilibili-extra-*-checks.json` 记录音源版本、点播限制和 B 站试听。`feedback-consent-*-checks.json` 记录反馈和协议。`standalone/edges/checks.json` 记录邀请深链、HTTP 503、HTTP 404 及复网恢复。
 - `candidate-rare-*/browser-checks.json` 记录过期会话和真实浏览器断网。`room-expiry*/checks.json` 记录准确的自然过期边界、途中失效的邀请和同口令新房。`candidate-import-*/browser-checks.json` 记录刷新时继续后台导入与上游更新失败后的缓存回退和恢复。`daily-*-checks.json` 记录授权状态、空数据、重试与迟到回包。
 - `pa-contrast-receipt-pixels.json` 记录音乐账号按钮对比度。`nested-appearance-*.json` 记录横屏房间、前台待播弹窗的关闭顺序，以及播放中切换主题时的队列和焦点。`candidate-qr-*/browser-checks.json` 记录桌面和手机的网易云扫码界面及 QQ 扫码取消。
-- `npm test` 805 项通过，`npm run check`、`npm run build` 和 `git diff --check` 通过。Chromium 真实打开已构建根页，核验主题与主脚本加载、六个对话框容器，以及与静态音乐入口对齐的样式。回执在 `output/web-polish/built-root-check.json`。
+- `focus-fixed-*/browser-checks.json` 记录沉浸播放器及歌词恢复。`hidden-room-actions-chromium-window/checks.json` 和 `hidden-room-actions-webkit/checks.json` 记录房间歌单真实开播、历史点歌、房间设置及横屏 40 项。`search-landscape-*/browser-checks.json` 记录短窗口全平台搜索、迟到回包、存到歌单及下一首。`nested-edge-receipt.zh-CN.md` 汇总 32 项窄屏和横屏验收及截图。
+- `runtime-glass-loss-fixed.json` 记录真实上下文中断与重建。`offline-final-*/browser-checks.json`、`offline-159mb-webkit/browser-checks.json`、`offline-cache-v4-chromium/browser-checks.json` 和 `offline-cache-server-webkit/browser-checks.json` 记录导入、重开及缓存播放。
+- `npm test` 808 项通过，`npm run check`、`npm run build` 和 `git diff --check` 通过。构建根页的脚本、样式与对话框结构回执在 `output/web-polish/built-root-check.json`。
 - WebKit 刷新时曾伴有听歌统计请求错误。离开页面仅在需要上传时发保活请求，跳过无待上传数据的读取。注册刷新复测无错误，Node 回归验证前台仍读取，后台仍上传待同步间隔。
 
 ## 本地预览与回退
 
-4181 由 `local.tongpin.web-polish-preview` 从候选工作树启动。匿名会话和两个入口的账号表单通过 Chromium 检查。以候选代码 `8e5fef7` 在两种地址核对 12 项静态资源，预览库 inode `37922156` 且完整性检查通过。启动与浏览器回执分别在 `output/web-polish/preview-4181-checks.json` 和 `output/web-polish/preview-4181-browser.json`。
+4181 由 `local.tongpin.web-polish-preview` 从候选工作树启动。匿名会话和两个入口的账号表单通过 Chromium 检查。以候选代码 `2280aa5` 在两种地址核对 16 项静态资源，预览库 inode `37922156` 且完整性检查通过。启动与浏览器回执分别在 `output/web-polish/preview-4181-checks.json` 和 `output/web-polish/preview-4181-browser.json`。
 
 回退时移除 `local.tongpin.web-polish-preview`，等 4181 释放后，以 `local.tongpin.liquid-glass-ui-preview` 和原 `TONGPIN_PREVIEW_SOURCE=$HOME/ListenTogether/work/liquid-glass-ui` 重启项目的 `web/.local/shared-preview/serve.mjs`。继续使用同一份预览库，核对两个入口、源文件哈希、数据库 inode 与 `PRAGMA quick_check`。
 
@@ -49,4 +57,4 @@
 
 ## 周额度
 
-开工时整周已使用 5%，首轮为 6%，浏览器合并检查为 7%，扩展至房间歌单和个人资料保存为 8%，真实 QQ 播放与网易云 H5 核对为 9%，补验会话、断网、日推和歌单导入时为 10%。同一窗口于北京时间 12 月 18 日 00:12 重置。账户总用量包含同期工作，按总用量差计算可核实的保守消耗。
+开工时整周已使用 5%，首轮为 6%，浏览器合并检查为 7%，扩展至房间歌单和个人资料保存为 8%，真实 QQ 播放与网易云 H5 核对为 9%，补验会话、断网、日推和歌单导入时为 10%，继续核对隐藏控件与修复玻璃降级、本地导入后为 12%。同一窗口于北京时间 12 月 18 日 00:12 重置。账户总用量包含同期工作，按总用量差计算可核实的保守消耗。
