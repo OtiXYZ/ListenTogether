@@ -263,6 +263,7 @@ export type GlassView = {
 }
 
 export type GlassEngine = {
+  dispose: () => void
   add: (view: GlassView) => void
   remove: (view: GlassView) => void
   /** Schedule a frame (call after changing state the springs read). */
@@ -2779,18 +2780,19 @@ function createEngine(): GlassEngine | null {
   // Without the engine (its context is lost) that motion goes on, on frames of its own: nothing
   // draws, but the hosts still have to get where they were going.
   let coasting = false
+  let coastFrame = 0
   let coastedAt = 0
   const coast = (now: number) => {
     const dt = coastedAt ? Math.min((now - coastedAt) / 1000, 1 / 30) : 1 / 60
     coastedAt = now
     coasting = stepDrivers(dt)
-    if (coasting) requestAnimationFrame(coast)
-    else coastedAt = 0
+    coastFrame = coasting ? requestAnimationFrame(coast) : 0
+    if (!coasting) coastedAt = 0
   }
   const startCoast = () => {
     if (coasting || !drivers.size) return
     coasting = true
-    requestAnimationFrame(coast)
+    coastFrame = requestAnimationFrame(coast)
   }
 
   let raf = 0
@@ -2891,7 +2893,12 @@ function createEngine(): GlassEngine | null {
     wake()
   }
 
-  window.addEventListener(
+  const events = new AbortController()
+  const { signal } = events
+  const listen = <K extends keyof WindowEventMap>(
+    type: K, handler: (event: WindowEventMap[K]) => void, options?: AddEventListenerOptions,
+  ) => window.addEventListener(type, handler, { ...options, signal })
+  listen(
     'pointermove',
     (e) => {
       if (e.pointerType !== 'mouse') return
@@ -2907,10 +2914,10 @@ function createEngine(): GlassEngine | null {
     pointer.active = false
     pointer.moved = true
     wake()
-  })
+  }, { signal })
   // Pull (PULL): a press holds the innermost glass under it that asks to be pulled, and it is
   // followed over the whole window until it lets go.
-  window.addEventListener(
+  listen(
     'pointerdown',
     (e) => {
       if (!PULL.on || e.button !== 0 || reduced.matches || !(e.target instanceof Node) || HANDED_ON.has(e)) return
@@ -2940,7 +2947,7 @@ function createEngine(): GlassEngine | null {
     },
     { passive: true, capture: true },
   )
-  window.addEventListener(
+  listen(
     'pointermove',
     (e) => {
       for (const p of pulls.values()) {
@@ -2959,15 +2966,15 @@ function createEngine(): GlassEngine | null {
       wake()
     }
   }
-  window.addEventListener('pointerup', unhold, { passive: true, capture: true })
-  window.addEventListener('pointercancel', unhold, { passive: true, capture: true })
+  listen('pointerup', unhold, { passive: true, capture: true })
+  listen('pointercancel', unhold, { passive: true, capture: true })
   // Pointer light (LIGHT): where the lighting pointer is, what it is over and whether it is held.
   // Which glass that lights is decided when each glass is drawn, so every change asks for a frame.
   const lightMoved = () => {
     pointer.moved = true
     wake()
   }
-  window.addEventListener(
+  listen(
     'pointermove',
     (e) => {
       // Only the held pointer counts (a lens may come under it): one that moves over the page without pressing asks for nothing.
@@ -2979,7 +2986,7 @@ function createEngine(): GlassEngine | null {
     },
     { passive: true, capture: true },
   )
-  window.addEventListener(
+  listen(
     'pointerdown',
     (e) => {
       if (!LIGHT.on || e.button !== 0 || HANDED_ON.has(e)) return
@@ -2997,11 +3004,11 @@ function createEngine(): GlassEngine | null {
     for (const s of lights.values()) s.press = false
     lightMoved()
   }
-  window.addEventListener('pointerup', lift, { passive: true, capture: true })
-  window.addEventListener('pointercancel', lift, { passive: true, capture: true })
+  listen('pointerup', lift, { passive: true, capture: true })
+  listen('pointercancel', lift, { passive: true, capture: true })
   // A button's flash (GLOW): a press lights the innermost button under it where it lands, and
   // holds it until that pointer lets go; Space or Enter lights the focused button's centre.
-  window.addEventListener(
+  listen(
     'pointerdown',
     (e) => {
       if (e.button !== 0 || HANDED_ON.has(e) || !(e.target instanceof Node)) return
@@ -3031,8 +3038,8 @@ function createEngine(): GlassEngine | null {
       wake()
     }
   }
-  window.addEventListener('pointerup', unflash, { passive: true, capture: true })
-  window.addEventListener('pointercancel', unflash, { passive: true, capture: true })
+  listen('pointerup', unflash, { passive: true, capture: true })
+  listen('pointercancel', unflash, { passive: true, capture: true })
   const flashKey = (e: KeyboardEvent) => {
     if (e.key !== ' ' && e.key !== 'Enter') return
     const down = e.type === 'keydown'
@@ -3067,15 +3074,15 @@ function createEngine(): GlassEngine | null {
     }
     wake()
   }
-  window.addEventListener('keydown', flashKey, true)
-  window.addEventListener('keyup', flashKey, true)
-  window.addEventListener(
+  listen('keydown', flashKey, { capture: true })
+  listen('keyup', flashKey, { capture: true })
+  listen(
     'focusout',
     () => {
       for (const f of flashes.values()) f.key = false
       wake()
     },
-    true,
+    { capture: true },
   )
   // Space or Enter on the focused control lights the middle of its glass while the key is down.
   const key = (e: KeyboardEvent) => {
@@ -3093,25 +3100,26 @@ function createEngine(): GlassEngine | null {
     }
     wake()
   }
-  window.addEventListener('keydown', key, true)
-  window.addEventListener('keyup', key, true)
-  window.addEventListener(
+  listen('keydown', key, { capture: true })
+  listen('keyup', key, { capture: true })
+  listen(
     'focusout',
     () => {
       for (const s of lights.values()) s.key = false
       wake()
     },
-    true,
+    { capture: true },
   )
   // Theme switches (class="dark", data-theme, color-scheme) re-read every colour.
-  new MutationObserver(invalidateAll).observe(document.documentElement, {
+  const theme = new MutationObserver(invalidateAll)
+  theme.observe(document.documentElement, {
     attributes: true,
     attributeFilter: ['class', 'data-theme', 'style'],
   })
-  new MutationObserver(invalidateAll).observe(document.body, { attributes: true, attributeFilter: ['data-theme'], subtree: true })
-  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', invalidateAll)
+  theme.observe(document.body, { attributes: true, attributeFilter: ['data-theme'], subtree: true })
+  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', invalidateAll, { signal })
   // A radial bend scales with the viewport.
-  window.addEventListener('resize', invalidateAll, { passive: true })
+  listen('resize', invalidateAll, { passive: true })
   glCanvas.addEventListener('webglcontextlost', () => {
     dead = true
     for (const v of views) {
@@ -3127,10 +3135,18 @@ function createEngine(): GlassEngine | null {
     }
     pulls.clear()
     startCoast()
-    engine = undefined
-  })
+  }, { signal })
 
   return {
+    dispose: () => {
+      dead = true
+      events.abort()
+      theme.disconnect()
+      cancelAnimationFrame(raf)
+      cancelAnimationFrame(coastFrame)
+      for (const a of mirrored.values()) clearTimeout(a.timer)
+      gl.getExtension('WEBGL_lose_context')?.loseContext()
+    },
     add: (v) => {
       views.add(v)
       meltsChanged = true
@@ -3192,4 +3208,10 @@ export function getGlassEngine(): GlassEngine | null {
   if (typeof window === 'undefined') return null
   if (engine === undefined) engine = createEngine()
   return engine
+}
+
+/** Releases the shared renderer when no glass surface is mounted. */
+export function disposeGlassEngine() {
+  engine?.dispose()
+  engine = undefined
 }

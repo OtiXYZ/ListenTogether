@@ -260,38 +260,64 @@ async function enterRoom() {
     $('#boot-message').textContent = error.message || '暂时无法进入房间。';
     setConnection(false, '尚未进入房间');
     const session = await apiRequest('/api/session').catch(() => null);
+    if (version !== sessionVersion) return;
     if (session) fillIdentities(session.whitelist);
+    else fillIdentities([], '无法读取身份');
+    $('#retry-identities').hidden = false;
   } finally { entering = false; }
 }
-function fillIdentities(names = []) {
-  const previous = $('#identity').value;
-  $('#identity').innerHTML = names.map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('') || '<option value="">还没有可用身份</option>';
-  if (names.includes(previous)) $('#identity').value = previous;
-  $('#identity-form button').disabled = !names.length;
+function fillIdentities(names = [], emptyLabel = '还没有可用身份') {
+  const identity = $('#identity');
+  const previous = identity.value;
+  identity.replaceChildren(...(names.length ? names.map(name => new Option(name, name)) : [new Option(emptyLabel, '')]));
+  if (names.includes(previous)) identity.value = previous;
+  identity.disabled = !names.length;
+  $('#identity-form button').disabled = identity.disabled;
+}
+function identityLoadFailed(error) {
+  fillIdentities([], '无法读取身份');
+  $('#boot-message').textContent = `${error.message} 请确认本地房间服务仍在运行。`;
+  $('#retry-identities').hidden = false;
 }
 async function showIdentities() {
   if (usageExiting) return;
   clearSessionVolume();
-  ++sessionVersion;
+  const version = ++sessionVersion;
+  const previous = $('#identity').value;
   leaveRoom();
   $('#identity-panel').hidden = false;
-  setConnection(false, '请选择身份');
+  $('#boot-message').textContent = '';
+  $('#retry-identities').hidden = true;
+  fillIdentities([], '正在读取身份…');
+  setConnection(false, '正在读取身份…');
   try {
     const session = await apiRequest('/api/session');
+    if (version !== sessionVersion) return;
     fillIdentities(session.whitelist);
+    if (session.whitelist?.includes(previous)) $('#identity').value = previous;
+    setConnection(false, $('#identity').disabled ? '没有可用身份' : '请选择身份');
+    if (!$('#identity').disabled) $('#identity').focus();
   } catch (error) {
-    $('#boot-message').textContent = `${error.message} 请确认本地房间服务仍在运行，然后刷新页面。`;
-    $('#identity-form button').disabled = true;
+    if (version !== sessionVersion) return;
+    setConnection(false, '服务暂时不可用');
+    identityLoadFailed(error);
   }
 }
 $('#identity-form').addEventListener('submit', event => {
   event.preventDefault();
-  run($('#identity-form button'), async () => {
-    $('#boot-message').textContent = '';
-    await apiRequest('/api/login', { method: 'POST', body: { username: $('#identity').value } });
-    clearSessionVolume();
-    await enterRoom();
-  });
+  const button = $('#identity-form button');
+  if (button.disabled) return;
+  button.disabled = true;
+  $('#boot-message').textContent = '';
+  $('#retry-identities').hidden = true;
+  void apiRequest('/api/login', { method: 'POST', body: { username: $('#identity').value } })
+    .then(async () => {
+      clearSessionVolume();
+      await enterRoom();
+      if (!$('#room-panel').hidden) $('#room-name').focus();
+    })
+    .catch(error => { $('#boot-message').textContent = error.message || '暂时无法进入房间。请重新选择身份后重试。'; })
+    .finally(() => { button.disabled = $('#identity').disabled; });
 });
 $('#sign-out').addEventListener('click', () => run($('#sign-out'), async () => {
   await apiRequest('/api/logout', { method: 'POST', body: {} });
@@ -387,24 +413,35 @@ const playbackSettingsScreen = createPlaybackSettingsScreen($('#playback-setting
 $('#open-playback-page').addEventListener('click', playbackSettingsScreen.open);
 addEventListener('tongpin:session-expired', showIdentities);
 setInterval(() => client?.tick(), 500);
-async function boot() {
+async function boot({ retry = false } = {}) {
+  const version = sessionVersion;
+  if (retry) {
+    $('#retry-identities').disabled = true;
+    $('#boot-message').textContent = '正在重新连接…';
+    fillIdentities([], '正在读取身份…');
+    setConnection(false, '正在读取身份…');
+  }
   try {
     const session = await apiRequest('/api/session');
+    if (version !== sessionVersion) return;
     if (session.passwordAuth) {
       location.replace(appPath('music.html'));
       return;
     }
     fillIdentities(session.whitelist);
+    $('#boot-message').textContent = '';
+    $('#retry-identities').hidden = true;
     if (session.user) await enterRoom();
     else {
       clearSessionVolume();
-      setConnection(false, '请选择身份');
+      setConnection(false, $('#identity').disabled ? '没有可用身份' : '请选择身份');
+      if (retry && !$('#identity').disabled) $('#identity').focus();
     }
   } catch (error) {
+    if (version !== sessionVersion) return;
     setConnection(false, '服务暂时不可用');
-    $('#boot-message').textContent = `${error.message} 请确认本地房间服务仍在运行，然后刷新页面。`;
-    $('#identity-form button').disabled = true;
-  }
+    identityLoadFailed(error);
+  } finally { $('#retry-identities').disabled = false; }
 }
 function stopForUsageExit() {
   usageExiting = true;
@@ -414,5 +451,6 @@ function stopForUsageExit() {
 }
 $('#usage-details').addEventListener('click', () => showUsageConsent({ review: true }));
 $('#usage-revoke').addEventListener('click', () => revokeUsageConsent({ beforeExit: stopForUsageExit }));
+$('#retry-identities').addEventListener('click', () => void boot({ retry: true }));
 watchUsageConsent({ beforeExit: stopForUsageExit });
 if (await ensureUsageConsent({ beforeExit: stopForUsageExit })) await boot();

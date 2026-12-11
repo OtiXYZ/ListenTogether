@@ -4,7 +4,8 @@ import { createRoot } from 'react-dom/client';
 import { Checkbox } from '../liquid-glass/controls/Checkbox';
 import { RangeSlider } from '../liquid-glass/controls/RangeSlider';
 import { Switch } from '../liquid-glass/controls/Switch';
-import { getGlassEngine } from '../liquid-glass/engine';
+import { disposeGlassEngine, getGlassEngine } from '../liquid-glass/engine';
+import { disposeGlassRuntime } from '../liquid-glass/controls/glass/runtime';
 import { GlassLayer, type GlassLayerProps, type GlassOptics } from '../liquid-glass/glass-layer';
 import { GlassLens } from '../liquid-glass/glass-lens';
 import { GlassMenu, GlassMenuContent, GlassMenuItem, GlassMenuTrigger } from '../liquid-glass/glass-menu';
@@ -111,19 +112,26 @@ function surfaceProps({ owner, kind }: Control): GlassLayerProps {
 function wrapField(input: HTMLElement) {
   const wrapper = document.createElement('tongpin-glass-field');
   const style = getComputedStyle(input);
-  const focused = document.activeElement === input;
-  const selection = focused && input instanceof HTMLInputElement && input.selectionStart !== null
-    ? [input.selectionStart, input.selectionEnd, input.selectionDirection ?? undefined] as const
-    : null;
   if (Number(style.flexGrow) > 0) wrapper.style.flexGrow = style.flexGrow;
   if (style.alignSelf !== 'auto') wrapper.style.alignSelf = style.alignSelf;
-  input.before(wrapper);
-  wrapper.append(input);
+  moveField(input, () => {
+    input.before(wrapper);
+    wrapper.append(input);
+  });
+  return wrapper;
+}
+
+function moveField(input: HTMLElement, move: () => void) {
+  const focused = document.activeElement === input;
+  const textField = input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement ? input : null;
+  const selection = focused && textField?.selectionStart != null
+    ? [textField.selectionStart, textField.selectionEnd, textField.selectionDirection ?? undefined] as const
+    : null;
+  move();
   if (focused) {
     input.focus({ preventScroll: true });
-    if (selection && input instanceof HTMLInputElement) input.setSelectionRange(...selection);
+    if (selection) textField?.setSelectionRange(...selection);
   }
-  return wrapper;
 }
 
 function widgetFor(record: Control, dark: boolean, color: string) {
@@ -167,6 +175,16 @@ function createRecord(original: HTMLElement, id: string, graphics: boolean): Con
   if (getComputedStyle(owner).position === 'static') owner.dataset.tpGlassPosition = '';
   owner.dataset.tpGlassControl = kind;
   return { id, original, owner, kind, widget, visible: false };
+}
+
+function removeRecord({ original, owner, pane, kind }: Control) {
+  if (kind === 'segments') owner.querySelectorAll('.tongpin-glass-highlight').forEach(element => element.remove());
+  pane?.remove();
+  delete owner.dataset.tpGlassControl;
+  delete owner.dataset.tpGlassPosition;
+  if (owner.localName !== 'tongpin-glass-field') return;
+  if (original.parentElement === owner) moveField(original, () => owner.replaceWith(original));
+  else owner.remove();
 }
 
 function attachPane(record: Control) {
@@ -222,7 +240,7 @@ function TrackMenu({ owner }: { owner: HTMLElement }) {
     window.addEventListener('tongpin:back', goBack, true);
     return () => window.removeEventListener('tongpin:back', goBack, true);
   }, [open]);
-  const actions = Array.from(owner.querySelectorAll<HTMLButtonElement>('.tg-menu-fallback button'));
+  const actions = Array.from(owner.querySelectorAll<HTMLButtonElement>('.tg-menu-items button'));
   return <GlassMenu tempo="quick" open={open} onOpenChange={setOpen}>
     <GlassMenuTrigger className="tg-menu-trigger" aria-label={owner.dataset.menuLabel}>
       <span aria-hidden="true">⋯</span>
@@ -237,8 +255,7 @@ function TrackMenu({ owner }: { owner: HTMLElement }) {
 
 export function mountTongpinGlass() {
   const html = document.documentElement;
-  if (html.hasAttribute('data-tongpin-ios') || html.hasAttribute('data-tongpin-glass')) return;
-  html.dataset.tongpinGlass = '';
+  if (html.hasAttribute('data-tongpin-ios')) return;
   const graphics = getGlassEngine() !== null;
   const host = document.createElement('div');
   host.hidden = true;
@@ -294,6 +311,7 @@ export function mountTongpinGlass() {
 
   const register = (element: Element) => {
     if (!(element instanceof HTMLElement) || originals.has(element) || element.closest(managed + ', [data-tp-glass-ignore], .tg-menu-fallback')) return;
+    if (!graphics && element.matches(menus)) return;
     const record = createRecord(element, String(++nextId), graphics);
     if (!record || surfaces.has(record.owner)) return;
     originals.set(element, record);
@@ -308,11 +326,13 @@ export function mountTongpinGlass() {
 
   const disposeRemoved = () => {
     for (const [element, record] of originals) {
-      if (element.isConnected && record.owner.isConnected) continue;
+      if (element.isConnected && record.owner.isConnected
+        && (record.owner.localName !== 'tongpin-glass-field' || element.parentElement === record.owner)) continue;
       layout.unobserve(record.owner);
       visible.delete(record);
       originals.delete(element);
       surfaces.delete(record.owner);
+      removeRecord(record);
     }
     schedule();
   };
@@ -356,11 +376,25 @@ export function mountTongpinGlass() {
     attributeFilter: ['class', 'data-theme', 'disabled', 'checked', 'hidden', 'open', 'value', 'min', 'max', 'step',
       'aria-current', 'aria-selected', 'aria-pressed', 'aria-checked', 'aria-expanded', 'aria-valuetext'],
   });
+  const events = new AbortController();
+  const { signal } = events;
+  const onControlChange = (event: Event) => {
+    if (event.target instanceof HTMLElement) refresh(event.target);
+    if (event.target instanceof HTMLInputElement && event.target.type === 'radio') schedule();
+  };
   for (const type of ['input', 'change', 'tongpin:control-sync']) {
-    document.addEventListener(type, event => {
-      if (event.target instanceof HTMLElement) refresh(event.target);
-      if (event.target instanceof HTMLInputElement && event.target.type === 'radio') schedule();
-    }, true);
+    document.addEventListener(type, onControlChange, { capture: true, signal });
   }
-  document.addEventListener('reset', schedule, true);
+  document.addEventListener('reset', schedule, { capture: true, signal });
+  return () => {
+    changes.disconnect();
+    layout.disconnect();
+    events.abort();
+    cancelAnimationFrame(frame);
+    root.unmount();
+    for (const record of originals.values()) removeRecord(record);
+    host.remove();
+    disposeGlassRuntime();
+    disposeGlassEngine();
+  };
 }

@@ -20,9 +20,10 @@ export function useGlassCanvas(spec: GlassViewSpec) {
     let disposed = false
     // The renderer loads lazily: it is the control's own chunk, fetched when one is on the page.
     import('./runtime')
-      .then(({ getGlassRuntime }) => getGlassRuntime())
-      .then((runtime) => runtime.createView(canvas, () => specRef.current))
+      .then(({ getGlassRuntime }) => disposed ? null : getGlassRuntime())
+      .then((runtime) => disposed ? null : runtime?.createView(canvas, () => specRef.current))
       .then((view) => {
+        if (!view) return
         if (disposed) view.dispose()
         else handle.current = view
       })

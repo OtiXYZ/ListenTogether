@@ -91,6 +91,8 @@
       border: 1px solid rgb(255 249 239 / .2);
       border-radius: 999px;
       background: rgb(40 33 30 / .86);
+      color: var(--lp-white);
+      min-height: 36px;
       padding: 7px 14px;
       white-space: nowrap;
       font-size: 12px;
@@ -287,6 +289,7 @@
       clearTimeout(followTimer);
       clearPendingLine();
       browsing = false;
+      if (document.activeElement === follow) scroller.focus({ preventScroll: true });
       follow.hidden = true;
       centerLine(active);
     }
@@ -296,6 +299,10 @@
     }
     scroller.addEventListener('touchmove', browse, { passive: true });
     scroller.addEventListener('wheel', browse, { passive: true });
+    scroller.addEventListener('keydown', event => {
+      if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(event.key)
+        || (event.key === ' ' && event.target === scroller)) browse();
+    });
     scroller.addEventListener('click', event => {
       const button = event.target.closest('button[data-index]');
       if (!button || button.disabled || !clock?.canSeek) return;

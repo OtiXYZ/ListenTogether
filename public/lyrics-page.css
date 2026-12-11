@@ -918,3 +918,71 @@ html.lyrics-leaving .lyrics-page[open] { pointer-events:none; }
   .lyrics-page[data-single-pane][data-mode="cover"] .lp-track { translate: none; }
   .lyrics-page[data-effects="kinetic"] .lp-cover-scene { transform: rotate(-9deg); }
 }
+
+/* Centered desktop player, available with either appearance. */
+html[data-tongpin-lyrics-layout] .lyrics-page[data-desktop-kinetic] .lp-body {
+  --lp-panel-width: min(365px, calc(var(--lp-side-width) - clamp(28px, 5vw, 96px)));
+  --lp-cover-size: clamp(60px, calc(100dvh - 310px), var(--lp-panel-width));
+}
+html[data-tongpin-lyrics-layout] .lyrics-page[data-desktop-kinetic] .lp-left {
+  grid-template-rows: auto auto;
+  align-content: center;
+  gap: clamp(10px, 2.5dvh, 24px);
+  transition: none;
+}
+html[data-tongpin-lyrics-layout] .lyrics-page[data-desktop-kinetic] .lp-art-wrap {
+  block-size: var(--lp-cover-size);
+  padding: 0;
+}
+html[data-tongpin-lyrics-layout] .lyrics-page[data-desktop-kinetic] .lp-track { margin-top: 0; }
+html[data-tongpin-lyrics-layout] .lyrics-page[data-desktop-kinetic] .lp-track > :is(.lp-like-current, .lp-more-toggle) {
+  width: 40px;
+  height: 40px;
+}
+html[data-tongpin-lyrics-layout] .lyrics-page[data-desktop-kinetic] .lp-track > .lp-more-toggle {
+  position: absolute;
+  inset-inline-end: 0;
+  top: 50%;
+  transform: translateY(-50%);
+}
+html[data-tongpin-lyrics-layout] .lyrics-page[data-desktop-kinetic] .lp-track:has(> .lp-more-toggle:not([hidden])) > .lp-like-current {
+  inset-inline-end: 48px;
+}
+html[data-tongpin-lyrics-layout] .lyrics-page[data-desktop-kinetic] .lp-track:has(> .lp-more-toggle:not([hidden])) > :is(.lp-title, .lp-track-meta) {
+  max-width: calc(100% - 96px);
+}
+html[data-tongpin-lyrics-layout] .lyrics-page[data-desktop-kinetic] .lp-tools .lp-audio-note { grid-column: 1 / -1; }
+html[data-tongpin-lyrics-layout] .lyrics-page[data-desktop-kinetic] .lp-tools:has(.lp-audio-note:empty) { display: none; }
+
+/* The cover uses the full row while the lyrics keep their own position for the fade. */
+@media (min-width: 761px) and (min-height: 560px) {
+  html[data-tongpin-lyrics-layout] .lyrics-page[data-desktop-kinetic][data-mode="cover"] .lp-body { position: relative; }
+  html[data-tongpin-lyrics-layout] .lyrics-page[data-desktop-kinetic][data-mode="cover"] .lp-left {
+    position: absolute;
+    inset: 0;
+    grid-template: "stage details" minmax(0, 1fr) / minmax(0, 1.1fr) minmax(0, .9fr);
+    max-width: 1160px;
+    width: calc(100% - clamp(36px, 11vw, 184px));
+    gap: clamp(36px, 7vw, 116px);
+    padding: 0 0 30px;
+    margin: 0 auto;
+    align-items: center;
+    translate: none;
+  }
+  html[data-tongpin-lyrics-layout] .lyrics-page[data-desktop-kinetic][data-mode="cover"] .lp-art-wrap {
+    grid-area: stage;
+    height: min(100%, 535px);
+  }
+  html[data-tongpin-lyrics-layout] .lyrics-page[data-desktop-kinetic][data-mode="cover"] .lp-art-frame {
+    width: min(100cqw, 100cqh, 472px);
+  }
+  html[data-tongpin-lyrics-layout] .lyrics-page[data-desktop-kinetic][data-mode="cover"] .lp-details {
+    grid-area: details;
+    width: 100%;
+  }
+  html[data-tongpin-lyrics-layout] .lyrics-page[data-desktop-kinetic][data-mode="cover"] .lp-title {
+    font-size: clamp(32px, 4.25vw, 62px);
+    line-height: 1.1;
+    letter-spacing: -.05em;
+  }
+}

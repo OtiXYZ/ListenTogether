@@ -8,7 +8,8 @@ import { hasPlaybackFailure, roomPreparationLabel } from './playback-actions.js'
 import { formatRoomActivity, libraryPlaylists, canRefreshPlaylist, PLAYLIST_REFRESH_FALLBACK } from './room-client.js';
 import { dismissDialog, openSlidingDialog } from './dialog-slide.js';
 import { VoteProgress, voteProgressMarkup } from './vote-progress.js';
-import { homeDailyVisible, homeMusicSections, homeMusicTitle, listeningSearch, renderHomeMusicPage, renderListeningHome, renderPrivateRoomGate } from './listening-home.js';
+import { homeDailyVisible, homeMusicSections, homeMusicTitle, listeningSearch, placeTrackMenu, renderHomeMusicPage, renderListeningHome, renderPrivateRoomGate } from './listening-home.js';
+import { appearanceChange, canUseAppearanceOptions, experimentEnabled, interfaceExperiments, setExperiment } from './theme.js';
 
 export const TONGPIN_VERSION = '1.4.0';
 export const ANDROID_DOWNLOAD_URL = 'https://music-direct.otisuki.xyz/music/downloads/Tongpin-Android-latest.apk';
@@ -62,10 +63,10 @@ function profileOption(action, label, glyph, { dialog = true } = {}) {
 function profileOptionContent(label, glyph) {
   return `<span class="ms-option-icon">${icon(glyph)}</span><span>${label}</span>${icon('arrow')}`;
 }
-export function settingsSwitch(id, label, checked) {
+export function settingsSwitch(id, label, checked, experiment) {
   return `<label class="ms-settings-switch">
     <span>${label}</span>
-    <input id="${id}" type="checkbox" role="switch"${checked ? ' checked' : ''}>
+    <input id="${id}" type="checkbox" role="switch"${experiment ? ` data-interface-experiment="${experiment}"` : ''}${checked ? ' checked' : ''}>
     <span class="ms-switch-track" aria-hidden="true"></span>
   </label>`;
 }
@@ -151,7 +152,6 @@ export class MobileShell {
     this.roomSuggestions = new RoomSuggestions(callbacks.loadRoomSuggestions, () => this.update(this.state, this.status));
     this.tab = 'home';
     this.roomTabs = document.documentElement.hasAttribute('data-tongpin-android');
-    this.glassLayout = !document.documentElement.hasAttribute('data-tongpin-ios');
     this.roomTab = 'listen';
     this.libraryMode = 'overview';
     this.state = null;
@@ -217,7 +217,7 @@ export class MobileShell {
         </div>
       </div>`;
     parent.append(this.root);
-    if (this.glassLayout) {
+    if (canUseAppearanceOptions()) {
       const controls = this.root.querySelector('.ms-mini-controls');
       const transport = document.createElement('div');
       transport.className = 'tg-mini-transport';
@@ -248,6 +248,30 @@ export class MobileShell {
     document.fonts?.addEventListener('loadingdone', this.onTitleResize);
     this.onClick = event => this.handleClick(event);
     this.root.addEventListener('click', this.onClick);
+    this.root.addEventListener('toggle', event => {
+      const target = event.target;
+      if (!target.matches('.tg-menu-items[popover]')) return;
+      const open = event.newState === 'open';
+      if (open) placeTrackMenu(target);
+      target.toggleAttribute('data-menu-open', open);
+      target.previousElementSibling?.setAttribute('aria-expanded', String(open));
+      if (open) (target.querySelector('button:enabled') || target).focus({ preventScroll: true });
+    }, true);
+    this.root.addEventListener('keydown', event => {
+      const menu = event.target.closest('.tg-menu-items[data-menu-open]');
+      if (!menu || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+      const items = Array.from(menu.querySelectorAll('button:enabled'));
+      if (!items.length) return;
+      event.preventDefault();
+      const current = items.indexOf(document.activeElement);
+      const next = { Home: 0, End: items.length - 1, ArrowDown: (current + 1) % items.length,
+        ArrowUp: current < 0 ? items.length - 1 : (current + items.length - 1) % items.length }[event.key];
+      items[next].focus();
+    });
+    this.root.addEventListener('scroll', event => {
+      const menu = this.root.querySelector('.tg-menu-items[data-menu-open]');
+      if (menu && !menu.contains(event.target)) placeTrackMenu(menu);
+    }, true);
     this.onHomeFeedPopState = event => {
       this.homeFeedBackPending = false;
       if (this.homeFeedChangingTab) {
@@ -260,7 +284,12 @@ export class MobileShell {
       } else if (this.activeHomeFeed) this.restoreHomeFromFeed();
     };
     this.onHomeFeedEscape = event => {
-      if (event.key !== 'Escape' || event.defaultPrevented || !this.activeHomeFeed || document.querySelector('dialog[open]')) return;
+      if (event.key !== 'Escape' || event.defaultPrevented || document.querySelector('dialog[open]')) return;
+      if (this.dismissTrackMenu()) {
+        event.preventDefault();
+        return;
+      }
+      if (!this.activeHomeFeed) return;
       event.preventDefault();
       this.backFromHomeFeed();
     };
@@ -285,7 +314,20 @@ export class MobileShell {
     this.root.addEventListener('change', event => {
       if (event.target.id === 'ms-show-volume-slider') this.callbacks.onShowVolumeSlider?.(event.target.checked);
       if (event.target.id === 'ms-show-dock-gradient') this.callbacks.onShowDockGradient?.(event.target.checked);
+      if (event.target.hasAttribute('data-interface-experiment')) {
+        setExperiment(event.target.dataset.interfaceExperiment, event.target.checked);
+      }
     });
+    this.onAppearanceChange = () => {
+      for (const input of this.root.querySelectorAll('[data-interface-experiment]')) {
+        const checked = experimentEnabled(input.dataset.interfaceExperiment);
+        if (input.checked === checked) continue;
+        input.checked = checked;
+        input.dispatchEvent(new Event('tongpin:control-sync', { bubbles: true }));
+      }
+      if (this.state) this.update(this.state, this.status);
+    };
+    document.addEventListener(appearanceChange, this.onAppearanceChange);
     this.sheet = document.createElement('dialog');
     this.sheet.id = 'ms-queue-sheet';
     this.sheet.className = 'ms-sheet';
@@ -327,6 +369,7 @@ export class MobileShell {
     this.clearHomeFeedHistory();
     window.removeEventListener('popstate', this.onHomeFeedPopState);
     document.removeEventListener('keydown', this.onHomeFeedEscape);
+    document.removeEventListener(appearanceChange, this.onAppearanceChange);
     this.voteProgress.destroy();
     this.currentTitle = null;
     if (this.profileDialog?.open) this.profileDialog.close();
@@ -402,10 +445,11 @@ export class MobileShell {
     }
     this.copyInviteAvailable = roomVisible && Boolean(this.callbacks.canCopyInvite?.(state));
     if (this.newRoomId !== state.joinedRoom?.id) this.newRoomId = null;
+    const homeLayout = experimentEnabled('home-layout');
     const layoutSignature = JSON.stringify({
       tab: this.tab, scope: state.playbackScope, roomTab: this.roomTab, mode: this.libraryMode, view: state.view, user: state.user.username,
       ...(gateVisible ? { connected: state.connected } : this.tab === 'home' ? {
-        recommendations: this.recommendations, discoveries: this.discoveries,
+        homeLayout, recommendations: this.recommendations, discoveries: this.discoveries,
         continuation: [this.continuation?.track?.id, state.playing ? null : Math.floor(this.continuation?.elapsed || 0)],
         currentId: state.currentId, queue: state.queue, roomPlayback: state.roomPlayback, connected: state.connected, takeover: state.soloNeedsTakeover,
       } : {
@@ -436,7 +480,7 @@ export class MobileShell {
         this.collectionComposing = false;
       }
       const scrollPositions = samePage ? pageScrollAreas(page).map(area => area.scrollTop) : [];
-      const shelfScrollPositions = samePage && this.glassLayout
+      const shelfScrollPositions = samePage && homeLayout
         ? Array.from(page.querySelectorAll('.tg-album-shelf'), shelf => shelf.scrollLeft)
         : [];
       const sharing = page.querySelector('.room-source-sharing');
@@ -712,14 +756,15 @@ export class MobileShell {
     const { connected } = this.state;
     const queue = roomRequestIds(this.state);
     const currentId = isRandomRoom(this.state) && !queue.includes(this.state.currentId) ? null : this.state.currentId;
-    return `${this.header('首页', { showSearch: false, extraActions: this.glassLayout ? listeningSearch('data-ms', icon) : '' })}
+    const coverLayout = experimentEnabled('home-layout');
+    return `${this.header('首页', { showSearch: false, extraActions: coverLayout ? listeningSearch('data-ms', icon) : '' })}
       <main class="ms-main ms-home-page">${renderListeningHome({
         tracks: this.recommendations, image: track => this.trackImage(track), icon, badge,
         continuation: this.inRoom ? null : this.continuation, discoveries: this.discoveries,
         takeover: this.state.soloNeedsTakeover, remoteTrack: this.state.current,
         feeds: this.homeMusic?.feeds,
         currentId, queue, connected, scope: 'mobile', inRoom: this.inRoom, saveTrack: !this.inRoom && Boolean(this.callbacks.onSaveTrack),
-        glass: this.glassLayout, headerSearch: this.glassLayout,
+        coverLayout, headerSearch: coverLayout,
       })}</main>`;
   }
 
@@ -731,7 +776,8 @@ export class MobileShell {
       <main class="ms-main ms-home-feed-page">${renderHomeMusicPage({
         activeFeed: this.activeHomeFeed, chartPlatform: this.homeChartPlatform, feeds: this.homeMusic?.feeds,
         image: track => this.trackImage(track), icon, badge, currentId, queue, connected,
-        inRoom: this.inRoom, saveTrack: !this.inRoom && Boolean(this.callbacks.onSaveTrack), glass: this.glassLayout,
+        inRoom: this.inRoom, saveTrack: !this.inRoom && Boolean(this.callbacks.onSaveTrack),
+        coverLayout: experimentEnabled('home-layout'),
       })}</main>`;
   }
 
@@ -1167,6 +1213,13 @@ export class MobileShell {
 
   renderPersonalSettings() {
     const { defaultVolume, showVolumeSlider, showDockGradient } = this.state;
+    const experiments = canUseAppearanceOptions() ? `
+      <section class="ms-settings-group" aria-labelledby="ms-interface-experiments-title">
+        <h2 id="ms-interface-experiments-title">实验性界面</h2>
+        <div class="ms-profile-options ms-settings-card">
+          ${interfaceExperiments.map(({ id, label }) => settingsSwitch(`ms-experiment-${id}`, label, experimentEnabled(id), id)).join('')}
+        </div>
+      </section>` : '';
     return `<main class="ms-main ms-settings-page">
         <section class="ms-settings-group" aria-labelledby="ms-appearance-settings-title">
           <h2 id="ms-appearance-settings-title">外观</h2>
@@ -1185,6 +1238,7 @@ export class MobileShell {
             ${profileOption('info', '播放与音源说明', 'info')}
           </div>
         </section>
+        ${experiments}
         <section class="ms-settings-group" aria-labelledby="ms-account-settings-title">
           <h2 id="ms-account-settings-title">账号</h2>
           <div class="ms-profile-options ms-settings-card">
@@ -1234,7 +1288,7 @@ export class MobileShell {
     qualityNode.setAttribute('aria-label', qualityLabel ? `实际音质：${qualityNode.title}` : '');
     qualityNode.dataset.lossless = String(qualityStatus.quality?.lossless === true);
     qualityNode.dataset.limited = String(qualityStatus.qualityLimited === true);
-    const remoteSolo = this.glassLayout && state.soloNeedsTakeover;
+    const remoteSolo = state.soloNeedsTakeover;
     const playing = !remoteSolo && !preparationLabel && this.status.currentId === state.currentId && this.status.state === 'playing';
     const play = this.root.querySelector('.ms-mini-play');
     const showPause = !remoteSolo && state.playing && (state.localRoomPaused || !['blocked', 'error'].includes(this.status.state));
@@ -1277,7 +1331,8 @@ export class MobileShell {
     const { current, queueVip, playbackScope, connected, roomPlayback } = this.state;
     const random = isRandomRoom(this.state);
     const queue = roomRequestIds(this.state);
-    const key = JSON.stringify([playbackScope, current, queue, queueVip, connected, roomPlayback, random ? this.state.queue[0] : null, this.roomSuggestions?.result]);
+    const groupControls = experimentEnabled('queue-layout');
+    const key = JSON.stringify([playbackScope, current, queue, queueVip, connected, roomPlayback, groupControls, random ? this.state.queue[0] : null, this.roomSuggestions?.result]);
     if (key === target.dataset.signature) {
       this.updateQueueOrder(target);
       return;
@@ -1303,7 +1358,7 @@ export class MobileShell {
         </div>
         <button class="ms-icon-button" data-ms-action="close-queue" aria-label="关闭待播列表">${icon('close')}</button>
       </header>
-      ${random ? this.renderRoomPoolNote() : this.renderQueueOrder()}
+      ${random ? this.renderRoomPoolNote() : this.renderQueueOrder(groupControls)}
       ${modal ? '' : '<p class="sr-only" role="status"></p>'}
       ${current && !random ? `<button class="ms-queue-current" data-ms-action="player">
         ${this.trackImage(current)}
@@ -1312,7 +1367,6 @@ export class MobileShell {
       </button>` : ''}
       ${queue.length ? `<div class="ms-sheet-queue">
         <div class="ms-sheet-list">${rows}</div>
-        ${modal && !this.glassLayout ? `<div class="ms-sheet-queue-blur" aria-hidden="true" inert><div>${rows}</div></div>` : ''}
       </div>` : ''}
       ${this.renderRoomSuggestions()}
       ${count || current ? `<div class="ms-sheet-footer"><button class="ms-primary" data-ms-action="search">${icon('plus')}${random ? '添加到点歌池' : this.inRoom ? '继续点歌' : '搜索歌曲'}</button></div>`
@@ -1321,13 +1375,7 @@ export class MobileShell {
           : this.empty('个人待播列表为空', '', 'search', '搜索歌曲')}</div>`}`;
     this.updateQueueOrder(target);
     const list = target.querySelector('.ms-sheet-list');
-    const blur = target.querySelector('.ms-sheet-queue-blur > div');
     if (list) list.scrollTop = scrollTop;
-    if (blur) {
-      const alignBlur = () => { blur.scrollTop = list.scrollTop; };
-      alignBlur();
-      list.addEventListener('scroll', alignBlur, { passive: true });
-    }
     if (before.size) {
       for (const row of visibleQueueRows(list)) {
         const previousTop = before.get(row.dataset.msQueuedId);
@@ -1349,7 +1397,7 @@ export class MobileShell {
     target.dataset.scope = playbackScope;
   }
 
-  renderQueueOrder() {
+  renderQueueOrder(groupControls) {
     if (this.inRoom || !this.callbacks.onPlaybackOrder) return '';
     const unavailable = this.state.connected === false ? 'disabled' : '';
     const clear = this.state.queue.length && this.callbacks.onClearSoloQueue ? `<button type="button"
@@ -1360,7 +1408,7 @@ export class MobileShell {
       <button type="button" data-ms-action="shuffle-queue" aria-pressed="false" ${unavailable}>${icon('shuffle')}随机</button>
       <button type="button" data-ms-action="solo-autoplay" aria-pressed="false" ${unavailable}>${icon('music')}自动续播</button>
       <button type="button" data-ms-action="repeat-queue" ${unavailable}>${icon('repeat')}<span></span></button>`;
-    if (!this.glassLayout) return `<div class="ms-queue-order" role="group" aria-label="播放顺序">${modes}${save}${clear}</div>`;
+    if (!groupControls) return `<div class="ms-queue-order" role="group" aria-label="播放顺序">${modes}${save}${clear}</div>`;
     return `<div class="ms-queue-order">
       <div class="tg-queue-modes" role="group" aria-label="播放顺序">${modes}</div>
       ${save || clear ? `<div class="tg-queue-tools">${save}${clear}</div>` : ''}
@@ -1535,7 +1583,22 @@ export class MobileShell {
     if (tab === 'home') this.callbacks.onHome?.();
   }
 
+  dismissTrackMenu() {
+    const popup = this.root?.querySelector('.tg-menu-items[data-menu-open]');
+    if (popup) {
+      popup.hidePopover();
+      popup.previousElementSibling?.focus({ preventScroll: true });
+      return true;
+    }
+    const expanded = this.root?.querySelector('details.tg-menu-fallback[open]');
+    if (!expanded) return false;
+    expanded.open = false;
+    expanded.querySelector('summary')?.focus({ preventScroll: true });
+    return true;
+  }
+
   goBack() {
+    if (this.dismissTrackMenu()) return true;
     if (this.profileDialog?.open) {
       void dismissDialog(this.profileDialog);
       return true;
@@ -1602,6 +1665,13 @@ export class MobileShell {
     const button = event.target.closest('[data-ms-action]');
     if (!button || button.disabled || !this.state) return;
     event.stopPropagation();
+    const nativeMenu = button.closest?.('.tg-menu-items');
+    if (nativeMenu?.hasAttribute('data-menu-open')) nativeMenu.hidePopover();
+    const details = nativeMenu?.closest('details[open]');
+    if (details) {
+      details.open = false;
+      details.querySelector('summary')?.focus({ preventScroll: true });
+    }
     const fromQueue = this.sheet.contains(button);
     if (fromQueue && !this.sheet.classList.contains('dialog-slide-visible')) return;
     const action = button.dataset.msAction;

@@ -1,5 +1,42 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#874d37"><title>同频 · 沉浸歌词预览</title><link rel="icon" href="./assets/favicon.svg"><link rel="stylesheet" href="./lyrics-page.css"><style>body{margin:0;background:#4e3a2c;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:#fff}main{min-height:100dvh;display:grid;place-content:center;text-align:center;gap:20px}a,button{color:inherit}button{border:1px solid #fff5;background:#fff1;padding:12px 20px;border-radius:30px;cursor:pointer}p{font-size:12px;color:#fffa}</style></head>
-<body><main><h1>把此刻留给音乐</h1><p>从封面里，听见一种颜色。</p><button id="preview">打开沉浸歌词</button><a href="./">回到同频房间</a></main><script type="module">import { appPath } from './app-path.js';import { LyricsPage, previewTrack } from './lyrics-page.js';const cover=new URLSearchParams(location.search).get('cover');if(['blue-hour','ocean-eye','orange-sea','night-drive'].includes(cover))previewTrack.cover=appPath(`assets/${cover}.svg`);const page=new LyricsPage();document.querySelector('#preview').addEventListener('click',()=>page.open({preview:true}));page.open({preview:true});</script></body>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#874d37">
+  <title>同频 · 沉浸歌词预览</title>
+  <link rel="icon" href="./assets/favicon.svg">
+  <link rel="stylesheet" href="./lyrics-page.css">
+  <style>
+    body { margin: 0; background: #4e3a2c; color: #fff; font-family: system-ui, sans-serif; }
+    main { min-height: 100dvh; box-sizing: border-box; display: grid; place-content: center; justify-items: center; gap: 16px; padding: 24px; text-align: center; }
+    h1 { margin: 0; font-size: clamp(1.5rem, 6vw, 2rem); }
+    a, button { color: inherit; }
+    #preview { border: 1px solid #fff5; background: #fff1; padding: 12px 20px; border-radius: 30px; cursor: pointer; font: inherit; }
+    main p { margin: 0; color: #fffc; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>沉浸歌词预览</h1>
+    <p>从封面里，听见一种颜色。</p>
+    <button id="preview" type="button" aria-haspopup="dialog">打开沉浸歌词</button>
+    <a href="./">回到同频房间</a>
+  </main>
+  <script type="module">
+    import { appPath } from './app-path.js';
+    import { LyricsPage, previewTrack } from './lyrics-page.js';
+
+    const cover = new URLSearchParams(location.search).get('cover');
+    if (['blue-hour', 'ocean-eye', 'orange-sea', 'night-drive'].includes(cover)) {
+      previewTrack.cover = appPath(`assets/${cover}.svg`);
+    }
+    const page = new LyricsPage();
+    const trigger = document.querySelector('#preview');
+    const open = () => page.open({ preview: true });
+    trigger.addEventListener('click', open);
+    trigger.focus({ preventScroll: true });
+    open();
+  </script>
+</body>
 </html>
