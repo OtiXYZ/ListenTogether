@@ -77,7 +77,7 @@ export class BilibiliLibrary {
           else this.visibleRows.delete(target.dataset.biliQuality);
         }
         void this.loadVisibleQuality();
-      }, { root: this.resultsPane });
+      }, { root: content });
     }
     content.addEventListener('submit', event => this.submit(event));
     content.addEventListener('click', event => this.click(event));
@@ -277,6 +277,7 @@ export class BilibiliLibrary {
       if (this.onQueued) input.blur();
       this.results = [];
       this.qualities.clear();
+      this.content.scrollTop = 0;
       this.resultsPane.scrollTop = 0;
       this.status.textContent = '正在搜索 B 站视频…';
       this.renderResults('正在查询 B 站…');

@@ -1649,6 +1649,10 @@ function openSearch(context){
   const scope=explicit&&context.scope?context.scope:playlist?'local':'global';
   const addToPlaylist = context?.addToPlaylist === true && playlist?.platform === 'custom';
   if (context?.addToPlaylist && !addToPlaylist) return;
+  const trigger = context?.opener || document.activeElement;
+  const opener = trigger?.matches('button, [role="button"], a[href]') ? trigger : null;
+  const openerPage = opener?.closest('.ms-page');
+  const openerView = openerPage?.dataset.view;
   const roomSheet = context?.roomSheet === true && document.body.classList.contains('compact-music-ui');
   const header = roomSheet ? `<div class="dialog-header"><h2 id="search-title">点歌</h2>
     <button type="button" class="room-search-grip" aria-expanded="false" aria-label="展开搜索面板"></button>
@@ -1687,7 +1691,7 @@ function openSearch(context){
       }
     },
   });
-  searchSession={store,username:state.user.username,playlistId:playlist?.id||null,playlistName:playlist?.name||'',addToPlaylist,roomSheet,cleanupSheet,playlistFeedback:'',queueError:'',scope:scope==='local'?'local':'global',platform:'all',query:'',phase:scope==='local'?'ready':'idle',results:[],platforms:[],error:'',version:0,controller:null,timer:null,renderKey:null,composing:false};
+  searchSession={store,username:state.user.username,playlistId:playlist?.id||null,playlistName:playlist?.name||'',addToPlaylist,roomSheet,cleanupSheet,opener,openerPage,openerView,playlistFeedback:'',queueError:'',scope:scope==='local'?'local':'global',platform:'all',query:'',phase:scope==='local'?'ready':'idle',results:[],platforms:[],error:'',version:0,controller:null,timer:null,renderKey:null,composing:false};
   renderSearchControls();renderSearchResults();
   if (!roomSheet) $('#song-search').focus();
 }
@@ -2280,11 +2284,21 @@ document.querySelectorAll('dialog').forEach(dialog=>dialog.addEventListener('cli
 const searchDialog = $('#search-dialog');
 searchDialog?.addEventListener('close', () => {
   if (searchDialog.open) return;
-  const playlistId = searchSession?.addToPlaylist ? searchSession.playlistId : null;
+  const session = searchSession;
   cancelSearch();
-  if (playlistId && document.activeElement === document.body && !document.querySelector('dialog[open]')) {
-    $(`[data-ms-add-to-playlist][data-ms-playlist-id="${CSS.escape(playlistId)}"]`)?.focus({ preventScroll: true });
+  const active = document.activeElement;
+  if (!session || document.querySelector('dialog[open]') || (active !== document.body && !searchDialog.contains(active))) return;
+  const { opener, openerPage, openerView, addToPlaylist, playlistId } = session;
+  let target = opener?.isConnected ? opener : null;
+  // Queue changes can re-render the home or collection while search owns focus.
+  if (!target && openerPage?.isConnected && openerPage.dataset.view === openerView && opener?.dataset.msAction) {
+    target = [...openerPage.querySelectorAll(`[data-ms-action="${CSS.escape(opener.dataset.msAction)}"]`)].find(button =>
+      !button.disabled && button.dataset.msSearchScope === opener.dataset.msSearchScope
+      && button.dataset.msPlaylistId === opener.dataset.msPlaylistId
+      && button.hasAttribute('data-ms-add-to-playlist') === opener.hasAttribute('data-ms-add-to-playlist'));
   }
+  if (!target && addToPlaylist && playlistId) target = $(`[data-ms-add-to-playlist][data-ms-playlist-id="${CSS.escape(playlistId)}"]`);
+  target?.focus({ preventScroll: true });
 });
 searchDialog?.addEventListener('keydown', event => {
   if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented || !event.target.matches('input[type="search"]')) return;
