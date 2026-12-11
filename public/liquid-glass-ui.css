@@ -34,7 +34,7 @@ tongpin-glass-pane {
   border-radius: 999px;
 }
 [data-tp-glass-control="action"].listening-search { border-radius: 26px; --glass-tint: var(--theme-panel); }
-[data-tp-glass-control="action"]:is(.primary, .ms-primary, .listening-room-submit, .pa-button-primary, .ms-mini-play, .play-button) {
+[data-tp-glass-control="action"]:is(.primary, .ms-primary, .listening-room-submit, .pa-button:where(:not(.pa-button-outline)), .ms-mini-play, .play-button) {
   --tp-coat: var(--theme-accent, #3f654a);
   --tp-coat-line: color-mix(in srgb, var(--tp-coat) 74%, white);
   background-color: var(--theme-accent);
