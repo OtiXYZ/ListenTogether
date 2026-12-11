@@ -405,6 +405,17 @@ html[data-tongpin-glass] :is(.ms-sheet, .ms-queue-rail) .ms-sheet-list .ms-track
   opacity: .24;
 }
 
+/* Long lists keep their glass tint without repeatedly mounting a surface per row action. */
+html[data-tongpin-glass] :is(#ms-collection-results, .ms-sheet-list)[data-tp-glass-ignore] .ms-track > :is(.ms-icon-button, .ms-queue-grip) {
+  border-radius: 999px;
+  background: var(--tp-glass-fill);
+  box-shadow: inset 0 0 0 1px var(--tp-glass-line);
+}
+html[data-tongpin-glass] :is(#ms-collection-results, .ms-sheet-list)[data-tp-glass-ignore] .ms-track > :is(.ms-icon-button, .ms-queue-grip):is(:hover, :focus-visible, [aria-pressed="true"]) {
+  background: var(--theme-tint);
+  box-shadow: inset 0 0 0 1px var(--theme-border);
+}
+
 @media (min-width: 721px) {
   .responsive-listening-ui:not(.compact-music-ui) .mobile-shell .ms-tabs[data-tp-glass-control="dock"] {
     background: var(--tg-rail) !important;
