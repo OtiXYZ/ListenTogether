@@ -24,10 +24,10 @@ const bridgeId = value => typeof value === 'string' && /^[a-p]{32}$/.test(value)
 const bridgeKey = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 const bridgeAbort = () => new DOMException('Browser connection was cancelled.', 'AbortError');
 const BRIDGE_MESSAGES = Object.freeze({
-  BROWSER_BRIDGE_MISSING: '请先在电脑 Edge 或 Chrome 安装网易云浏览器连接器，再点击“连接官网登录”。连接器会请你确认，不需要复制 Cookie。',
+  BROWSER_BRIDGE_MISSING: '请先在电脑 Edge 或 Chrome 安装网易云浏览器扩展，再点击“用浏览器扩展连接”。扩展会请你确认。',
   BROWSER_BRIDGE_PERMISSION_CLEANUP: '连接器未能撤销临时权限，请在浏览器扩展设置中移除网易云站点权限。此次未连接账号。',
   BROWSER_BRIDGE_PERMISSION_DENIED: '你没有允许读取网易云登录状态，此次未连接账号。',
-  BROWSER_BRIDGE_COOKIE_MISSING: '请先在同一电脑浏览器的网易云官网完成登录，再点击“连接官网登录”。',
+  BROWSER_BRIDGE_COOKIE_MISSING: '请先在同一电脑浏览器的网易云官网完成登录，再点击“用浏览器扩展连接”。',
 });
 const BRIDGE_FAILURE_CODES = Object.freeze({ PERMISSION_CLEANUP_FAILED: 'BROWSER_BRIDGE_PERMISSION_CLEANUP', PERMISSION_DENIED: 'BROWSER_BRIDGE_PERMISSION_DENIED', COOKIE_MISSING: 'BROWSER_BRIDGE_COOKIE_MISSING' });
 const bridgeError = (code = 'BROWSER_BRIDGE_FAILED') => Object.assign(new Error(BRIDGE_MESSAGES[code]
@@ -821,9 +821,12 @@ export class PlatformAuth {
     const verificationUrl = officialVerificationURL(platform, flow.verificationUrl);
     const label = state.loading ? '正在读取…' : connected ? '已连接' : browserWaiting ? '等待连接器确认' : !supported && !browserAvailable ? '当前无法连接' : verification ? (verificationUrl || flow.captchaId ? '需要网易云安全验证' : '本次登录受限') : flow.state === 'scanned' ? '已扫码，等待确认' : flow.state === 'waiting' ? '等待扫码' : flow.state === 'starting' ? '正在生成…' : flow.state === 'expired' ? '连接已过期' : '未连接';
     const qrImage = pngDataURL(flow.qrImage);
-    const scanHint = mobileNetEase
-      ? '用另一台设备的网易云音乐 App 扫描此码并确认，再回到当前同频标签页。官网登录只在网易云页面生效。'
-      : `可用另一台设备扫码${flow.qrUrl ? `，或<a href="${escape(flow.qrUrl)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">在本机打开官方页面</a>` : ''}。${platform === 'qq' ? '在 QQ 确认后，同频会继续查询连接状态。' : ''}`;
+    const officialQRLabel = platform === 'netease' ? '打开官方扫码页面' : '在本机打开官方页面';
+    const officialQRLink = !mobileNetEase && flow.qrUrl
+      ? `<a href="${escape(flow.qrUrl)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">${officialQRLabel}</a>` : '';
+    const scanHint = platform === 'netease'
+      ? `用另一台设备的网易云音乐 App 扫描此码并确认，再回到当前同频标签页。${officialQRLink ? `${officialQRLink}会显示同一次扫码请求。` : ''}`
+      : `可用另一台设备扫码${officialQRLink ? `，或${officialQRLink}` : ''}。${platform === 'qq' ? '在 QQ 确认后，同频会继续查询连接状态。' : ''}`;
     const scanState = flow.state === 'scanned'
       ? (mobileNetEase ? '已扫码，请在网易云音乐 App 确认后返回' : '已扫码，请在手机官方页面确认')
       : `打开${SCANNERS[platform]}扫一扫`;
@@ -845,7 +848,7 @@ export class PlatformAuth {
     else if (!supported) action = '<p class="pa-card-placeholder">当前环境暂不能发起此平台登录。</p>';
     else if (!active) action = `<p class="pa-card-placeholder">${flow.state === 'expired' ? '重新生成二维码，再试一次。' : '扫码后，在手机官方页面确认。'}</p><button type="button" class="pa-button" data-pa-action="start" data-pa-platform="${platform}" ${flow.state === 'starting' ? 'disabled' : ''}>${flow.state === 'starting' ? '正在生成二维码…' : flow.state === 'expired' || flow.state === 'error' ? '重新获取二维码' : '扫码连接'}</button>`;
     const browserPanel = browserWaiting ? `<div class="pa-qr-panel"><p class="pa-card-placeholder" role="status">请在连接器中确认，并在网易云官网完成登录。确认后将验证账号连接。</p><button class="pa-text-button" type="button" data-pa-action="cancel" data-pa-platform="netease">取消连接</button></div>` : '';
-    const browserAction = browserAvailable && !connected && !state.loading && !browserWaiting ? `<div class="pa-browser-connect"><button class="pa-button pa-button-outline" type="button" data-pa-action="browser-connect" data-pa-platform="netease">连接官网登录</button><p class="pa-scan-hint">仅供电脑 Edge / Chrome，连接当前同频会话。<a href="${escape(appPath('/netease-browser-bridge.zip'))}" download>下载网易云连接器</a>；安装后先在网易云官网登录，无需复制 Cookie。</p></div>` : '';
+    const browserAction = browserAvailable && !connected && !state.loading && !browserWaiting ? `<div class="pa-browser-connect"><button class="pa-button pa-button-outline" type="button" data-pa-action="browser-connect" data-pa-platform="netease">用浏览器扩展连接</button><p class="pa-scan-hint">在电脑 Edge 或 Chrome <a href="${escape(appPath('/netease-browser-bridge.zip'))}" download>下载网易云扩展</a>并安装，再到网易云官网登录。扩展只连接当前同频会话。</p></div>` : '';
     const isQQ = platform === 'qq';
     const recommendation = isQQ && this.onRecommendationAuthorization ? `<span class="pa-connection pa-qq-recommendation-status${this.qqRecommendation?.authorized && !this.qqRecommendationLoading ? ' pa-connected' : ''}" data-pa-qq-recommendation-status>每日 30 首 · ${this.qqRecommendationStatus()}</span>` : '';
     return `<section class="pa-card pa-card-${platform}"><div class="pa-card-header"><span class="pa-platform-mark" aria-hidden="true">${{ netease: '云', qq: 'Q', bilibili: 'B' }[platform]}</span><div><h3 tabindex="-1" data-pa-focus-platform="${platform}">${NAMES[platform]}</h3><span class="pa-connection${connected ? ' pa-connected' : ''}">${isQQ ? '播放 · ' : ''}${label}</span>${recommendation}</div></div>${action}${qr}${verificationPanel}${browserPanel}${browserAction}${!active && flow.error ? `<p class="pa-card-error" role="alert">${escape(flow.error)}</p>` : ''}</section>`;
