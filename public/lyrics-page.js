@@ -119,7 +119,7 @@ export class LyricsPage {
         <div class="lp-art-wrap"><div class="lp-art-frame"><img class="lp-art" alt="" width="600" height="600" decoding="async"></div><span class="lp-art-caption">A LITTLE MUSIC, A LITTLE CLOSER.</span></div>
         <div class="lp-details">
           <div class="lp-track"><span class="lp-kicker">NOW PLAYING</span><h1 class="lp-title"></h1><div class="lp-track-meta"><p class="lp-artist"></p></div></div>
-          <div class="lp-controls"><label class="lp-sr" for="lp-progress">播放进度</label><input id="lp-progress" class="lp-range lp-progress" type="range" min="0" max="1" value="0" step="0.1"><div class="lp-times"><span class="lp-elapsed">0:00</span><span class="lp-duration">0:00</span></div>
+          <div class="lp-controls"><label class="lp-sr" for="lp-progress">播放进度</label><input id="lp-progress" class="lp-range lp-progress" type="range" min="0" max="1" value="0" step="0.1" data-tp-glass-ignore><div class="lp-times"><span class="lp-elapsed">0:00</span><span class="lp-duration">0:00</span></div>
             <div class="lp-transport">
               <button class="lp-switch" type="button" data-lp="switch-view" aria-label="切换到歌词">
                 <span class="lp-switch-to-lyrics" aria-hidden="true">${icon('lyrics')}</span>
@@ -246,6 +246,7 @@ export class LyricsPage {
     }
     this.$('.lp-progress').addEventListener('input', event => {
       this.seeking = true;
+      event.target.style.setProperty('--fill', `${Number(event.target.value) / Number(event.target.max) * 100}%`);
       this.$('.lp-elapsed').textContent = formatTime(event.target.value);
     });
     this.$('.lp-progress').addEventListener('change', event => {

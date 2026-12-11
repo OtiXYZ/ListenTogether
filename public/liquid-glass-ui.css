@@ -188,15 +188,18 @@ dialog[data-tp-glass-control="panel"]::backdrop { background-color: color-mix(in
   }
 }
 .lyrics-page {
-  --tp-glass-fill: #424447;
-  --tp-glass-panel: #303236;
+  --tp-glass-fill: color-mix(in srgb, var(--lp-color-1) 78%, var(--lp-white));
+  --tp-glass-panel: var(--lp-color-2);
   --tp-glass-line: #ffffff33;
   --tp-glass-focus: #fff;
+  --lp-control-hover: color-mix(in srgb, var(--lp-white) 16%, transparent);
+  --lp-progress-track: color-mix(in srgb, var(--lp-white) 25%, transparent);
 }
 .lyrics-page .lp-transport {
-  --tp-coat: color-mix(in srgb, var(--lp-color-2, #3c3f46) 70%, #161b23);
+  --glass-tint: var(--lp-color-1);
+  --tp-coat: color-mix(in srgb, var(--lp-color-1) 54%, transparent);
   padding: 3px 5px;
-  border: 1px solid #ffffff32;
+  border: 1px solid var(--lp-control-hover);
   border-radius: 999px;
   background: var(--tp-coat);
 }
@@ -212,6 +215,24 @@ dialog[data-tp-glass-control="panel"]::backdrop { background-color: color-mix(in
 .lyrics-page .lp-transport > :is(.lp-icon, .lp-switch):not(:hover, :focus-visible, :active) > tongpin-glass-pane {
   opacity: 0;
 }
+.lyrics-page :is(.lp-back, .lp-like-current, .lp-more-toggle)[data-tp-glass-control="action"] {
+  --tp-coat: var(--lp-control-hover);
+}
+.lyrics-page :is(.lp-back, .lp-like-current, .lp-more-toggle):not(:hover, :focus-visible, :active, [aria-expanded="true"]) > tongpin-glass-pane {
+  opacity: 0;
+}
+.lyrics-page :is(.lp-back, .lp-like-current, .lp-more-toggle):is(:hover, :focus-visible, :active, [aria-expanded="true"]):not(:has(> tongpin-glass-pane[data-glass-ready])) {
+  background-color: var(--lp-control-hover);
+}
+.lyrics-page input.lp-progress { min-height: 28px; }
+.lyrics-page .lp-progress::-webkit-slider-runnable-track {
+  height: 4px;
+  background: linear-gradient(to right, var(--lp-white) var(--fill, 0%), var(--lp-progress-track) var(--fill, 0%));
+}
+.lyrics-page .lp-progress::-moz-range-track { height: 4px; background: var(--lp-progress-track); }
+.lyrics-page .lp-progress::-moz-range-progress { height: 4px; background: var(--lp-white); }
+.lyrics-page .lp-progress::-webkit-slider-thumb { width: 12px; height: 12px; margin-top: -4px; }
+.lyrics-page .lp-progress::-moz-range-thumb { width: 12px; height: 12px; }
 .lyrics-page .lp-times {
   color: #ffffffae;
 }
