@@ -20,7 +20,9 @@ tongpin-glass-pane {
   border: 1px solid var(--tp-coat-line, var(--tp-glass-line));
   background: var(--tp-coat, var(--tp-glass-fill));
   isolation: isolate;
+  overflow: clip;
 }
+.tg-feature-play > tongpin-glass-pane { overflow: visible; }
 
 [data-tp-glass-control="action"],
 [data-tp-glass-control="choice"] {
@@ -33,6 +35,7 @@ tongpin-glass-pane {
 [data-tp-glass-control="action"]:is(.primary, .ms-primary, .listening-room-submit, .pa-button-primary, .ms-mini-play, .play-button) {
   --tp-coat: var(--theme-accent, #3f654a);
   --tp-coat-line: color-mix(in srgb, var(--tp-coat) 74%, white);
+  background-color: var(--theme-accent);
   color: var(--theme-on-accent, #fff);
 }
 [data-tp-glass-control="action"]:is(.playlist-refresh-toggle, .search-submit, .ms-room-command, .ms-vote) {
@@ -58,7 +61,7 @@ tongpin-glass-pane {
 }
 [data-tp-glass-control="action"]:is(:disabled, [aria-disabled="true"]) > tongpin-glass-pane { opacity: .48; }
 [data-tp-glass-control="action"].ms-mini-song:disabled > tongpin-glass-pane { opacity: 0; }
-[data-tp-glass-control]:is([data-tp-glass-control="action"], [data-tp-glass-control="choice"], [data-tp-glass-control="panel"], [data-tp-glass-control="dock"]):has(> tongpin-glass-pane[data-glass-ready]):not(.listening-platform-card, .ms-playlist, .lp-line) {
+[data-tp-glass-control]:is([data-tp-glass-control="panel"], [data-tp-glass-control="dock"], .tg-feature-play, .listening-search):has(> tongpin-glass-pane[data-glass-ready]) {
   background-color: transparent !important;
   border-color: transparent !important;
 }
@@ -183,12 +186,6 @@ dialog[data-tp-glass-control="panel"]::backdrop { background-color: color-mix(in
     linear-gradient(var(--tg-page), var(--theme-dock-bottom, var(--theme-canvas)));
 }
 .mobile-shell .ms-page > .ms-header .ms-header-actions { gap: 8px; }
-.mobile-shell .ms-profile-options { gap: 8px; }
-.mobile-shell .ms-profile-options > :is(button, .ms-update-download) {
-  padding-inline: 12px;
-  border: 1px solid var(--tp-glass-line);
-  border-radius: 16px;
-}
 #search-dialog .search-scope-tabs {
   position: relative;
   isolation: isolate;
@@ -594,17 +591,65 @@ tongpin-glass-menu { display: block; }
   --tp-coat-line: var(--theme-border);
   color: var(--theme-accent);
 }
-.mobile-shell .ms-profile-options { gap: 0; }
-.mobile-shell .ms-profile-options > :is(button, .ms-update-download) {
+.mobile-shell .ms-profile-counts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  padding: 0;
   border: 0;
-  border-bottom: 1px solid var(--theme-line);
-  border-radius: 0;
+}
+.mobile-shell .ms-profile-counts > * {
+  justify-content: center;
+  gap: 5px;
+  min-height: 66px;
+  padding: 7px 2px;
+  border: 1px solid var(--theme-line);
+  border-radius: 13px;
+  background: var(--theme-panel);
+}
+.mobile-shell .ms-profile-counts > button {
+  --tp-coat: var(--tg-soft);
+  --tp-coat-line: var(--theme-line);
+  background: var(--tg-soft);
+}
+.mobile-shell .ms-profile-counts > button:is(:hover, :focus-visible) {
+  --tp-coat: var(--theme-tint);
+}
+.mobile-shell .ms-profile-listening strong {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: center;
+  column-gap: 3px;
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+}
+.mobile-shell .ms-profile-listening small {
+  margin-inline-start: 0;
+  white-space: nowrap;
+}
+@media (max-width: 355px) {
+  .mobile-shell .ms-profile-counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.mobile-shell .ms-profile-options > :is(button, .ms-update-download) {
+  --tp-coat: var(--theme-soft);
+  --tp-coat-line: var(--theme-line);
   padding-inline: 4px;
 }
-.mobile-shell .ms-profile-options > :is(button, .ms-update-download) > tongpin-glass-pane { opacity: 0; }
-.mobile-shell .ms-profile-options > :is(button, .ms-update-download):is(:hover, :focus-visible) > tongpin-glass-pane {
-  opacity: .72;
-  border-radius: 12px;
+.mobile-shell .ms-profile-options > :is(button, .ms-update-download) > tongpin-glass-pane {
+  inset-block: 4px;
+  border-radius: 10px;
+  opacity: 0;
+}
+.mobile-shell .ms-profile-options > :is(button, .ms-update-download):is(:focus-visible, :active) > tongpin-glass-pane {
+  opacity: 1;
+}
+@media (hover: hover) and (pointer: fine) {
+  .mobile-shell .ms-profile-options > :is(button, .ms-update-download):hover > tongpin-glass-pane { opacity: 1; }
+}
+.mobile-shell .ms-settings-logout {
+  --tp-coat: var(--theme-danger-bg);
+  --tp-coat-line: var(--theme-danger-line);
 }
 .mobile-shell .listening-room-card { border-radius: 24px; background: var(--theme-panel); }
 .mobile-shell .listening-room-gate { gap: 18px; }
