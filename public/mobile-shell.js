@@ -223,7 +223,17 @@ export class MobileShell {
       transport.className = 'tg-mini-transport';
       transport.setAttribute('role', 'group');
       transport.setAttribute('aria-label', '播放控制');
-      transport.append(...controls.querySelectorAll('.ms-mini-play, .ms-mini-next, .ms-mini-mute'));
+      const volume = document.createElement('div');
+      volume.className = 'tg-mini-volume ms-wide-transport';
+      volume.append(controls.querySelector('.ms-mini-mute'));
+      volume.insertAdjacentHTML('beforeend', `
+        <div class="tg-mini-volume-flyout">
+          <div class="tg-mini-volume-panel">
+            <input id="ms-mini-volume" type="range" min="0" max="100" value="65" aria-label="本机音量">
+            <span class="tg-mini-volume-value" aria-hidden="true">65%</span>
+          </div>
+        </div>`);
+      transport.append(...controls.querySelectorAll('.ms-mini-play, .ms-mini-next'), volume);
       const utilities = document.createElement('div');
       utilities.className = 'tg-mini-utilities';
       utilities.append(...controls.querySelectorAll('.ms-mini-badges, .ms-mini-queue'));
@@ -261,6 +271,7 @@ export class MobileShell {
       if (event.target.matches(COLLECTION_SEARCH) && !this.collectionComposing && !event.isComposing) {
         this.updateCollectionFilter(event.target.value);
       }
+      if (event.target.id === 'ms-mini-volume') this.callbacks.onVolume?.(event.target.valueAsNumber / 100);
     });
     this.root.addEventListener('compositionstart', event => {
       if (event.target.matches(COLLECTION_SEARCH)) this.collectionComposing = true;
@@ -1239,11 +1250,21 @@ export class MobileShell {
     const canNext = this.inRoom ? roomCanAdvance(state) : state.playbackOrder?.canNext ?? Boolean(state.queue.length);
     next.disabled = play.disabled || state.soloNeedsTakeover || !canNext || voted;
     const mute = mini.querySelector('.ms-mini-mute');
-    const muted = state.muted === true;
+    const volume = mini.querySelector('#ms-mini-volume');
+    const muted = state.muted === true || (volume !== null && state.volume === 0);
     if (mute.getAttribute('aria-pressed') !== String(muted)) {
       mute.setAttribute('aria-pressed', String(muted));
       mute.setAttribute('aria-label', muted ? '取消静音' : '静音');
       mute.innerHTML = icon(muted ? 'mute' : 'volume');
+    }
+    if (volume) {
+      const percent = Math.round((muted ? 0 : state.volume ?? .65) * 100);
+      if (volume.valueAsNumber !== percent) {
+        volume.valueAsNumber = percent;
+        volume.dispatchEvent(new Event('tongpin:control-sync', { bubbles: true }));
+      }
+      const value = mini.querySelector('.tg-mini-volume-value');
+      if (value.textContent !== `${percent}%`) value.textContent = `${percent}%`;
     }
     const miniSong = this.root.querySelector('.ms-mini-song');
     miniSong.disabled = !track;
