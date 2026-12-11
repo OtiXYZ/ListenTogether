@@ -467,7 +467,7 @@
 .mobile-shell .ms-mini-art > img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .mobile-shell .ms-mini-art > .ms-icon { width: 21px; height: 21px; }
 .mobile-shell .ms-mini-meta { display: block; min-width: 0; flex: 1; }
-.mobile-shell .ms-mini-meta strong { display: block; font-size: 12px; font-weight: 550; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.mobile-shell .ms-mini-meta strong { display: block; font-size: 14px; font-weight: 650; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .mobile-shell .ms-mini-subtitle { display: block; margin-top: 4px; font-size: 9px; color: var(--theme-subtle); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mobile-shell .ms-mini-controls { position: relative; display: flex; flex: none; align-items: center; gap: 5px; }
 .tg-mini-transport, .tg-mini-utilities { display: contents; }
@@ -693,7 +693,7 @@
 /* Reserve the content box. The row adds 18px of padding and a 1px border. */
 .mobile-shell [data-ms-search-text] { content-visibility: auto; contain-intrinsic-block-size: auto 49px; }
 .mobile-shell .ms-collection-page .ms-track-index { width: 23px; }
-@media (max-width: 375px) {
+@media (max-width: 520px) {
   .mobile-shell .ms-collection-page .ms-track:has(> .ms-icon-button:nth-child(4 of .ms-icon-button)) {
     display: grid;
     grid-template-columns: 23px repeat(var(--ms-track-action-columns, 4), minmax(0, 1fr));
@@ -712,12 +712,28 @@
   .mobile-shell .ms-collection-page .ms-track:has(> .ms-icon-button:nth-child(4 of .ms-icon-button)) > .ms-track-main {
     grid-column: 2 / -1;
   }
+  .mobile-shell .ms-collection-page .ms-track-copy strong {
+    font-size: 15px;
+    font-weight: 650;
+    line-height: 1.35;
+  }
+  .mobile-shell .ms-collection-page .ms-track-copy strong > span:first-child {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
   .mobile-shell .ms-collection-page .ms-track:has(> .ms-icon-button:nth-child(4 of .ms-icon-button)) > .ms-icon-button {
     grid-row: 2;
     justify-self: center;
     width: min(44px, 100%);
     min-height: 44px;
     margin-inline-end: 0;
+  }
+  .mobile-shell .ms-collection-page .ms-track > .ms-icon-button > .ms-icon {
+    width: 16px;
+    height: 16px;
   }
 }
 .mobile-shell .ms-import-note { font-size: 10px; color: var(--theme-warning-ink); line-height: 1.9; background: var(--theme-warning-bg); border-radius: 7px; padding: 9px 11px; }
@@ -969,7 +985,7 @@
   .mobile-shell .ms-mini-art { width: 38px; height: 38px; }
   .mobile-shell .ms-mini-controls { gap: 4px; }
   .mobile-shell .ms-mini-badges { width: 58px; }
-  .mobile-shell .ms-mini-meta strong { font-size: 11px; }
+  .mobile-shell .ms-mini-meta strong { font-size: 13px; }
   .mobile-shell .ms-collection-intro { gap: 13px; }
   .mobile-shell .ms-collection-art { width: 94px; height: 94px; }
   .mobile-shell .ms-collection-intro h2 { font-size: 16px; }

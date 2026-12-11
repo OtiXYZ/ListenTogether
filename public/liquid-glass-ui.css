@@ -179,6 +179,11 @@ dialog[data-tp-glass-control="panel"]::backdrop { background-color: color-mix(in
 }
 .listening-track-meta[data-tp-glass-control] > button > tongpin-glass-pane { opacity: 0; }
 .listening-track-meta[data-tp-glass-control] > button:is(:hover, :focus-visible, :active, [aria-pressed="true"]) > tongpin-glass-pane { opacity: .85; }
+@media (max-width: 520px) {
+  .mobile-shell .listening-track-meta:has(> button:nth-child(3)) > tongpin-glass-pane {
+    display: none;
+  }
+}
 .lyrics-page {
   --tp-glass-fill: #424447;
   --tp-glass-panel: #303236;
