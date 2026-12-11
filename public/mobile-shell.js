@@ -493,6 +493,7 @@ export class MobileShell {
       const focusId = focused?.dataset.msId;
       const focusTab = focused?.dataset.msTab;
       const focusView = focused?.dataset.msView;
+      const focusedHomeFeed = focused?.closest('.ms-home-feed-page');
       const previousDiscoveries = samePage && this.tab === 'home' && !this.activeHomeFeed && !onlyHomeFeedChanged && !matchMedia('(prefers-reduced-motion: reduce)').matches
         ? discoveryPositions(page) : null;
       const titleScrollTime = this.currentTitle?.firstElementChild.getAnimations?.()[0]?.currentTime;
@@ -556,7 +557,7 @@ export class MobileShell {
         const nextDiscovery = ['suppress-discovery', 'undo-discovery'].includes(focusAction)
           ? (feedbackSection?.querySelector('[data-ms-action="undo-discovery"]') || feedbackSection?.querySelector('h2'))
           : null;
-        const back = focused?.closest('.ms-home-feed-page') ? page.querySelector('.ms-detail-header [data-ms-action="back"]') : null;
+        const back = focusedHomeFeed ? page.querySelector('.ms-detail-header [data-ms-action="back"]') : null;
         const roomAction = samePage && (roomHistorySummaryFocused || focusAction === 'add-room-history')
           ? page.querySelector('.ms-room-history > summary')
           : samePage && focusAction === 'add-room-suggestion'
