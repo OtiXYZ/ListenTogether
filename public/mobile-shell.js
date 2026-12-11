@@ -221,6 +221,8 @@ export class MobileShell {
       const controls = this.root.querySelector('.ms-mini-controls');
       const transport = document.createElement('div');
       transport.className = 'tg-mini-transport';
+      transport.setAttribute('role', 'group');
+      transport.setAttribute('aria-label', '播放控制');
       transport.append(...controls.querySelectorAll('.ms-mini-play, .ms-mini-next, .ms-mini-mute'));
       const utilities = document.createElement('div');
       utilities.className = 'tg-mini-utilities';
@@ -1333,11 +1335,14 @@ export class MobileShell {
       data-ms-action="clear-solo-queue" aria-haspopup="dialog" ${unavailable}>${icon('trash')}清空待播</button>` : '';
     const save = this.state.queue.length && this.callbacks.onSaveQueuePlaylist ? `<button type="button"
       data-ms-action="save-queue-playlist" aria-haspopup="dialog" ${unavailable}>${icon('save')}保存为歌单</button>` : '';
-    return `<div class="ms-queue-order" role="group" aria-label="播放顺序">
+    const modes = `
       <button type="button" data-ms-action="shuffle-queue" aria-pressed="false" ${unavailable}>${icon('shuffle')}随机</button>
       <button type="button" data-ms-action="solo-autoplay" aria-pressed="false" ${unavailable}>${icon('music')}自动续播</button>
-      <button type="button" data-ms-action="repeat-queue" ${unavailable}>${icon('repeat')}<span></span></button>
-      ${save}${clear}
+      <button type="button" data-ms-action="repeat-queue" ${unavailable}>${icon('repeat')}<span></span></button>`;
+    if (!this.glassLayout) return `<div class="ms-queue-order" role="group" aria-label="播放顺序">${modes}${save}${clear}</div>`;
+    return `<div class="ms-queue-order">
+      <div class="tg-queue-modes" role="group" aria-label="播放顺序">${modes}</div>
+      ${save || clear ? `<div class="tg-queue-tools">${save}${clear}</div>` : ''}
     </div>`;
   }
 

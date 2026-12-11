@@ -1,3 +1,5 @@
+import { extractArtworkPalette } from './artwork-palette.js';
+
 const sampleSize = 48;
 const coverSamples = new Map();
 const imageSamples = new WeakMap();
@@ -95,4 +97,18 @@ export async function applyHomeCoverContrast(image, artworkPath) {
 
 export function refreshHomeCoverContrast(root) {
   for (const image of root.querySelectorAll('.listening-platform-photo > img')) updateInk(image);
+}
+export async function applyHomeFeaturePalette(image, artworkPath) {
+  const feature = image.closest('.tg-home-feature');
+  const source = image.currentSrc;
+  if (!feature || !source || source.endsWith('/favicon.svg')) return;
+  const sources = new Set([source, artworkPath].filter(Boolean));
+  for (const url of sources) {
+    const palette = await extractArtworkPalette(url, { timeoutMs: 1800, cacheKey: url === source ? source : `${url}\n${source}` });
+    if (!image.isConnected || image.currentSrc !== source) return;
+    if (!palette.sampled) continue;
+    feature.style.setProperty('--tg-feature-primary', palette.colors[0]);
+    feature.style.setProperty('--tg-feature-secondary', palette.colors[1]);
+    return;
+  }
 }

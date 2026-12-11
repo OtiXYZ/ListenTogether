@@ -21,7 +21,7 @@ import { trackVipBadge } from './vip-badges.js';
 import { ensureUsageConsent, hasAcceptedUsage, showUsageConsent, revokeUsageConsent, watchUsageConsent } from './usage-consent.js';
 import { initializeTheme, setTheme, themes } from './theme.js';
 import { homeMusicSections } from './listening-home.js';
-import { applyHomeCoverContrast, refreshHomeCoverContrast } from './home-cover-contrast.js';
+import { applyHomeCoverContrast, applyHomeFeaturePalette, refreshHomeCoverContrast } from './home-cover-contrast.js';
 import { MusicPagePanel } from './music-page-ui.js';
 import { OfflineLibrary } from './offline-library.js';
 import { SoloRadio } from './solo-radio.js';
@@ -2252,10 +2252,13 @@ document.addEventListener('keydown', event => {
 });
 document.addEventListener('load', event => {
   const image = event.target;
-  if (!(image instanceof HTMLImageElement) || !image.matches('.listening-platform-photo > img')) return;
+  if (!(image instanceof HTMLImageElement)) return;
+  const feature = image.matches('.tg-feature-art > img');
+  if (!feature && !image.matches('.listening-platform-photo > img')) return;
   const id = image.dataset.artworkTrack;
   const path = store && id ? appPath(store.playbackPath(`/api/artwork?trackId=${encodeURIComponent(id)}`)) : '';
-  void applyHomeCoverContrast(image, path);
+  if (feature) void applyHomeFeaturePalette(image, path);
+  else void applyHomeCoverContrast(image, path);
 }, true);
 window.addEventListener('resize', () => refreshHomeCoverContrast(document));
 document.addEventListener('error', event => {
