@@ -1475,8 +1475,8 @@ export class MobileShell {
   }
 
   closeQueue() {
+    if (this.sheet?.open) return dismissDialog(this.sheet);
     if (this.queueRailOpen) this.setQueueRail(false);
-    else return dismissDialog(this.sheet);
   }
 
   startQueueDrag(event) {
