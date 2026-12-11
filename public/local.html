@@ -7,6 +7,7 @@
   <meta name="description" content="同频本地房间，在不同设备上一起听网易云与 QQ 音乐。">
   <title>同频 · 本地一起听</title>
   <link rel="icon" href="./assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./themes.css">
   <link rel="stylesheet" href="./local.css">
   <link rel="stylesheet" href="./playlist-import-status.css">
   <link rel="stylesheet" href="./lyrics-page.css">
@@ -29,14 +30,15 @@
       <p class="lead">同一首歌，同一段旋律。选好你的身份，和朋友一起进入这个房间。</p>
       <form id="identity-form" class="identity-card">
         <label for="identity">选择白名单身份</label>
-        <div class="form-row"><select id="identity" name="identity" required><option value="">正在读取…</option></select><button type="submit" class="button primary">进入房间 <span aria-hidden="true">→</span></button></div>
+        <div class="form-row"><select id="identity" name="identity" required disabled><option value="">正在读取身份…</option></select><button type="submit" class="button primary" disabled>进入房间 <span aria-hidden="true">→</span></button></div>
         <p class="fine-print">这是供朋友间本地测试使用的身份选择，不验证密码，也不会登录你的网易云或 QQ 音乐账户。</p>
       </form>
       <p id="boot-message" class="message" role="status"></p>
+      <button id="retry-identities" class="button outline" type="button" hidden>重新连接</button>
       <div class="identity-decoration" aria-hidden="true"><div class="record"><span>同频</span></div><span>LET THE SAME SONG FIND US.</span></div>
     </section>
     <section id="room-panel" hidden aria-label="共享收听房间">
-      <div class="room-heading"><div><span class="eyebrow">OUR SHARED ROOM</span><h1 id="room-name">把日子慢慢听</h1><p>一间房间，几位朋友。让喜欢的音乐继续流动。</p></div><div class="identity-badge"><span class="dot"></span><span id="current-user"></span></div></div>
+      <div class="room-heading"><div><span class="eyebrow">OUR SHARED ROOM</span><h1 id="room-name" tabindex="-1">把日子慢慢听</h1><p>一间房间，几位朋友。让喜欢的音乐继续流动。</p></div><div class="identity-badge"><span class="dot"></span><span id="current-user"></span></div></div>
       <div class="room-grid">
         <div class="main-column">
           <section class="player card" aria-labelledby="song-title">

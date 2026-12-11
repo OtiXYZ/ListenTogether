@@ -104,6 +104,7 @@ export class LyricsPage {
     this.hasObservedProgress = false;
     this.pendingLyric = null;
     this.mode = 'cover';
+    this.centeredDesktop = document.documentElement.hasAttribute('data-tongpin-lyrics-layout');
     this.viewAnimations = [];
     this.cache = new Map();
     this.dialog = document.createElement('dialog');
@@ -192,6 +193,16 @@ export class LyricsPage {
       if (this.dialog.open) this.refreshEffects(this.playbackPresentation());
     };
     const updateLayout = () => { this.stopViewAnimations(); this.syncPanes(); updateMotion(); };
+    document.addEventListener('tongpin:appearance-change', () => {
+      const centered = document.documentElement.hasAttribute('data-tongpin-lyrics-layout');
+      if (centered === this.centeredDesktop) return;
+      this.centeredDesktop = centered;
+      this.stopViewAnimations();
+      this.syncPanes();
+      if (!this.dialog.open) return;
+      if (this.moreDialog.open) this.positionMore();
+      this.refreshEffects(this.playbackPresentation());
+    });
     this.reducedMotion.addEventListener('change', updateMotion);
     this.narrow.addEventListener('change', updateLayout);
     this.wideWeb?.addEventListener('change', updateLayout);
@@ -341,7 +352,7 @@ export class LyricsPage {
     this.$('.lp-art-wrap').inert = singlePane && this.mode === 'lyrics';
     this.$('.lp-lyric-pane').inert = (singlePane || desktopKinetic) && this.mode === 'cover';
     const more = this.$('[data-lp="more"]');
-    const songActions = desktopKinetic && document.documentElement.hasAttribute('data-tongpin-glass');
+    const songActions = desktopKinetic && this.centeredDesktop;
     const moreParent = this.$(songActions ? '.lp-track' : '.lp-tools');
     if (more.parentElement !== moreParent) {
       const focused = document.activeElement === more;
@@ -360,7 +371,7 @@ export class LyricsPage {
     const mode = this.mode === 'cover' ? 'lyrics' : 'cover';
     const animateLayout = !this.reducedMotion.matches
       && this.dialog.hasAttribute('data-desktop-kinetic')
-      && document.documentElement.hasAttribute('data-tongpin-glass');
+      && this.centeredDesktop;
     const artwork = this.$('.lp-art-frame');
     const details = this.$('.lp-details');
     const positions = animateLayout

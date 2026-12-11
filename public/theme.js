@@ -1,5 +1,18 @@
-const storageKey = 'tongpin-theme';
+const paletteKey = 'tongpin-theme';
+const appearanceKey = 'tongpin-interface';
 const defaultTheme = 'green';
+let initialized = false;
+let preferences = {};
+
+export const appearanceChange = 'tongpin:appearance-change';
+export const appearanceRetry = 'tongpin:retry-glass';
+export const interfaceExperiments = [
+  { id: 'progress-bar', label: '常规播放器进度条' },
+  { id: 'home-layout', label: '封面卡片式首页' },
+  { id: 'queue-layout', label: '待播列表分组控制' },
+  { id: 'mini-layout', label: '桌面迷你播放器居中控件' },
+  { id: 'lyrics-layout', label: '桌面沉浸播放器居中布局' },
+];
 
 export const themes = [
   { id: 'green', name: '薄荷绿' },
@@ -15,30 +28,75 @@ function applyTheme(value) {
   root.dataset.theme = theme;
   const canvas = getComputedStyle(root).getPropertyValue('--theme-canvas').trim();
   if (canvas) document.querySelector('meta[name="theme-color"]')?.setAttribute('content', canvas);
+  document.dispatchEvent(new Event(appearanceChange));
   return theme;
 }
 
-export function initializeTheme(onStorageChange) {
-  let savedTheme;
-  try { savedTheme = window.localStorage.getItem(storageKey); }
-  catch { /* Use the default when storage is unavailable. */ }
-  applyTheme(savedTheme);
+function readStorage(key) {
+  try { return window.localStorage.getItem(key); }
+  catch { return null; }
+}
 
+function writeStorage(key, value) {
+  try { window.localStorage.setItem(key, value); }
+  catch { /* Keep the selection for this page when storage is unavailable. */ }
+}
+
+function readPreferences() {
+  try { return JSON.parse(readStorage(appearanceKey)) || {}; }
+  catch { return {}; }
+}
+
+function applyPreferences(value) {
+  const root = document.documentElement;
+  preferences = { material: value.material === 'glass' ? 'glass' : 'classic' };
+  for (const { id } of interfaceExperiments) {
+    preferences[id] = value[id] === true;
+    root.toggleAttribute(`data-tongpin-${id}`, experimentEnabled(id));
+  }
+  document.dispatchEvent(new Event(appearanceChange));
+}
+
+export function initializeTheme() {
+  if (initialized) return;
+  initialized = true;
+  applyTheme(readStorage(paletteKey));
+  applyPreferences(readPreferences());
   window.addEventListener('storage', event => {
-    if (event.key !== storageKey && event.key !== null) return;
-    let nextTheme;
-    try {
-      const storage = window.localStorage;
-      if (event.storageArea !== storage) return;
-      nextTheme = storage.getItem(storageKey);
-    } catch { return; }
-    const theme = applyTheme(nextTheme);
-    onStorageChange?.(theme);
+    try { if (event.storageArea !== window.localStorage) return; }
+    catch { return; }
+    if (event.key === paletteKey || event.key === null) applyTheme(readStorage(paletteKey));
+    if (event.key === appearanceKey || event.key === null) applyPreferences(readPreferences());
   });
 }
 
 export function setTheme(value) {
-  const theme = applyTheme(value);
-  try { window.localStorage.setItem(storageKey, theme); }
-  catch { /* The theme still applies to this page. */ }
+  writeStorage(paletteKey, applyTheme(value));
+}
+
+export function canUseAppearanceOptions() {
+  return !document.documentElement.hasAttribute('data-tongpin-ios');
+}
+
+export function selectedAppearance() {
+  return canUseAppearanceOptions() && preferences.material === 'glass' ? 'glass' : 'classic';
+}
+
+export function experimentEnabled(id) {
+  return preferences[id] === true && canUseAppearanceOptions();
+}
+
+function savePreferences(value) {
+  applyPreferences(value);
+  writeStorage(appearanceKey, JSON.stringify(preferences));
+}
+
+export function setAppearance(value) {
+  if (!canUseAppearanceOptions() || (value !== 'glass' && value !== 'classic')) return;
+  savePreferences({ ...preferences, material: value });
+}
+
+export function setExperiment(id, enabled) {
+  if (!canUseAppearanceOptions() || !interfaceExperiments.some(experiment => experiment.id === id)) return;
+  savePreferences({ ...preferences, [id]: enabled === true });
 }

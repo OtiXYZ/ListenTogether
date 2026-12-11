@@ -149,10 +149,14 @@ export class OfflineLibrary {
 
   render() {
     const list = this.root.querySelector('ul');
+    const focused = document.activeElement;
+    const action = list.contains(focused) ? focused.dataset.offlineAction : null;
+    const previousIndex = action ? [...list.children].indexOf(focused.closest('li')) : -1;
     if (!this.rows.length) {
       const empty = document.createElement('li');
       empty.textContent = '还没有本地音频。';
       list.replaceChildren(empty);
+      if (action) this.files?.focus();
       return;
     }
     list.replaceChildren(...this.rows.map(song => {
@@ -172,6 +176,19 @@ export class OfflineLibrary {
       item.append(play, remove);
       return item;
     }));
+    if (action) {
+      const buttons = [...list.querySelectorAll(`[data-offline-action="${action}"]`)];
+      const destination = buttons.find(button => button.dataset.id === focused.dataset.id)
+        || buttons[Math.min(previousIndex, buttons.length - 1)];
+      destination?.focus();
+    }
+  }
+
+  markCurrent() {
+    for (const button of this.root.querySelectorAll('[data-offline-action="play"]')) {
+      if (button.dataset.id === this.current?.id) button.setAttribute('aria-current', 'true');
+      else button.removeAttribute('aria-current');
+    }
   }
 
   async import(files) {
@@ -225,7 +242,7 @@ export class OfflineLibrary {
       this.root.querySelector('.offline-now strong').textContent = song.title;
       this.notice('');
       this.refreshVolume();
-      this.render();
+      this.markCurrent();
       await this.audio.play();
     } catch {
       if (sequence === this.operation) this.notice('无法播放这个文件。可点播放键再试一次。');
@@ -256,6 +273,6 @@ export class OfflineLibrary {
     this.releaseAudio();
     this.current = null;
     this.root.querySelector('.offline-now strong').textContent = '尚未选曲';
-    this.render();
+    this.markCurrent();
   }
 }

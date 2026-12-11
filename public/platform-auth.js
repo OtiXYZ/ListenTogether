@@ -790,11 +790,20 @@ export class PlatformAuth {
   render(state) {
     if (this.destroyed) return;
     const content = this.dialog.querySelector('.pa-content');
-    const focus = document.activeElement?.closest('.platform-auth-dialog [data-pa-action]');
+    const focus = content.contains(document.activeElement)
+      ? document.activeElement.closest('[data-pa-action], [data-pa-focus-platform]')
+      : null;
     const focusAction = focus?.dataset.paAction;
-    const focusPlatform = focus?.dataset.paPlatform;
+    const focusPlatform = focus?.dataset.paPlatform || focus?.dataset.paFocusPlatform;
     content.innerHTML = `<p class="pa-intro">网易云请用<span>网易云音乐 App</span>，QQ 音乐请用<span>QQ App</span>，B 站请用<span>哔哩哔哩 App</span>扫码，并在手机官方页面确认。</p><p class="pa-privacy">确认后，登录态由同频服务端加密保存；退出同频后清除。<br>仅用于当前这次同频登录，同名重新登录不会继承。</p>${state.loadError ? `<div class="pa-load-error" role="alert">${escape(state.loadError)}<button type="button" class="pa-text-button" data-pa-action="refresh">重试</button></div>` : ''}<div class="pa-cards">${PLATFORMS.map(platform => this.card(platform, state)).join('')}</div><p class="pa-footer">连接账号不会自动确认会员或最高音质，实际播放音质以平台返回为准。</p>`;
-    if (focusAction) [...content.querySelectorAll('[data-pa-action]')].find(node => node.dataset.paAction === focusAction && node.dataset.paPlatform === focusPlatform && !node.disabled)?.focus({ preventScroll: true });
+    if (focus) {
+      const available = [...content.querySelectorAll('[data-pa-action]:not(:disabled)')];
+      const same = available.find(node => node.dataset.paAction === focusAction && node.dataset.paPlatform === focusPlatform);
+      const replacement = focusPlatform && available.find(node => node.dataset.paPlatform === focusPlatform
+        && ['start', 'reconnect', 'cancel'].includes(node.dataset.paAction));
+      const heading = focusPlatform && content.querySelector(`[data-pa-focus-platform="${focusPlatform}"]`);
+      (same || replacement || heading || this.dialog.querySelector('[data-pa-action="close"]'))?.focus({ preventScroll: true });
+    }
     this.fillQRCodes(state);
   }
 
@@ -839,7 +848,7 @@ export class PlatformAuth {
     const browserAction = browserAvailable && !connected && !state.loading && !browserWaiting ? `<div class="pa-browser-connect"><button class="pa-button pa-button-outline" type="button" data-pa-action="browser-connect" data-pa-platform="netease">连接官网登录</button><p class="pa-scan-hint">仅供电脑 Edge / Chrome，连接当前同频会话。<a href="${escape(appPath('/netease-browser-bridge.zip'))}" download>下载网易云连接器</a>；安装后先在网易云官网登录，无需复制 Cookie。</p></div>` : '';
     const isQQ = platform === 'qq';
     const recommendation = isQQ && this.onRecommendationAuthorization ? `<span class="pa-connection pa-qq-recommendation-status${this.qqRecommendation?.authorized && !this.qqRecommendationLoading ? ' pa-connected' : ''}" data-pa-qq-recommendation-status>每日 30 首 · ${this.qqRecommendationStatus()}</span>` : '';
-    return `<section class="pa-card pa-card-${platform}"><div class="pa-card-header"><span class="pa-platform-mark" aria-hidden="true">${{ netease: '云', qq: 'Q', bilibili: 'B' }[platform]}</span><div><h3>${NAMES[platform]}</h3><span class="pa-connection${connected ? ' pa-connected' : ''}">${isQQ ? '播放 · ' : ''}${label}</span>${recommendation}</div></div>${action}${qr}${verificationPanel}${browserPanel}${browserAction}${!active && flow.error ? `<p class="pa-card-error" role="alert">${escape(flow.error)}</p>` : ''}</section>`;
+    return `<section class="pa-card pa-card-${platform}"><div class="pa-card-header"><span class="pa-platform-mark" aria-hidden="true">${{ netease: '云', qq: 'Q', bilibili: 'B' }[platform]}</span><div><h3 tabindex="-1" data-pa-focus-platform="${platform}">${NAMES[platform]}</h3><span class="pa-connection${connected ? ' pa-connected' : ''}">${isQQ ? '播放 · ' : ''}${label}</span>${recommendation}</div></div>${action}${qr}${verificationPanel}${browserPanel}${browserAction}${!active && flow.error ? `<p class="pa-card-error" role="alert">${escape(flow.error)}</p>` : ''}</section>`;
   }
 
   async fillQRCodes(state) {

@@ -19,7 +19,7 @@ import { SleepTimer, SLEEP_TIMER_MINUTES } from './sleep-timer.js';
 import { neteaseArtworkPath as trackArtworkPath } from './track-artwork.js';
 import { trackVipBadge } from './vip-badges.js';
 import { ensureUsageConsent, hasAcceptedUsage, showUsageConsent, revokeUsageConsent, watchUsageConsent } from './usage-consent.js';
-import { initializeTheme, setTheme, themes } from './theme.js';
+import { appearanceChange, appearanceRetry, canUseAppearanceOptions, initializeTheme, selectedAppearance, setAppearance, setTheme, themes } from './theme.js';
 import { homeMusicSections } from './listening-home.js';
 import { applyHomeCoverContrast, applyHomeFeaturePalette, refreshHomeCoverContrast } from './home-cover-contrast.js';
 import { MusicPagePanel } from './music-page-ui.js';
@@ -30,9 +30,13 @@ import { RoomPlaylistsPanel } from './room-playlists-ui.js';
 import { groupSongVersions, sameRecording } from './song-versions.js';
 import { discoveryFeedback } from './discovery-feedback.js';
 
-initializeTheme(theme => {
-  const selected = document.querySelector(`#info-dialog[open] .theme-picker input[value="${theme}"]`);
-  if (selected) selected.checked = true;
+initializeTheme();
+document.addEventListener(appearanceChange, () => {
+  const picker = document.querySelector('#info-dialog[open] .theme-appearance-picker');
+  if (!picker) return;
+  picker.querySelector(`[name="tongpin-theme"][value="${document.documentElement.dataset.theme}"]`).checked = true;
+  const material = picker.querySelector(`[name="tongpin-material"][value="${selectedAppearance()}"]`);
+  if (material) material.checked = true;
 });
 
 const androidShell = document.documentElement.hasAttribute('data-tongpin-android');
@@ -1749,6 +1753,16 @@ function refreshQualityDialog(dialog = $('#info-dialog[open]')) {
 }
 function openThemePicker() {
   const current = document.documentElement.dataset.theme;
+  const material = selectedAppearance();
+  const materials = canUseAppearanceOptions() ? `<fieldset class="theme-materials" data-tp-glass-ignore>
+    <legend>界面材质</legend>
+    <label><input type="radio" name="tongpin-material" value="classic" ${material === 'classic' ? 'checked' : ''}>经典</label>
+    <label><input type="radio" name="tongpin-material" value="glass" ${material === 'glass' ? 'checked' : ''}>Liquid Glass</label>
+  </fieldset>
+  <div class="theme-material-fallback" data-tp-glass-ignore>
+    <p role="status">Liquid Glass 暂不可用，当前使用经典材质。</p>
+    <button type="button" class="button ghost" data-theme-retry>重试</button>
+  </div>` : '';
   const options = themes.map(({ id, name }) => `<label class="theme-option" data-theme-swatch="${id}">
     <input type="radio" name="tongpin-theme" value="${id}" ${current === id ? 'checked' : ''}>
     <span class="theme-option-preview" aria-hidden="true">
@@ -1759,12 +1773,21 @@ function openThemePicker() {
     <span class="theme-option-name">${name}</span>
   </label>`).join('');
   const dialog = openDialog('info', `${dialogHeader('info', '外观主题')}
-    <div class="dialog-body"><fieldset class="theme-picker">
-      <legend class="sr-only">配色</legend>
+    <div class="dialog-body theme-appearance-picker">
+      ${materials}
+      <fieldset class="theme-picker" data-tp-glass-ignore>
+      <legend>配色</legend>
       ${options}
     </fieldset></div>`, { slide: 'up' });
-  const picker = dialog.querySelector('.theme-picker');
-  picker.addEventListener('change', event => setTheme(event.target.value));
+  const picker = dialog.querySelector('.theme-appearance-picker');
+  picker.addEventListener('change', event => {
+    if (event.target.name === 'tongpin-theme') setTheme(event.target.value);
+    if (event.target.name === 'tongpin-material') setAppearance(event.target.value);
+  });
+  picker.querySelector('[data-theme-retry]')?.addEventListener('click', () => {
+    picker.querySelector('[name="tongpin-material"]:checked')?.focus({ preventScroll: true });
+    document.dispatchEvent(new Event(appearanceRetry));
+  });
   picker.querySelector('input:checked')?.focus({ preventScroll: true });
 }
 function openFeedbackLocation() {
@@ -2254,7 +2277,21 @@ document.querySelectorAll('dialog').forEach(dialog=>dialog.addEventListener('cli
   if(dialog===lyricsPage.dialog)lyricsPage.dismiss();
   else void dismissDialog(dialog);
 }));
-$('#search-dialog')?.addEventListener('close',()=>{if(!$('#search-dialog').open)cancelSearch();});
+const searchDialog = $('#search-dialog');
+searchDialog?.addEventListener('close', () => {
+  if (searchDialog.open) return;
+  const playlistId = searchSession?.addToPlaylist ? searchSession.playlistId : null;
+  cancelSearch();
+  if (playlistId && document.activeElement === document.body && !document.querySelector('dialog[open]')) {
+    $(`[data-ms-add-to-playlist][data-ms-playlist-id="${CSS.escape(playlistId)}"]`)?.focus({ preventScroll: true });
+  }
+});
+searchDialog?.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented || !event.target.matches('input[type="search"]')) return;
+  // The native search input can consume Escape before the modal can close.
+  event.preventDefault();
+  void dismissDialog(searchDialog);
+});
 document.addEventListener('keydown', event => {
   const tab = event.target.closest('[role="tab"][data-action="search-scope"]');
   if (!tab || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;

@@ -369,7 +369,7 @@ function setVec3(u: Vec3, hex: string) {
   u[2] = b
 }
 
-async function createRuntime() {
+function createRuntime() {
   const glCanvas = document.createElement('canvas')
   const context = glCanvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false })
   if (!context) throw new Error('WebGL2 is not available')
@@ -447,6 +447,11 @@ async function createRuntime() {
     return tex
   }
 
+  const events = new AbortController()
+  const { signal } = events
+  const listen = <K extends keyof WindowEventMap>(
+    type: K, handler: (event: WindowEventMap[K]) => void, options?: AddEventListenerOptions,
+  ) => window.addEventListener(type, handler, { ...options, signal })
   const views = new Set<View>()
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
 
@@ -454,15 +459,16 @@ async function createRuntime() {
   // at rest it stops completely, and whatever can change a control wakes it.
   let raf = 0
   const wake = () => {
-    if (!raf) raf = requestAnimationFrame(tick)
+    if (!raf && !signal.aborted) raf = requestAnimationFrame(tick)
   }
 
   // A lost context takes the program and every texture with it. When it comes back they are
-  // made again and every view is drawn again; until then the canvases keep their last picture.
+  // made again and every view is drawn again. Native controls are visible until then.
   glCanvas.addEventListener('webglcontextlost', (e) => {
     e.preventDefault()
     alive = false
-  })
+    for (const v of views) v.canvas.removeAttribute('data-glass-ready')
+  }, { signal })
   glCanvas.addEventListener('webglcontextrestored', () => {
     for (const v of views) {
       v.bgTex = v.fgTex = null
@@ -472,7 +478,7 @@ async function createRuntime() {
     glH = glCanvas.height
     alive = setUp()
     wake()
-  })
+  }, { signal })
 
   const io = new IntersectionObserver((entries) => {
     for (const entry of entries) {
@@ -490,13 +496,15 @@ async function createRuntime() {
     views.forEach((v) => (v.dirty = true))
     wake()
   }
-  new MutationObserver(themeChanged).observe(document.documentElement, {
+  const theme = new MutationObserver(themeChanged)
+  theme.observe(document.documentElement, {
     attributes: true,
     attributeFilter: ['data-theme'],
     subtree: true,
   })
   // class="dark" is only watched on <html> (a subtree class watch would fire on every re-render).
-  new MutationObserver(themeChanged).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
+  const themeClass = new MutationObserver(themeChanged)
+  themeClass.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
 
   function resizeLayers(v: View, spec: GlassViewSpec) {
     const dpr = Math.min(window.devicePixelRatio || 1, 2)
@@ -517,7 +525,7 @@ async function createRuntime() {
   // Cursor light, shared by every view. `mix` fades in on the first move and out when the
   // pointer leaves the window, so touch-only or idle pages keep the original fixed lighting.
   const pointer = { x: 0, y: 0, active: false, moved: false, mix: 0 }
-  window.addEventListener(
+  listen(
     'pointermove',
     (e) => {
       pointer.x = e.clientX
@@ -529,7 +537,7 @@ async function createRuntime() {
     { passive: true },
   )
   // Scrolling moves the controls under a still cursor.
-  window.addEventListener(
+  listen(
     'scroll',
     () => {
       pointer.moved = true
@@ -541,18 +549,18 @@ async function createRuntime() {
     pointer.active = false
     pointer.moved = true
     wake()
-  })
+  }, { signal })
   // A control answers a press by writing to the refs its `step` reads, and tells no one:
   // any press or release on the page starts the loop, which stops again if nothing moved.
   for (const type of ['pointerdown', 'pointerup', 'pointercancel', 'pointerout'] as const) {
-    window.addEventListener(type, wake, { passive: true, capture: true })
+    listen(type, wake, { passive: true, capture: true })
   }
 
   // Pointer light (LIGHT in engine.ts), as the kit's own engine does it: a held pointer (or
   // Space / Enter on the focused control) lights the glass where the press landed, and the light
   // stays at that point of the glass until it lets go. It follows nothing.
   const beam = { x: 0, y: 0, over: null as EventTarget | null, id: -1 }
-  window.addEventListener(
+  listen(
     'pointermove',
     (e) => {
       if (!LIGHT.on || e.pointerId !== beam.id) return
@@ -562,7 +570,7 @@ async function createRuntime() {
     },
     { passive: true, capture: true },
   )
-  window.addEventListener(
+  listen(
     'pointerdown',
     (e) => {
       if (!LIGHT.on || e.button !== 0 || HANDED_ON.has(e)) return
@@ -578,8 +586,8 @@ async function createRuntime() {
     beam.id = -1
     for (const v of views) v.light.press = false
   }
-  window.addEventListener('pointerup', lift, { passive: true, capture: true })
-  window.addEventListener('pointercancel', lift, { passive: true, capture: true })
+  listen('pointerup', lift, { passive: true, capture: true })
+  listen('pointercancel', lift, { passive: true, capture: true })
   const key = (e: KeyboardEvent) => {
     if (e.key !== ' ' && e.key !== 'Enter') return
     const down = e.type === 'keydown'
@@ -593,15 +601,15 @@ async function createRuntime() {
     }
     wake()
   }
-  window.addEventListener('keydown', key, true)
-  window.addEventListener('keyup', key, true)
-  window.addEventListener(
+  listen('keydown', key, { capture: true })
+  listen('keyup', key, { capture: true })
+  listen(
     'focusout',
     () => {
       for (const v of views) v.light.key = false
       wake()
     },
-    true,
+    { capture: true },
   )
 
   /** Works out and advances a view's pointer light. `changed`: it must be drawn again; `moving`: it still changes. */
@@ -716,6 +724,7 @@ async function createRuntime() {
     gl.drawArrays(gl.TRIANGLES, 0, 6)
     v.ctx.clearRect(0, 0, v.devW, v.devH)
     v.ctx.drawImage(glCanvas, 0, 0, v.devW, v.devH, 0, 0, v.devW, v.devH)
+    if (!v.canvas.hasAttribute('data-glass-ready')) v.canvas.setAttribute('data-glass-ready', '')
   }
 
   function render(v: View, refresh: boolean) {
@@ -823,6 +832,14 @@ async function createRuntime() {
   wake()
 
   return {
+    dispose() {
+      events.abort()
+      theme.disconnect()
+      themeClass.disconnect()
+      io.disconnect()
+      cancelAnimationFrame(raf)
+      gl.getExtension('WEBGL_lose_context')?.loseContext()
+    },
     async createView(canvas: HTMLCanvasElement, spec: () => GlassViewSpec): Promise<GlassViewHandle> {
       const view: View = {
         canvas,
@@ -860,6 +877,7 @@ async function createRuntime() {
         stats: () => ({ renders: view.renders, ms: view.renderMs }),
         dispose: () => {
           views.delete(view)
+          canvas.removeAttribute('data-glass-ready')
           io.unobserve(canvas)
           gl.deleteTexture(view.bgTex)
           gl.deleteTexture(view.fgTex)
@@ -875,4 +893,10 @@ let runtime: ReturnType<typeof createRuntime> | null = null
 export function getGlassRuntime() {
   runtime ??= createRuntime()
   return runtime
+}
+
+/** Releases the shared control renderer when the application turns off glass. */
+export function disposeGlassRuntime() {
+  runtime?.dispose()
+  runtime = null
 }

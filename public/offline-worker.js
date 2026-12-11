@@ -1,10 +1,10 @@
 /* Cache the local-file player only. Online sessions and media never enter Cache Storage. */
 const root = new URL(self.registration.scope);
 const prefix = 'tongpin-offline-' + root.pathname + '-';
-const cacheKey = prefix + '2';
-const playerAssets = ['offline.html', 'offline-entry.js', 'offline-library.js', 'offline-library.css', 'loudness.js']
+const cacheKey = prefix + '3';
+const playerAssets = ['offline.html', 'offline-entry.js', 'offline-library.js', 'offline-library.css', 'loudness.js', 'themes.css', 'theme.js', 'liquid-glass-ui.js']
   .map(path => new URL(path, root).href);
-const glassAssets = ['liquid-glass-ui.js', 'liquid-glass-ui.css', 'liquid-glass.utilities.css', 'liquid-glass.bundle.js']
+const glassAssets = ['liquid-glass-ui.css', 'liquid-glass.utilities.css', 'liquid-glass.bundle.js']
   .map(path => new URL(path, root).href);
 const assets = [...playerAssets, ...glassAssets];
 const entry = assets[0];
