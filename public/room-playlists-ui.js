@@ -1,5 +1,7 @@
 import { dismissDialog, openSlidingDialog } from './dialog-slide.js';
 
+const roomPlaylistOpener = '.ms-room-header [data-ms-action="room-playlists"]';
+
 export class RoomPlaylistsPanel {
   constructor({ escape, renderClose }) {
     this.escape = escape;
@@ -36,7 +38,15 @@ export class RoomPlaylistsPanel {
     this.dialog.addEventListener('submit', event => this.submit(event));
     this.picker = this.dialog.querySelector('[data-room-playlist-picker]');
     this.picker.addEventListener('change', event => this.select(event.target.value));
-    this.dialog.addEventListener('close', () => this.reset());
+    this.dialog.addEventListener('close', () => {
+      if (this.dialog.open) return;
+      const restoreFocus = this.openedFromRoomButton && this.client?.getState().scopeVersion === this.scope;
+      this.reset();
+      const active = document.activeElement;
+      if (restoreFocus && (active === document.body || this.dialog.contains(active))) {
+        document.querySelector(roomPlaylistOpener)?.focus({ preventScroll: true });
+      }
+    });
     document.body.append(this.dialog);
   }
 
@@ -48,6 +58,7 @@ export class RoomPlaylistsPanel {
     this.read = null;
     this.search = null;
     this.client = null;
+    this.openedFromRoomButton = false;
     this.selected = null;
     this.playlist = null;
     this.rows = [];
@@ -64,6 +75,7 @@ export class RoomPlaylistsPanel {
     const state = client.getState();
     this.client = client;
     this.scope = state.scopeVersion;
+    this.openedFromRoomButton = document.activeElement?.matches(roomPlaylistOpener) === true;
     this.selected = state.lastRoomPlaylistId;
     this.dialog.querySelectorAll('form').forEach(form => form.reset());
     this.message('');
