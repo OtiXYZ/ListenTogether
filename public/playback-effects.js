@@ -266,6 +266,12 @@ export function createPlaybackSettingsScreen(dialog, { rootBackLabel }) {
     if (button.hasAttribute('data-playback-back')) back();
     else if (button.dataset.playbackPage) show(button.dataset.playbackPage);
   });
+  dialog.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return;
+    // Handle one level of keyboard back before the browser closes the whole dialog.
+    event.preventDefault();
+    if (!event.repeat) back();
+  });
   dialog.addEventListener('cancel', event => {
     event.preventDefault();
     back();
