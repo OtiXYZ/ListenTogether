@@ -35,21 +35,29 @@ export class OfflineMusicStore {
 
   async file(id) {
     const db = await this.open();
-    return requestResult(db.transaction('files').objectStore('files').get(id));
+    const saved = await requestResult(db.transaction('files').objectStore('files').get(id));
+    return saved?.bytes instanceof ArrayBuffer ? new Blob([saved.bytes], { type: saved.type }) : saved;
   }
 
   async write(id, song, file) {
     const db = await this.open();
+    // Store bytes because WebKit can fail preparing a File or Blob for IndexedDB.
+    const recordedFile = song ? { bytes: await file.arrayBuffer(), type: file.type } : null;
     const transaction = db.transaction(['songs', 'files'], 'readwrite');
     const completed = new Promise((resolve, reject) => {
       transaction.oncomplete = resolve;
       transaction.onabort = () => reject(transaction.error || new Error('无法保存本地音频。'));
+      transaction.onerror = event => {
+        reject(event.target.error || new Error('无法保存本地音频。'));
+        try { transaction.abort(); }
+        catch { /* IndexedDB may already have aborted the transaction. */ }
+      };
     });
     const songs = transaction.objectStore('songs');
     const files = transaction.objectStore('files');
     if (song) {
       songs.put(song);
-      files.put(file, id);
+      files.put(recordedFile, id);
     } else {
       songs.delete(id);
       files.delete(id);
