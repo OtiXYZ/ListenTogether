@@ -127,6 +127,8 @@ export class RoomRecapsPanel {
     if (document.activeElement === trigger) this.status.focus({ preventScroll: true });
     this.update(this.state);
     let failed = false;
+    let focusedSession;
+    let focusedSequence;
     try {
       const page = await client.readRoomRecaps(older ? this.before : null, request.signal);
       if (request.signal.aborted) return;
@@ -136,6 +138,11 @@ export class RoomRecapsPanel {
       this.retryOlder = null;
       this.more.hidden = !page.before;
       this.more.textContent = '加载更早曲目';
+      const active = document.activeElement;
+      if (this.sessions.contains(active)) {
+        focusedSession = active.closest('details')?.dataset.session;
+        focusedSequence = active.dataset.recapSequence;
+      }
       this.render();
       this.status.textContent = this.entries.size ? '' : '还没有场次记录。下一次在这个房间开播时，歌曲会出现在这里。';
     } catch (error) {
@@ -150,7 +157,12 @@ export class RoomRecapsPanel {
         this.read = null;
         if (client === this.client && this.dialog.open) {
           this.update(client.getState());
-          if (trigger && document.activeElement === this.status && this.dialog.open) {
+          if (this.dialog.open && focusedSession) {
+            const section = this.sessions.querySelector(`[data-session="${CSS.escape(focusedSession)}"]`);
+            const record = focusedSequence && section?.querySelector(`[data-recap-sequence="${CSS.escape(focusedSequence)}"]:enabled`);
+            const destination = record || section?.querySelector('summary') || this.sessions.querySelector('summary') || this.closeButton;
+            destination.focus({ preventScroll: true });
+          } else if (this.dialog.open && trigger && document.activeElement === this.status) {
             const canUseMore = !this.more.hidden && !this.more.disabled && (failed || trigger === this.more);
             const destination = canUseMore ? this.more : this.sessions.querySelector('summary') || this.closeButton;
             destination.focus();
