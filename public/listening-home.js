@@ -168,12 +168,13 @@ export function renderListeningHome({
     const action = takeover ? 'play' : continuedTrack ? 'continue' : inRoom ? 'add' : 'solo-play';
     const label = takeover ? '在这台继续听' : continuedTrack ? '继续播放' : inRoom ? queued ? '已加入房间' : '点歌' : '播放';
     const title = escape(featured?.title || '继续听');
+    const playbackNote = takeover ? '另一台设备' : continuedSeconds ? continuedTime : '';
     const feature = featured || takeover ? `
       <section class="tg-home-feature" aria-label="${takeover || continuedTrack ? '继续听' : '推荐歌曲'}">
         <div class="tg-feature-backdrop" aria-hidden="true">${featured ? image(featured) : ''}</div>
         <div class="tg-feature-copy">
           <h2>${title}</h2>
-          <p>${escape(featured?.artist || '')}${continuedSeconds ? `<span>${continuedTime}</span>` : takeover ? '<span>另一台设备</span>' : ''}</p>
+          <p class="tg-feature-meta">${featured?.artist ? `<span>${escape(featured.artist)}</span>` : ''}${playbackNote ? `<span class="tg-feature-status">${playbackNote}</span>` : ''}</p>
           <div class="tg-feature-actions">
             <button type="button" class="tg-feature-play" ${attr}-action="${action}" ${attr}-id="${escape(featured?.id)}"
               aria-label="${label}：${title}" ${!connected || (inRoom && queued && action === 'add') ? 'disabled' : ''}>${icon(action === 'add' ? 'plus' : 'play')}<span>${label}</span></button>

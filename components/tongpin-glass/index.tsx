@@ -5,17 +5,18 @@ import { Checkbox } from '../liquid-glass/controls/Checkbox';
 import { RangeSlider } from '../liquid-glass/controls/RangeSlider';
 import { Switch } from '../liquid-glass/controls/Switch';
 import { getGlassEngine } from '../liquid-glass/engine';
-import { GlassLayer, type GlassOptics } from '../liquid-glass/glass-layer';
+import { GlassLayer, type GlassLayerProps, type GlassOptics } from '../liquid-glass/glass-layer';
 import { GlassLens } from '../liquid-glass/glass-lens';
 import { GlassMenu, GlassMenuContent, GlassMenuItem, GlassMenuTrigger } from '../liquid-glass/glass-menu';
 
 const actions = 'button, a[href], summary, [role="button"], [role="menuitem"], [role="tab"]';
 const fields = 'input:not([type="hidden"]), select, textarea';
-const panels = 'dialog:not(.lyrics-page), #toast, .ms-mini, .ms-tabs, .lp-transport, .listening-track-meta';
+const docks = '.ms-mini, .ms-tabs, .lp-transport, .listening-track-meta, .tg-mini-transport, .tg-queue-modes';
+const panels = 'dialog:not(.lyrics-page), #toast';
 const segments = '.search-scope-tabs[role="tablist"]';
 const menus = '[data-tp-track-menu]';
 const shelfButton = '.tg-album-shelf .listening-track-play';
-const candidates = [actions, fields, panels, segments, menus].join(', ');
+const candidates = [actions, fields, docks, panels, segments, menus].join(', ');
 const managed = 'tongpin-glass-pane, tongpin-glass-widget, tongpin-glass-menu, .tg-track-menu-popup';
 
 const fieldOptics: GlassOptics = {
@@ -24,10 +25,30 @@ const fieldOptics: GlassOptics = {
   cursorLight: false, frostMix: 0.7, saturation: 1.12,
 };
 const actionOptics: GlassOptics = {
-  light: 0.63, rim: 0.68, rimWidth: 0.64, fresnel: 0.45, bevel: 0.56,
-  reflection: 0.18, inner: 0.26, caustic: 0.26, shadow: 0.2,
+  light: 0.76, rim: 0.76, rimWidth: 0.7, fresnel: 0.42, bevel: 0.6,
+  reflection: 0.24, inner: 0.2, caustic: 0.18, shadow: 0.14,
 };
-const shellOptics: GlassOptics = { ...fieldOptics, borderColor: '#ffffff', borderAlpha: 0.48, borderWidth: 0.8 };
+const artworkOptics: GlassOptics = {
+  bendMode: 'bezel', bendDepth: 0.62, refraction: 1.8, dispersion: 0.2,
+  tintColor: '#17212e', borderColor: '#ffffff', borderAlpha: 0.35, rimShine: 0.58,
+  light: 0.55, saturation: 1.15, mirror: 0.35, shadow: 0.18,
+  dark: { tint: 0.61, borderAlpha: 0.32 },
+};
+const heroOptics: GlassOptics = {
+  ...artworkOptics, tintColor: '#617587', borderAlpha: 0.44, rimShine: 0.69,
+  dark: { tint: 0.28, borderAlpha: 0.44 },
+};
+const dockOptics: GlassOptics = {
+  bendMode: 'bezel', bendDepth: 0.43, refraction: 1.4, dispersion: 0.08,
+  borderColor: '#ffffff', borderAlpha: 0.55, rimShine: 0.32,
+  frostMix: 0.74, frostEdge: 0.7, saturation: 1.15, light: 0.39,
+  mirror: 0.22, cursorLight: false, shadow: 0.08,
+  dark: { tint: 0.42, tintColor: '#181a21', borderAlpha: 0.27 },
+};
+const playerOptics: GlassOptics = {
+  ...dockOptics, tintColor: '#181d27', borderAlpha: 0.28,
+  dark: { tint: 0.48, borderAlpha: 0.28 },
+};
 
 type Kind = 'action' | 'link' | 'field' | 'range' | 'switch' | 'check' | 'choice' | 'panel' | 'dock' | 'segments' | 'menu';
 type Control = {
@@ -43,7 +64,7 @@ type Control = {
 function classify(element: HTMLElement): Kind {
   if (element.matches(menus)) return 'menu';
   if (element.matches(segments)) return 'segments';
-  if (element.matches('.ms-mini, .ms-tabs, .lp-transport, .listening-track-meta')) return 'dock';
+  if (element.matches(docks)) return 'dock';
   if (element.matches(panels)) return 'panel';
   if (element instanceof HTMLInputElement) {
     if (element.type === 'range') return 'range';
@@ -58,6 +79,36 @@ function classify(element: HTMLElement): Kind {
   if (element.matches(fields)) return 'field';
   if (element.matches('a:not(.button):not(.icon-button):not([role="button"]), .text-button, .ms-text-button, .pa-text-button')) return 'link';
   return 'action';
+}
+
+function surfaceProps({ owner, kind }: Control): GlassLayerProps {
+  if (owner.matches(shelfButton)) {
+    return { material: 'clear', tint: 0.61, optics: artworkOptics, backdrop: '.listening-art', swell: false };
+  }
+  if (owner.matches('.tg-feature-play')) {
+    return {
+      material: 'clear', tint: 0.28, optics: heroOptics, backdrop: '.tg-home-feature',
+      except: '.tg-feature-backdrop, .tg-feature-copy, .tg-feature-art',
+    };
+  }
+  if (owner.matches('.ms-mini, .compact-music-ui .ms-tabs')) {
+    // Refract the dock's own background without sampling scrolled text or sibling controls.
+    return {
+      material: 'clear', tint: 0.41, blur: 4, optics: dockOptics, backdrop: '.mobile-shell',
+      except: '.ms-page, .ms-queue-rail, .ms-mini, .ms-tabs', swell: false,
+    };
+  }
+  if (owner.matches('.lp-transport')) {
+    return {
+      material: 'clear', tint: 0.48, blur: 5, optics: playerOptics, backdrop: '.lyrics-page',
+      except: '.lp-body, .lp-header', swell: false,
+    };
+  }
+  // The engine can join nearby shapes even when a scrollport clips one of them.
+  const staticSurface = kind !== 'action' || owner.matches(
+    '.ms-sheet *, .ms-queue-rail *, .listening-track-meta > button, .ms-tabs > button, .lp-transport > button, .ms-mini-controls button, .dialog-header > button',
+  );
+  return { material: 'tinted', optics: kind === 'field' || kind === 'panel' ? fieldOptics : actionOptics, swell: !staticSurface };
 }
 
 function wrapField(input: HTMLElement) {
@@ -219,23 +270,8 @@ export function mountTongpinGlass() {
         const fullPlayer = record.owner.closest('.lyrics-page') !== null;
         return createPortal(widgetFor(record, dark || fullPlayer, fullPlayer ? '#eee9e1' : color), pane, record.id);
       }
-      const isField = record.kind === 'field' || record.kind === 'panel' || record.kind === 'dock';
-      const clear = record.owner.matches('.ms-mini, .compact-music-ui .ms-tabs, .lp-transport, .search-field');
-      const dock = record.kind === 'dock';
-      // The engine joins nearby shapes even when a scrollport clips one of them.
-      const independent = record.owner.matches(
-        shelfButton + ', .ms-sheet *, .ms-queue-rail *, .listening-track-meta > button, .ms-tabs > button, .lp-transport > button, .ms-mini-controls button, .dialog-header > button',
-      );
       return createPortal(
-        <GlassLayer
-          material={clear ? 'clear' : 'tinted'}
-          tint={dock ? 0.72 : 0.78}
-          blur={isField ? 6 : 0}
-          swell={!isField && record.kind !== 'link' && !independent}
-          pull={false}
-          optics={clear ? shellOptics : isField ? fieldOptics : actionOptics}
-          trigger="[data-tp-glass-control]"
-        />,
+        <GlassLayer {...surfaceProps(record)} pull={false} trigger="[data-tp-glass-control]" />,
         pane, record.id,
       );
     });
