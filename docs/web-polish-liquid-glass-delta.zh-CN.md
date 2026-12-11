@@ -26,5 +26,6 @@
 - 玻璃样式中部分布局规则未限定主题，部分颜色变量只在玻璃根节点定义。为实验项单独加载规则或显式限定作用域，并复核默认、切换中及降级外观。原生搜索标签不能因画布初始化失败而丢失选中指示。[样式作用域](../public/liquid-glass-ui.css)
 - 候选首页的横向容器具有滚动裁切，原生三点菜单原先绝对定位。当前浏览器用原生顶层菜单避免遮住项目，提供方向键、Home、End 与 Escape 操作。桌面沉浸视图的更多按钮重排依赖 `syncPanes()`，实验项改变时即刻同步其容器，并取消旧布局动画。[首页菜单](../public/listening-home.js) · [菜单样式](../public/listening-home.css) · [沉浸视图](../public/lyrics-page.js)
 - Next 根页和静态音乐页使用同一客户端，已补齐根页遗漏的首页与本地库样式、曲目版本与播放设置对话框容器。[Next 文档](../app/layout.tsx) · [Next 页面](../app/page.tsx) · [静态音乐页](../public/music.html)
+- 两种外观在 520 px 内将密集操作移到歌名下方，允许长歌名换行，缩小图标并保留触控区。Liquid Glass 的歌单和待播超过 100 行时使用 CSS 绘制行控件的配色、边框和选中样式，普通列表和页头继续使用玻璃组件。按键、命中区和播放行为保持一致。复验回执是 `output/web-polish/scroll-dark-fallback-*.json`、`scroll-playback-*.json` 和 `title-*/browser-checks.json`。[歌曲行](../public/mobile-shell.css) · [玻璃行样式](../public/liquid-glass-ui.css)
 
 候选未修改邀请落地、歌词预览、歌词嵌入和开源说明的各自模板。仍按全站功能清单独立验收。候选同时改动玻璃组件源文件、依赖、许可证、测试和打包脚本，用户可见效果分别列入上述控件和入口行。
