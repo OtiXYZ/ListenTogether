@@ -295,13 +295,22 @@ test('one button alternates the cover and lyrics without seeking or replacing th
   });
   page.mode = 'cover';
   page.narrow = { matches: true };
+  page.reducedMotion = { matches: false };
+  page.viewAnimations = [];
   page.effects = { style: 'classic' };
   page.dialog.open = true;
   page.dialog.dataset = { mode: 'cover' };
   page.dialog.toggleAttribute = (name, on) => { page.dialog[name] = on; };
+  page.dialog.hasAttribute = name => page.dialog[name] === true;
   const cover = {}, lyrics = {};
+  const tools = {};
+  const more = { parentElement: tools };
   const find = page.$;
-  page.$ = selector => selector === '.lp-art-wrap' ? cover : selector === '.lp-lyric-pane' ? lyrics : find(selector);
+  const controls = new Map([
+    ['.lp-art-wrap', cover], ['.lp-lyric-pane', lyrics],
+    ['.lp-tools', tools], ['[data-lp="more"]', more],
+  ]);
+  page.$ = selector => controls.get(selector) ?? find(selector);
   page.refreshEffects = () => {};
   let scrolls = 0;
   page.scrollCurrent = () => { scrolls++; };

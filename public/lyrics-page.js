@@ -104,6 +104,7 @@ export class LyricsPage {
     this.hasObservedProgress = false;
     this.pendingLyric = null;
     this.mode = 'cover';
+    this.viewAnimations = [];
     this.cache = new Map();
     this.dialog = document.createElement('dialog');
     this.dialog.className = 'lyrics-page';
@@ -186,8 +187,11 @@ export class LyricsPage {
     this.wideWeb = android ? null : desktopEffectsMedia();
     this.applyEffects(readPlaybackEffects());
     watchPlaybackEffects(effects => this.applyEffects(effects));
-    const updateMotion = () => { if (this.dialog.open) this.refreshEffects(this.playbackPresentation()); };
-    const updateLayout = () => { this.syncPanes(); updateMotion(); };
+    const updateMotion = () => {
+      if (this.reducedMotion.matches || document.hidden) this.stopViewAnimations();
+      if (this.dialog.open) this.refreshEffects(this.playbackPresentation());
+    };
+    const updateLayout = () => { this.stopViewAnimations(); this.syncPanes(); updateMotion(); };
     this.reducedMotion.addEventListener('change', updateMotion);
     this.narrow.addEventListener('change', updateLayout);
     this.wideWeb?.addEventListener('change', updateLayout);
@@ -211,6 +215,7 @@ export class LyricsPage {
       this.clearLyricSelection();
       document.documentElement.classList.remove('lyrics-open', 'lyrics-entering');
       this.resetExit();
+      this.stopViewAnimations();
       this.hideFolia();
       this.stopEffects();
       this.abort?.abort();
@@ -288,6 +293,7 @@ export class LyricsPage {
     }
     this.loadedId = null;
     this.browsing = false;
+    this.syncPanes();
     const root = document.documentElement;
     root.classList.toggle('lyrics-entering', (fromMini || !preview) && matchMedia('(prefers-reduced-motion: no-preference)').matches);
     this.dialog.showModal();
@@ -334,7 +340,59 @@ export class LyricsPage {
     this.dialog.toggleAttribute('data-blur-controls', desktopKinetic && this.effects.blurControls === true);
     this.$('.lp-art-wrap').inert = singlePane && this.mode === 'lyrics';
     this.$('.lp-lyric-pane').inert = (singlePane || desktopKinetic) && this.mode === 'cover';
+    const more = this.$('[data-lp="more"]');
+    const songActions = desktopKinetic && document.documentElement.hasAttribute('data-tongpin-glass');
+    const moreParent = this.$(songActions ? '.lp-track' : '.lp-tools');
+    if (more.parentElement !== moreParent) {
+      const focused = document.activeElement === more;
+      moreParent.append(more);
+      if (focused) more.focus({ preventScroll: true });
+    }
     this.dialog.dataset.classicBeat = String(this.effects.style === 'classic' && this.effects.classicBeat);
+  }
+
+  stopViewAnimations() {
+    for (const animation of this.viewAnimations) animation.cancel();
+    this.viewAnimations.length = 0;
+  }
+
+  switchView(button) {
+    const mode = this.mode === 'cover' ? 'lyrics' : 'cover';
+    const animateLayout = !this.reducedMotion.matches
+      && this.dialog.hasAttribute('data-desktop-kinetic')
+      && document.documentElement.hasAttribute('data-tongpin-glass');
+    const artwork = this.$('.lp-art-frame');
+    const details = this.$('.lp-details');
+    const positions = animateLayout
+      ? [artwork, details].map(element => ({ element, from: element.getBoundingClientRect() }))
+      : [];
+    this.stopViewAnimations();
+    this.mode = mode;
+    this.dialog.dataset.mode = mode;
+    this.syncPanes();
+    if (positions.length) {
+      const style = getComputedStyle(this.dialog);
+      const duration = parseFloat(style.getPropertyValue('--lp-view-duration'));
+      const easing = style.getPropertyValue('--lp-view-easing').trim();
+      for (const { element, from } of positions) {
+        const to = element.getBoundingClientRect();
+        if (!from.width || !to.width) continue;
+        const scale = element === artwork ? from.width / to.width : 1;
+        const x = from.left - to.left + (from.width - to.width * scale) / 2;
+        const y = from.top - to.top;
+        this.viewAnimations.push(element.animate([
+          { transform: `translate(${x}px, ${y}px) scale(${scale})`, transformOrigin: 'top left' },
+          { transform: 'none', transformOrigin: 'top left' },
+        ], { duration, easing }));
+      }
+    }
+    this.syncFolia();
+    button.setAttribute('aria-label', mode === 'lyrics' ? '切换到封面' : '切换到歌词');
+    requestAnimationFrame(() => {
+      if (!this.dialog.open || this.mode !== mode) return;
+      this.refreshEffects(this.playbackPresentation());
+      if (mode === 'lyrics') this.scrollCurrent(false);
+    });
   }
 
   applyEffects(effects) {
@@ -1000,19 +1058,7 @@ export class LyricsPage {
     if (!button || button.disabled) return;
     const action = button.dataset.lp;
     if (action === 'close') this.dismiss();
-    if (action === 'switch-view') {
-      const mode = this.mode === 'cover' ? 'lyrics' : 'cover';
-      this.mode = mode;
-      this.dialog.dataset.mode = mode;
-      this.syncPanes();
-      this.syncFolia();
-      button.setAttribute('aria-label', mode === 'lyrics' ? '切换到封面' : '切换到歌词');
-      requestAnimationFrame(() => {
-        if (!this.dialog.open || this.mode !== mode) return;
-        this.refreshEffects(this.playbackPresentation());
-        if (mode === 'lyrics') this.scrollCurrent(false);
-      });
-    }
+    if (action === 'switch-view') this.switchView(button);
     if (action === 'follow') this.follow();
     if (action === 'retry') this.loadLyrics(this.state.track, true);
     if (action === 'next') this.callbacks.onNext?.();
