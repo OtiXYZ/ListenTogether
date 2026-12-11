@@ -4,7 +4,9 @@ html[data-tongpin-glass] {
   --tp-glass-line: color-mix(in srgb, var(--theme-border, #b9cbb8) 66%, var(--theme-panel, #fbfcfb));
   --tp-glass-focus: var(--theme-accent, #356447);
   --tp-glass-lift: 0 5px 18px color-mix(in srgb, var(--theme-ink, #27352a) 12%, transparent);
+  --tp-checkbox-fill: var(--theme-accent);
 }
+html[data-tongpin-glass][data-theme="night"] { --tp-checkbox-fill: var(--theme-border); }
 
 [data-tp-glass-position] { position: relative; }
 [data-tp-glass-control] { isolation: isolate; }
@@ -116,6 +118,31 @@ tongpin-glass-field[data-tp-glass-control="range"] > input {
   min-height: 28px;
 }
 tongpin-glass-field[data-tp-glass-control="check"] { min-height: 24px; min-width: 23px; align-items: center; justify-content: center; }
+tongpin-glass-field[data-tp-glass-control="check"] > input[type="checkbox"] + tongpin-glass-widget:has(canvas[width][height]) {
+  inset: 50% auto auto 50%;
+  inline-size: 18px;
+  block-size: 18px;
+  translate: -50% -50%;
+  overflow: clip;
+  border-radius: 5px;
+  background: var(--theme-panel);
+}
+tongpin-glass-field[data-tp-glass-control="check"] > input[type="checkbox"] + tongpin-glass-widget:has(canvas[width][height])::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 1px solid color-mix(in srgb, var(--theme-ink) 57%, var(--theme-panel));
+  border-radius: inherit;
+}
+tongpin-glass-field[data-tp-glass-control="check"] > input[type="checkbox"]:not(:checked) + tongpin-glass-widget canvas {
+  opacity: .42;
+}
+tongpin-glass-field[data-tp-glass-control="check"] > input[type="checkbox"]:checked + tongpin-glass-widget::after {
+  border-color: color-mix(in srgb, var(--tp-checkbox-fill) 72%, var(--theme-ink));
+}
+.playlist-import-option:has(> tongpin-glass-field[data-tp-glass-control="check"]) + .playlist-import-help {
+  padding-inline-start: 31px;
+}
 tongpin-glass-field[data-tp-glass-control="switch"] { min-height: 28px; min-width: 50px; align-items: center; justify-content: center; }
 tongpin-glass-field:is([data-tp-glass-control="range"], [data-tp-glass-control="check"], [data-tp-glass-control="switch"]):has(> tongpin-glass-widget canvas[width][height]) > input {
   opacity: 0;
