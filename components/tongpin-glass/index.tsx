@@ -47,8 +47,8 @@ const dockOptics: GlassOptics = {
   dark: { tint: 0.42, tintColor: '#181a21', borderAlpha: 0.27 },
 };
 const playerOptics: GlassOptics = {
-  ...dockOptics, tintColor: '#181d27', borderAlpha: 0.28,
-  dark: { tint: 0.48, borderAlpha: 0.28 },
+  ...dockOptics, borderAlpha: 0.2,
+  dark: { borderAlpha: 0.2 },
 };
 
 type Kind = 'action' | 'link' | 'field' | 'range' | 'switch' | 'check' | 'choice' | 'panel' | 'dock' | 'segments' | 'menu';
@@ -101,7 +101,7 @@ function surfaceProps({ owner, kind }: Control): GlassLayerProps {
   }
   if (owner.matches('.lp-transport')) {
     return {
-      material: 'clear', tint: 0.48, blur: 5, optics: playerOptics, backdrop: '.lyrics-page',
+      material: 'clear', tint: 0.25, blur: 5, optics: playerOptics, backdrop: '.lyrics-page',
       except: '.lp-body, .lp-header', swell: false,
     };
   }
@@ -342,6 +342,11 @@ export function mountTongpinGlass() {
     record?.pane?.dispatchEvent(new Event('glass-measure'));
     if (element.closest(segments)) schedule();
   };
+  const refreshPlayer = (player: HTMLElement) => {
+    for (const { owner } of visible) {
+      if (player.contains(owner)) refresh(owner);
+    }
+  };
   const changes = new MutationObserver(records => {
     let removed = false;
     for (const change of records) {
@@ -366,6 +371,8 @@ export function mountTongpinGlass() {
       } else if (change.target === html && change.attributeName === 'data-theme') {
         for (const record of visible) refresh(record.original);
         schedule();
+      } else if (change.attributeName === 'data-sampled' && change.target.matches('.lyrics-page')) {
+        refreshPlayer(change.target);
       } else refresh(change.target);
     }
     if (removed) disposeRemoved();
@@ -373,7 +380,7 @@ export function mountTongpinGlass() {
   visit(document.body);
   changes.observe(html, {
     childList: true, subtree: true, attributes: true,
-    attributeFilter: ['class', 'data-theme', 'disabled', 'checked', 'hidden', 'open', 'value', 'min', 'max', 'step',
+    attributeFilter: ['class', 'data-theme', 'data-sampled', 'disabled', 'checked', 'hidden', 'open', 'value', 'min', 'max', 'step',
       'aria-current', 'aria-selected', 'aria-pressed', 'aria-checked', 'aria-expanded', 'aria-valuetext'],
   });
   const events = new AbortController();
@@ -385,6 +392,11 @@ export function mountTongpinGlass() {
   for (const type of ['input', 'change', 'tongpin:control-sync']) {
     document.addEventListener(type, onControlChange, { capture: true, signal });
   }
+  document.addEventListener('transitionend', event => {
+    if (event.propertyName === '--lp-color-1' && event.target instanceof HTMLElement && event.target.matches('.lyrics-page')) {
+      refreshPlayer(event.target);
+    }
+  }, { signal });
   document.addEventListener('reset', schedule, { capture: true, signal });
   return () => {
     changes.disconnect();
