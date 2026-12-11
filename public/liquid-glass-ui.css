@@ -158,6 +158,9 @@ tongpin-glass-field:is([data-tp-glass-control="range"], [data-tp-glass-control="
 
 [data-tp-glass-control="panel"] { --tp-coat: var(--tp-glass-panel); }
 dialog[data-tp-glass-control="panel"]::backdrop { background-color: color-mix(in srgb, #182529 33%, transparent); }
+@media (max-height: 360px) {
+  #import-dialog > .dialog-body { background-color: var(--theme-panel); }
+}
 #toast[data-tp-glass-control="panel"] { --tp-coat: var(--theme-ink, #26342a); color: var(--theme-panel, white); }
 [data-tp-glass-control="dock"] { --glass-tint: var(--theme-panel, #fbfcfb); --tp-coat: var(--tp-glass-panel); }
 .mobile-shell .ms-mini[data-tp-glass-control] { box-shadow: var(--tp-glass-lift); }

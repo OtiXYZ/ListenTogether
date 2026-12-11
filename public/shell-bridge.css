@@ -152,6 +152,15 @@ body.session-active.compact-music-ui dialog:not(.lyrics-page):not(.ms-sheet) .di
 }
 body.session-active.compact-music-ui .dialog-header .icon-button { width: 44px; height: 44px; }
 body.session-active.compact-music-ui .dialog-header h2 { font-size: 20px; }
+@media (max-height: 360px) {
+  body.session-active.compact-music-ui #import-dialog {
+    --import-header-padding: 8px;
+    scroll-padding-block-start: calc(44px + 2 * var(--import-header-padding));
+  }
+  body.session-active.compact-music-ui #import-dialog > .dialog-header {
+    padding-block: var(--import-header-padding);
+  }
+}
 body.session-active.compact-music-ui .dialog-body { padding: 0 24px 28px; }
 body.session-active.compact-music-ui .dialog-body .text-input,
 body.session-active.compact-music-ui .dialog-body input[type="search"] { font-size: 16px; min-height: 48px; }
