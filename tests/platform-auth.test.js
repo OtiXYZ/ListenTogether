@@ -974,7 +974,7 @@ test('browser bridge capability is opt-in, sanitized per fresh status, and does 
   assert.equal(f.manager.getState().requiresBrowserContext.netease, false);
   const html = PlatformAuth.prototype.card('netease', f.manager.getState());
   assert.match(html, /data-pa-action="browser-connect"/);
-  assert.match(html, /连接官网登录/);
+  assert.match(html, /用浏览器扩展连接/);
   assert.match(html, /href="\/netease-browser-bridge.zip" download/);
   assert.match(html, /扫码连接/);
   assert.doesNotMatch(PlatformAuth.prototype.card('qq', f.manager.getState()), /browser-connect/);
@@ -1022,15 +1022,14 @@ test('phone web NetEase keeps the original QR tab and offers only trusted verifi
   const state = f.manager.getState();
   const card = platform => PlatformAuth.prototype.card(platform, state);
   assert.match(card('netease'), /网易云音乐 App 扫描此码并确认，再回到当前同频标签页/);
-  assert.match(card('netease'), /官网登录只在网易云页面生效/);
   assert.match(card('netease'), /data-pa-action="poll-qr"/);
-  assert.doesNotMatch(card('netease'), /href=|在本机打开官方页面/);
+  assert.doesNotMatch(card('netease'), /href=|打开官方扫码页面/);
   state.flows.qq = { ...state.flows.netease, qrUrl: 'https://ssl.ptlogin2.qq.com/qr?key=example' };
   assert.match(card('qq'), /在本机打开官方页面/);
   assert.doesNotMatch(card('qq'), /poll-qr/);
 
   userAgent = 'Mozilla/5.0 (Macintosh) Chrome/131.0.0.0';
-  assert.match(card('netease'), /在本机打开官方页面/);
+  assert.match(card('netease'), /打开官方扫码页面<\/a>会显示同一次扫码请求/);
   assert.doesNotMatch(card('netease'), /poll-qr/);
 
   userAgent = 'Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 Mobile/15E148';
