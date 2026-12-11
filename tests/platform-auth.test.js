@@ -928,21 +928,31 @@ test('cancelled SDK and human challenge callbacks cannot send credentials into a
 
 test('official popup temporarily releases native modal top-layer and restores it without cancelling the flow', () => {
   const app = { inert: false };
-  const dialog = {
-    open: true, modal: true, style: {}, ownerDocument: { querySelector: () => app },
+  const modal = () => ({
+    open: true, modal: true, isConnected: true, style: {}, dataset: {},
+    querySelector: () => null,
     getAttribute: () => null, removeAttribute() {}, setAttribute() {},
     close() { this.open = false; this.modal = false; },
     show() { this.open = true; this.modal = false; },
     showModal() { this.open = true; this.modal = true; },
-  };
-  const ui = Object.assign(Object.create(PlatformAuth.prototype), { destroyed: false, challengePresentation: null, ignoreCloseEvents: 0, dialog, manager: { active: true } });
-  ui.prepareChallengePresentation();
-  assert.equal(dialog.modal, false, 'the SDK body popup no longer sits behind a native top-layer modal');
-  assert.equal(app.inert, true, 'background music controls stay unavailable during human verification');
-  ui.restoreChallengePresentation();
-  assert.equal(dialog.modal, true);
-  assert.equal(app.inert, false);
-  assert.equal(ui.ignoreCloseEvents, 2, 'presentation-only close events do not cancel the login flow');
+  });
+  for (const settings of [null, modal()]) {
+    const dialog = modal();
+    dialog.ownerDocument = { querySelector: selector => selector === '#app' ? app : settings };
+    const ui = Object.assign(Object.create(PlatformAuth.prototype), { destroyed: false, challengePresentation: null, ignoreCloseEvents: 0, dialog, manager: { active: true } });
+    ui.prepareChallengePresentation();
+    assert.equal(dialog.modal, false, 'the SDK body popup no longer sits behind a native top-layer modal');
+    if (settings) {
+      assert.equal(settings.modal, false);
+      assert.equal(settings.open, true);
+    }
+    assert.equal(app.inert, true, 'background music controls stay unavailable during human verification');
+    ui.restoreChallengePresentation();
+    assert.equal(dialog.modal, true);
+    if (settings) assert.equal(settings.modal, true);
+    assert.equal(app.inert, false);
+    assert.equal(ui.ignoreCloseEvents, 2, 'presentation-only close events do not cancel the login flow');
+  }
 });
 
 const extensionId = 'a'.repeat(32);
