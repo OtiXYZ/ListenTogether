@@ -12,7 +12,7 @@ import { GlassMenu, GlassMenuContent, GlassMenuItem, GlassMenuTrigger } from '..
 const actions = 'button, a[href], summary, [role="button"], [role="menuitem"], [role="tab"]';
 const fields = 'input:not([type="hidden"]), select, textarea';
 const docks = '.ms-mini, .ms-tabs, .lp-transport, .listening-track-meta, .tg-mini-transport, .tg-queue-modes';
-const panels = 'dialog:not(.lyrics-page), #toast';
+const panels = 'dialog:not(.lyrics-page, .ms-profile-dialog, .playback-settings-screen), #toast';
 const segments = '.search-scope-tabs[role="tablist"]';
 const menus = '[data-tp-track-menu]';
 const shelfButton = '.tg-album-shelf .listening-track-play';
@@ -88,7 +88,7 @@ function surfaceProps({ owner, kind }: Control): GlassLayerProps {
   if (owner.matches('.tg-feature-play')) {
     return {
       material: 'clear', tint: 0.28, optics: heroOptics, backdrop: '.tg-home-feature',
-      except: '.tg-feature-backdrop, .tg-feature-copy, .tg-feature-art',
+      except: '.tg-feature-backdrop, .tg-feature-copy, .tg-feature-art', swell: true,
     };
   }
   if (owner.matches('.ms-mini, .compact-music-ui .ms-tabs')) {
@@ -104,11 +104,8 @@ function surfaceProps({ owner, kind }: Control): GlassLayerProps {
       except: '.lp-body, .lp-header', swell: false,
     };
   }
-  // The engine can join nearby shapes even when a scrollport clips one of them.
-  const staticSurface = kind !== 'action' || owner.matches(
-    '.ms-sheet *, .ms-queue-rail *, .listening-track-meta > button, .ms-tabs > button, .lp-transport > button, .ms-mini-controls button, .dialog-header > button',
-  );
-  return { material: 'tinted', optics: kind === 'field' || kind === 'panel' ? fieldOptics : actionOptics, swell: !staticSurface };
+  // Independent controls keep their hit area's shape even near another glass surface.
+  return { material: 'tinted', optics: kind === 'field' || kind === 'panel' ? fieldOptics : actionOptics, swell: false };
 }
 
 function wrapField(input: HTMLElement) {
