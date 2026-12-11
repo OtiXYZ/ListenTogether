@@ -985,6 +985,22 @@
   .mobile-shell .ms-page { max-width: 760px; margin: 0 auto; }
   .mobile-shell .ms-page > .ms-header, .mobile-shell .ms-room-header .ms-header { padding-block: calc(6px + var(--tp-safe-top, env(safe-area-inset-top, 0px))) 6px; }
   .mobile-shell .ms-room-header .ms-header p { display: none; }
+  .mobile-shell .ms-room-header:has(+ .ms-room-page-combined) .ms-header > div:first-of-type {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+  }
+  .mobile-shell .ms-room-header:has(+ .ms-room-page-combined) .ms-header > div:first-of-type > h1 {
+    flex: none;
+  }
+  .mobile-shell .ms-room-header:has(+ .ms-room-page-combined) .ms-header > div:first-of-type > p {
+    display: block;
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .mobile-shell .ms-room-tabs { margin-bottom: 8px; }
   .mobile-shell .ms-room-tabs button { min-height: 29px; }
   .mobile-shell .ms-header h1 { font-size: 22px; }

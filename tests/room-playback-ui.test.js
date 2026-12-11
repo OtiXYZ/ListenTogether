@@ -9,6 +9,24 @@ const room = (changes = {}) => ({ revision: 1, playbackVersion: 1, current: trac
 const json = data => new Response(JSON.stringify(data), { headers: { 'Content-Type': 'application/json' } });
 const options = { storage: null, clock: () => 100_000, pollInterval: 0, heartbeatInterval: 0, eventSourceFactory: null, eventTarget: null, visibilityTarget: null };
 
+test('closing a foreground playback queue keeps the desktop queue rail open', async () => {
+  const sheet = {
+    open: true,
+    classList: { contains: () => false, remove() {} },
+    close() { this.open = false; },
+    removeAttribute() {},
+  };
+  const ui = Object.assign(Object.create(MobileShell.prototype), {
+    sheet, queueRailOpen: true,
+    setQueueRail(open) { this.queueRailOpen = open; },
+  });
+  await ui.closeQueue();
+  assert.equal(sheet.open, false);
+  assert.equal(ui.queueRailOpen, true);
+  await ui.closeQueue();
+  assert.equal(ui.queueRailOpen, false);
+});
+
 test('room pool catalog and requester metadata refresh even when the next prepared track stays unchanged', async t => {
   let currentRoom = room();
   const client = new RoomClient({ ...options, fetchImpl: async () => json({ user: { username: '听众' }, room: currentRoom, playlists: [], favorites: [], history: [], serverTime: 100_000 }) });
