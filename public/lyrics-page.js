@@ -138,7 +138,7 @@ export class LyricsPage {
           </div>
         </div>
       </section>
-        <section class="lp-lyric-pane" aria-label="歌词">
+        <section class="lp-lyric-pane" aria-label="歌词" tabindex="-1">
           <div class="lp-motion-stage" aria-hidden="true"><div class="lp-motion-words"></div></div>
           <div class="lp-folia-stage" aria-hidden="true"></div>
           <p class="lp-folia-loading" role="status"><span class="playlist-spinner" aria-hidden="true"></span>正在加载歌词动效…</p>
@@ -1070,6 +1070,9 @@ export class LyricsPage {
     const action = button.dataset.lp;
     if (action === 'close') this.dismiss();
     if (action === 'switch-view') this.switchView(button);
+    if ((action === 'follow' || action === 'retry') && this.dialog.ownerDocument.activeElement === button) {
+      this.$('.lp-lyric-pane').focus({ preventScroll: true });
+    }
     if (action === 'follow') this.follow();
     if (action === 'retry') this.loadLyrics(this.state.track, true);
     if (action === 'next') this.callbacks.onNext?.();

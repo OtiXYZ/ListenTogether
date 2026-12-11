@@ -202,6 +202,29 @@ function lyricPageFixture() {
 }
 
 
+test('focused lyric actions move focus to the pane before their buttons disappear', () => {
+  const { page } = lyricPageFixture();
+  const ownerDocument = page.dialog.ownerDocument = { activeElement: null };
+  const calls = [];
+  const pane = { focus: options => calls.push(['focus', options]) };
+  page.$ = selector => selector === '.lp-lyric-pane' ? pane : null;
+  page.follow = () => calls.push(['follow']);
+  page.loadLyrics = (track, force) => calls.push(['retry', track.id, force]);
+
+  for (const action of ['follow', 'retry']) {
+    const button = { dataset: { lp: action } };
+    const click = () => page.handleClick({ target: { closest: selector => selector === '[data-lp]' ? button : null } });
+    ownerDocument.activeElement = button;
+    click();
+    ownerDocument.activeElement = pane;
+    click();
+  }
+  assert.deepEqual(calls, [
+    ['focus', { preventScroll: true }], ['follow'], ['follow'],
+    ['focus', { preventScroll: true }], ['retry', 'track-a', true], ['retry', 'track-a', true],
+  ]);
+});
+
 test('first lyric activation previews time without seeking; second activation seeks exactly once', () => {
   const { page, buttons, calls, click } = lyricPageFixture();
   click(0);
