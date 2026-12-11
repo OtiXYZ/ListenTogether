@@ -138,6 +138,7 @@ export class AccountListeningTime {
       selected.push([key, rows]); count += rows.length; seconds += next;
     }
     const write = selected.length > 0 || !this.cache.imported;
+    if (keepalive && !write) return;
     const options = write ? { method: 'POST', keepalive, body: {
       username, legacySeconds: this.cache.legacySeconds, intervals: merge(selected.flatMap(([, rows]) => rows)),
     } } : undefined;
