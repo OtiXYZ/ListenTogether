@@ -487,6 +487,7 @@ export class MobileShell {
       const importStatus = samePage ? page.querySelector('.playlist-import-status') : null;
       const inviteBanner = samePage ? page.querySelector('.ms-invite-banner') : null;
       const focused = document.activeElement?.closest('.mobile-shell .ms-page [data-ms-action]');
+      const roomHistorySummaryFocused = samePage && document.activeElement === page.querySelector('.ms-room-history > summary');
       const searchInput = samePage && document.activeElement?.matches(COLLECTION_SEARCH) ? document.activeElement : null;
       const focusAction = focused?.dataset.msAction;
       const focusId = focused?.dataset.msId;
@@ -548,7 +549,7 @@ export class MobileShell {
         const replacement = page.querySelector(COLLECTION_SEARCH);
         replacement?.focus({ preventScroll: true });
         replacement?.setSelectionRange(searchInput.selectionStart, searchInput.selectionEnd, searchInput.selectionDirection);
-      } else if (focusAction) {
+      } else if (focusAction || roomHistorySummaryFocused) {
         const replacement = [...page.querySelectorAll('[data-ms-action]')].find(b => b.dataset.msAction === focusAction && b.dataset.msId === focusId && b.dataset.msTab === focusTab && b.dataset.msView === focusView && !b.disabled);
         const shelf = focused?.closest('[data-home-shelf]')?.dataset.homeShelf;
         const feedbackSection = shelf && page.querySelector(`[data-home-shelf="${shelf}"]`);
@@ -556,7 +557,15 @@ export class MobileShell {
           ? (feedbackSection?.querySelector('[data-ms-action="undo-discovery"]') || feedbackSection?.querySelector('h2'))
           : null;
         const back = focused?.closest('.ms-home-feed-page') ? page.querySelector('.ms-detail-header [data-ms-action="back"]') : null;
-        (replacement || nextDiscovery || back)?.focus({ preventScroll: true });
+        const roomAction = samePage && (roomHistorySummaryFocused || focusAction === 'add-room-history')
+          ? page.querySelector('.ms-room-history > summary')
+          : samePage && focusAction === 'add-room-suggestion'
+            ? page.querySelector('.ms-room-suggestions [data-ms-action="add-room-suggestion"]:not(:disabled)')
+              || page.querySelector('.ms-room-actions [data-ms-action="search"]')
+            : null;
+        const restored = replacement || nextDiscovery || back;
+        if (restored) restored.focus({ preventScroll: true });
+        else roomAction?.focus({ preventScroll: roomHistorySummaryFocused });
       }
     }
     this.voteProgress.update(this.root.querySelector('.ms-page .ms-vote'), state);
