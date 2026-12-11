@@ -106,6 +106,7 @@ const PAGE_SCROLL_AREA = [
   '.ms-main:not(.ms-room-page, .ms-room-info-page, .ms-library-page)',
 ].join(', ');
 const pageScrollAreas = page => [page, ...page.querySelectorAll(PAGE_SCROLL_AREA)];
+const MAX_GLASS_TRACK_ROWS = 100;
 const TITLE_SCROLL_PIXELS_PER_SECOND = 30;
 const COLLECTION_SEARCH = '.ms-collection-filter input';
 const REPEAT_LABELS = { off: '播完停止', all: '列表循环', one: '单曲循环' };
@@ -1087,7 +1088,7 @@ export class MobileShell {
       ${note ? `<p class="ms-import-note" role="status">${note}</p>` : ''}
       ${filter}
       ${opening ? '<div class="playlist-opening" role="status"><span class="playlist-spinner" aria-hidden="true"></span>正在更新歌单…</div>'
-        : ids.length ? `<div class="ms-tracks" id="ms-collection-results">${ids.map((id, index) => this.trackRow(id, index, {
+        : ids.length ? `<div class="ms-tracks" id="ms-collection-results"${ids.length > MAX_GLASS_TRACK_ROWS ? ' data-tp-glass-ignore' : ''}>${ids.map((id, index) => this.trackRow(id, index, {
           track: catalog.get(id) || playlist?.tracks[index],
           preview: bilibili, playlistId: collectionId, customPlaylistId: custom ? playlist.id : '',
         })).join('')}</div><p class="ms-collection-no-results" hidden>没有匹配的歌曲</p>` : empty}
@@ -1376,7 +1377,7 @@ export class MobileShell {
         ${icon(this.inRoom ? 'room' : 'music')}
       </button>` : ''}
       ${queue.length ? `<div class="ms-sheet-queue">
-        <div class="ms-sheet-list">${rows}</div>
+        <div class="ms-sheet-list"${queue.length > MAX_GLASS_TRACK_ROWS ? ' data-tp-glass-ignore' : ''}>${rows}</div>
       </div>` : ''}
       ${this.renderRoomSuggestions()}
       ${count || current ? `<div class="ms-sheet-footer"><button class="ms-primary" data-ms-action="search">${icon('plus')}${random ? '添加到点歌池' : this.inRoom ? '继续点歌' : '搜索歌曲'}</button></div>`
