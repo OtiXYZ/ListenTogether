@@ -730,8 +730,12 @@ export class PlatformAuth {
 
   async loadQQRecommendation() {
     if (this.destroyed || this.qqRecommendationLoading || this.qqRecommendationMutation) return;
+    const panel = this.qqRecommendationPanel;
+    const retryFocused = panel.querySelector('[data-pa-action="recommendation-refresh"]') === document.activeElement;
     this.qqRecommendationLoading = true;
     this.renderQQRecommendation();
+    const loadingFocus = retryFocused ? panel.querySelector('h3') : null;
+    loadingFocus?.focus({ preventScroll: true });
     try {
       this.qqRecommendation = await this.recommendationRequest(QQ_RECOMMENDATION_PATH);
       if (!this.destroyed) this.onRecommendationAuthorization?.(this.qqRecommendation);
@@ -739,7 +743,11 @@ export class PlatformAuth {
       this.qqRecommendation = { status: 'unavailable' };
     } finally {
       this.qqRecommendationLoading = false;
-      if (!this.destroyed) this.renderQQRecommendation();
+      if (!this.destroyed) {
+        const restoreFocus = this.dialog.open && document.activeElement === loadingFocus;
+        this.renderQQRecommendation();
+        if (restoreFocus) (panel.querySelector('[data-pa-action="recommendation-refresh"], input') || panel.querySelector('h3'))?.focus({ preventScroll: true });
+      }
     }
   }
 
@@ -919,13 +927,20 @@ export class PlatformAuth {
 
   prepareChallengePresentation() {
     if (this.destroyed || this.challengePresentation || !this.dialog.open) return;
-    const app = this.dialog.ownerDocument?.querySelector('#app');
-    this.challengePresentation = { app, inert: app?.inert, style: this.dialog.getAttribute('style'), slide: this.dialog.dataset?.dialogSlide };
+    const document = this.dialog.ownerDocument;
+    const app = document.querySelector('#app');
+    const settings = document.querySelector('.ms-profile-dialog[open]:modal');
+    this.challengePresentation = { app, inert: app?.inert, settings, style: this.dialog.getAttribute('style'), slide: this.dialog.dataset.dialogSlide };
     if (app) app.inert = true;
     // Official popup portals can attach to body. Release native top-layer modality,
-    // rather than trying to force SDK DOM through it with z-index overrides.
+    // including the Settings dialog that may still be underneath this one.
     ++this.ignoreCloseEvents;
     this.dialog.close();
+    if (settings) {
+      settings.close();
+      // Keep Settings mounted so its scroll position and controls survive verification.
+      settings.show();
+    }
     if (this.dialog.dataset?.dialogSlide) clearSlide(this.dialog);
     Object.assign(this.dialog.style, { position: 'fixed', inset: '0', margin: 'auto', zIndex: '80' });
     this.dialog.show();
@@ -935,15 +950,23 @@ export class PlatformAuth {
     const previous = this.challengePresentation;
     if (!previous) return;
     this.challengePresentation = null;
-    if (this.dialog.open) { ++this.ignoreCloseEvents; this.dialog.close(); }
+    const wasOpen = this.dialog.open;
+    if (wasOpen) { ++this.ignoreCloseEvents; this.dialog.close(); }
     if (previous.style === null) this.dialog.removeAttribute('style'); else this.dialog.setAttribute('style', previous.style);
     if (previous.app) previous.app.inert = previous.inert;
-    if (reopen && !this.destroyed && this.manager.active) {
+    if (previous.settings?.isConnected && previous.settings.open) {
+      previous.settings.close();
+      previous.settings.showModal();
+      previous.settings.querySelector('[data-ms-action="accounts"]')?.focus({ preventScroll: true });
+    }
+    if (reopen && wasOpen && !this.destroyed && this.manager.active) {
       this.dialog.showModal();
       if (previous.slide) {
         this.dialog.dataset.dialogSlide = previous.slide;
         this.dialog.classList.add('dialog-slide-visible');
       }
+      (this.dialog.querySelector('[data-pa-action="challenge"]')
+        || this.dialog.querySelector('[data-pa-focus-platform="netease"]'))?.focus({ preventScroll: true });
     }
   }
 
