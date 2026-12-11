@@ -1741,7 +1741,7 @@ export class MobileShell {
       return;
     }
     if (action === 'solo-search') {
-      this.callbacks.onSearch?.({ scope: 'global', solo: true });
+      this.callbacks.onSearch?.({ scope: 'global', solo: true, opener: button });
       return;
     }
     if (action === 'home-music-section') {
@@ -1763,6 +1763,7 @@ export class MobileShell {
         addToPlaylist: button.hasAttribute('data-ms-add-to-playlist'),
         roomSheet: this.inRoom && !button.dataset.msPlaylistId && button.dataset.msSearchScope !== 'local',
         solo: !this.inRoom && !button.hasAttribute('data-ms-add-to-playlist'),
+        opener: button,
       });
       else this.callbacks[{
         import: 'onImport', 'create-playlist': 'onCreatePlaylist', settings: 'onSettings', info: 'onInfo',
