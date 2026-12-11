@@ -79,6 +79,7 @@ const sourceSharingPlatforms = [['netease', '网易云'], ['qq', 'QQ 音乐'], [
 let mobileShell=null,platformAuth=null,bilibiliLibrary=null;
 let returningToLogin=false;
 let passwordAuth=false;
+let previewPasswordEntry = false;
 let starterTracks=[], soloPlayIntent=null, selectingSolo=false, roomInvite=null;
 const inviteCacheKey = 'tongpin.room-invite';
 let pendingRoomInvite = readRoomInvite(new URL(location.href));
@@ -446,11 +447,22 @@ function accountInviteText() {
   return pendingRoomInvite.name ? '登录后即可加入「' + pendingRoomInvite.name + '」。' : '登录后即可加入邀请的房间。';
 }
 
+const loginTitle = iosShell ? '好久不见，来听歌吧。' : '登录同频';
+
+function accountPasswordField({ settingPassword = false, creatingPassword = false, optional = false } = {}) {
+  return `
+    <label class="form-label" for="account-password">${settingPassword ? '新密码' : '密码'}</label>
+    <input class="text-input" id="account-password" name="password" type="password"
+      autocomplete="${creatingPassword ? 'new-password' : 'current-password'}" maxlength="256"
+      ${optional ? 'placeholder="正式站密码（test 可留空）"' : 'required'}
+      ${creatingPassword ? 'aria-describedby="account-password-length"' : ''}/>`;
+}
+
 function accountPasswordForm({ mode = 'login', username = '', signedIn = false, message = '' } = {}) {
   const registering = mode === 'register';
   const settingPassword = mode === 'setup';
   const creatingPassword = registering || settingPassword;
-  const title = settingPassword ? '为原账号设置密码' : registering ? '注册同频' : '好久不见，来听歌吧。';
+  const title = settingPassword ? '为原账号设置密码' : registering ? '注册同频' : loginTitle;
   const invite = accountInviteText();
   const note = settingPassword
     ? (signedIn ? '完成后继续使用同频，原有歌单和收藏会保留。' : '请在注册或已登录过原账号的设备上继续。')
@@ -463,10 +475,7 @@ function accountPasswordForm({ mode = 'login', username = '', signedIn = false, 
       <label class="form-label" for="username">用户名</label>
       <input class="text-input" id="username" name="username" autocomplete="username" maxlength="${registering ? 16 : 60}"
         value="${esc(username)}" required${signedIn ? ' readonly' : ''}/>
-      <label class="form-label" for="account-password">${settingPassword ? '新密码' : '密码'}</label>
-      <input class="text-input" id="account-password" name="password" type="password"
-        autocomplete="${creatingPassword ? 'new-password' : 'current-password'}" maxlength="256" required
-        ${creatingPassword ? 'aria-describedby="account-password-length"' : ''}/>
+      ${accountPasswordField({ settingPassword, creatingPassword })}
       ${creatingPassword ? `
         <p class="account-password-length" id="account-password-length">使用 12 至 128 个字符。</p>
         <label class="form-label" for="confirm-account-password">确认密码</label>
@@ -488,15 +497,17 @@ function renderLogin(account = {}){
   clearAndroidMediaState();
   clearWebMediaState();
   document.body.classList.remove('is-playing','session-active','responsive-listening-ui');
+  const invite = accountInviteText();
   // The shipped Android shell recognizes #login-form as ready for interaction.
-  const panel = passwordAuth ? `${accountPasswordForm(account)}${deviceMusicButton()}` : `
+  const panel = passwordAuth ? accountPasswordForm(account) : `
     <form id="login-form" class="login-form">
       <span class="room-eyebrow">WELCOME TO OUR LITTLE ROOM</span>
-      <h2>好久不见，来听歌吧。</h2>
-      <p>${pendingRoomInvite?.code ? '登录后即可加入' + esc(pendingRoomInvite.name ? '「' + pendingRoomInvite.name + '」' : '邀请的房间') + '。' : '输入你的名字，打开个人音乐首页。'}</p>
+      <h2>${loginTitle}</h2>
+      ${invite || iosShell ? `<p>${esc(invite || '输入你的名字，打开个人音乐首页。')}</p>` : ''}
       ${openInviteInAppButton()}
-      <label class="form-label" for="username">你的名字</label>
+      <label class="form-label" for="username">${previewPasswordEntry ? '用户名' : '你的名字'}</label>
       <input class="text-input" id="username" name="username" autocomplete="username" maxlength="24" placeholder="例如：听众" required autofocus/>
+      ${previewPasswordEntry ? accountPasswordField({ optional: true }) : ''}
       <p class="form-error" id="login-error" role="alert"></p>
       <button type="submit" class="button primary wide">登录 ${icon('arrow')}</button>
       <p class="login-note">歌单和收藏跟着你的名字保存。</p>
@@ -510,10 +521,11 @@ function renderLogin(account = {}){
       </div>
       <p class="form-error" id="register-error" role="alert"></p>
       <p class="login-note" id="register-note">每台设备每 24 小时可以注册一个名字。</p>
-    </form>
-    ${deviceMusicButton()}`;
+    </form>`;
   const download = legacyAndroidUpdate ? `<a class="login-apk-download" href="${ANDROID_DOWNLOAD_URL}">下载新版 APK</a>` : '';
-  $('#app').innerHTML=`<main class="login-layout"><section class="login-art"><a class="brand" href="${homePath}">${brand}<div><div class="brand-name">同频</div><p class="brand-sub">TOGETHER IN TUNE</p></div></a><div class="login-art-copy"><span class="label">GOOD MUSIC, GOOD COMPANY.</span><h1>把耳机里的世界，<br>分你一半。</h1><p>一个房间，几位朋友。<br>让喜欢的歌，陪我们待一会儿。</p><div class="login-platforms">${badge('netease')}${badge('qq')}</div></div><div class="login-record" aria-hidden="true"><span>同频<br><small>SIDE A · TOGETHER</small></span></div><span class="login-art-footer">A LITTLE MUSIC, A LITTLE CLOSER.</span></section><section class="login-panel">${panel}${download}<span class="login-footer">同频 · 因为音乐，所以靠近。</span></section></main>`;
+  const panelContents = `${panel}${deviceMusicButton()}${download}<span class="login-footer">同频 · 因为音乐，所以靠近。</span>`;
+  const loginPanel = iosShell ? panelContents : `<div class="login-panel-content">${panelContents}</div>`;
+  $('#app').innerHTML=`<main class="login-layout"><section class="login-art"><a class="brand" href="${homePath}">${brand}<div><div class="brand-name">同频</div><p class="brand-sub">TOGETHER IN TUNE</p></div></a><div class="login-art-copy"><span class="label">GOOD MUSIC, GOOD COMPANY.</span><h1>把耳机里的世界，<br>分你一半。</h1><p>一个房间，几位朋友。<br>让喜欢的歌，陪我们待一会儿。</p><div class="login-platforms">${badge('netease')}${badge('qq')}</div></div><div class="login-record" aria-hidden="true"><span>同频<br><small>SIDE A · TOGETHER</small></span></div><span class="login-art-footer">A LITTLE MUSIC, A LITTLE CLOSER.</span></section><section class="login-panel">${loginPanel}</section></main>`;
 }
 
 document.addEventListener('click', event => {
@@ -538,6 +550,7 @@ async function startupRequest(path, options, timeoutMs) {
 async function readSession() {
   const session = await startupRequest('/api/session?space=solo', undefined, androidShell ? 6000 : 12000);
   passwordAuth = session.passwordAuth === true;
+  previewPasswordEntry = !iosShell && session.previewPasswordEntry === true;
   return session;
 }
 
@@ -2147,7 +2160,10 @@ document.addEventListener('submit',async event=>{
     if(form.id==='login-form'){
       $('#login-error').textContent='';
       button.textContent='正在进入…';
-      await startupRequest('/api/login?space=solo', { method: 'POST', body: { username: $('#username').value.trim() } }, 10000);
+      const username = form.elements.username.value.trim();
+      const password = form.elements.password?.value;
+      const credentials = password ? { username, password } : { username };
+      await startupRequest('/api/login?space=solo', { method: 'POST', body: credentials }, 10000);
       clearSessionVolume();
       if (androidShell) await openAndroidRoom(); else await openBrowserRoom();
     }

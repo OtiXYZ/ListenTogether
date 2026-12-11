@@ -887,8 +887,80 @@ html[data-tongpin-glass] .lyrics-page .lp-tools { max-width: 100%; }
 .login-layout .login-art h1 { letter-spacing: -.045em; line-height: 1.24; font-size: clamp(28px, 4.4vw, 63px); }
 .login-layout .login-art-copy > .label, .login-layout .login-art-footer { display: none; }
 .login-layout .login-panel { background: var(--tg-page); }
-.login-layout .login-form h2 { font-size: clamp(23px, 3.4vw, 37px); line-height: 1.18; letter-spacing: -.035em; }
-.login-layout .login-form .form-label { margin-block: 23px 8px; }
+.login-layout .login-panel:has(> .login-panel-content) {
+  padding: clamp(26px, 4vw, 68px);
+  background:
+    radial-gradient(ellipse at 8% 24%, color-mix(in srgb, var(--theme-accent) 10%, transparent), transparent 68%),
+    var(--tg-page, var(--theme-canvas));
+}
+.login-panel-content {
+  display: flex;
+  flex-direction: column;
+  gap: 19px;
+  width: min(100%, 434px);
+  margin-inline: auto;
+  padding: clamp(24px, 2.6vw, 36px);
+  border: 1px solid var(--theme-line);
+  border-radius: 28px;
+  background: var(--theme-panel);
+  box-shadow: 0 20px 55px color-mix(in srgb, var(--theme-ink) 8%, transparent);
+}
+.login-panel-content .login-form {
+  max-width: none;
+  margin: 0;
+}
+.login-panel-content .login-form h2 {
+  margin: 0 0 23px;
+  font-size: clamp(27px, 2.45vw, 36px);
+  font-weight: 720;
+  line-height: 1.16;
+  letter-spacing: -.035em;
+}
+.login-panel-content :is(.room-eyebrow, .login-divider, .login-footer),
+.login-panel-content .login-form .login-note {
+  display: none;
+}
+.login-panel-content .form-label {
+  margin: 0 0 7px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.login-panel-content .login-form .form-label:not(:first-of-type) { margin-top: 14px; }
+.login-panel-content .text-input {
+  height: 48px;
+  border-radius: 13px;
+  background: var(--theme-soft);
+  font-size: 14px;
+}
+.login-panel-content .text-input::placeholder { color: var(--theme-subtle); opacity: 1; }
+.login-panel-content .form-error { margin: 8px 0 0 !important; }
+.login-panel-content .form-error:empty { margin: 0 !important; }
+.login-panel-content .login-form .button.primary {
+  width: 100%;
+  min-height: 48px;
+  margin-top: 15px;
+  font-size: 14px;
+}
+.login-panel-content .register-form {
+  padding-top: 18px;
+  border-top: 1px solid var(--theme-line);
+}
+.login-panel-content .register-form .button { min-height: 48px; }
+.login-panel-content .register-form .login-note { margin: 9px 0 0 !important; }
+.login-panel-content .account-auth-actions {
+  gap: 8px;
+  margin-top: 14px;
+}
+.login-panel-content .account-auth-actions .button {
+  min-height: 40px;
+  padding-inline: 11px;
+}
+.login-panel-content > .button {
+  align-self: flex-start;
+  min-height: 40px;
+  padding-inline: 15px;
+  text-decoration: none;
+}
 @media (max-width: 650px) {
   .login-layout .login-art {
     min-height: calc(198px + var(--tp-safe-top, 0px));
@@ -900,4 +972,13 @@ html[data-tongpin-glass] .lyrics-page .lp-tools { max-width: 100%; }
   .login-layout .login-art-copy > p { display: none; }
   .login-layout .login-art .login-record { width: 240px; height: 240px; bottom: -111px; right: -110px; }
   .login-layout .login-panel { min-height: calc(100dvh - 217px); padding: 28px 24px 19px; }
+  .login-layout .login-panel:has(> .login-panel-content) {
+    justify-content: flex-start;
+    padding: 18px 16px calc(18px + var(--tp-safe-bottom, 0px));
+  }
+  .login-panel-content {
+    gap: 16px;
+    padding: 22px;
+    border-radius: 22px;
+  }
 }
