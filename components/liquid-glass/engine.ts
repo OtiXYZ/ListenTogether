@@ -264,6 +264,7 @@ export type GlassView = {
 
 export type GlassEngine = {
   dispose: () => void
+  isAvailable: () => boolean
   add: (view: GlassView) => void
   remove: (view: GlassView) => void
   /** Schedule a frame (call after changing state the springs read). */
@@ -3138,6 +3139,7 @@ function createEngine(): GlassEngine | null {
   }, { signal })
 
   return {
+    isAvailable: () => !dead,
     dispose: () => {
       dead = true
       events.abort()
@@ -3207,7 +3209,8 @@ let engine: GlassEngine | null | undefined
 export function getGlassEngine(): GlassEngine | null {
   if (typeof window === 'undefined') return null
   if (engine === undefined) engine = createEngine()
-  return engine
+  // Keep a lost engine available for disposal. New views need their CSS fallback.
+  return engine?.isAvailable() ? engine : null
 }
 
 /** Releases the shared renderer when no glass surface is mounted. */
