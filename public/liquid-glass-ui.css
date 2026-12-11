@@ -506,10 +506,6 @@ tongpin-glass-menu { display: block; }
 .tg-track-actions .tg-menu-trigger:focus-visible,
 .tg-menu-fallback summary:focus-visible { outline: 2px solid var(--theme-accent); outline-offset: 3px; }
 .tg-track-actions:has(> tongpin-glass-menu > button) > .tg-menu-fallback { display: none; }
-.tg-track-actions .tg-menu-trigger[data-glass-host][data-glass-ready] {
-  background-color: #17212ec9 !important;
-  border-color: #ffffff78 !important;
-}
 .tg-track-actions .tg-menu-trigger[data-glass-tone="light"] { color: #15202d; }
 @media (hover: hover) and (pointer: fine) {
   .tg-album-shelf .listening-track .tg-track-actions { opacity: .85; }
@@ -532,11 +528,14 @@ tongpin-glass-menu { display: block; }
 .tg-menu-fallback > div svg { width: 14px; height: 14px; }
 .tg-track-menu-popup {
   min-width: 150px;
-  border: 1px solid var(--theme-line);
+  border: 1px solid transparent;
   border-radius: 19px;
   padding: 6px;
-  background: var(--theme-panel);
   color: var(--theme-ink);
+}
+.tg-track-menu-popup[data-glass-popup][data-glass-off] {
+  border-color: var(--theme-line);
+  background: var(--theme-panel);
 }
 .tg-track-menu-popup .tg-track-menu-item { min-height: 38px; padding-inline: 10px; font-size: 13px; color: inherit; }
 .tg-track-menu-popup [data-highlighted] { background: var(--theme-tint); }
