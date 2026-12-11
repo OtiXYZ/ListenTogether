@@ -1421,7 +1421,7 @@
     }
   }
 }
-@media (max-width: 520px) and (max-height: 300px) {
+@media (max-height: 300px) {
   .compact-music-ui .mobile-shell:has(.ms-room-gate) {
     --ms-mini-height: 48px;
     --ms-tabs-height: 56px;
@@ -1430,14 +1430,14 @@
   :where(html:not([data-tongpin-glass])) .compact-music-ui .mobile-shell:has(.ms-room-gate) .ms-tabs {
     padding-block: 1px calc(1px + var(--ms-safe-bottom));
   }
-  .mobile-shell .ms-page:has(> .ms-room-gate) > .ms-header {
+  .compact-music-ui .mobile-shell .ms-page:has(> .ms-room-gate) > .ms-header {
     --ms-header-fade: 12px;
     padding-block: calc(4px + var(--tp-safe-top, env(safe-area-inset-top, 0px))) 4px;
   }
-  .mobile-shell .ms-page:has(> .ms-room-gate) > .ms-header h1 {
+  .compact-music-ui .mobile-shell .ms-page:has(> .ms-room-gate) > .ms-header h1 {
     font-size: 22px;
   }
-  .mobile-shell .ms-page > .ms-header + .ms-room-gate {
+  .compact-music-ui .mobile-shell .ms-page > .ms-header + .ms-room-gate {
     --ms-header-overlap: 12px;
   }
 }
