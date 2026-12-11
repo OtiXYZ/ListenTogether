@@ -252,8 +252,10 @@ export function mountTongpinGlass() {
 
   const paint = () => {
     frame = 0;
-    const color = getComputedStyle(html).getPropertyValue('--theme-accent').trim() || '#416b55';
-    const dark = getComputedStyle(html).colorScheme === 'dark';
+    const theme = getComputedStyle(html);
+    const color = theme.getPropertyValue('--theme-accent').trim() || '#416b55';
+    const checkboxFill = theme.getPropertyValue('--tp-checkbox-fill').trim() || color;
+    const dark = theme.colorScheme === 'dark';
     const content = Array.from(visible, record => {
       if (record.kind === 'segments') {
         return createPortal(renderSegments(record.owner), record.owner, record.id);
@@ -265,7 +267,9 @@ export function mountTongpinGlass() {
       const pane = attachPane(record);
       if (record.widget) {
         const fullPlayer = record.owner.closest('.lyrics-page') !== null;
-        return createPortal(widgetFor(record, dark || fullPlayer, fullPlayer ? '#eee9e1' : color), pane, record.id);
+        const checkbox = record.kind === 'check' && record.widget.type === 'checkbox';
+        const fill = fullPlayer ? '#eee9e1' : color;
+        return createPortal(widgetFor(record, dark || fullPlayer, checkbox ? checkboxFill : fill), pane, record.id);
       }
       return createPortal(
         <GlassLayer {...surfaceProps(record)} pull={false} trigger="[data-tp-glass-control]" />,
