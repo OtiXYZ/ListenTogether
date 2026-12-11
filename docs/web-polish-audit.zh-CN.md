@@ -4,7 +4,7 @@
 
 ## 测试入口与证据
 
-- `output/web-polish/source-inventory.json` 由 `inventory.mjs` 从入口、控件标记和弹窗触发点生成，包含 8 个页面入口、134 个固定控件和弹窗标记及 13 处动态插值。`control-receipt-index.json` 的 134 项均已关联到通过的浏览器用例。账号和原生分支的回执分别标明模拟边界。
+- `output/web-polish/source-inventory.json` 由 `inventory.mjs` 从入口、控件标记和弹窗触发点生成，包含 8 个页面入口、140 个固定控件和弹窗标记及 15 处动态插值。`control-receipt-index.json` 的 140 项均已关联到通过的浏览器用例。账号和原生分支的回执分别标明模拟边界。
 - `node output/web-polish/server-fixture.mjs . 43986` 启动使用模拟平台的本机服务，测试音频的 HTTP Range 同样由夹具处理。`node output/web-polish/browser-audit.mjs http://127.0.0.1:43986 candidate chromium` 运行浏览器验收。最后一个参数可换成 `webkit`，也可以再加正则表达式来选场景。结果按名称和浏览器写入 `output/web-polish/`。
 - [Liquid Glass 变更对照](web-polish-liquid-glass-delta.zh-CN.md) 逐项记录材质、共有修复和独立实验变体的归属。
 
@@ -37,7 +37,13 @@ Chromium 以旧版页面导入 Blob 音频，升级 Service Worker 后离线重�
 
 按用户反馈调整窄屏歌曲行。首页和音乐库的密集操作移到歌名下方，图标缩到 16 px，按钮仍有 44×44 px 命中区。长歌名最多显示两行，320 px 下同一首页样本的歌名宽度从 72 px 增至 224 px。常驻播放器的歌名在 320 px 下从 11 px 加到 13 px 并增加字重。Chromium 和 WebKit 分别用经典与玻璃模式核对 320 和 412 px；`title-*/browser-checks.json` 及相邻图片记录同一曲目的前后变化。
 
-Android 模拟器的 WebView 功能回归通过。SwiftShader 环境的系统截图在玻璃外观下仍偶发出现首页残影或局部裁切，同一页面的渲染器截图可以完整显示。两次单独的样式试验未消除系统截图残影，真机视觉待验。回执和样例见 `android/webview-checks.json`、`android/compositor-comparison.png`、`android/home-glass-css-reload-renderer.png`。
+519、520、521 px 分别核对首页和歌单的标题与操作排列。Chromium 和 WebKit 的两种外观通过 24 项边缘用例。519–521×229 的房间入口为口令和提交按钮留出完整滚动区域，独听音频继续播放。520×220 的歌单导入缩小粘性标题栏，表单使用主题底色，消除导航透影，提交、复选框与关闭按钮通过。注册确认密码在 521×205 仍可聚焦、滚动及修正。模拟安全区和缩小视口的记录见 `boundary-receipt.zh-CN.md`，实体软键盘待验。
+
+共听回顾首次读取和旧页读取分别模拟 HTTP 503 后重试。刷新、翻页、点播和关闭保留键盘焦点，在等待中移到另一个历史条目也能留在该条目。双会话复点按历史序列加入目标歌曲，当时的歌曲时钟连续，两票切歌后双方从 0 秒实际解码播放历史歌曲。见 `room-recaps-{chromium,webkit}/checks.json` 和同名 `-focus-move` 回执。
+
+播放动效选择器的 19 个选项逐项点击、验证预览图解码与选择保存。经典的鼓点、立体运镜的漂浮、群唱的表情包三个条件开关通过，开关和选择期间音频继续，刷新后保留保存项。多次进入动效设置后按 Escape 曾直接关闭整个播放设置，修复后在 Chromium 和 WebKit 均逐级返回。见 `playback-choices-*-checks.json`。沉浸页另有既定的时计、模糊、返回及实际播放回执。
+
+Android SwiftShader 的系统截屏在快速往返滚动后仍可出现首页旧内容残影，「在这台继续听」卡片能使经典、Liquid Glass 和无 WebGL 回退都复现。对应 WebView 渲染器截图的标题、封面、列表和控件完整。试过改画布输出、跳过滚动区的玻璃渲染和禁用 WebGL，残影仍可复现，因此撤销渲染试改。实机视觉待验。见 `android/compositor-replay/continued-listening-surfaces.png` 及 `checks.json`。
 
 ## 动态入口核对
 
@@ -46,6 +52,7 @@ Android 模拟器的 WebView 功能回归通过。SwiftShader 环境的系统截
 | 搜索按用途显示「加入待播」或「加入歌单」，歌单和房间包含各自的范围和 ID | `final-control-cases-*` 的搜索加入歌单、下一首、删除与素材确认，`room-hidden-controls-*` 的在途改名失权，`hidden-room-actions-*` 的房间设置及房间歌单。 |
 | 资料选项、页头按钮、房间操作和空状态引导根据页面生成 | `final-control-cases-*` 的导入、关于、播放说明、头像和改名，`candidate-combined-*` 的空收藏、历史、房间进入和搜索，`room-hidden-controls-*` 的房间信息与听歌页。 |
 | 歌曲行根据播放范围生成单曲播放、打开播放器、从该曲播放和加入或移除待播 | `final-control-cases-*` 的歌单、收藏和待播操作，`hidden-room-actions-*` 的点歌建议、历史重加及横屏末项，`scroll-playback-*.json` 的长歌单滚动和待播。 |
+| 共听回顾按历史播放序列生成复点按钮 | `room-recaps-{chromium,webkit}/checks.json` 记录序列 1 的实际入队和两端播放，`-focus-move` 记录序列 3 在更新时保留焦点。 |
 | 重新查找被渲染替换的搜索、资料、房间切页、收藏及离线播放按钮 | `nested-edge-receipt.zh-CN.md` 的搜索关闭后回焦，`final-control-cases-*` 的资料弹层与我的歌单，`room-hidden-controls-*` 的房间切页和提示，`standalone/after/checks.json` 的离线播放与移除。 |
 
 ## 构建与浏览器证据
@@ -63,7 +70,7 @@ Android 模拟器的 WebView 功能回归通过。SwiftShader 环境的系统截
 
 ## 本地预览与回退
 
-4181 由 `local.tongpin.web-polish-preview` 从候选工作树启动。匿名会话和两个入口的账号表单通过 Chromium 检查。以候选代码 `8a6a073` 在两种地址核对 17 项静态资源，预览库 inode `37922156` 且完整性检查通过。启动与浏览器回执分别在 `output/web-polish/preview-4181-checks.json` 和 `output/web-polish/preview-4181-browser.json`。
+4181 由 `local.tongpin.web-polish-preview` 从候选工作树启动。匿名会话和两个入口的账号表单通过 Chromium 检查。以候选代码 `f6e6676` 在两种地址核对 20 项静态资源，预览库 inode `37922156` 且完整性检查通过。启动与浏览器回执分别在 `output/web-polish/preview-4181-checks.json` 和 `output/web-polish/preview-4181-browser.json`。
 
 回退时移除 `local.tongpin.web-polish-preview`，等 4181 释放后，以 `local.tongpin.liquid-glass-ui-preview` 和原 `TONGPIN_PREVIEW_SOURCE=$HOME/ListenTogether/work/liquid-glass-ui` 重启项目的 `web/.local/shared-preview/serve.mjs`。继续使用同一份预览库，核对两个入口、源文件哈希、数据库 inode 与 `PRAGMA quick_check`。
 
@@ -75,4 +82,4 @@ Android 模拟器的 WebView 功能回归通过。SwiftShader 环境的系统截
 
 ## 周额度
 
-开工时整周已使用 5%，首轮为 6%，浏览器合并检查为 7%，扩展至房间歌单和个人资料保存为 8%，真实 QQ 播放与网易云 H5 核对为 9%，补验会话、断网、日推和歌单导入时为 10%，修复玻璃降级、本地导入后为 12%，核对余下控件及长列表后为 13%，调整歌曲行层级时为 14%。同一窗口于北京时间 12 月 18 日 00:12 重置。账户总用量包含同期工作，按总用量差计算可核实的保守消耗。
+开工时整周已使用 5%，首轮为 6%，浏览器合并检查为 7%，扩展至房间歌单和个人资料保存为 8%，真实 QQ 播放与网易云 H5 核对为 9%，补验会话、断网、日推和歌单导入时为 10%，修复玻璃降级、本地导入后为 12%，核对余下控件及长列表后为 13%，调整歌曲行层级时为 14%，补验短屏、回顾和播放动效后为 15%，收尾核对为 16%。同一窗口于北京时间 12 月 18 日 00:12 重置。账户总用量包含同期工作，按总用量差计算可核实的保守消耗为 11 个百分点。
