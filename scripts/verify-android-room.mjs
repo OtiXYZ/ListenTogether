@@ -120,6 +120,8 @@ const sample = p => p.evaluate(ext => {
   const count = name => events.filter(r => r.type === name).length;
   return { at: Date.now(), t: ms(a.currentTime), target: ms(store.getExpectedPosition()), current,
     queue: s.queue.map(id), version: state.playbackVersion, room: Boolean(state.joinedRoomId), members: state.members.length,
+    votes: s.votes.length, threshold: s.threshold, scope: s.playbackScope, observed: ms(s.outputElapsed),
+    localPause: state.localRoomPaused, handoff: s.soloNeedsTakeover,
     connected: state.connected, intended: state.playing, trusted: state.clockTrusted,
     hidden: document.hidden, online: navigator.onLine, ready: a.readyState, paused: a.paused, muted: a.muted, seeking: a.seeking,
     sourceOk: current > 0 && a.currentSrc.endsWith('/tone-' + (current % 2) + '.' + ext),
@@ -163,13 +165,14 @@ async function measure(stage, ms = 0) {
       await wait(1500);
       await device.locator('.ms-room-hero .ms-vote').click();
       await wait(400);
-      check('first vote kept the current song', (await sample(host)).current === 1);
+      const firstVote = await sample(host);
+      check('first vote kept the current song', firstVote.current === 1 && firstVote.votes === 1 && firstVote.threshold === 2);
       await lock();
       report.before = await both();
     }
     await cut(true);
     report.downAt = Date.now();
-    const probeResults = await Promise.all([device, host].map(probe));
+    const probeResults = report.downCodes = await Promise.all([device, host].map(probe));
     check('only device unreachable', [0, 503].includes(probeResults[0]) && probeResults[1] === 204);
     let changed = false;
     while (Date.now() - report.downAt < ms) {
@@ -186,6 +189,8 @@ async function measure(stage, ms = 0) {
     report.service = service();
     report.available = Date.now();
     await cut(false);
+    report.upCodes = await Promise.all([device, host].map(probe));
+    check('both reachable', report.upCodes.every(code => code === 204));
     const last = report.offline.at(-1);
     check('screen off, stable peer', !awake() && last.a.hidden && report.offline.every(r => healthy(r.b) || r.at >= report.command));
     check('outage state', !last.a.online && last.a.paused === (ms > 5000));
@@ -207,6 +212,9 @@ async function measure(stage, ms = 0) {
   check('moving same-version clocks', Boolean(report.resumeMs) && report.delta.n >= 12);
   const advanced = stage === 'vote' || stage === 'visible';
   check('end state, title and tone', active(end) && end.a.current === (advanced ? 2 : 1));
+  check('room retained', [end.a, end.b].every(v => v.scope === 'room' && v.members === 2 && v.votes === 0
+    && v.threshold === 2 && !v.handoff && !v.localPause));
+  check('expected playback version', end.a.version === report.before.a.version + Number(stage === 'seek' || stage === 'vote'));
   check('queue order', end.a.queue.join(',') === (advanced ? '3,4' : '2,3,4'));
   if (ms && stage !== 'vote') {
     check('peer not interrupted', report.before.b.pauses === end.b.pauses && report.before.b.loads === end.b.loads);
