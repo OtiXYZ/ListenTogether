@@ -782,6 +782,34 @@ test('unavailable media refreshes metadata once and never advances the queue', a
   player.destroy();
 });
 
+test('a sync tick between the physical end and its queued event never restarts the finished audio', async t => {
+  const client = new FakeClient({ playing: true, connected: true, playbackVersion: 2 });
+  const audio = new FakeAudio();
+  audio.readyState = 4;
+  const player = new AudioPlayer(client, { audio, syncInterval: 0 });
+  t.after(() => player.destroy());
+  await flush();
+  const starts = audio.plays;
+  audio.currentTime = audio.duration;
+  audio.ended = audio.paused = true;
+  client.emit({ expectedPosition: audio.duration });
+  audio.dispatchEvent(new Event('canplay'));
+  await flush();
+  assert.equal(audio.plays, starts);
+  assert.equal(audio.paused, true);
+  audio.dispatchEvent(new Event('ended'));
+  audio.dispatchEvent(new Event('ended'));
+  await flush();
+  assert.equal(client.calls.filter(([key]) => key === 'ended').length, 1);
+  assert.equal(client.calls.filter(([key]) => key === 'history').length, 1);
+  // The same track can legitimately restart on a new timeline.
+  audio.ended = false;
+  client.emit({ expectedPosition: 0, playbackVersion: 3 });
+  await flush();
+  assert.equal(audio.currentTime, 0);
+  assert.equal(audio.plays, starts + 1);
+});
+
 test('expected concurrent playback-end conflicts do not surface as media errors', async () => {
   for (const code of ['stale-playback', 'not-ended', 'room-busy']) {
     const client = new FakeClient({ playing: true, expectedPosition: 100 });
