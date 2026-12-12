@@ -1,10 +1,13 @@
 // Only for build-android-playback-fixture.sh. Usage:
 // node scripts/serve-android-continuity.mjs <QA-directory> [song-seconds]
 // Run verify-android-session.mjs to sign in, then verify-android-background.mjs.
+// Optional TONGPIN_QA_AUDIO=aac uses a 44.1 kHz AAC fixture (macOS afconvert).
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { createServer } from 'node:https';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createLocalServer } from '../server/local-server.js';
 import { createHandler } from '../server/api.js';
@@ -13,6 +16,8 @@ const [directory, seconds = '90'] = process.argv.slice(2);
 assert.ok(directory);
 assert.ok(Number.isInteger(+seconds) && +seconds >= 15 && +seconds <= 600);
 const duration = +seconds;
+const aac = process.env.TONGPIN_QA_AUDIO === 'aac';
+const extension = aac ? 'm4a' : 'wav';
 const key = await readFile(join(directory, 'fixture.key'));
 const cert = await readFile(join(directory, 'fixture.crt'));
 const fixture = 'http://127.0.0.1:45201';
@@ -25,7 +30,7 @@ const songs = platform => Array.from({ length: 12 }, (_, i) => {
 });
 
 function tone(hz) {
-  const rate = 8000;
+  const rate = aac ? 44100 : 8000;
   const bytes = Buffer.alloc(44 + rate * 2 * duration);
   bytes.write('RIFF');
   bytes.writeUInt32LE(bytes.length - 8, 4);
@@ -45,7 +50,18 @@ function tone(hz) {
   return bytes;
 }
 
-const waves = [tone(220), tone(262)];
+async function encode(hz) {
+  const samples = tone(hz);
+  if (!aac) return samples;
+  const work = await mkdtemp(join(tmpdir(), 'tongpin-android-tone-'));
+  try {
+    const input = join(work, 'samples.wav'), output = join(work, 'samples.m4a');
+    await writeFile(input, samples);
+    execFileSync('/usr/bin/afconvert', ['-f', 'm4af', '-d', 'aac', input, output]);
+    return await readFile(output);
+  } finally { await rm(work, { recursive: true, force: true }); }
+}
+const waves = [await encode(220), await encode(262)];
 const handler = createHandler({
   requireAccountPassword: true,
   searchTracks: async (_, { platform }) => {
@@ -56,11 +72,14 @@ const handler = createHandler({
   homeDaily: async platform => ({ status: 'ready', tracks: songs(platform) }),
   similarTracks: async () => songs('netease'),
   fetchLyrics: async () => ({ lrc: '[00:00.00]隔离试听' }),
-  resolveTrack: async track => ({
-    kind: 'full', expiresAt: Date.now() + 900_000,
-    url: android + '/music/tone-' + (parseInt(track.id.slice(-1), 10) % 2) + '.wav',
-    quality: { level: 'standard', format: 'WAV', bitrate: 128000 },
-  }),
+  resolveTrack: async track => {
+    const index = Number(track.id.at(-1)) % 2;
+    return {
+      kind: 'full', expiresAt: Date.now() + 900_000,
+      url: android + '/music/tone-' + index + '.' + extension,
+      quality: { level: 'standard', format: aac ? 'AAC' : 'WAV', bitrate: aac ? Math.round(waves[index].length * 8 / duration) : 128000 },
+    };
+  },
 });
 const app = createLocalServer({
   dbPath: ':memory:', handler,
@@ -69,22 +88,32 @@ const app = createLocalServer({
 const [handleRequest] = app.server.listeners('request');
 app.server.removeListener('request', handleRequest);
 let offline = false;
+let deviceOnly = false;
+const deviceStreams = new Set();
 app.server.on('request', (incoming, response) => {
   const url = new URL(incoming.url, fixture);
   if (incoming.method === 'POST' && url.pathname === '/audit-offline-server') {
     offline = url.searchParams.get('unavailable') === '1';
+    deviceOnly = url.searchParams.get('target') === 'device';
+    if (offline && deviceOnly) for (const stream of deviceStreams) stream.destroy();
     return response.writeHead(204).end();
   }
-  if (offline) return response.writeHead(503).end();
+  // The optional desktop witness in verify-android-room.mjs stays online.
+  const device = incoming.headers['x-tongpin-qa-peer'] !== 'desktop';
+  if (offline && (!deviceOnly || device)) return response.writeHead(503).end();
+  if (device && url.pathname === '/api/room/events') {
+    deviceStreams.add(response);
+    response.once('close', () => deviceStreams.delete(response));
+  }
   if (url.pathname === '/api/audit-mobile-check') return response.writeHead(204).end();
-  const index = /^\/tone-([01])\.wav$/.exec(url.pathname)?.[1];
-  if (!index) return handleRequest(incoming, response);
+  const index = /^\/tone-([01])\.(?:wav|m4a)$/.exec(url.pathname)?.[1];
+  if (!index || !url.pathname.endsWith('.' + extension)) return handleRequest(incoming, response);
   const wave = waves[index];
   const range = /^bytes=(\d+)-(\d*)$/.exec(incoming.headers.range || '');
   const start = Number(range?.[1] || 0);
   const end = range?.[2] ? Math.min(wave.length - 1, Number(range[2])) : wave.length - 1;
   if (start > end) return response.writeHead(416, { 'Content-Range': 'bytes */' + wave.length }).end();
-  const headers = { 'Content-Type': 'audio/wav', 'Accept-Ranges': 'bytes', 'Content-Length': end - start + 1 };
+  const headers = { 'Content-Type': aac ? 'audio/mp4' : 'audio/wav', 'Accept-Ranges': 'bytes', 'Content-Length': end - start + 1 };
   if (range) headers['Content-Range'] = `bytes ${start}-${end}/${wave.length}`;
   response.writeHead(range ? 206 : 200, headers).end(incoming.method === 'HEAD' ? undefined : wave.subarray(start, end + 1));
 });
