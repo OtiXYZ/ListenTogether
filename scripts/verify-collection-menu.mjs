@@ -36,7 +36,14 @@ try {
       assert.ok(await trigger.evaluate(el => el === document.activeElement));
     };
     await row.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
-    await trigger.press('Enter');
+    // After a fast scroll the fallback and the hydrated button can trade
+    // visibility between locator resolution and focus. Traverse like a
+    // keyboard user and verify where Enter is going before sending it.
+    await row.locator('button').first().focus();
+    // macOS WebKit skips buttons with plain Tab under the default OS setting.
+    await page.keyboard.press(engine === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab');
+    assert.ok(await trigger.evaluate(el => el === document.activeElement));
+    await page.keyboard.press('Enter');
     await menu.waitFor();
     await page.waitForTimeout(300);
     const heights = await menu.evaluate(el => Array.from(el.querySelectorAll('button,[role=menuitem]'),
