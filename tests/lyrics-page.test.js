@@ -139,7 +139,7 @@ test('immersive artwork falls back to the scoped proxy and stops after the place
   assert.equal(image.src, proxy);
   assert.equal(image.hidden, false);
   page.recoverArtwork(image);
-  assert.equal(image.src, appURL('assets/orange-sea.svg'));
+  assert.equal(image.src, appURL('assets/favicon.svg'));
   assert.equal(image.hidden, true);
   Object.freeze(image);
   page.recoverArtwork(image);
@@ -170,7 +170,11 @@ test('immersive artwork with no proxy falls back to the placeholder', () => {
     classList: { contains: () => false },
   };
   page.recoverArtwork(image);
-  assert.equal(image.src, appURL('assets/orange-sea.svg'));
+  assert.equal(image.src, appURL('assets/favicon.svg'));
+  assert.equal(image.alt, '暂无专辑封面');
+  assert.equal(image.dataset.artworkPlaceholder, '');
+  page.requestArtwork(image, 'https://example.com/later.jpg');
+  assert.equal(image.dataset.artworkPlaceholder, undefined);
   assert.equal(page.safeImage(''), '');
   assert.equal(page.safeImage('javascript:alert(1)'), '');
 });

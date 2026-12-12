@@ -2405,7 +2405,8 @@ document.addEventListener('load', event => {
 window.addEventListener('resize', () => refreshHomeCoverContrast(document));
 document.addEventListener('error', event => {
   const image = event.target;
-  if (!(image instanceof HTMLImageElement) || image.matches('.lp-art') || image.closest('.platform-auth-dialog') || image.src === appURL('assets/favicon.svg')) return;
+  // Both layers belong to the immersive player's scoped artwork retry.
+  if (!(image instanceof HTMLImageElement) || image.matches('.lp-art, .lp-art-haze') || image.closest('.platform-auth-dialog') || image.src === appURL('assets/favicon.svg')) return;
   if (image.parentElement?.classList.contains('listening-platform-photo')) {
     image.parentElement.hidden = true;
     image.closest('.listening-platform-card')?.removeAttribute('data-has-cover');

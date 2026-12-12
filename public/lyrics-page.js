@@ -664,12 +664,10 @@ export class LyricsPage {
       this.loadedArtworkProxy = proxy;
       const art = this.$('.lp-art');
       art.alt = `${track.album || track.title} 专辑封面`;
-      const placeholder = appURL('assets/orange-sea.svg');
-      const source = cover || proxy || placeholder;
+      const source = cover || proxy || appURL('assets/favicon.svg');
       for (const image of [art, this.$('.lp-art-haze')]) {
         if (!image) continue;
         image.dataset.artworkProxy = proxy;
-        if (image !== art) image.hidden = source === placeholder;
         this.requestArtwork(image, source);
       }
       void this.applyArtwork(cover, proxy);
@@ -812,6 +810,12 @@ export class LyricsPage {
     // The browser may continue to paint the last successful image while
     // loading the next src. Hide both the old cover and its backdrop.
     image.dataset.artworkPending = '';
+    const placeholder = source === appURL('assets/favicon.svg');
+    if (image.classList?.contains('lp-art-haze')) image.hidden = placeholder;
+    else if (placeholder) {
+      image.dataset.artworkPlaceholder = '';
+      image.alt = '暂无专辑封面';
+    } else delete image.dataset.artworkPlaceholder;
     image.src = source;
     this.showLoadedArtwork(image);
   }
@@ -824,11 +828,10 @@ export class LyricsPage {
 
   recoverArtwork(image) {
     if (image.complete === false || image.naturalWidth > 0) return;
-    const placeholder = appURL('assets/orange-sea.svg');
+    const placeholder = appURL('assets/favicon.svg');
     if (image.src === placeholder) return;
     const proxy = image.dataset.artworkProxy;
     const source = proxy && image.src !== proxy ? proxy : placeholder;
-    if (image.classList.contains('lp-art-haze')) image.hidden = source === placeholder;
     this.requestArtwork(image, source);
   }
 
@@ -837,7 +840,7 @@ export class LyricsPage {
     const controller = this.paletteAbort = new AbortController();
     this.setArtworkPalette(NEUTRAL_ARTWORK_COLORS, false);
     for (const source of new Set([cover, proxy])) {
-      if (!source) continue;
+      if (!source || source === appURL('assets/favicon.svg')) continue;
       const palette = await extractArtworkPalette(source, {
         signal: controller.signal,
         timeoutMs: proxy && source !== proxy ? 1800 : undefined,

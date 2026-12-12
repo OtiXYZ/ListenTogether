@@ -42,7 +42,8 @@ async function observe(page, name, prefix) {
       waitingIcon: (pending?.getBoundingClientRect().width ?? 0) > 0,
       ready: audio.audio.readyState, paused: audio.audio.paused, position: audio.audio.currentTime,
       sampled: panel.dataset.sampled, colors: [1, 2, 3].map(n => panel.style.getPropertyValue('--lp-color-' + n)),
-      placeholder: image.src.endsWith('/assets/orange-sea.svg'), loaded: image.complete && image.naturalWidth > 0,
+      placeholder: image.src.endsWith('/assets/favicon.svg'), alt: image.alt,
+      loaded: image.complete && image.naturalWidth > 0,
       renderedTrack: new URL(image.src).searchParams.get('trackId'), overflow: document.documentElement.scrollWidth - innerWidth };
   });
   const image = prefix + '-' + name + '.png';
@@ -79,7 +80,7 @@ async function run(theme, viewport) {
       await playing(page, i);
       await page.waitForFunction(title => document.querySelector('.lp-title')?.textContent === title, lab.tracks[i].title);
       if (colors[i] && i !== 4) await page.locator('.lyrics-page[open][data-sampled=true]').waitFor();
-      if (!colors[i]) await page.waitForFunction(() => document.querySelector('.lp-art').src.endsWith('/assets/orange-sea.svg'));
+      if (!colors[i]) await page.waitForFunction(() => document.querySelector('.lp-art').hasAttribute('data-artwork-placeholder'));
       await page.waitForTimeout(650);
       record.frames.push(await observe(page, name, prefix));
       if (name === 'blue') {
@@ -88,8 +89,18 @@ async function run(theme, viewport) {
         record.frames.push(await observe(page, 'late', prefix));
       }
     }
-    const [light, dark, high, gold, waiting, blue, late, missing] = record.frames;
+    await page.locator('.lyrics-page[open] [data-lp=previous]').tap();
+    await playing(page, 5);
+    await page.locator('.lyrics-page[open][data-sampled=true]').waitFor();
+    await page.waitForTimeout(650);
+    record.frames.push(await observe(page, 'restored', prefix));
+    const [light, dark, high, gold, waiting, blue, late, missing, restored] = record.frames;
     assert.ok(record.held && !record.errors.length && !waiting.loaded && missing.placeholder && missing.loaded);
+    assert.equal(missing.alt, '暂无专辑封面');
+    assert.equal(missing.hazeVisible, false);
+    assert.ok(!restored.placeholder && restored.hazeVisible && restored.loaded && restored.renderedTrack === blue.track);
+    assert.equal(restored.alt, blue.alt);
+    assert.deepEqual(restored.colors, blue.colors);
     assert.ok([light, dark, high, gold, blue, late].every(f => f.loaded && !f.placeholder && f.sampled === 'true' && f.renderedTrack === f.track));
     assert.equal(new Set([light, dark, high, gold, blue].map(f => f.colors.join(','))).size, 5);
     assert.ok(missing.sampled === 'false' && waiting.sampled === 'false');
