@@ -845,3 +845,34 @@ test('logout while encrypted browser credential is verified prevents a late vaul
  const op=f.request('/api/music-accounts/netease/browser-bridge/complete',{method:'POST',cookie:alice,data:{flowId:p.flowId,envelope:{version:1,keyId:p.keyId,wrappedKey:publicEncrypt({key:keys.publicKey,oaepHash:'sha256'},key).toString('base64'),iv:iv.toString('base64'),ciphertext:ct.toString('base64')}}});
  await ready;await f.request('/api/logout',{method:'POST',cookie:alice});finish({nickname:'Late'});assert.notEqual((await op).status,200);assert.equal(Object.keys(vault.entries).length,0);
 });
+
+test('favorite intent is idempotent per account and the legacy request still toggles', async () => {
+  const f = fixture();
+  const a = await f.login('柠七');
+  const b = await f.login('叶舟');
+  await f.importOwn(a);
+  const read = cookie => f.request('/api/favorites', { cookie });
+  const write = (cookie, data) => f.request('/api/favorites', { cookie, method: 'POST', data });
+  const ids = r => r.data.favorites.map(t => t.id);
+  const first = { trackId: 'netease:1', liked: true, owner: '柠七' };
+  const second = { trackId: 'netease:2', liked: true, owner: '柠七' };
+  assert.equal((await read()).status, 401);
+  assert.equal((await write(a, { ...first, liked: 'true' })).status, 400);
+  assert.equal((await write(a, { ...first, trackId: '' })).status, 400);
+  assert.equal((await write(a, { ...first, owner: '叶舟' })).status, 409);
+  assert.deepEqual(ids(await read(a)), []);
+  assert.equal((await write(b, { ...first, owner: '叶舟' })).status, 403);
+  assert.deepEqual(ids(await write(a, first)), [first.trackId]);
+  assert.deepEqual(ids(await write(a, second)), [second.trackId, first.trackId]);
+  assert.deepEqual(ids(await write(a, first)), [second.trackId, first.trackId]);
+  const saved = await read(a);
+  assert.equal(saved.data.username, '柠七');
+  assert.deepEqual(ids(saved), [second.trackId, first.trackId]);
+  assert.deepEqual(ids(await read(b)), []);
+  for (let n = 0; n < 2; n++) {
+    assert.deepEqual(ids(await write(a, { ...first, liked: false })), [second.trackId]);
+  }
+  assert.deepEqual(ids(await write(a, { trackId: 'netease:404404', liked: false })), [second.trackId]);
+  assert.deepEqual(ids(await write(a, { trackId: second.trackId })), []);
+  assert.deepEqual(ids(await write(a, { trackId: second.trackId })), [second.trackId]);
+});

@@ -2072,6 +2072,11 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
       isolatedSignup = deviceLogin && !scopedRequest && Boolean(ownerHash);
       if (deviceLogin && touchPresence(session.sidHash)) await recordPresence(env, session, time);
       const { username } = session;
+      // Reading personal favorites must not create or activate a playback space.
+      if (path === '/api/favorites' && request.method === 'GET') {
+        const own = await library(env.DB, username);
+        return timedJson({ username, favorites: own.favorites.map(withTrackVip) });
+      }
       if (path === '/api/home-music' && request.method === 'GET') {
         const platforms = url.searchParams.getAll('platform');
         const kinds = url.searchParams.getAll('kind');
@@ -2689,6 +2694,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
       }
       if (path === '/api/favorites/bilibili' && request.method === 'POST') {
         const data = await body(request);
+        if (Object.hasOwn(data, 'owner') && data.owner !== username) bad('account-changed', '当前账号已更换，请重新确认收藏。', 409);
         if (Object.hasOwn(data, 'url') === Object.hasOwn(data, 'trackId')) bad('invalid-bilibili-input', '每次请添加一个 B 站视频。');
         const cookie = env.MUSIC_ACCOUNTS?.cookie(session, 'bilibili');
         const options = { signal: request.signal, cookie };
@@ -2703,14 +2709,25 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         const track = normalizeTrack(video);
         if (track?.platform !== 'bilibili' || track.duration <= 0) bad('invalid-provider-response', 'B 站返回的视频信息无效。', 502);
         const owner = await authenticate(request, env, now(), { touchPresence });
+        if (owner.username !== username) bad('account-changed', '当前账号已更换，请重新确认收藏。', 409);
         const favorites = await mutateLibrary(env.DB, owner.username, 'favorites',
           list => list.some(item => item.id === track.id) ? list : [track, ...list].slice(0, 500));
         return timedJson({ track, favorites });
       }
       if (path === '/api/favorites' && request.method === 'POST') {
         const data = await body(request);
-        const track = withTrackVip(await knownTrack(env.DB, username, data.trackId, time, searchedTrack, scope.id));
-        const favorites = await mutateLibrary(env.DB, username, 'favorites', list => list.some(item => item.id === track.id) ? list.filter(item => item.id !== track.id) : [track, ...list].slice(0, 500));
+        if (Object.hasOwn(data, 'liked') && typeof data.liked !== 'boolean') bad('invalid-like', '收藏操作无效。');
+        if (Object.hasOwn(data, 'owner') && data.owner !== username) bad('account-changed', '当前账号已更换，请重新确认收藏。', 409);
+        const { trackId, liked } = data;
+        if (typeof trackId !== 'string' || !trackId || trackId.length > 70) bad('invalid-track', '歌曲编号无效。');
+        // A second removal can arrive after the only saved copy has gone.
+        // Only adds and legacy toggles need to resolve an authorized track.
+        const track = liked === false ? null : withTrackVip(await knownTrack(env.DB, username, trackId, time, searchedTrack, scope.id));
+        const favorites = await mutateLibrary(env.DB, username, 'favorites', list => {
+          const found = list.some(item => item.id === trackId);
+          if (found === liked) return list;
+          return found ? list.filter(item => item.id !== trackId) : [track, ...list].slice(0, 500);
+        });
         return timedJson({ favorites });
       }
       if (path === '/api/history' && request.method === 'POST') {
