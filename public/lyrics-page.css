@@ -79,6 +79,21 @@ html.lyrics-leaving .lyrics-page[open] { pointer-events:none; }
 .lp-body{width:100%;max-width:1220px;padding:20px 64px 8px;margin:0 auto 24px;flex:1;min-height:0;display:grid;grid-template-columns:minmax(260px,365px) minmax(0,1fr);gap:clamp(64px,9vw,150px);align-items:center}
 .lp-left{min-width:0;max-width:365px;width:100%;margin:auto}
 .lp-art-wrap{width:100%;position:relative}
+.lp-art-frame { position: relative; }
+.lyrics-page :is(.lp-art, .lp-art-haze)[data-artwork-pending] { visibility: hidden; }
+.lp-art-pending { display: none; }
+.lp-art[data-artwork-pending] + .lp-art-pending {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+  color: #ffffff82;
+  background: linear-gradient(140deg, #ffffff18, #ffffff08);
+  box-shadow: inset 0 0 0 1px #ffffff17;
+  pointer-events: none;
+}
+.lyrics-page .lp-art-pending svg { width: 21%; height: auto; stroke-width: 1.5; }
 .lp-art{display:block;width:100%;height:auto;aspect-ratio:1;object-fit:cover;border-radius:12px;box-shadow:0 24px 70px #1f130c48,0 2px 12px #140c0820;outline:1px solid #fff2;outline-offset:-1px}
 .lp-art-caption{display:block;font-size:7px;letter-spacing:2px;text-align:center;color:#fff6;margin-top:18px}
 .lp-track{margin-top:28px;min-width:0}

@@ -116,7 +116,7 @@ export class LyricsPage {
       <div class="lp-backdrop" aria-hidden="true">${artHaze}<div class="lp-color-cloud"></div><div class="lp-cover-scene"><span></span></div><div class="lp-motion-decor"></div><div class="lp-folia-backdrop"></div><div class="lp-shade"></div></div>
       <header class="lp-header"><button class="lp-back" data-lp="close" aria-label="返回房间" autofocus>${icon('back')}</button><span class="lp-context"></span></header>
       <div class="lp-body"><div class="lp-controls-backdrop" aria-hidden="true"></div><section class="lp-left" aria-label="专辑与播放控件">
-        <div class="lp-art-wrap"><div class="lp-art-frame"><img class="lp-art" alt="" width="600" height="600" decoding="async"></div><span class="lp-art-caption">A LITTLE MUSIC, A LITTLE CLOSER.</span></div>
+        <div class="lp-art-wrap"><div class="lp-art-frame"><img class="lp-art" alt="" width="600" height="600" decoding="async"><span class="lp-art-pending" aria-hidden="true">${icon('wave')}</span></div><span class="lp-art-caption">A LITTLE MUSIC, A LITTLE CLOSER.</span></div>
         <div class="lp-details">
           <div class="lp-track"><span class="lp-kicker">NOW PLAYING</span><h1 class="lp-title"></h1><div class="lp-track-meta"><p class="lp-artist"></p></div></div>
           <div class="lp-controls"><label class="lp-sr" for="lp-progress">播放进度</label><input id="lp-progress" class="lp-range lp-progress" type="range" min="0" max="1" value="0" step="0.1" data-tp-glass-ignore><div class="lp-times"><span class="lp-elapsed">0:00</span><span class="lp-duration">0:00</span></div>
@@ -242,6 +242,7 @@ export class LyricsPage {
       this.opener?.focus({ preventScroll: true });
     });
     for (const image of [this.$('.lp-art'), this.$('.lp-art-haze')]) {
+      image?.addEventListener('load', event => this.showLoadedArtwork(event.currentTarget));
       image?.addEventListener('error', event => this.recoverArtwork(event.currentTarget));
     }
     this.$('.lp-progress').addEventListener('input', event => {
@@ -669,7 +670,7 @@ export class LyricsPage {
         if (!image) continue;
         image.dataset.artworkProxy = proxy;
         if (image !== art) image.hidden = source === placeholder;
-        image.src = source;
+        this.requestArtwork(image, source);
       }
       void this.applyArtwork(cover, proxy);
     }
@@ -807,13 +808,28 @@ export class LyricsPage {
     return appURL(this.playbackPath(path));
   }
 
+  requestArtwork(image, source) {
+    // The browser may continue to paint the last successful image while
+    // loading the next src. Hide both the old cover and its backdrop.
+    image.dataset.artworkPending = '';
+    image.src = source;
+    this.showLoadedArtwork(image);
+  }
+
+  showLoadedArtwork(image) {
+    if (image.complete && image.naturalWidth > 0 && image.currentSrc === image.src) {
+      delete image.dataset.artworkPending;
+    }
+  }
+
   recoverArtwork(image) {
+    if (image.complete === false || image.naturalWidth > 0) return;
     const placeholder = appURL('assets/orange-sea.svg');
     if (image.src === placeholder) return;
     const proxy = image.dataset.artworkProxy;
     const source = proxy && image.src !== proxy ? proxy : placeholder;
     if (image.classList.contains('lp-art-haze')) image.hidden = source === placeholder;
-    image.src = source;
+    this.requestArtwork(image, source);
   }
 
   async applyArtwork(cover, proxy) {
