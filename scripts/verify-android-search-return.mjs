@@ -55,8 +55,8 @@ try {
     const prefix = 'QA-RETURN:';
     if (message.text().startsWith(prefix)) result.rows.at(-1)?.events.push(JSON.parse(message.text().slice(prefix.length)));
   });
-  for (let i = 0; i < +runs; i++) {
-    const row = { i, events: [] };
+  for (let i = 0; i <= +runs; i++) {
+    const row = { i, expires: i === +runs, events: [] };
     result.rows.push(row);
     await tap(page.locator('.listening-search:visible').first());
     const search = page.locator('#song-search');
@@ -73,20 +73,39 @@ try {
       window.returnProbe = new AbortController();
       const { signal } = window.returnProbe;
       const log = type => console.log('QA-RETURN:' + JSON.stringify({
-        type, at: Math.round(performance.now()), open: !!document.querySelector('#search-dialog[open]'),
+        type, at: Math.round(performance.now()), wall: Date.now(), open: !!document.querySelector('#search-dialog[open]'),
         media: document.querySelector('#client-audio')?.currentTime,
       }));
       const dialog = document.querySelector('#search-dialog');
       dialog.addEventListener('click', () => log('select'), { signal, capture: true });
       dialog.addEventListener('close', () => log('closed'), { signal });
-      window.addEventListener('tongpin:back', e => log(e.defaultPrevented ? 'handled' : 'unhandled'), { signal });
+      let checkedSecond = false;
+      window.addEventListener('tongpin:back', e => {
+        log(e.defaultPrevented ? 'handled' : 'unhandled');
+        // Check the second event before expiry without closing the activity.
+        if (!e.defaultPrevented || checkedSecond) return;
+        checkedSecond = true;
+        setTimeout(() => {
+          window.secondPass = window.dispatchEvent(new Event('tongpin:back', { cancelable: true }));
+        }, 80);
+      }, { signal });
+      window.secondPass = null;
       document.querySelector('#client-audio').addEventListener('playing', () => log('playing'), { signal });
     });
     await tap(page.locator('#search-results .search-result [data-action=solo-play]:enabled').nth(i % 2));
     await page.locator('#search-dialog[open]').waitFor({ state: 'detached' });
-    row.sent = Date.now();
+    row.observedClosed = Date.now();
+    if (row.expires) {
+      await wait(2200);
+      row.normalBack = await page.evaluate(() => window.dispatchEvent(new Event('tongpin:back', { cancelable: true })));
+      await save();
+      assert.ok(row.normalBack, 'an unused selection guard must expire');
+      continue;
+    }
     assert.ok(active());
+    row.sent = Date.now();
     shell('input', 'keyevent', '4');
+    row.commandReturned = Date.now();
     await wait(2500);
     row.resumed = active();
     await save();
@@ -96,11 +115,13 @@ try {
       return { position: a.currentTime, playing: !a.paused && a.readyState >= 3, search: !!document.querySelector('#search-dialog[open]') };
     });
     row.first = await clock();
+    row.immediateSecondPass = await page.evaluate(() => window.secondPass);
     await wait(1200);
     row.last = await clock();
     row.normalBack = await page.evaluate(() => window.dispatchEvent(new Event('tongpin:back', { cancelable: true })));
     await save();
     assert.ok(row.events.some(e => e.type === 'handled'));
+    assert.ok(row.immediateSecondPass, 'guard must apply to the first Back only');
     assert.ok(row.first.playing && row.last.playing && row.last.position > row.first.position + .3);
     assert.ok(row.normalBack && !row.last.search, 'later root Back should still be available');
   }

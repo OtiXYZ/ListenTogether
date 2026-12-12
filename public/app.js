@@ -1756,7 +1756,9 @@ async function dismissSelectedSearch() {
   // has closed it, destroying the player. Allow just one such late event.
   const pending = androidSearchReturn = { until: 0 };
   await dismissDialog(dialog);
-  if (androidSearchReturn === pending && !dialog.open) pending.until = performance.now() + 1200;
+  // Software composition can take over a second to deliver a native Back
+  // queued while the last frame still showed the search results.
+  if (androidSearchReturn === pending && !dialog.open) pending.until = performance.now() + 2000;
 }
 async function finishRoomSearch(session, title) {
   if (activeSearch(session)) await dismissSelectedSearch();
