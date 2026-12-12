@@ -133,8 +133,16 @@ export class PlaybackDrift {
   _trackAlignment(actual, target, now, trusted, targetBuffered) {
     // A heartbeat may renew clock trust long after a buffered restart. A
     // change of target, a sample gap or growing lag ends this observation.
-    if (!this.alignment || !(trusted || this.alignment.restart) || !targetBuffered
-      || now - this.lastSampleAt > MAX_OBSERVATION_GAP_MS || !this._followsAlignment(actual, target, now)) return false;
+    const start = this.alignment;
+    if (!start || !targetBuffered || now - this.lastSampleAt > MAX_OBSERVATION_GAP_MS) return false;
+    // When a new track starts at zero, a transiently uncertain server clock
+    // can become usable just after metadata. Only bridge that first settle
+    // window. The offset must not be learned until trust is actually back.
+    if (start.awaitingClock) {
+      if (now - start.now >= SETTLE_AFTER_SEEK_MS) return false;
+      if (trusted) start.awaitingClock = false;
+    }
+    if (!(trusted || start.restart || start.awaitingClock) || !this._followsAlignment(actual, target, now)) return false;
     this.lastSampleAt = now;
     return true;
   }
@@ -148,7 +156,10 @@ export class PlaybackDrift {
     if (force || !playing) {
       const restart = paused && targetBuffered && distance >= .1;
       if (playing && (restart || (trusted && (targetBuffered || target <= .35)))) this.aligned(now, target, restart);
-      else this.reset();
+      else if (playing && !trusted && actual >= 0 && actual < .1 && target >= 0 && target <= .35) {
+        this.aligned(now, target);
+        this.alignment.awaitingClock = true;
+      } else this.reset();
       return distance < .1 ? steady : { ...steady, seek: Math.max(0, target), reason: 'playback-intent' };
     }
     if (this._trackAlignment(actual, target, now, trusted, targetBuffered)) return steady;
