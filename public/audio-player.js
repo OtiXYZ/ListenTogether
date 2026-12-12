@@ -125,6 +125,7 @@ const LOSSLESS_RESERVE = 8;
 const RECOVERY_RESERVE = 3;
 const SOURCE_RECOVERY_TIMEOUT = 9_000;
 const MEDIA_STALL_MS = 5_000;
+const METADATA_PROGRESS_LIMIT_MS = 15_000;
 const RESOLVE_RETRY_DELAY = 2_100;
 const ALTERNATE_TIMEOUT = 20_000;
 const ALTERNATE_RETRY = 15_000;
@@ -257,6 +258,14 @@ export class AudioPlayer {
       loadedmetadata: () => this._metadataReady(true),
       canplay: () => this._canPlay(),
       timeupdate: () => this._observeTime(),
+      progress: () => {
+        // Before metadata, Chrome may download for over 12s at 144 kb/s
+        // while reporting zero buffered ranges. Only credit this very load.
+        const sample = this._stallSample;
+        if (this.audio.readyState === 0 && sample?.media === this.audio && sample.generation === this._generation) {
+          sample.lastProgress = this._monotonicNow();
+        }
+      },
       seeking: () => { this._listeningSample = null; this._stallSample = null; },
       seeked: () => {
         const state = this._readPlaybackState();
@@ -352,6 +361,10 @@ export class AudioPlayer {
       return;
     }
     if (now - sample.since < MEDIA_STALL_MS || this._alternate?.tier === 'standard') return;
+    // A silent socket still trips after five seconds. Continuing progress
+    // before metadata earns a bounded window, never an indefinite exemption.
+    if (this.audio.readyState === 0 && Number.isFinite(sample.lastProgress) && now - sample.since < METADATA_PROGRESS_LIMIT_MS
+      && now - sample.lastProgress < MEDIA_STALL_MS) return;
     this._stallSample = null;
     this._reportDiagnostic('playback-stall', { duration: Math.round((now - sample.since) / 1000),
       code: this.audio.readyState < 3 ? 'WAITING_FOR_DATA' : 'CLOCK_STOPPED' });

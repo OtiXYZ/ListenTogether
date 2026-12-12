@@ -543,6 +543,33 @@ test('a silent stream with no media error recovers locally once, including a sta
   });
 });
 
+test('only a progressing initial stream can wait for metadata and that wait is bounded', async t => {
+  for (const kind of ['metadata-arrives', 'stops-receiving', 'unusable', 'already-loaded']) await t.test(kind, async t => {
+    let now = 0;
+    const client = new FakeClient({ playing: true, connected: true });
+    const audio = new FakeAudio();
+    const player = new AudioPlayer(client, { audio, syncInterval: 0, storage: null, monotonicNow: () => now });
+    t.after(() => player.destroy());
+    await flush();
+    audio.readyState = kind === 'already-loaded' ? 2 : 0;
+    audio.currentTime = 0;
+    audio.dispatchEvent(new Event('waiting'));
+    player._checkStall();
+    for (now = 1000; now <= 16000; now += 1000) {
+      if (kind !== 'stops-receiving' || now <= 3000) audio.dispatchEvent(new Event('progress'));
+      if (kind === 'metadata-arrives' && now >= 13000) {
+        audio.readyState = 4;
+        audio.currentTime += 1;
+      }
+      player._checkStall();
+      if (client.calls.length > 1) break;
+    }
+    const trigger = { 'metadata-arrives': 17000, 'stops-receiving': 8000, unusable: 15000, 'already-loaded': 5000 };
+    assert.equal(now, trigger[kind]);
+    assert.equal(client.calls.length, kind === 'metadata-arrives' ? 1 : 2);
+  });
+});
+
 test('a waiting notification alone never refreshes a progressing, paused or superseded stream', async t => {
   let now = 0;
   const client = new FakeClient({ playing: true, connected: true, playbackVersion: 1 });
