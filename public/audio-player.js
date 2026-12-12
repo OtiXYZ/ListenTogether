@@ -243,6 +243,7 @@ export class AudioPlayer {
     this._needsAlignment = false;
     this._eventTarget = eventTarget;
     this._visibilityTarget = visibilityTarget;
+    this._awaitingForeground = false;
     this._resume = () => {
       if (this._destroyed) return;
       if (this._visibilityTarget?.hidden) {
@@ -251,6 +252,8 @@ export class AudioPlayer {
         this._setRate(1);
         return;
       }
+      this._awaitingForeground = false;
+      if (this._status.code === 'AWAITING_FOREGROUND') this._setStatus('ready');
       this._sync(this._readPlaybackState());
     };
     this._stallSample = null;
@@ -359,10 +362,15 @@ export class AudioPlayer {
 
   _checkStall() {
     const state = this._readPlaybackState();
+    // Android can pause during a seek and never signal seeked/canplay.
+    // Only watch a pending automatic play or a decoder still waiting for
+    // data. A normal paused output must not start a source request.
+    const pending = this._playPromise || this._buffering && this._status.state === 'loading'
+      && (this.audio.seeking || this.audio.readyState < 3);
     if (this._destroyed || !state.playing || state.connected === false || state.scopeChanging || state.localRoomPaused
       || state.transition || state.startInMs || this._ending || this._sourceRecovery || this._loading
       || state.currentId !== this._currentId || !this._url || this._kind !== 'full'
-      || this.audio.paused || this.audio.ended || ['blocked', 'error'].includes(this._status.state)) {
+      || (this.audio.paused && !pending) || this.audio.ended || ['blocked', 'error'].includes(this._status.state)) {
       this._stallSample = null;
       return;
     }
@@ -401,6 +409,22 @@ export class AudioPlayer {
 
   get currentTime() { return Number(this.audio.currentTime) || 0; }
   get blocked() { return this._status.state === 'blocked'; }
+  // Once Android has released its playback service we cannot safely
+  // reacquire focus in the background. Wait for visibility or a real play
+  // command. This changes neither the room state nor the user's pause.
+  deferBackgroundResume() {
+    const state = this._readPlaybackState();
+    if (this._destroyed || !this._visibilityTarget?.hidden || !this.audio.paused
+      || state.connected !== false || !state.playing || state.localRoomPaused || state.scopeChanging
+      || this._status.state !== 'disconnected') return;
+    this._awaitingForeground = true;
+    this._reportDiagnostic('room-sync', { action: 'await-foreground' });
+    this._waitForForeground();
+  }
+
+  _waitForForeground() {
+    this._setStatus('blocked', { code: 'AWAITING_FOREGROUND', message: '断网较久，打开同频或按系统播放键继续。' });
+  }
   getStatus() { return { ...this._status, pendingStart: Boolean(this._roomStart), quality: this._status.quality ? { ...this._status.quality } : null, qualityOptions: this.getQualityOptions(), loudnessNormalization: this._normalizeLoudness, loudnessGainDb: this._loudnessDb }; }
 
   /** Temporarily silence local output while keeping the playback timeline running. */
@@ -1395,6 +1419,10 @@ export class AudioPlayer {
     if (this._destroyed || this._ending || this._sourceRecovery || !this._url || this._kind !== 'full' || this._playPromise || this._readPlaybackState().connected === false || ['blocked', 'error'].includes(this._status.state)) return this._playPromise;
     if (this._holdForRoomStart(this._readPlaybackState())) return null;
     if (!this.audio.paused && !this.audio.ended) { if (!this._buffering) this._setStatus('playing'); return Promise.resolve(true); }
+    if (this._awaitingForeground && this._visibilityTarget?.hidden) {
+      this._waitForForeground();
+      return null;
+    }
     const generation = this._generation;
     // A WebView can resolve play(), then immediately lose audio focus and
     // pause again. Room updates must not start a loop or skip the song.
@@ -1505,6 +1533,7 @@ export class AudioPlayer {
     }
     if (!this._url || this._kind !== 'full') return Promise.resolve(false);
     // Directly invoke play while transient user activation is still available.
+    this._awaitingForeground = false;
     this._autoStart = null;
     this._setStatus('ready');
     this._correctDrift(true);

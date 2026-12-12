@@ -1278,12 +1278,15 @@ function updateAndroidMediaState() {
   if (!playing && !androidMediaState) return;
   if (status==='buffering' && androidBufferTimer===null) {
     // Progress updates do not extend this window. It affects only the
-    // notification, never the room grace period or permission to play.
+    // existing output, never the room grace period or permission to play.
+    // For a lost control connection allow one server presence interval.
+    const notificationWindow=state.awaitingSync?30_000:20_000;
     androidBufferTimer=setTimeout(()=>{
       androidBufferTimer=null;
       androidBufferExpired=true;
+      if (state?.awaitingSync) audio?.deferBackgroundResume();
       if (state && androidMediaState) updateAndroidMediaState();
-    },20_000);
+    },notificationWindow);
   } else if (playing || !preparing && (!state.playing || state.localSoloPaused || state.localRoomPaused
     || state.pausePending || ['blocked','error'].includes(audioStatus.state))) clearAndroidBufferWindow();
   const durationMs=Math.round((Number(track.duration)||0)*1000);
