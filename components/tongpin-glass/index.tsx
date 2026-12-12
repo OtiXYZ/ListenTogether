@@ -120,24 +120,22 @@ function wrapField(input: HTMLElement) {
   const style = getComputedStyle(input);
   if (Number(style.flexGrow) > 0) wrapper.style.flexGrow = style.flexGrow;
   if (style.alignSelf !== 'auto') wrapper.style.alignSelf = style.alignSelf;
-  moveField(input, () => {
-    input.before(wrapper);
-    wrapper.append(input);
-  });
+  input.before(wrapper);
+  moveField(input, wrapper, null);
   return wrapper;
 }
 
-function moveField(input: HTMLElement, move: () => void) {
-  const focused = document.activeElement === input;
-  const textField = input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement ? input : null;
-  const selection = focused && textField?.selectionStart != null
-    ? [textField.selectionStart, textField.selectionEnd, textField.selectionDirection ?? undefined] as const
-    : null;
-  move();
-  if (focused) {
-    input.focus({ preventScroll: true });
-    if (selection) textField?.setSelectionRange(...selection);
-  }
+type AtomicParent = HTMLElement & { moveBefore?: (node: Node, child: Node | null) => void };
+
+function needsBlur(input: HTMLElement) {
+  return document.activeElement === input && typeof (input as AtomicParent).moveBefore !== 'function';
+}
+
+function moveField(input: HTMLElement, parent: AtomicParent, before: Node | null) {
+  // Re-focusing after a detach restores the caret, but commits unfinished IME
+  // text. An atomic move keeps the live editor, keyboard and selection intact.
+  if (input.isConnected && parent.isConnected && parent.moveBefore) parent.moveBefore(input, before);
+  else parent.insertBefore(input, before);
 }
 
 function widgetFor(record: Control, dark: boolean, color: string) {
@@ -189,8 +187,16 @@ function removeRecord({ original, owner, pane, kind }: Control) {
   delete owner.dataset.tpGlassControl;
   delete owner.dataset.tpGlassPosition;
   if (owner.localName !== 'tongpin-glass-field') return;
-  if (original.parentElement === owner) moveField(original, () => owner.replaceWith(original));
-  else owner.remove();
+  const unwrap = () => {
+    if (original.parentElement === owner && owner.parentElement) moveField(original, owner.parentElement, owner);
+    owner.remove();
+  };
+  if (needsBlur(original) && original.parentElement === owner) {
+    // Older WebViews cannot move an active editor atomically. Drop the skin
+    // immediately but leave the input in place until the user finishes.
+    owner.style.display = 'contents';
+    original.addEventListener('blur', unwrap, { once: true });
+  } else unwrap();
 }
 
 function attachPane(record: Control) {
@@ -271,6 +277,8 @@ export function mountTongpinGlass() {
   const originals = new Map<HTMLElement, Control>();
   const surfaces = new Map<HTMLElement, Control>();
   const visible = new Set<Control>();
+  const events = new AbortController();
+  const { signal } = events;
   let nextId = 0;
   let frame = 0;
 
@@ -317,8 +325,12 @@ export function mountTongpinGlass() {
   }, { rootMargin: '120px 0px' });
 
   const register = (element: Element) => {
-    if (!(element instanceof HTMLElement) || originals.has(element) || element.closest(managed + ', [data-tp-glass-ignore], .tg-menu-fallback')) return;
+    if (!(element instanceof HTMLElement) || !element.isConnected || originals.has(element) || element.closest(managed + ', [data-tp-glass-ignore], .tg-menu-fallback')) return;
     if (!graphics && element.matches(menus)) return;
+    if (needsBlur(element) && element.matches(fields)) {
+      element.addEventListener('blur', () => register(element), { once: true, signal });
+      return;
+    }
     const record = createRecord(element, String(++nextId), graphics);
     if (!record || surfaces.has(record.owner)) return;
     originals.set(element, record);
@@ -390,8 +402,6 @@ export function mountTongpinGlass() {
     attributeFilter: ['class', 'data-theme', 'data-sampled', 'disabled', 'checked', 'hidden', 'open', 'value', 'min', 'max', 'step',
       'aria-current', 'aria-selected', 'aria-pressed', 'aria-checked', 'aria-expanded', 'aria-valuetext'],
   });
-  const events = new AbortController();
-  const { signal } = events;
   const onControlChange = (event: Event) => {
     if (event.target instanceof HTMLElement) refresh(event.target);
     if (event.target instanceof HTMLInputElement && event.target.type === 'radio') schedule();
