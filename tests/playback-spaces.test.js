@@ -1156,3 +1156,39 @@ test('verifying room invites after reopening preserves membership, playback and 
   assert.equal((await verify(owner, room.id, code)).status, 404);
   assert.deepEqual((await f.request('/api/spaces', owner)).data.room, second);
 });
+
+test('only a ready, current solo output can opt into the shorter start lead', async t => {
+  for (const kind of ['local', 'legacy', 'no-device', 'invalid', 'expired']) await t.test(kind, async t => {
+    const f = await fixture(t);
+    const owner = await f.login('甲');
+    const [first, second] = STARTER_TRACKS;
+    const path = '/api/room' + solo + (kind === 'no-device' ? '' : '&device=' + 'a'.repeat(32));
+    const send = body => f.request(path, owner, body);
+    const start = await send({ action: 'select', trackId: first.id });
+    await send({ action: 'enqueue', trackId: second.id });
+    const active = await send({ action: 'play', ...intent(start.data.room) });
+    f.advance(first.duration * 1000 + 1);
+    const waiting = (await send()).data.room;
+    assert.equal(waiting.current.id, second.id);
+    assert.ok(waiting.transition);
+    const action = { action: 'ready', ...intent(waiting), ...(kind === 'legacy' ? {} : { fastSolo: kind === 'invalid' ? 'true' : true }) };
+    if (kind === 'local') {
+      const stale = await send({ ...action, ...intent(active.data.room) });
+      assert.equal(stale.data.room.transition.ready, 0);
+      const other = await f.request('/api/room' + solo + '&device=' + 'b'.repeat(32), owner, action);
+      assert.equal(other.status, 409);
+      assert.equal(other.data.error.code, 'solo-output-remote');
+    }
+    if (kind === 'expired') f.advance(8001);
+    const scheduled = (await send(kind === 'expired' ? undefined : action)).data;
+    assert.equal(scheduled.room.startAt - scheduled.serverTime, kind === 'local' ? 200 : 750);
+    f.advance(50);
+    const again = await send(action);
+    assert.equal(again.data.room.startAt, scheduled.room.startAt);
+    assert.equal(again.data.room.playbackVersion, waiting.playbackVersion);
+    const paused = await send({ action: 'pause', ...intent(scheduled.room) });
+    assert.equal(paused.data.room.startAt, null);
+    f.advance(1000);
+    assert.equal((await send()).data.room.playing, false);
+  });
+});

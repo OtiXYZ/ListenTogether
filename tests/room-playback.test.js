@@ -80,7 +80,8 @@ test('the first ready room listener starts the next track while an unready liste
   assert.equal(next.transition.total, 2);
   assert.equal(next.transition.quorum, 1);
   assert.equal((await f.mutate(path, slow, { action: 'ready', ...intent(first) })).transition.ready, 0);
-  const startResponse = await f.request(path, host, { action: 'ready', ...intent(next) });
+  // A solo latency hint, even if sent by the host, must not shorten room sync.
+  const startResponse = await f.request(path, host, { action: 'ready', fastSolo: true, ...intent(next) });
   const started = startResponse.data.room;
   assert.equal(started.transition, null);
   assert.equal(started.playing, true);
