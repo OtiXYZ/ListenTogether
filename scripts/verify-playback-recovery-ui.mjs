@@ -19,12 +19,15 @@ const snapshot = page => page.evaluate(() => {
     return { action: el.getAttribute('aria-label'), pressed: el.getAttribute('aria-pressed'), disabled: el.disabled };
   };
   const subtitle = document.querySelector('.ms-mini-subtitle');
+  const cover = document.querySelector('.ms-current-cover img');
   return { status: audioStatus.state, track: state.currentId, version: state.playbackVersion,
     connected: state.connected, recovering: state.recoveringSync, awaiting: state.awaitingSync,
     sharedPlaying: state.playing, pausedHere: state.localRoomPaused || state.localSoloPaused,
     currentTime: a.currentTime, paused: a.paused, at: Date.now(), expected: state.expectedPosition,
     miniPosition: parseFloat(document.querySelector('.ms-mini-progress i').style.width) / 100 * state.current.duration,
-    miniLabel: subtitle.textContent, clipped: subtitle.scrollWidth > subtitle.clientWidth + 1,
+    miniLabel: subtitle.textContent, clipped: subtitle.scrollWidth > subtitle.clientWidth,
+    artwork: !cover ? 'absent' : !cover.complete ? 'pending' : !cover.naturalWidth ? 'broken'
+      : cover.src.startsWith('data:image/svg+xml,') ? 'disc' : 'image',
     mini: control('.ms-mini-play'), full: control('.lp-play'),
     note: document.querySelector('.lp-audio-note').textContent,
     fullPosition: Number(document.querySelector('#lp-progress').value) };
@@ -32,9 +35,15 @@ const snapshot = page => page.evaluate(() => {
 async function run(theme, name, task) {
   const key = theme + '-' + name;
   if (!new RegExp(pattern).test(key)) return;
-  const site = await fixture({ source, duration: 90 });
+  const serverErrors = [];
+  const site = await fixture({ source, duration: 90, requestHook: (req, res) => {
+    const pathname = req.url.split('?')[0];
+    if (pathname.startsWith('/api/')) res.once('finish', () => {
+      if (res.statusCode >= 500) serverErrors.push({ path: pathname.split('/').slice(0, 3).join('/'), method: req.method, status: res.statusCode });
+    });
+  } });
   const pages = [];
-  const card = { key, writes: [], errors: [], pass: false };
+  const card = { key, writes: [], errors: [], serverErrors, pass: false };
   cases.push(card);
   try {
     const make = async () => {
@@ -54,6 +63,7 @@ async function run(theme, name, task) {
   } finally {
     await Promise.all(pages.map(p => p.context().close()));
     await site.app.close();
+    if (serverErrors.length) card.pass = false;
     console.log(key, card.pass, card.errors.join(' '));
     await save();
   }
@@ -63,7 +73,9 @@ const active = p => p.waitForFunction(() => window.listeningQA().audioStatus.sta
 try {
   for (const theme of ['classic', 'glass']) {
     for (const area of ['mini', 'immersive']) for (const scope of ['room', 'solo']) {
-      for (const timing of ['release', 'expired']) await run(theme, [scope, area, timing].join('-'), async (make, card, shot, listen) => {
+      const timings = ['release', 'expired', 'space'];
+      if (scope === 'room') timings.push('replaced');
+      for (const timing of timings) await run(theme, [scope, area, timing].join('-'), async (make, card, shot, listen) => {
         const room = scope === 'room';
         const host = await make();
         const p = room ? await make() : host;
@@ -72,6 +84,8 @@ try {
         await start(host);
         await playing(host);
         await playing(p);
+        const replaced = timing === 'replaced';
+        if (replaced) await p.evaluate(() => window.listeningQA().store.voteSkip().then(() => null));
         const immersive = area === 'immersive';
         const play = p.locator(immersive ? '.lp-play' : '.ms-mini-play');
         if (immersive) await p.locator('.ms-mini-song').tap();
@@ -91,6 +105,10 @@ try {
         const target = immersive ? 'full' : 'mini';
         if (!card.before[target].disabled) {
           if (expired) await play.tap();
+          else if (timing === 'space') {
+            await play.focus();
+            await p.keyboard.down('Space');
+          }
           else {
             const b = await play.boundingBox();
             await p.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
@@ -98,15 +116,23 @@ try {
           }
         }
         card.held = await snapshot(p);
+        if (replaced) {
+          await host.evaluate(() => window.listeningQA().store.voteSkip().then(() => null));
+          await playing(host, 1);
+        }
         await p.context().setOffline(false);
         await p.waitForFunction(() => window.listeningQA().store.getState().connected);
+        if (replaced) await playing(p, 1);
         await wait(120);
         card.connected = await snapshot(p);
-        if (!expired && !card.before[target].disabled) await p.mouse.up();
+        if (timing === 'space') await p.keyboard.up('Space');
+        else if (!expired && !card.before[target].disabled) await p.mouse.up();
         await wait(1050);
         card.after = await snapshot(p);
         if (room) card.peer = await snapshot(host);
         await shot(p, 'after');
+        if (replaced) return card.before.track !== card.connected.track && card.after.track === card.peer.track
+          && card.peer.version === card.after.version && !card.after.paused && !card.peer.paused && !card.writes.length;
         if (card.after.pausedHere && card.after.sharedPlaying) {
           await play.tap();
           await playing(p, 0, 5000);
@@ -114,6 +140,8 @@ try {
           card.resumed = await snapshot(p);
         }
         return card.before[target].action === expected && !card.before[target].disabled
+          && !card.before.clipped && card.before.artwork !== 'broken' && card.held.artwork !== 'broken'
+          && (!room || immersive || ['image', 'disc'].includes(card.before.artwork) && card.after.artwork === 'image')
           && (!expired || card.held.pausedHere && card.connected.pausedHere && card.connected.paused)
           && card.after.paused && card.after.pausedHere && card.after.sharedPlaying
           && card.after[target].action === (room ? '跟回房间' : '播放') && !card.after.clipped

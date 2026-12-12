@@ -686,6 +686,7 @@ export class LyricsPage {
       play.innerHTML = icon(symbol);
     }
     play.setAttribute('aria-label', label);
+    if (play.title !== label) play.title = label;
     play.setAttribute('aria-pressed', String(Boolean(showPause && presentation.playing)));
     play.disabled = !this.preview && disabled;
     this.$('[data-lp="next"]').disabled = this.preview || !connected || !canSkip;

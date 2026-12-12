@@ -1394,6 +1394,7 @@ export class MobileShell {
       play.innerHTML = icon(symbol);
     }
     if (play.getAttribute('aria-label') !== label) play.setAttribute('aria-label', label);
+    if (play.title !== label) play.title = label;
     play.disabled = !track || disabled;
     play.setAttribute('aria-pressed', String(playing));
     const next = mini.querySelector('.ms-mini-next');
