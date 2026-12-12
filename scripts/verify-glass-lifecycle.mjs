@@ -175,8 +175,57 @@ async function degraded() {
   }
 }
 
+async function hanging() {
+  for (const resource of ['liquid-glass-ui.css', 'liquid-glass.bundle.js']) {
+    const page = await site.open(browser, '慢速资源' + report.checks.length, 'classic');
+    observe(page);
+    await queue(page, 4);
+    await start(page);
+    await playing(page);
+    await page.evaluate(() => {
+      const { audio } = window.listeningQA();
+      const a = audio.audio;
+      window.heldResource = { audio: a, start: a.currentTime, events: [] };
+      for (const name of ['pause', 'loadstart', 'waiting', 'error']) {
+        a.addEventListener(name, () => window.heldResource.events.push(name));
+      }
+    });
+    let late;
+    await page.route(url => url.pathname.endsWith('/' + resource), route => { late = route; }, { times: 1 });
+    await page.locator('.ms-tabs [data-ms-tab=me]').click();
+    await page.locator('.ms-page [data-ms-action=personal-settings]').click();
+    await page.locator('.ms-profile-dialog [data-ms-action=theme]').click();
+    const began = Date.now();
+    await page.locator('[name=tongpin-material][value=glass]').evaluate(input => input.click());
+    const retry = page.locator('[data-theme-retry]');
+    const available = await retry.waitFor({ timeout: 11000 }).then(() => true, () => false);
+    const elapsed = Date.now() - began;
+    await shot(page, 'stalled-' + resource);
+    if (available) {
+      await retry.click();
+      await sync(page, 'glass');
+      await shot(page, 'retried-' + resource);
+    }
+    await late?.continue().catch(() => {});
+    await page.waitForTimeout(550);
+    const state = await page.evaluate(() => {
+      const { audio, start, events } = window.heldResource;
+      const links = [...document.querySelectorAll('link[href*="liquid-glass"]')];
+      return { same: audio === window.listeningQA().audio.audio, elapsed: audio.currentTime - start, events,
+        glass: document.documentElement.hasAttribute('data-tongpin-glass'),
+        stale: document.documentElement.hasAttribute('data-tongpin-glass-unavailable'),
+        sheets: links.filter(link => link.media === 'all').length,
+        retryVisible: !!document.querySelector('[data-theme-retry]')?.getClientRects().length };
+    });
+    check('stalled request, explicit retry and late completion ' + resource,
+      late && available && state.same && state.elapsed > 2 && !state.events.length
+      && state.glass && !state.stale && !state.retryVisible && state.sheets === 2, { retryAfterMs: elapsed, ...state });
+    await page.context().close();
+  }
+}
+
 try {
-  for (const test of [typing, () => typing(true), stress, degraded]) {
+  for (const test of process.argv[5] === 'hanging' ? [hanging] : [typing, () => typing(true), stress, degraded, hanging]) {
     try { await test(); }
     catch (error) {
       console.error(test.name, error.message.slice(0, 400));

@@ -9,12 +9,25 @@ if (canUseAppearanceOptions()) {
   let resources;
   let bundle;
   let bundleAttempts = 0;
+  let styleAttempts = 0;
   let mounted;
+
+  // A response can stay open without firing load or error. Keep the classic
+  // UI usable and offer the existing explicit retry even on a stalled request.
+  function withDeadline(pending) {
+    let timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Glass resource timed out')), 8000);
+    });
+    return Promise.race([pending, timeout]).finally(() => clearTimeout(timer));
+  }
 
   function loadStylesheet(name) {
     const link = document.createElement('link');
     link.rel = 'stylesheet';
-    link.href = new URL(name, import.meta.url).href;
+    const url = new URL(name, import.meta.url);
+    if (styleAttempts) url.searchParams.set('retry', styleAttempts);
+    link.href = url.href;
     link.media = 'not all';
     const ready = new Promise((resolve, reject) => {
       link.addEventListener('load', resolve, { once: true });
@@ -28,7 +41,9 @@ if (canUseAppearanceOptions()) {
     if (bundle) return bundle;
     const url = new URL('./liquid-glass.bundle.js', import.meta.url);
     if (bundleAttempts) url.searchParams.set('retry', bundleAttempts);
-    bundle = import(url.href).catch(error => {
+    // A timed-out import can still finish. Only the raced promise may clear
+    // this cache so a late rejection cannot invalidate a successful retry.
+    bundle = withDeadline(import(url.href)).catch(error => {
       bundle = undefined;
       bundleAttempts++;
       throw error;
@@ -39,10 +54,11 @@ if (canUseAppearanceOptions()) {
   function loadResources() {
     if (resources) return resources;
     const sheets = ['./liquid-glass.utilities.css', './liquid-glass-ui.css'].map(loadStylesheet);
-    resources = Promise.all([...sheets.map(sheet => sheet.ready), loadBundle()])
-      .then(([, , glass]) => ({ glass, styles: sheets.map(sheet => sheet.link) }))
+    resources = Promise.all([loadBundle(), withDeadline(Promise.all(sheets.map(sheet => sheet.ready)))])
+      .then(([glass]) => ({ glass, styles: sheets.map(sheet => sheet.link) }))
       .catch(error => {
         for (const sheet of sheets) sheet.link.remove();
+        styleAttempts++;
         resources = undefined;
         throw error;
       });
