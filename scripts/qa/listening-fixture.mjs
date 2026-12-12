@@ -95,6 +95,9 @@ export async function fixture({ source, duration = 220, count = 20, dbPath = ':m
     page.setDefaultTimeout(12000);
     await context.route(url => url.origin !== origin, route => route.abort());
     await page.addInitScript(theme => {
+      // Folia creates same-origin iframes. Don't reset a user's live settings
+      // on a theme switch, a reload or when opening the full-screen player.
+      if (window !== window.top || localStorage.getItem('tongpin-interface')) return;
       localStorage.setItem('tongpin-interface', JSON.stringify({ material: theme }));
       localStorage.setItem('tongpin-theme', 'blue');
     }, material);
