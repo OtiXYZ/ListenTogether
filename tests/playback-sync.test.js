@@ -601,3 +601,54 @@ test('a sync interruption cancels pending and active corrections before trusting
     }
   }
 });
+
+test('a zero start can retain stable decoder lag when only the first clock sample is uncertain', () => {
+  for (const loss of [false, true]) for (const lag of [.344, .7, 1.4]) {
+    const drift = new PlaybackDrift();
+    const none = { playbackRate: 1, seek: null };
+    assert.deepEqual(drift.observe(0, .032, {
+      now: 0, force: true, playing: true, trusted: false, targetBuffered: false,
+    }), none);
+    for (let now = 200; now <= 12_000; now += 200) {
+      const target = now / 1000 + .032;
+      const input = { now, playing: true, targetBuffered: true, trusted: now >= 1800 };
+      const actual = Math.max(0, target - lag);
+      if (loss && [1000, 2600, 4200].some(t => now >= t && now < t + 800)) {
+        drift.hold(actual, target, input);
+      } else {
+        assert.deepEqual(drift.observe(actual, target, input), none, String(now));
+      }
+    }
+    // A subsequent stall still invalidates the observed offset.
+    drift.observe(11.5 - lag, 12.232, { now: 12200, playing: true, targetBuffered: true, trusted: true });
+    assert.equal(drift.observe(12.5 - lag, 13.232, {
+      now: 13200, playing: true, targetBuffered: true, trusted: true,
+    }).seek, 13.232);
+  }
+});
+
+test('a provisional zero start cannot conceal a late, lost, shifted or unsupported clock', () => {
+  for (const cause of ['late', 'loss', 'buffer', 'clock', 'gap', 'mid-track']) {
+    const drift = new PlaybackDrift();
+    const start = cause === 'mid-track' ? 18 : 0;
+    const base = { playing: true, targetBuffered: true };
+    drift.observe(start, start, { ...base, now: 0, force: true, trusted: false });
+    let seen = false;
+    for (let now = 250; now <= 7000; now += 250) {
+      if (cause === 'gap' && now < 1600) continue;
+      const trusted = now >= (cause === 'late' ? 3250 : 1750) && !(cause === 'loss' && now === 2000);
+      const pos = start + now / 1000;
+      const target = pos + (cause === 'clock' && now >= 1750 ? .3 : 0);
+      const result = drift.observe(Math.max(0, pos - .7), target, {
+        ...base, now, trusted, targetBuffered: !(cause === 'buffer' && now === 1000),
+      });
+      if (!trusted) assert.deepEqual(result, { playbackRate: 1, seek: null });
+      if (result.seek !== null) {
+        assert.equal(result.seek, target);
+        seen = true;
+        break;
+      }
+    }
+    assert.equal(seen, true, cause);
+  }
+});
