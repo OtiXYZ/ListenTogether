@@ -94,6 +94,13 @@ html.lyrics-leaving .lyrics-page[open] { pointer-events:none; }
   pointer-events: none;
 }
 .lyrics-page .lp-art-pending svg { width: 21%; height: auto; stroke-width: 1.5; }
+.lp-art[data-artwork-placeholder] {
+  padding: 37%;
+  background:
+    linear-gradient(145deg, #ffffff16, transparent 39%, #ffffff0a 66%, transparent),
+    radial-gradient(circle, #11151b 0 25%, transparent 25.5% 60%, #1c2026 60.5%),
+    repeating-radial-gradient(circle, #292d33 0 1px, #21252b 1px 4px);
+}
 .lp-art{display:block;width:100%;height:auto;aspect-ratio:1;object-fit:cover;border-radius:12px;box-shadow:0 24px 70px #1f130c48,0 2px 12px #140c0820;outline:1px solid #fff2;outline-offset:-1px}
 .lp-art-caption{display:block;font-size:7px;letter-spacing:2px;text-align:center;color:#fff6;margin-top:18px}
 .lp-track{margin-top:28px;min-width:0}
