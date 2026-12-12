@@ -1,5 +1,5 @@
 import { isBilibiliMediaURL } from './app-path.js';
-import { PlaybackDrift, NEXT_PRELOAD_WINDOW } from './playback-sync.js';
+import { PlaybackDrift, NEXT_PRELOAD_WINDOW, MAX_SEEK_RANGE_WAIT_MS } from './playback-sync.js';
 import { LOUDNESS_STORAGE_KEY, loudnessGain, normalizedVolume } from './loudness.js';
 
 export const AUDIO_QUALITY_STORAGE_KEY = 'tongpin.audio-quality.v1';
@@ -282,15 +282,33 @@ export class AudioPlayer {
         if (sample?.media === this.audio && sample.generation === this._generation) sample.stalled = true;
       },
       seeking: () => {
+        // While seeking across a known gap, a native decoder can output
+        // the old position even before sending seeked. Keep this local.
+        const seek = this._seekWait;
+        if (seek && seek.media === this.audio && seek.generation === this._generation
+          && this.audio.seeking && !this.audio.paused
+          && bufferedAhead(this.audio, seek.target, null) === 0) {
+          this._finishAudioFade();
+          // A decoder that entered waiting can resume immediately after
+          // the last seeked. WebKit can retain a block of the prior audio.
+          seek.suppressUntil = this.audio.readyState >= 3 ? 'drain' : 'seeked';
+          this.audio.volume = 0;
+        }
         this._listeningSample = null;
         this._stallSample = null;
         if (this._autoStart) this._autoStart.position = this.currentTime;
       },
       seeked: () => {
         const state = this._readPlaybackState();
-        if (this._seekWait && !this.audio.seeking) this._seekWait.landed = this.currentTime;
+        if (this._seekWait && !this.audio.seeking) {
+          this._seekWait.landed = this.currentTime;
+          this._seekWait.landedAt = this._monotonicNow();
+        }
         if (this._needsAlignment) this._sync(state);
         else this._settleSeek();
+        if (!this.audio.seeking && this._seekWait?.suppressUntil === 'seeked' && !state.localRoomPaused) {
+          this._restoreSeekVolume(this._seekWait);
+        }
         // Chromium can fire only seeked if the final solo snapshot pauses
         // the element before the seek reaches its end. Require BOTH clocks.
         if (this.audio.ended && !state.playing && state.soloFinishedNaturally) void this._handleEnded();
@@ -373,7 +391,7 @@ export class AudioPlayer {
     // Android can pause during a seek and never signal seeked/canplay.
     // Only watch a pending automatic play or a decoder still waiting for
     // data. A normal paused output must not start a source request.
-    const pending = this._playPromise || this._buffering && this._status.state === 'loading'
+    const pending = this._playPromise || (this._buffering || this._seekWait) && this._status.state === 'loading'
       && (this.audio.seeking || this.audio.readyState < 3);
     if (this._destroyed || !state.playing || state.connected === false || state.scopeChanging || state.localRoomPaused
       || state.transition || state.startInMs || this._ending || this._sourceRecovery || this._loading
@@ -601,16 +619,40 @@ export class AudioPlayer {
     return true;
   }
 
+  _waitingForSeek() {
+    const seek = this._seekWait;
+    if (!seek || seek.media !== this.audio || seek.generation !== this._generation || seek.key !== this._playbackKey) return false;
+    if (seek.suppressUntil && this._wasLocallyPaused && this.audio.paused) return true;
+    const moved = this.currentTime - (seek.landed ?? seek.target);
+    if (this.audio.seeking || this.audio.readyState < 3 || moved < .03) return true;
+    if (seek.suppressUntil !== 'drain') return false;
+    // A native decoder can still drain audio queued before this seek.
+    // Let the old block drain, then reapply the user's latest volume.
+    const since = this._monotonicNow() - (seek.landedAt ?? seek.now);
+    return (this._intentSeek === seek && since < MAX_SEEK_RANGE_WAIT_MS) || (moved < .42 && since < 520);
+  }
+
+  _endSeekWait() {
+    if (this._seekWait?.suppressUntil) this._restoreSeekVolume(this._seekWait);
+    this._seekWait = null;
+  }
+
+  _restoreSeekVolume(seek) {
+    seek.suppressUntil = null;
+    if (seek.media !== this.audio) return;
+    // Respect a changed slider or normalization setting, even on failure.
+    this.audio.volume = normalizedVolume(deviceVolume(this._readPlaybackState()), this._loudnessDb, this._normalizeLoudness);
+  }
+
   _setStatus(state, extra = {}) {
     // WebKit can report seeked and HAVE_FUTURE_DATA with the clock frozen
     // outside every buffered range. Until this output actually advances,
     // keep the local pause action instead of pausing the entire room.
-    const seek = this._seekWait;
-    if (seek && state === 'playing') {
-      if (seek.media === this.audio && seek.generation === this._generation && seek.key === this._playbackKey
-        && (this.audio.seeking || this.audio.readyState < 3 || this.currentTime < (seek.landed ?? seek.target) + .03)) {
-        state = 'loading';
-      } else this._seekWait = null;
+    if (this._seekWait && state === 'playing') {
+      if (this._waitingForSeek()) state = 'loading';
+      else this._endSeekWait();
+    } else if (this._seekWait && (!['loading', 'local-paused'].includes(state) || this._seekWait.generation !== this._generation)) {
+      this._endSeekWait();
     }
     const weakNetworkReason = this._sourceRequestQuality === 'standard' && this.usesWeakNetwork()
       ? '弱网优化正在播放标准音质。' : '';
@@ -632,6 +674,10 @@ export class AudioPlayer {
 
   _observeTime() {
     if (!this._currentId) return;
+    if (this._seekWait?.suppressUntil) {
+      if (this._intentSeek) this._settleSeek();
+      if (!this._waitingForSeek()) this._endSeekWait();
+    }
     const state = this._readPlaybackState();
     const active = this._kind === 'full' && this.audio.readyState >= 1 && Boolean(this._url)
       && (state.connected !== false || this._canHoldRoomAudio(state)) && ['playing', 'paused', 'ready'].includes(this._status.state);
@@ -1089,12 +1135,16 @@ export class AudioPlayer {
     if (this._audioFade && (!state.playing || state.connected === false || muted
       || state.currentId !== this._currentId || this.audio.paused)) this._finishAudioFade();
     if (this._audioFade) this._audioFade.level = volume;
-    else this.audio.volume = normalizedVolume(volume, this._loudnessDb, this._normalizeLoudness);
+    else this.audio.volume = this._seekWait?.suppressUntil ? 0 : normalizedVolume(volume, this._loudnessDb, this._normalizeLoudness);
     this.audio.muted = muted;
     const connected = state.connected !== false;
     if (!connected || state.localRoomPaused || !state.playing) {
       this._intentSeek = null;
-      this._seekWait = null;
+      // A native pause may not stop output synchronously. Keep this one
+      // decoder quiet across a local pause, until a real follow or cancel.
+      if (!state.playing || !this._seekWait?.suppressUntil || !(state.localRoomPaused || state.recoveringSync)) {
+        this._endSeekWait();
+      }
     }
     if (state.localRoomPaused) {
       this._drift.reset();
@@ -1140,7 +1190,7 @@ export class AudioPlayer {
       this._ending = false;
       this._endedKey = null;
       this._intentSeek = null;
-      this._seekWait = null;
+      this._endSeekWait();
     }
     if (this._alternate && (this._alternate.playbackKey !== key || !state.playing
       || this._visibilityTarget?.hidden || state.localRoomPaused || sharingChanged)) this._discardAlternate();
@@ -1230,6 +1280,7 @@ export class AudioPlayer {
       // A background WebView may recover media readiness without delivering canplay.
       this._buffering = false;
       this._bufferingSince = null;
+      if (this._seekWait?.suppressUntil && this._intentSeek) this._settleSeek();
       this._correctDrift();
       this._tryPlay();
       this._syncAlternate(state);
@@ -1406,7 +1457,8 @@ export class AudioPlayer {
     if (!seek || this.audio.seeking || this._needsAlignment) return;
     const state = this._readPlaybackState();
     if (seek.key !== this._timelineKey(state) || seek.generation !== this._generation || seek.media !== this.audio
-      || !state.playing || state.scopeChanging || state.transition || this._sourceRecovery || this._destroyed) return;
+      || !state.playing || state.localRoomPaused || state.connected === false || state.scopeChanging
+      || state.transition || this._sourceRecovery || this._destroyed) return;
     if (this._seekWait === seek && bufferedAhead(this.audio, this.client.getExpectedPosition()) < .25) return;
     this._intentSeek = null;
     if (this._buffering || this._seekWait === seek) this._correctDrift(false, seek);
@@ -1454,11 +1506,14 @@ export class AudioPlayer {
       // An empty or inaccessible TimeRanges does not establish a gap.
       const missing = this.audio.readyState >= 2 && bufferedAhead(this.audio, seek.target, null) === 0;
       const awayFromEnd = !Number.isFinite(duration) || duration - seek.target > .25;
-      this._seekWait = state.playing && awayFromEnd && (missing || this._seekWait || completedSeek) ? seek : null;
+      if (state.playing && awayFromEnd && (missing || this._seekWait || completedSeek)) {
+        seek.suppressUntil = this._seekWait?.suppressUntil;
+        this._seekWait = seek;
+      } else this._endSeekWait();
       try { this.audio.currentTime = correction.seek; }
       catch {
         this._intentSeek = null;
-        this._seekWait = null;
+        this._endSeekWait();
         return; // Keep pending alignment if the browser defers seeking.
       }
       if (this._seekWait && this._status.state === 'playing') this._setStatus('loading');

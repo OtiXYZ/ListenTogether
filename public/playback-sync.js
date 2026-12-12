@@ -1,4 +1,7 @@
 export const NEXT_PRELOAD_WINDOW = 25;
+// Shorter than the maximum observation gap. Bound how late a buffered
+// range can validate an already completed seek.
+export const MAX_SEEK_RANGE_WAIT_MS = 850;
 const MAX_CLOCK_DELAY_MS = 350;
 const CLOCK_STEP_MS = 130;
 const CLOCK_AGREEMENT_MS = 85;
@@ -156,10 +159,19 @@ export class PlaybackDrift {
     // of an explicit alignment. Automatic corrections never arm another one.
     if (completedSeek) {
       const elapsed = (now - completedSeek.now) / 1000;
+      // A delayed native seeked event and an updated buffered range
+      // can arrive separately. Keep the original landing as the reference.
+      // If seeked arrived early and the clock stayed at the original
+      // target, the usual direct check still applies when data arrives.
+      const reported = completedSeek.suppressUntil === 'drain' && completedSeek.landedAt != null
+        && now - completedSeek.landedAt <= MAX_SEEK_RANGE_WAIT_MS;
+      const landed = reported ? completedSeek.landed : actual;
+      const age = reported ? (now - completedSeek.landedAt) / 1000 : 0;
       if (force || !playing || paused || !trusted || hidden || !targetBuffered
-        || Math.abs(actual - completedSeek.target) > MAX_STEP_SECONDS
+        || Math.abs(landed - completedSeek.target) > MAX_STEP_SECONDS
+        || age < 0 || actual < landed - MAX_STEP_SECONDS || actual - landed > age + MAX_STEP_SECONDS
         || Math.abs(target - completedSeek.target - elapsed) > MAX_STEP_SECONDS) return steady;
-      if (elapsed <= .55 && !this.alignment) {
+      if (elapsed - age <= .55 && !this.alignment) {
         // The initial request lacked buffered data, but arrived in time to
         // observe this alignment with the usual decoder-start safeguards.
         this.aligned(completedSeek.now, completedSeek.target);

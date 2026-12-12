@@ -1,12 +1,19 @@
 // node scripts/verify-late-seek.mjs <checkout> <results> [chromium|webkit] [rounds] [case-regexp]
 // Two real media elements. Keep the original connection open, holding only
 // one listener's WAV bytes beyond 28 seconds. Accounts and streams live on loopback.
+// TONGPIN_QA_SEEK_PCM=1 adds an independent, position-coded 44.1 kHz signal test.
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { browserFor, fixture, joinPair, playing, queue, start } from './qa/listening-fixture.mjs';
+import { attachMeter, measureOutput, positionEncoding } from './qa/seek-signal.mjs';
 
+const measure = process.env.TONGPIN_QA_SEEK_PCM === '1';
+const encoding = measure ? positionEncoding() : undefined;
+const bytesPerSecond = measure ? 88200 : 16000;
+const duration = measure ? 54 : 90;
+const position = measure ? 32 : 53;
 const [source, output, engine = 'chromium', count = '1', pattern = '.'] = process.argv.slice(2);
 assert.ok(source && output && ['chromium', 'webkit'].includes(engine) && Number.isInteger(+count) && +count > 0);
 const dir = resolve(output, engine);
@@ -20,7 +27,7 @@ function observe() {
   const media = audio.audio;
   const events = [], samples = [];
   const point = kind => ({
-    kind, at: Date.now(), position: media.currentTime, target: store.getExpectedPosition(),
+    kind, at: Date.now(), ...window.lateSeekPCM?.(), position: media.currentTime, target: store.getExpectedPosition(),
     version: store.getPlaybackState().playbackVersion, ready: media.readyState, paused: media.paused,
     seeking: media.seeking, status: audio.getStatus().state, rate: media.playbackRate,
     buffered: Array.from({ length: media.buffered.length }, (_, i) => [media.buffered.start(i), media.buffered.end(i)]),
@@ -29,7 +36,7 @@ function observe() {
   for (const kind of ['seeking', 'waiting', 'seeked', 'playing', 'canplay', 'error', 'loadstart', 'pause', 'ratechange']) {
     media.addEventListener(kind, () => events.push(point(kind)), { signal: stop.signal });
   }
-  const poll = setInterval(() => samples.push(point('sample')), 50);
+  const poll = setInterval(() => samples.push(point('sample')), window.lateSeekPCM ? 20 : 50);
   window.lateSeek = { events, finish() {
     stop.abort();
     clearInterval(poll);
@@ -62,12 +69,12 @@ async function run(attempt, theme, surface, at, mode) {
     released = true;
     for (const send of held) send();
   };
-  const site = await fixture({ source, duration: 90, count: 3, streamFault({ headers, request, body, start }) {
+  const site = await fixture({ source, duration, encoding, count: 3, streamFault({ headers, request, body, start }) {
     if (released || request.headers.get('x-qa-source') !== 'delayed') return;
     // WebKit probes the final block to open a WAV. Preserve that metadata
     // exchange so the test really starts with a playable 28-second prefix.
-    if (start >= 86 * 16000) return;
-    const limit = Math.max(0, 44 + 28 * 16000 - start);
+    if (start >= (duration - 4) * bytesPerSecond) return;
+    const limit = Math.max(0, 44 + 28 * bytesPerSecond - start);
     if (limit >= body.length) return;
     ++r.gated;
     const stream = new ReadableStream({
@@ -105,17 +112,19 @@ async function run(attempt, theme, surface, at, mode) {
       await button.waitFor();
       await wait(450);
     }
+    if (measure) await Promise.all(pages.map(p => p.evaluate(attachMeter)));
     r.before = await Promise.all(pages.map(p => p.evaluate(observe)));
-    assert.ok(r.gated && r.before[victim].buffered[0]?.[1] < 34 && r.before[1 - victim].buffered[0]?.[1] > 65);
+    assert.ok(r.gated && r.before[victim].buffered[0]?.[1] < (measure ? 30 : 34)
+      && r.before[1 - victim].buffered[0]?.[1] > (measure ? 35 : 65));
     for (const [i, p] of pages.entries()) p.on('request', req => {
       if (req.method() === 'POST' && new URL(req.url()).pathname === '/api/room') {
         r.writes.push([i, req.postDataJSON()?.action, Date.now()]);
       }
     });
     r.requested = Date.now();
-    await host.evaluate(() => window.listeningQA().store.seek(53).then(() => true));
-    await page.waitForFunction(() => window.lateSeek.events.some(e => e.kind === 'seeking' && e.position >= 52),
-      null, { timeout: 4000 });
+    await host.evaluate(target => window.listeningQA().store.seek(target).then(() => true), position);
+    await page.waitForFunction(target => window.lateSeek.events.some(e => e.kind === 'seeking' && e.position >= target - 1),
+      position, { timeout: 4000 });
     const began = Date.now();
     await wait(Math.min(1100, delay * .48));
     r.during = await page.evaluate(controls);
@@ -164,15 +173,16 @@ async function run(attempt, theme, surface, at, mode) {
       status: r.during.status === 'loading' && r.during[surface] === '仅暂停本机' && !r.stats.claimsPlaying,
       intent: r.writes.length === 1 && r.writes[0][0] === 0 && r.writes[0][1] === 'seek',
       local: mode !== 'pause' || (localOnly(r.afterTap) && localOnly(r.restored) && !!r.follow),
-      peer: !peer.events.some(e => e.kind === 'pause') && peer.end.position > 55,
+      peer: !peer.events.some(e => e.kind === 'pause') && peer.end.position > position + 2,
       recovered: !!rebound && r.end.every(p => p.status === 'playing' && p.track && p.queued === 1
-        && p.shared && !p.local && !p.paused && p.position > 55 && p.version === r.during.version),
+        && p.shared && !p.local && !p.paused && p.position > position + 2 && p.version === r.during.version),
       stale: !stale.length,
       bounded: r.stats.seeks <= (mode === 'quick' ? 1 : 2) && (mode === 'pause' || !r.stats.pauses),
       errors: !errors.length && !r.errors.length,
     };
+    if (measure) measureOutput(r, began, samples, stale, peer);
     r.ok = Object.values(r.checks).every(Boolean);
-    console.log(name, r.ok, Object.keys(r.checks).filter(k => !r.checks[k]), r.stats.recoveryMs);
+    console.log(name, r.ok, Object.keys(r.checks).filter(k => !r.checks[k]), r.stats.recoveryMs, r.pcm?.firstOutputMs ?? '');
   } catch (error) {
     r.incomplete = error.name;
     console.error(name, error.name, error.stack?.match(/verify-late-seek\.mjs:\d+/)?.[0]);
