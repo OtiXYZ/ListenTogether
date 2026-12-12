@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { Checkbox } from '../liquid-glass/controls/Checkbox';
@@ -262,15 +262,15 @@ function TrackMenu({ owner }: { owner: HTMLElement }) {
     trigger.addEventListener('click', activate);
     return () => trigger.removeEventListener('click', activate);
   }, [mounted, owner]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
     const goBack = (event: Event) => {
       event.preventDefault();
       event.stopImmediatePropagation();
       setOpen(false);
     };
-    window.addEventListener('tongpin:back', goBack, true);
-    return () => window.removeEventListener('tongpin:back', goBack, true);
+    document.addEventListener('tongpin:dismiss-track-menu', goBack);
+    return () => document.removeEventListener('tongpin:dismiss-track-menu', goBack);
   }, [open]);
   if (!mounted) return null;
   const actions = Array.from(owner.querySelectorAll<HTMLButtonElement>('.tg-menu-items button'));
