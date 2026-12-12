@@ -314,7 +314,15 @@ export class RoomClient {
   }
 
   reportDiagnostic(type, data) {
-    try { this._diagnostics?.record(type, data); } catch { /* Diagnostics never interrupt playback. */ }
+    try {
+      const timeline = type === 'user-action' || type === 'room-sync' || type.startsWith('sse-');
+      this._diagnostics?.record(type, timeline ? { ...this._diagnosticPosition(), ...data } : data);
+    } catch { /* Diagnostics never interrupt playback. */ }
+  }
+
+  _diagnosticPosition() {
+    return { revision: this._room.revision, playbackVersion: this._room.playbackVersion,
+      hidden: Boolean(this._visibilityTarget?.hidden) };
   }
 
   async submitPlaybackFeedback(media = {}) {
@@ -649,6 +657,9 @@ export class RoomClient {
     } : send;
     const resolveQuery = path.startsWith('/api/resolve?') ? new URLSearchParams(path.slice('/api/resolve?'.length)) : null;
     const action = resolveQuery ? 'resolve' : path === '/api/bootstrap' ? 'bootstrap' : path === '/api/room' && !options?.method ? 'room-read' : 'request';
+    // Attribute a late result to the playback version that initiated it.
+    // Never record the request body, URL or credentials.
+    const playbackRequest = resolveQuery || path === '/api/room' ? this._diagnosticPosition() : {};
     const resolveFields = resolveQuery ? {
       trackId: resolveQuery.get('trackId'),
       requestedQuality: resolveQuery.get('quality'),
@@ -692,7 +703,7 @@ export class RoomClient {
         }
       }
       if (!['request', 'room-read'].includes(action) || (path === '/api/room' && options?.method)) {
-        this.reportDiagnostic('http-result', { action, ...resolveFields, rtt: this._monotonicClock() - sent.monotonicTime, status: 200 });
+        this.reportDiagnostic('http-result', { action, ...playbackRequest, ...resolveFields, rtt: this._monotonicClock() - sent.monotonicTime, status: 200 });
       }
       return data;
     } catch (cause) {
@@ -700,7 +711,7 @@ export class RoomClient {
       const error = timedOut ? new ApiError('连接超时，请稍后重试。', { code: 'NETWORK_ERROR', cause }) : cause;
       if (error?.name !== 'AbortError') {
         this.reportDiagnostic('http-result', {
-          action, ...resolveFields, status: error.status || 0, code: error.code,
+          action, ...playbackRequest, ...resolveFields, status: error.status || 0, code: error.code,
           resolveStage: error.playback?.resolveStage, platformLogin: error.playback?.platformLogin,
           rtt: this._monotonicClock() - sent.monotonicTime,
         });
@@ -1304,7 +1315,7 @@ export class RoomClient {
   }
 
   async _roomAction(action) {
-    if (action.action !== 'ready') this.reportDiagnostic('user-action', { action: action.action, trackId: this._room.current?.id, currentTime: this.getExpectedPosition() });
+    if (action.action !== 'ready') this.reportDiagnostic('user-action', { action: action.action, trackId: this._room.current?.id, expectedPosition: this.getExpectedPosition() });
     if (!this._active || !this._connected || !this._user) throw new ApiError('房间连接已中断，重新连接后再操作。', { code: 'ROOM_OFFLINE' });
     if (['play', 'seek'].includes(action.action) && (this._room.transition || this._room.startAt > this._serverClock.now())) {
       throw new ApiError('下一首正在准备，请稍候。', { code: 'ROOM_PREPARING' });

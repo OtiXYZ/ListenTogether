@@ -295,6 +295,24 @@ test('RoomClient injects telemetry without logging healthy room heartbeat reques
   } finally { client.disconnect(); }
 });
 
+test('late HTTP results retain the starting version and never record request parameters', async () => {
+  const events = [];
+  const diagnostics = { record: (type, data) => events.push({ type, data }) };
+  let finish;
+  const client = new RoomClient({ diagnostics, storage: null, eventSourceFactory: null, pollInterval: 0,
+    visibilityTarget: null, fetchImpl: () => new Promise(resolve => { finish = resolve; }) });
+  Object.assign(client._room, { revision: 22, playbackVersion: 6 });
+  client.reportDiagnostic('user-action', { action: 'play' });
+  const pending = client._request('/api/resolve?trackId=netease:9&private=redacted');
+  Object.assign(client._room, { revision: 24, playbackVersion: 8 });
+  finish(Response.json({ ok: true }));
+  await pending;
+  client.reportDiagnostic('sse-error', {});
+  assert.deepEqual(events.map(({ type, data }) => [type, data.revision, data.playbackVersion, data.hidden]),
+    [['user-action', 22, 6, false], ['http-result', 22, 6, false], ['sse-error', 24, 8, false]]);
+  assert.ok(!JSON.stringify(events).includes('redacted'));
+});
+
 test('AudioPlayer records native media snapshots, pause reasons and one stall per episode', async () => {
   const events = [];
   let now = 0;
@@ -303,6 +321,7 @@ test('AudioPlayer records native media snapshots, pause reasons and one stall pe
     buffered: { length: 1, start: () => 0, end: () => 20 }, load() {}, removeAttribute() {},
     pause() { this.paused = true; }, play() { this.paused = false; return Promise.resolve(); } });
   const state = { currentId: 'netease:1', current: { id: 'netease:1', duration: 120 }, playing: true, connected: true, volume: .5, queue: [], expectedPosition: 10 };
+  Object.assign(state, { revision: 41, playbackVersion: 14 });
   const client = { getState: () => state, getExpectedPosition: () => 10, subscribe: () => () => {},
     reportDiagnostic: (type, data) => events.push({ type, data }), resolveTrack: async () => ({ kind: 'full', url: 'https://cdn.example/private?token=secret' }) };
   const player = new AudioPlayer(client, { audio, syncInterval: 0, storage: null, eventTarget: null, visibilityTarget: null, monotonicNow: () => now });
@@ -316,6 +335,10 @@ test('AudioPlayer records native media snapshots, pause reasons and one stall pe
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(events.filter(event => event.type === 'playback-stall').length, 1);
     assert.equal(events.find(event => event.type === 'playback-stall').data.duration, 5);
+    const stall = events.find(event => event.type === 'playback-stall').data;
+    assert.equal(stall.revision, 41);
+    assert.equal(stall.playbackVersion, 14);
+    assert.equal(stall.hidden, false);
     assert.ok(events.some(event => event.type === 'source-recovery' && event.data.action === 'stall'));
     assert.equal(events.find(event => event.type === 'media-waiting').data.bufferedAhead, 10);
     assert.equal(events.find(event => event.type === 'source-load').data.sourceHost, 'cdn.example');
