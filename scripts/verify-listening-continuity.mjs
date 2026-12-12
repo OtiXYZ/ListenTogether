@@ -1,6 +1,6 @@
 /**
  * Wall-clock playback using the full Web app, loopback HTTP/SSE and decoded test audio.
- * node scripts/verify-listening-continuity.mjs <checkout> <output-dir> [seconds] [track-seconds]
+ * node scripts/verify-listening-continuity.mjs <checkout> <output-dir> [seconds] [track-seconds] [chromium|webkit]
  * Playwright must be installed or TONGPIN_PLAYWRIGHT must point to playwright/index.mjs.
  */
 import assert from 'node:assert/strict';
@@ -9,18 +9,19 @@ import { resolve } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { browserFor, fixture, joinPair, playing, queue, start } from './qa/listening-fixture.mjs';
 
-const [source, destination, seconds = '3660', duration = '220'] = process.argv.slice(2);
+const [source, destination, seconds = '3660', duration = '220', engine = 'chromium'] = process.argv.slice(2);
+assert.ok(['chromium', 'webkit'].includes(engine));
 assert.ok(source && destination && Number(seconds) > 0 && Number(duration) >= 5);
 assert.ok(Number(seconds) < 20 * Number(duration), 'The fixture needs tracks left in the queue');
 const out = resolve(destination);
 await mkdir(out, { recursive: true });
 const save = (name, data) => writeFile(resolve(out, name), JSON.stringify(data, null, 2) + '\n');
 const p95 = values => values.length ? Math.round(values.toSorted((a,b) => a-b)[Math.ceil(.95 * values.length)-1]) : null;
-const browser = await browserFor();
+const browser = await browserFor(engine);
 const lab = await fixture({ source, duration: Number(duration) });
 const roles = ['host', 'guest', 'solo'];
 const materials = process.env.TONGPIN_REVERSE_THEMES ? ['glass', 'classic', 'classic'] : ['classic', 'glass', 'glass'];
-const report = { requestedSeconds: Number(seconds), trackSeconds: Number(duration), browser: browser.version(),
+const report = { requestedSeconds: Number(seconds), trackSeconds: Number(duration), engine, browser: browser.version(),
   startedAt: null, elapsedSeconds: 0, sessions: {}, exceptions: [] };
 const pages = [];
 const drift = [];
@@ -56,6 +57,12 @@ function observe(role, sample, now) {
     }
   }
   const active = !sample.paused && !sample.silent && sample.ready >= 3 && sample.time > .05 && sample.mediaMatches;
+  // A sync tick can land after the track ends but before the DOM event is
+  // dispatched. A spontaneous restart does not change the track ID.
+  if (clock.last && sample.track === clock.last.track && sample.version === clock.last.version
+      && clock.last.time > Number(duration) - 2 && sample.time < 2 && !sample.aligning) {
+    session.replays.push({ now, version: sample.version, track: sample.track, from: clock.last.time, to: sample.time });
+  }
   if (active && sample.track !== session.tracks.at(-1)) {
     if (expected?.id !== sample.track) session.outOfOrder.push({ now, expected: expected?.id, actual: sample.track });
     if (clock.last) session.gapsMs.push(Math.round(1000 * (now - clock.last.now -
@@ -67,7 +74,7 @@ function observe(role, sample, now) {
   const progressed = active && (!clock.last || sample.track !== clock.last.track || sample.time > clock.last.time + .02);
   if (progressed) {
     if (clock.stall) clock.stall.recovered = now;
-    clock.last = { track: sample.track, time: sample.time, now };
+    clock.last = { track: sample.track, version: sample.version, time: sample.time, now };
     clock.stall = null;
     session.lastDecodedAt = now;
   } else if (clock.last && now - clock.last.now > 2 && !clock.stall) {
@@ -84,7 +91,7 @@ try {
     page.on('pageerror', e => report.exceptions.push({ role, name: e.name }));
     pages.push(page);
     report.sessions[role] = { theme: materials[i], samples: 0, tracks: [], gapsMs: [], events: {}, interruptions: [],
-      outOfOrder: [], midTrackPauses: [], wrongSpace: 0, offline: 0, wrongTheme: 0, wrongTitle: 0 };
+      outOfOrder: [], midTrackPauses: [], replays: [], wrongSpace: 0, offline: 0, wrongTheme: 0, wrongTitle: 0 };
     clocks.set(role, {});
     await page.evaluate(() => {
       window.qaEvents = [];
@@ -123,7 +130,7 @@ try {
   } while (report.elapsedSeconds < Number(seconds));
   report.pair = { sampleCount: drift.length, p95Ms: p95(drift), maxMs: Math.round(Math.max(0, ...drift)) };
   report.passed = !report.exceptions.length && drift.length > Number(seconds) && Object.values(report.sessions).every(session =>
-    !session.midTrackPauses.length && !session.interruptions.length && !session.wrongSpace && !session.offline &&
+    !session.midTrackPauses.length && !session.interruptions.length && !session.replays.length && !session.wrongSpace && !session.offline &&
     !session.outOfOrder.length && !session.wrongTitle && !session.wrongTheme && session.lastDecodedAt > Number(seconds) - 2 &&
     session.tracks.length > Math.floor(Number(seconds) / (Number(duration) + 2)));
   await save('report.json', report);
