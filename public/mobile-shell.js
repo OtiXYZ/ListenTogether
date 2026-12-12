@@ -111,6 +111,34 @@ const PAGE_SCROLL_AREA = [
   '.ms-main:not(.ms-room-page, .ms-room-info-page, .ms-library-page)',
 ].join(', ');
 const pageScrollAreas = page => [page, ...page.querySelectorAll(PAGE_SCROLL_AREA)];
+// Keep the scrolling element and unchanged controls attached when a remote
+// queue update arrives between pointerdown and click. Compare the original
+// sections before glass decorates them. A change to a label, permission or
+// track must still replace the affected section.
+const homeMarkup = new WeakMap();
+function renderHomeSections(page, fragment, samePage) {
+  const selector = '.ms-home-page > .listening-home';
+  const next = fragment.querySelector(selector);
+  const home = samePage && page.querySelector(selector);
+  const sections = Array.from(next.children);
+  for (const section of sections) homeMarkup.set(section, section.outerHTML);
+  // The cover layout also moves Search into the header.
+  if (!home || home.className !== next.className) {
+    page.replaceChildren(fragment);
+    return;
+  }
+  const unused = new Set(home.children);
+  const order = sections.map(section => {
+    const existing = [...unused].find(item => homeMarkup.get(item) === homeMarkup.get(section));
+    if (!existing) return section;
+    unused.delete(existing);
+    return existing;
+  });
+  for (const item of unused) item.remove();
+  order.forEach((item, i) => {
+    if (home.children[i] !== item) home.insertBefore(item, home.children[i] || null);
+  });
+}
 const MAX_GLASS_TRACK_ROWS = 100;
 const TITLE_SCROLL_PIXELS_PER_SECOND = 30;
 const COLLECTION_SEARCH = '.ms-collection-filter input';
@@ -555,8 +583,8 @@ export class MobileShell {
             ...nextChartViewport.querySelector('.listening-platform-results').childNodes,
           );
         }
-      } else if (onlyHomeFeedChanged) {
-        page.querySelector('.listening-platform-music').replaceWith(content.content.querySelector('.listening-platform-music'));
+      } else if (this.tab === 'home' && !this.activeHomeFeed) {
+        renderHomeSections(page, content.content, samePage);
       } else page.replaceChildren(content.content);
       page.dataset.view = pageKey;
       this.applyCollectionFilter(page);
