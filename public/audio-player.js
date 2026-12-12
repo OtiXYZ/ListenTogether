@@ -62,7 +62,9 @@ export function audioQualityExplanation(status = {}, { includeActual = true } = 
   const reason = publicReason(status.fallbackReason);
   const metadataUnknown = status.quality?.level === 'hires' && !knownHiResParameters(status.quality)
     ? '平台标记为 Hi-Res，位深或采样率尚未确认。' : '';
-  return combineReasons(actual ? `实际：${actual}。` : '', reason, metadataUnknown);
+  const change = status.qualityChange === 'pending' ? '正在准备新音质，当前音频会继续播放。'
+    : status.qualityChange === 'deferred' ? '本曲暂不切换音质，下一首按新偏好加载。' : '';
+  return combineReasons(actual ? `实际：${actual}。` : '', change, reason, metadataUnknown);
 }
 
 export function isPlayingSharedAudio(state, status) {
@@ -482,6 +484,35 @@ export class AudioPlayer {
     this._codecFallback = false;
     try { this._storage?.setItem(AUDIO_QUALITY_STORAGE_KEY, value); } catch { /* Continue with an in-memory preference. */ }
     if (!this._currentId) { this._setStatus('idle'); return true; }
+    const state = this._readPlaybackState();
+    this._discardNext();
+    this._discardAlternate();
+    const quality = this._startingQuality();
+    if (state.connected === false || state.scopeChanging || state.localRoomPaused || state.transition
+      || state.startInMs || this._sourceRecovery || state.currentId !== this._currentId) {
+      this._qualityChange = quality === this._sourceRequestQuality ? null : 'deferred';
+      const { message, code, previewEnded } = this._status;
+      this._setStatus(this._status.state, { message, code, previewEnded });
+      return true;
+    }
+    if (this._url && this._kind === 'full' && !this._publicOuter && !this.audio.paused) {
+      // Keep the current decoder alive while resolving and testing a replacement.
+      // A late/failed response must never clear a good, already buffered stream.
+      this._finishAudioFade();
+      this._alternateRetryAt = this._standardRetryAt = 0;
+      this._upgradedThisTrack = false;
+      if (quality === this._sourceRequestQuality) this._qualityChange = null;
+      else if (!state.playing || this._ending || this._loading || this._buffering
+        || this._visibilityTarget?.hidden || this._status.state !== 'playing'
+        || !(this.audio.duration - this.currentTime > RECOVERY_RESERVE + 1)) {
+        this._qualityChange = 'deferred';
+      } else {
+        this._qualityChange = 'pending';
+        this._prepareAlternate('preference', this._playbackKey, quality);
+      }
+      this._setStatus(this._status.state, { message: this._status.message });
+      return true;
+    }
     await this.reloadSource();
     return true;
   }
@@ -496,6 +527,7 @@ export class AudioPlayer {
       requestedQuality: this._requestedQuality, qualityLimited: this._qualityLimited || Boolean(this._browserFallbackReason()),
       qualityPreference: this._qualityPreference, effectiveQuality: this._effectiveQuality(),
       weakNetwork: this._weakNetwork,
+      ...(this._qualityChange ? { qualityChange: this._qualityChange } : {}),
       fallbackReason: combineReasons(weakNetworkReason, this._browserFallbackReason(), this._serverFallbackReason) || null,
       ...extra,
     };
@@ -640,11 +672,20 @@ export class AudioPlayer {
       media.load();
       this._alternateAudio = media;
     }
-    if (alternate.tier === 'standard') this._standardRetryAt = Date.now() + retryDelay;
+    if (alternate.tier === 'preference') {
+      this._qualityChange = 'deferred';
+      if (!this._destroyed && this._status.state === 'playing') this._setStatus('playing');
+    } else if (alternate.tier === 'standard') this._standardRetryAt = Date.now() + retryDelay;
     else this._alternateRetryAt = Date.now() + retryDelay;
   }
 
   _syncAlternate(state) {
+    if (this._alternate?.tier === 'preference') {
+      if (this._ending || this._buffering || this._visibilityTarget?.hidden
+        || this.audio.duration - this.currentTime <= RECOVERY_RESERVE) this._discardAlternate();
+      else this._advanceAlternate(this._alternate, state);
+      return;
+    }
     if (!/^(netease|qq):/.test(this._currentId || '') || this._kind !== 'full' || this._publicOuter
       || !this._quality || this._ending
       || !this._playbackActivated || state.transition || state.startInMs
@@ -672,7 +713,7 @@ export class AudioPlayer {
     }
   }
 
-  _prepareAlternate(tier, playbackKey) {
+  _prepareAlternate(tier, playbackKey, preference = null) {
     const trackId = this._currentId;
     const alternate = { tier, playbackKey, trackId, controller: new AbortController(), media: null };
     this._alternate = alternate;
@@ -681,11 +722,12 @@ export class AudioPlayer {
       if (this._alternate === alternate) this._discardAlternate(ALTERNATE_RETRY);
     }, ALTERNATE_TIMEOUT);
     alternate.timer.unref?.();
-    const quality = tier === 'lossless' ? this._effectiveQuality(false) : 'standard';
+    const quality = preference ?? (tier === 'lossless' ? this._effectiveQuality(false) : 'standard');
     void this.client.resolveTrack(trackId, { signal: alternate.controller.signal, quality }).then(resolved => {
       if (this._alternate !== alternate || this._currentId !== trackId) return;
       const metadata = qualitySnapshot(resolved.quality);
-      const matches = tier === 'lossless' ? metadata?.lossless && metadata.format === 'flac'
+      const matches = tier === 'preference' ? Boolean(metadata)
+        : tier === 'lossless' ? metadata?.lossless && metadata.format === 'flac'
         : metadata && !metadata.lossless && metadata.bitrate > 0 && metadata.bitrate <= 160_000;
       if (!matches || resolved.kind !== 'full' || resolved.source === PUBLIC_OUTER_SOURCE) {
         this._discardAlternate(Infinity);
@@ -755,7 +797,7 @@ export class AudioPlayer {
       this._discardAlternate(ALTERNATE_RETRY);
       return;
     }
-    const target = upgrade ? this.currentTime : this.client.getExpectedPosition();
+    const target = upgrade || alternate.tier === 'preference' ? this.currentTime : this.client.getExpectedPosition();
     const required = upgrade ? LOSSLESS_RESERVE : RECOVERY_RESERVE;
     if (!Number.isFinite(target) || target < 0 || media.duration - target <= required) return;
     const aligned = Math.abs(media.currentTime - target) <= HANDOFF_TOLERANCE;
@@ -816,7 +858,7 @@ export class AudioPlayer {
       if (this._alternate !== alternate || next.paused || next.error || next.ended
         || current.connected === false || !current.playing || current.currentId !== state.currentId
         || (current.playbackVersion ?? current.revision) !== (state.playbackVersion ?? state.revision)
-        || current.transition || current.startInMs || next.readyState < 3 || next.seeking) {
+        || current.localRoomPaused || current.transition || current.startInMs || next.readyState < 3 || next.seeking) {
         if (this._alternate === alternate) this._discardAlternate(Infinity);
         return;
       }
@@ -851,6 +893,7 @@ export class AudioPlayer {
     this._alternateAudio = previous;
     this._audioFade = { previous, level, previousDb: this._loudnessDb };
     this._url = alternate.url;
+    this._qualityChange = null;
     this._setSourceQuality(alternate.resolved, alternate.quality);
     if (canFade && next.volume === 0) this._fadeAudio();
     else this._finishAudioFade();
@@ -961,6 +1004,7 @@ export class AudioPlayer {
       this._standardRetryAt = 0;
       this._upgradedThisTrack = false;
       this._sourceRequestQuality = null;
+      this._qualityChange = null;
       this._kind = null;
       this._source = null;
       this._shared = false;
@@ -1051,6 +1095,7 @@ export class AudioPlayer {
   }
 
   async _loadTrack(trackId, nextSource = null, quality = this._startingQuality(trackId, this._codecFallback), recovery = null) {
+    this._qualityChange = null;
     const generation = this._generation;
     this._abort?.abort();
     this._abort = new AbortController();
