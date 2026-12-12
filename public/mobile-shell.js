@@ -529,12 +529,7 @@ export class MobileShell {
       if (samePage && roomHistory) roomHistory.open = page.querySelector('.ms-room-history')?.open === true;
       const chartViewport = samePage && page.querySelector('.listening-chart-viewport');
       const nextChartViewport = content.content.querySelector('.listening-chart-viewport');
-      if (chartViewport && nextChartViewport?.dataset.chartPlatform === chartViewport.dataset.chartPlatform) {
-        chartViewport.querySelector('.listening-platform-results').replaceChildren(
-          ...nextChartViewport.querySelector('.listening-platform-results').childNodes,
-        );
-        nextChartViewport.replaceWith(chartViewport);
-      }
+      const chart = nextChartViewport && this.homeMusic?.feeds?.[`${this.homeChartPlatform}-chart`];
       if (voteButton) content.content.querySelector('.ms-vote')?.replaceWith(voteButton);
       if (importStatus) content.content.querySelector('.playlist-import-status')?.replaceWith(importStatus);
       if (inviteBanner) content.content.querySelector('.ms-invite-banner')?.replaceWith(inviteBanner);
@@ -544,7 +539,23 @@ export class MobileShell {
           content.content.querySelector(`[data-listening-room-form="${form.dataset.listeningRoomForm}"]`)?.replaceWith(form);
         }
       }
-      if (onlyHomeFeedChanged) {
+      if (chartViewport && nextChartViewport) {
+        // A slow chart can resolve between pointerdown and click on a tab or
+        // on Back. Keep the controls attached for the entire interaction.
+        const platform = nextChartViewport.dataset.chartPlatform;
+        if (platform !== chartViewport.dataset.chartPlatform) {
+          for (const tab of page.querySelectorAll('[data-ms-action="home-music-chart-tab"]')) {
+            tab.setAttribute('aria-pressed', String(tab.dataset.msId === platform));
+          }
+          chartViewport.replaceWith(nextChartViewport);
+        } else if (chart !== this.renderedChart || layoutSignature !== this.homeLayoutSignature) {
+          // Preserve the active slide and ignore a late response from a
+          // different platform that has no effect on the selected results.
+          chartViewport.querySelector('.listening-platform-results').replaceChildren(
+            ...nextChartViewport.querySelector('.listening-platform-results').childNodes,
+          );
+        }
+      } else if (onlyHomeFeedChanged) {
         page.querySelector('.listening-platform-music').replaceWith(content.content.querySelector('.listening-platform-music'));
       } else page.replaceChildren(content.content);
       page.dataset.view = pageKey;
@@ -567,6 +578,7 @@ export class MobileShell {
         if (active) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current');
       }
       this.signature = signature;
+      this.renderedChart = chart;
       this.homeLayoutSignature = this.tab === 'home' ? layoutSignature : '';
       if (focusTarget) {
         (page.querySelector(focusTarget) || page.querySelector('.ms-library-shortcuts button'))?.focus({ preventScroll: true });
