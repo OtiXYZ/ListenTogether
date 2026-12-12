@@ -971,7 +971,11 @@ export class AudioPlayer {
       || !this._url || this._kind !== 'full' || this._ending || this._sourceRecovery
       || this.audio.paused || this.audio.ended || this.audio.error || this.audio.readyState < 1
       || !(bufferedAhead(this.audio) > .15)) return false;
-    if (this._status.state === 'playing' && !this.audio.seeking && this.audio.readyState >= 3) return true;
+    // WebKit may still be aligning the first frame when play() settles.
+    // A decoder with future data can finish that existing play request
+    // before the first timeupdate. Do not count it as heard until it moves.
+    if (this.audio.readyState >= 3 && (this._status.state === 'playing'
+      || this._status.state === 'loading' && this._playPromise)) return true;
     // Seeking inside a fully buffered file can briefly produce HAVE_METADATA
     // and waiting. Let an existing decoder finish that seek within the same
     // grace period. Never start a new source or issue play() while offline.
@@ -1338,7 +1342,7 @@ export class AudioPlayer {
     const promise = Promise.resolve(attempt).then(() => {
       if (this._destroyed || generation !== this._generation) return false;
       const state = this._readPlaybackState();
-      if (!state.playing || state.localRoomPaused || state.connected === false) {
+      if (!state.playing || state.localRoomPaused || (state.connected === false && !this._canHoldRoomAudio(state))) {
         this._pause('playback-guard');
         this._setStatus(state.localRoomPaused ? 'local-paused' : 'paused');
         return false;
