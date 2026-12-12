@@ -217,6 +217,10 @@ export class RoomClient {
     this._soloFirst = soloFirst;
     this._soloListenVersion = 0;
     this._historyWrite = null;
+    this._favoriteWrite = null;
+    this._favoriteRead = 0;
+    this._favoritesDirty = false;
+    this._favoriteChannel = null;
     this._deviceId = deviceId;
     this._syncListeningStats = syncListeningStats;
     this._joinedRoom = null;
@@ -1065,6 +1069,7 @@ export class RoomClient {
     this._user = data.user;
     this._avatar = data.user.avatar || null;
     this._library = { playlists: data.playlists || [], favorites: data.favorites || [], history: data.history || [] };
+    this._watchFavorites();
     this._applyRoom(data.room, data.serverTime, { libraryChanged: true });
     this._confirmRoomSync();
     this._lastPollAt = this._monotonicClock();
@@ -1076,6 +1081,11 @@ export class RoomClient {
     this._accountListening.setUser(null);
     try { this._diagnostics?.stop(); } catch { /* Session teardown still owns the room and media lifecycle. */ }
     ++this._generation;
+    ++this._favoriteRead;
+    this._favoriteWrite = null;
+    this._favoritesDirty = false;
+    try { this._favoriteChannel?.close(); } catch { /* Continue session cleanup. */ }
+    this._favoriteChannel = null;
     if (this._soloFirst) ++this._scopeGeneration;
     this._active = false;
     this._transport = null;
@@ -1589,13 +1599,80 @@ export class RoomClient {
       ...(Number.isSafeInteger(decodedDurationMs) ? { decodedDurationMs } : {}) });
   }
 
-  async saveBilibiliVideo(input) {
-    const data = await this._request('/api/favorites/bilibili', { method: 'POST', body: input });
-    if (!data?.track || !Array.isArray(data.favorites)) throw new ApiError('没有收到 B 站收藏结果。', { code: 'INVALID_RESPONSE' });
-    this._library.favorites = data.favorites;
+  _watchFavorites() {
+    if (this._favoriteChannel) return;
+    try {
+      const Channel = this._eventTarget?.BroadcastChannel;
+      if (!Channel) return;
+      const channel = this._favoriteChannel = new Channel('tongpin.favorites.v1');
+      // Tabs may have switched accounts. Only signal invalidation and consult
+      // this session's server-side list. Send no ids or library contents.
+      channel.onmessage = event => {
+        if (event.data !== 'changed' || this._favoriteChannel !== channel) return;
+        if (this._favoriteWrite) this._favoritesDirty = true;
+        else void this._readFavorites().catch(() => {});
+      };
+    } catch { /* This browser can still use the local response. */ }
+  }
+
+  _applyFavorites(favorites) {
+    this._library.favorites = favorites;
     this._rebuildCatalog();
     this._emit();
-    return data.track;
+  }
+
+  async _readFavorites() {
+    const serial = ++this._favoriteRead;
+    const data = await this._request('/api/favorites', {}, 3000);
+    if (serial !== this._favoriteRead || !this._user || data?.username !== this._user.username
+        || !Array.isArray(data.favorites)) return null;
+    this._applyFavorites(data.favorites);
+    return data;
+  }
+
+  async _writeFavorites(path, body) {
+    const session = this._generation, scope = this._scopeGeneration, user = this._user?.username;
+    const current = () => session === this._generation && scope === this._scopeGeneration && user === this._user?.username;
+    const save = async () => {
+      if (!current()) throw new ApiError('播放环境已更新，请重新确认收藏。', { code: 'SESSION_CHANGED' });
+      ++this._favoriteRead;
+      let data;
+      try {
+        data = await this._request(path, { method: 'POST', body: { ...body, owner: user } });
+        if (!current()) throw new ApiError('登录或播放环境已更新，请重新确认收藏。', { code: 'SESSION_CHANGED' });
+        if (!Array.isArray(data?.favorites) || (path === '/api/favorites/bilibili' && !data.track)) {
+          throw new ApiError('没有收到收藏结果。', { code: 'INVALID_RESPONSE' });
+        }
+        this._applyFavorites(data.favorites);
+      } catch (error) {
+        // A reply can be lost after commit. Read once, never replay the POST.
+        if (!current() || path !== '/api/favorites' || !['NETWORK_ERROR', 'INVALID_RESPONSE'].includes(error.code)) throw error;
+        data = await this._readFavorites().catch(() => null);
+        if (!data || data.favorites.some(t => t.id === body.trackId) !== body.liked) throw error;
+      }
+      try { if (current()) this._favoriteChannel?.postMessage('changed'); }
+      catch { /* A confirmed save stays successful if another tab cannot be notified. */ }
+      return data;
+    };
+    // Both endpoints return a complete list. Serialize only these writes so
+    // a late snapshot cannot hide a newer item or block playback commands.
+    const prior = this._favoriteWrite;
+    const task = prior?.session === session && prior.scope === scope ? prior.task.then(save, save) : save();
+    this._favoriteWrite = { session, scope, task };
+    try { return await task; }
+    finally {
+      if (this._favoriteWrite?.task === task) {
+        this._favoriteWrite = null;
+        if (this._favoritesDirty) {
+          this._favoritesDirty = false;
+          if (current()) void this._readFavorites().catch(() => {});
+        }
+      }
+    }
+  }
+
+  async saveBilibiliVideo(input) {
+    return (await this._writeFavorites('/api/favorites/bilibili', input)).track;
   }
 
   async getBilibiliAudioQuality(trackId, { signal } = {}) {
@@ -1604,10 +1681,8 @@ export class RoomClient {
   }
 
   async toggleLike(trackId = this._room.current?.id) {
-    const data = await this._request('/api/favorites', { method: 'POST', body: { trackId } });
-    this._library.favorites = data.favorites || [];
-    this._rebuildCatalog();
-    this._emit();
+    const liked = !this._library.favorites.some(t => t.id === trackId);
+    const data = await this._writeFavorites('/api/favorites', { trackId, liked });
     return { ok: true, ...data };
   }
   async recordHistory(trackId, playbackVersion, decodedDurationMs) {
