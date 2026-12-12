@@ -145,6 +145,36 @@ test('a successful native start stays playing while the matching room request is
   assert.equal(f.player.getStatus().pendingStart, false);
 });
 
+test('system pause before the native play promise resolves never starts the room', async t => {
+  const f = await fixture(t);
+  const request = toggleRoomPlayback(f.client, f.player);
+  assert.equal(f.player.cancelRoomStart(), true);
+  assert.equal((await request).ready, false);
+  assert.equal(f.player.cancelRoomStart(), false);
+  assert.equal(f.audio.paused, true);
+  assert.deepEqual(f.actions, []);
+});
+
+test('pause during an unconfirmed play stops local audio now and commits once after acknowledgement', async t => {
+  const f = await fixture(t, { holdRoomResponse: true, immediate: true });
+  const start = toggleRoomPlayback(f.client, f.player);
+  await flush();
+  assert.equal(f.client.getState().playPending, true);
+  const pause = toggleRoomPlayback(f.client, f.player);
+  assert.equal(f.audio.paused, true);
+  assert.equal(f.actions.length, 1);
+  f.releaseRoom();
+  await start;
+  await flush();
+  assert.equal(f.audio.paused, true);
+  assert.equal(f.audio.playCalls, 1);
+  f.releaseRoom();
+  assert.equal((await pause).action, 'pause');
+  assert.deepEqual(f.actions.map(x => [x.action, x.playbackVersion]), [['play', 1], ['pause', 2]]);
+  assert.equal(f.client.getState().playing, false);
+  assert.equal(f.audio.paused, true);
+});
+
 test('a track change during native startup cancels it without sending an old room play action', async t => {
   const f = await fixture(t);
   const start = toggleRoomPlayback(f.client, f.player);

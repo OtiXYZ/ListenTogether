@@ -32,6 +32,8 @@ export function playbackControl(state, status = {}) {
   if (preparation) return control(preparation, false, true);
   if (state.localRoomPaused) return control('跟回房间');
   if (state.localSoloPaused) return control('播放');
+  if (state.pausePending) return control('正在暂停', false, true);
+  if (state.playPending) return control(room ? '共享暂停' : '暂停', true);
   if (hasPlaybackFailure(state.currentId ?? state.track?.id, status)) return control('重试播放');
   if (status.state === 'blocked') return control('开始本机收听');
   if (state.playing) return control(room ? '共享暂停' : '暂停', true);
@@ -91,6 +93,9 @@ export async function toggleRoomPlayback(client, player) {
   if (roomPreparationLabel(initial)) return none('room-preparing');
   const status = player?.getStatus?.() || {};
   if (initial.localRoomPaused) return none('locally-paused');
+  if (initial.playPending || initial.pausePending) {
+    return { action: 'pause', ready: true, response: await client.togglePlay() };
+  }
   if (needsLocalPause(initial, status)) {
     return { action: 'local-pause', ready: client.pauseLocalRoom?.() === true };
   }
