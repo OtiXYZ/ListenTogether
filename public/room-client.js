@@ -216,6 +216,7 @@ export class RoomClient {
     this._syncListeningStats = syncListeningStats;
     this._joinedRoom = null;
     this._localRoomPaused = false;
+    this._localSoloPaused = false;
     this._scopeChanging = false;
     this._scopeSuspended = false;
     this._scopeGeneration = 0;
@@ -377,7 +378,7 @@ export class RoomClient {
       connected: this._connected,
       recoveringSync: this._recoveringSync(),
       clockTrusted: this._serverClock.trusted,
-      localRoomPaused: this._localRoomPaused,
+      localRoomPaused: this._localRoomPaused || this._localSoloPaused,
       joinedRoomId: this._joinedRoom?.id ?? null,
       scopeChanging: this._scopeChanging,
       scopeVersion: this._scopeGeneration,
@@ -435,6 +436,7 @@ export class RoomClient {
       connected: this._connected,
       recoveringSync: this._recoveringSync(),
       localRoomPaused: this._localRoomPaused,
+      localSoloPaused: this._localSoloPaused,
       playbackScope: this._soloFirst && !this._joinedRoom ? 'solo' : 'room',
       soloOutput: room.soloOutput || 'idle',
       soloNeedsTakeover: this._needsSoloTakeover(),
@@ -555,6 +557,7 @@ export class RoomClient {
     const trackChanged = room.current?.id !== this._room.current?.id || room.playbackVersion !== this._room.playbackVersion;
     if (room.revision !== this._room.revision || trackChanged || room.playing !== this._room.playing) this.reportDiagnostic('room-state', { trackId: room.current?.id, playing: Boolean(room.playing), revision: room.revision, playbackVersion: room.playbackVersion, startAt: room.startAt, expectedPosition: room.position });
     this._room = clone({ ...room, queue: room.queue || [], members: room.members || [], votes: room.votes || [] });
+    if (room.soloOutput !== 'local' || (!room.playing && !room.transition)) this._localSoloPaused = false;
     const ownMember = this._room.members.find(member => member.id === this._user?.username);
     if (ownMember) { this._avatar = ownMember.avatar || null; if (this._user) this._user.avatar = this._avatar; }
     if (Number.isFinite(serverTime)) this._roomServerTime = serverTime;
@@ -779,6 +782,26 @@ export class RoomClient {
     return true;
   }
 
+  // No network write is safe while the latest playback version is unknown.
+  // Only stop this output, and never infer a resume from connectivity alone.
+  pauseDuringSync() {
+    if (!this._active || !this._user || this._connected || this._scopeChanging || !this._room.playing) return false;
+    if (this._joinedRoom) return this.pauseLocalRoom();
+    if (!this._soloFirst || this._room.soloOutput !== 'local' || this._localSoloPaused) return false;
+    this._localSoloPaused = true;
+    this.reportDiagnostic('user-action', { action: 'pause-local-solo', trackId: this._room.current?.id });
+    this._emit();
+    return true;
+  }
+
+  resumeLocalSolo() {
+    if (!this._localSoloPaused || !this._connected || this._scopeChanging || this._needsSoloTakeover()) return false;
+    this._localSoloPaused = false;
+    this.reportDiagnostic('user-action', { action: 'resume-local-solo', trackId: this._room.current?.id });
+    this._emit();
+    return true;
+  }
+
   async followRoom() {
     if (!this._active || !this._localRoomPaused || !this._joinedRoom || this._scopeChanging) return false;
     const scope = this._scopeGeneration;
@@ -852,6 +875,7 @@ export class RoomClient {
     for (const controller of this._scopeRequests) controller.abort();
     this._scopeRequests.clear();
     this._joinedRoom = room;
+    this._localSoloPaused = false;
     this._resetRoomNetwork();
     const savedPause = restoreLocalPause && readPlayerPreferences(this._sessionStorage, LOCAL_ROOM_PAUSE_KEY);
     this._localRoomPaused = Boolean(room && savedPause?.roomId === room.id && savedPause?.user === this._user?.username);
@@ -998,6 +1022,7 @@ export class RoomClient {
     this._active = false;
     this._joinedRoom = null;
     this._resetRoomNetwork();
+    this._localSoloPaused = false;
     this._localRoomPaused = false;
     this._scopeChanging = false;
     this._scopeSuspended = false;
@@ -1273,6 +1298,8 @@ export class RoomClient {
         throw new ApiError('登录或播放环境已更新，请重试。', { code: 'SESSION_CHANGED' });
       }
       this._acceptRoomSnapshot(data);
+      if (this._localSoloPaused && ['select', 'next', 'previous', 'play-list', 'play-catalog'].includes(action.action)
+        && data.room?.playbackVersion === this._room.playbackVersion) this._localSoloPaused = false;
       this._emit();
       return { ok: true, ...data };
     } catch (error) {
@@ -1281,6 +1308,9 @@ export class RoomClient {
       if (action.action === 'replace-source') {
         if (error.status === 401 || inactivePlaybackSpace(error)) this._handleFailure(error);
       } else if (action.action !== 'ready' || error.status !== 409) this._handleFailure(error);
+      if (action.action === 'pause' && transientSyncFailure(error) && scope === this._scopeGeneration
+        && session === this._generation && action.currentId === this._room.current?.id
+        && action.playbackVersion === this._room.playbackVersion) this.pauseDuringSync();
       if (error.status === 409) this.refresh();
       throw error;
     }

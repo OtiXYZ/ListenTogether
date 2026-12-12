@@ -4,7 +4,7 @@ import { FoliaLyrics } from './folia-lyrics.js';
 import { KineticLyrics } from './kinetic-lyrics.js';
 import { LyricBeat } from './lyric-beat.js';
 import { desktopEffectsMedia, readPlaybackEffects, watchPlaybackEffects } from './playback-effects.js';
-import { hasPlaybackFailure } from './playback-actions.js';
+import { canPauseDuringSync, hasPlaybackFailure } from './playback-actions.js';
 import { dismissDialog, openSlidingDialog } from './dialog-slide.js';
 
 const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -681,15 +681,16 @@ export class LyricsPage {
     const blocked = !localRoomPaused && ['blocked', 'error'].includes(status.state);
     const takeover = this.state.soloNeedsTakeover;
     const failed = connected && !localRoomPaused && !takeover && !preparationLabel && hasPlaybackFailure(track.id, status);
-    const showPause = !takeover && !preparationLabel && playing && !blocked;
+    const localPause = canPauseDuringSync(this.state, status);
+    const showPause = !takeover && !this.state.localSoloPaused && !preparationLabel && playing && !blocked;
     const symbol = showPause ? 'pause' : 'play';
     if (play.dataset.symbol !== symbol) {
       play.dataset.symbol = symbol;
       play.innerHTML = icon(symbol);
     }
-    play.setAttribute('aria-label', takeover ? '在这台继续听' : preparationLabel || (failed ? '重试播放' : blocked && playing ? '开始本机收听' : showPause ? (solo || this.preview ? '暂停' : '共享暂停') : (solo || this.preview ? '播放' : '共享播放')));
+    play.setAttribute('aria-label', localPause ? '仅暂停本机' : takeover ? '在这台继续听' : preparationLabel || (failed ? '重试播放' : blocked && playing ? '开始本机收听' : showPause ? (solo || this.preview ? '暂停' : '共享暂停') : (solo || this.preview ? '播放' : '共享播放')));
     play.setAttribute('aria-pressed', String(Boolean(showPause)));
-    play.disabled = !this.preview && (!connected || (!takeover && Boolean(preparationLabel)));
+    play.disabled = !this.preview && ((!connected && !localPause) || (!takeover && Boolean(preparationLabel)));
     this.$('[data-lp="next"]').disabled = this.preview || !connected || !canSkip;
     const nextLabel=solo?'下一首':'投票切换下一首';
     this.$('[data-lp="next"]').setAttribute('aria-label', nextLabel);
@@ -721,7 +722,7 @@ export class LyricsPage {
     this.moreDialog.querySelector('[data-lp-more="feedback"]').hidden = this.preview || !this.callbacks.onFeedback
       || Boolean(preparationLabel) || !hasPlaybackFailure(track.id, status);
     this.$('[data-lp="more"]').hidden = !this.moreDialog.querySelector('.lp-more-actions button:not([hidden])');
-    this.$('.lp-progress').disabled = play.disabled || takeover || !(track.duration > 0);
+    this.$('.lp-progress').disabled = play.disabled || !connected || takeover || !(track.duration > 0);
     this.$('.lp-volume').hidden = !showVolumeSlider;
     const slider = this.$('#lp-volume');
     if (document.activeElement !== slider) slider.value = volume * 100;
@@ -730,6 +731,7 @@ export class LyricsPage {
     note.toggleAttribute('data-playback-failed', failed);
     const message = this.preview ? '原创歌词 · 仅演示视觉与滚动，无音频'
       : takeover ? '另一台设备 · 点播放可在这台继续听。'
+      : this.state.localSoloPaused ? (connected ? '本机已暂停 · 点播放接续当前进度' : '本机已暂停 · 正在重连…')
       : localRoomPaused ? '本机已暂停 · 在「更多」跟回房间'
       : recoveringSync ? '正在恢复同步…'
       : !connected ? '房间连接中断，正在等待重连'

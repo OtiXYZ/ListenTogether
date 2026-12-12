@@ -6,6 +6,11 @@ export function hasPlaybackFailure(trackId, status) {
   return Boolean(trackId && status?.state === 'error' && status.currentId === trackId);
 }
 
+export function canPauseDuringSync(state, status) {
+  return Boolean(state?.recoveringSync && !state.connected && !state.localRoomPaused && !state.localSoloPaused
+    && !state.soloNeedsTakeover && state.playing && status?.state === 'playing');
+}
+
 export function roomPreparationLabel(state) {
   if (state.connected === false) return '';
   if (state.transition) return `正在准备下一首 · 已就绪 ${state.transition.ready}/${state.transition.total}`;

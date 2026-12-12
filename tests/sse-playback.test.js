@@ -32,7 +32,7 @@ class Media extends EventTarget {
   removeAttribute(name) { if (name === 'src') this.src = ''; }
 }
 
-async function fixture(t, { requestTimeout = 10_000, currentSession = null, solo = false } = {}) {
+async function fixture(t, { requestTimeout = 10_000, currentSession = null, solo = false, missPause = false } = {}) {
   let now = 100_000;
   let room = { revision: 1, playbackVersion: 1, current: track, queue: [], playing: true,
     position: 10, updatedAt: now, members: [], votes: [] };
@@ -63,6 +63,7 @@ async function fixture(t, { requestTimeout = 10_000, currentSession = null, solo
       }
       if (path === '/api/room' && options.method === 'POST') {
         assert.equal(JSON.parse(options.body).action, 'pause');
+        if (missPause) throw new TypeError('HTTP offline');
         room = { ...room, revision: room.revision + 1, playbackVersion: room.playbackVersion + 1, playing: false };
         return Response.json(snapshot());
       }
@@ -161,6 +162,41 @@ test('a stale failed poll must not undo a more recent confirmed stream snapshot'
   assert.equal(f.client.getState().connected, true);
   assert.equal(f.client.getState().revision, 2);
   assert.equal(f.audio.paused, false);
+});
+
+test('a local stop outlives a reconnect and cannot write stale state or resume a remote output', async t => {
+  const f = await fixture(t, { solo: true });
+  assert.equal(f.client.pauseDuringSync(), false);
+  f.client._offline();
+  assert.equal(f.client.pauseDuringSync(), true);
+  assert.equal(f.client.resumeLocalSolo(), false);
+  assert.equal(f.audio.paused, true);
+  f.advance(400);
+  await f.client.refresh();
+  assert.equal(f.client.getState().localSoloPaused, true);
+  assert.equal(f.client.getState().playing, true);
+  assert.equal(f.audio.paused, true);
+  assert.equal(f.client.resumeLocalSolo(), true);
+  await flush();
+  assert.equal(f.audio.paused, false);
+  f.client._offline();
+  assert.equal(f.client.pauseDuringSync(), true);
+  f.updateRoom({ soloOutput: 'remote' });
+  await f.client.refresh();
+  assert.equal(f.audio.paused, true);
+  assert.equal(f.client.resumeLocalSolo(), false);
+  assert.equal(f.client.getState().localSoloPaused, false);
+});
+
+test('a lost pause request stops this device without replaying the write after reconnect', async t => {
+  const f = await fixture(t, { solo: true, missPause: true });
+  await assert.rejects(f.client.togglePlay(), { code: 'NETWORK_ERROR' });
+  assert.equal(f.audio.paused, true);
+  f.advance(400);
+  await f.client.refresh();
+  assert.equal(f.client.getState().localSoloPaused, true);
+  assert.equal(f.client.getState().connected, true);
+  assert.equal(f.audio.paused, true);
 });
 
 test('an SSE-only failure keeps audible playback while HTTP is pending and returning a healthy snapshot', async t => {
