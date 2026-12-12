@@ -84,7 +84,7 @@ let mobileShell=null,platformAuth=null,bilibiliLibrary=null;
 let returningToLogin=false;
 let passwordAuth=false;
 let previewPasswordEntry = false;
-let starterTracks=[], soloPlayIntent=null, selectingSolo=false, roomInvite=null;
+let starterTracks=[], soloPlayIntent=null, pendingSoloSelection=null, roomInvite=null;
 const inviteCacheKey = 'tongpin.room-invite';
 let pendingRoomInvite = readRoomInvite(new URL(location.href));
 let inviteDialog = null;
@@ -678,7 +678,10 @@ async function startSession(){
   roomInvite=savedRoomInvite(state.user.username);
   sleepTimer=new SleepTimer({
     getState:()=>store===client ? state : null,
-    pause:intent=>client.pauseSoloForTimer(intent),
+    pause:intent=>{
+      if (client === store) soloPlayIntent = null;
+      return client.pauseSoloForTimer(intent);
+    },
     armEnd:(enabled,intent)=>client.setSoloSleepAfterTrack(enabled,intent),
     onChange:timer=>{
       if (timer.waitingForConnection && client === store) client.pauseDuringSync();
@@ -862,6 +865,7 @@ function openPlayer({ fromMini = false } = {}) {
 }
 
 async function playRoom() {
+  if (state?.playing && !inSharedRoom()) soloPlayIntent = null;
   if (state?.recoveringSync && !state.connected) return store.pauseDuringSync();
   if (state?.localSoloPaused) return store.resumeLocalSolo();
   if (state?.soloNeedsTakeover) {
@@ -1014,36 +1018,48 @@ function maybeStartSoloTrack() {
   if(!['ready','paused'].includes(audioStatus.state)) return;
   soloPlayIntent=null;
   queueMicrotask(()=>{
-    if(intent.client===store && !inSharedRoom() && state?.scopeVersion===intent.scopeVersion
+    if(!soloPlayIntent && intent.client===store && !inSharedRoom() && state?.scopeVersion===intent.scopeVersion
       && state.currentId===intent.id && !state.playing) void playRoom().catch(report);
   });
 }
 
 async function playSoloTrack(id, playlistId=null, pageId=null) {
-  if(selectingSolo || inSharedRoom() || state?.scopeChanging || !state?.connected) return;
-  if(state.soloNeedsTakeover) { notify('当前由另一台设备播放，请先选择「在这台继续听」。'); return; }
-  if(!pageId && !playlistId && state.currentId===id && audioStatus.state==='playing') return;
-  if(!pageId && !playlistId && state.currentId===id && (state.localSoloPaused || ['paused','ready','blocked','error'].includes(audioStatus.state))) {
-    await playRoom();
-    return;
-  }
+  if(inSharedRoom() || state?.scopeChanging || !state?.connected) return false;
+  if(state.soloNeedsTakeover) { notify('当前由另一台设备播放，请先选择「在这台继续听」。'); return false; }
   const client=store;
   const intent={client,id,scopeVersion:state.scopeVersion,selected:false};
+  // Selection changes server state, so don't race writes. Supersede pending
+  // intent immediately and let only the latest choice through after the write.
+  const previous = pendingSoloSelection;
+  let release;
+  const done = new Promise(resolve => { release = resolve; });
+  const selection = { client, scopeVersion: intent.scopeVersion, done };
+  pendingSoloSelection = selection;
   soloPlayIntent=intent;
-  selectingSolo=true;
   try {
+    if (previous?.client === client && previous.scopeVersion === intent.scopeVersion) await previous.done;
+    if (client !== store || soloPlayIntent !== intent || state?.scopeVersion !== intent.scopeVersion
+      || state.scopeChanging || !state.connected || inSharedRoom() || state.soloNeedsTakeover) return false;
+    if (!pageId && !playlistId && state.currentId === id) {
+      if (audioStatus.state === 'playing' && !state.localSoloPaused) return true;
+      if (state.localSoloPaused || ['paused','ready','blocked','error'].includes(audioStatus.state)) {
+        await playRoom();
+        return client === store && state.currentId === id && !inSharedRoom();
+      }
+    }
     if(playlistId || pageId) {
       const result=pageId ? await client.playCatalog(pageId,id) : await client.playSoloCollection(playlistId,id);
       intent.id=result.room.current?.id;
     } else if(state.currentId!==id) await client.selectSoloTrack(id);
-    if(client!==store || soloPlayIntent!==intent) return;
+    if(client!==store || soloPlayIntent!==intent || state?.scopeVersion!==intent.scopeVersion
+      || state.currentId!==intent.id || state.soloNeedsTakeover || inSharedRoom()) return false;
     intent.selected=true;
     maybeStartSoloTrack();
-  } catch(error) {
-    if(soloPlayIntent===intent) soloPlayIntent=null;
-    throw error;
+    return true;
   } finally {
-    selectingSolo=false;
+    if (!intent.selected && soloPlayIntent === intent) soloPlayIntent = null;
+    if (pendingSoloSelection === selection) pendingSoloSelection = null;
+    release();
   }
 }
 
@@ -1148,6 +1164,7 @@ function clearAndroidMediaState() {
 }
 
 function pauseFromMediaControl() {
+  soloPlayIntent = null;
   const current = store?.getState();
   if (!current?.playing || current.localRoomPaused || current.localSoloPaused || current.soloNeedsTakeover) return;
   if (!current.connected) return store.pauseDuringSync();
@@ -2081,7 +2098,15 @@ document.addEventListener('click',async event=>{
   busy.add(key);button.setAttribute('aria-busy','true');
   try{
     if(action==='play')await playRoom();
-    else if(action==='solo-play'){await playSoloTrack(id);if(button.closest('#search-dialog'))closeDialogs();}
+    else if(action==='solo-play'){
+      // Playback redraws the results and detaches this button. Close only the
+      // search that originated the committed choice, never a newer query.
+      const session = button.closest('#search-dialog') && searchSession;
+      const queryVersion = session?.version;
+      const selected = await playSoloTrack(id);
+      if (selected && session && activeSearch(session) && queryVersion === session.version
+        && !document.querySelector('dialog[open]:not(#search-dialog)')) await dismissDialog($('#search-dialog'));
+    }
     else if(action==='solo-add')await addTrackToRoom(id);
     else if(action==='solo-next')await playNextSolo(id);
     else if(action==='clear-solo-queue'){

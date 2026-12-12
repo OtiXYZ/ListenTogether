@@ -88,7 +88,7 @@ body.session-active.compact-music-ui #toast {
 body.session-active.compact-music-ui dialog:not(.lyrics-page):not(.lp-more-dialog):not(.ms-sheet):not(.usage-consent-dialog):not(.ms-profile-dialog):not(.playback-settings-screen) {
   width: 100%;
   max-width: 600px;
-  max-height: calc(100dvh - 24px);
+  max-height: calc(100dvh - var(--tp-safe-top, env(safe-area-inset-top, 0px)) - 24px);
   margin: auto auto 0;
   border: 0;
   border-radius: 24px 24px 0 0;
@@ -167,6 +167,8 @@ body.session-active.compact-music-ui .dialog-body input[type="search"] { font-si
 body.session-active.compact-music-ui .dialog-body .button { min-height: 44px; font-size: 13px; }
 body.session-active.compact-music-ui .dialog-body .search-results { max-height: 48dvh; }
 body.session-active.compact-music-ui .dialog-body .search-result { padding: 13px 0; }
+body.session-active.compact-music-ui .solo-search-actions { flex-wrap: wrap; max-width: 100%; }
+body.session-active.compact-music-ui .solo-search-actions > .button { min-width: 44px; }
 body.session-active.compact-music-ui .dialog-body .queue-track-info strong { font-size: 13px; }
 body.session-active.compact-music-ui .dialog-body .queue-track-info small { font-size: 11px; }
 body.session-active.compact-music-ui .dialog-body .queue-cover { width: 46px; height: 46px; }
