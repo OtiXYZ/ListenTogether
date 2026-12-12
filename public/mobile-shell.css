@@ -720,6 +720,16 @@
   }
 }
 @media (max-width: 520px) {
+  /* Two-line titles exceed the 49px estimate. In WebKit a row could move
+     below the dock between pointerdown and click. Lay out short lists once,
+     and give virtualized long lists a stable two-line row from the start. */
+  .mobile-shell .ms-collection-page [data-ms-search-text] { content-visibility: visible; }
+  .mobile-shell .ms-collection-page .ms-tracks[data-tp-glass-ignore] [data-ms-search-text] {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 61px;
+    min-block-size: 80px;
+  }
+  .mobile-shell .ms-collection-page .ms-track-main { align-self: stretch; }
   .mobile-shell .ms-collection-page .ms-track-copy strong {
     font-size: 15px;
     font-weight: 650;
