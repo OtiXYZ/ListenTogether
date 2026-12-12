@@ -2,6 +2,7 @@ export const NEXT_PRELOAD_WINDOW = 25;
 const MAX_CLOCK_DELAY_MS = 350;
 const CLOCK_STEP_MS = 130;
 const CLOCK_AGREEMENT_MS = 85;
+const MAX_OBSERVATION_GAP_MS = 1250;
 const SETTLE_AFTER_SEEK_MS = 3000;
 const MAX_STEP_SECONDS = .18;
 
@@ -122,6 +123,22 @@ export class PlaybackDrift {
     return lag >= .1 && lag <= start.lag + MAX_STEP_SECONDS;
   }
 
+  // A short control outage can leave the same buffered decoder playing.
+  // Continue measuring only the alignment already in progress. A pending
+  // correction must not survive a loss of control, or start during it.
+  hold(actual, target, { now, trusted, targetBuffered }) {
+    if (!this._trackAlignment(actual, target, now, trusted, targetBuffered)) this.reset();
+  }
+
+  _trackAlignment(actual, target, now, trusted, targetBuffered) {
+    // A heartbeat may renew clock trust long after a buffered restart. A
+    // change of target, a sample gap or growing lag ends this observation.
+    if (!this.alignment || !(trusted || this.alignment.restart) || !targetBuffered
+      || now - this.lastSampleAt > MAX_OBSERVATION_GAP_MS || !this._followsAlignment(actual, target, now)) return false;
+    this.lastSampleAt = now;
+    return true;
+  }
+
   observe(actual, target, { now, force, playing, paused = false, trusted, targetBuffered, hidden = false }) {
     const steady = { playbackRate: 1, seek: null };
     if (!Number.isFinite(actual) || !Number.isFinite(target)) return steady;
@@ -134,18 +151,11 @@ export class PlaybackDrift {
       else this.reset();
       return distance < .1 ? steady : { ...steady, seek: Math.max(0, target), reason: 'playback-intent' };
     }
-    const interrupted = now - this.lastSampleAt > 1250;
+    if (this._trackAlignment(actual, target, now, trusted, targetBuffered)) return steady;
+    this.alignment = null;
+    const interrupted = now - this.lastSampleAt > MAX_OBSERVATION_GAP_MS;
     this.lastSampleAt = now;
     if (interrupted) this.pending = null;
-    if (this.alignment) {
-      // After a buffered seek from pause, a heartbeat may renew clock trust
-      // long after the decoder has restarted. Keep measuring against that one
-      // seek and monotonic time. A changed target or growing gap invalidates
-      // the observation. Never initiate a correction on an untrusted clock.
-      if ((trusted || this.alignment.restart) && !interrupted && targetBuffered
-        && this._followsAlignment(actual, target, now)) return steady;
-      this.alignment = null;
-    }
     if (hidden || !trusted || distance < .1 || this.rate?.direction === -direction
       || (this.rate && (interrupted || now >= this.rate.until))) {
       if (this.rate) this.neutralUntil = now + 3000;

@@ -518,3 +518,86 @@ test('an automatic alignment can still recover from a second real stall during d
   }
   assert.equal(retried, 5000);
 });
+
+test('a moving buffered decoder keeps its measured startup cost across brief control outages', async () => {
+  for (const lag of [.38, .78, 1.27]) for (const firstLoss of [1000, 4500]) {
+    let now = 0;
+    const client = new Client();
+    const audio = new Audio();
+    audio.readyState = 4;
+    const player = new AudioPlayer(client, { audio, syncInterval: 0, monotonicNow: () => now });
+    try {
+      await flush();
+      audio.dispatchEvent(new Event('playing'));
+      for (now = 250; now <= 13_000; now += 250) {
+        const elapsed = now - firstLoss;
+        const offline = elapsed >= 0 && (elapsed < 2000 || (elapsed >= 3000 && elapsed < 3750));
+        const goal = 10 + now / 1000;
+        const actual = Math.max(10, goal - lag);
+        audio.currentTime = actual;
+        client.emit({ expectedPosition: goal, connected: !offline, recoveringSync: offline });
+        assert.equal(audio.paused, false);
+        assert.equal(audio.playbackRate, 1, 'fixed latency should not change the decoder rate');
+        assert.equal(audio.currentTime, actual, 'reconnecting must not skip buffered music');
+      }
+      client.emit({ expectedPosition: 48, playbackVersion: 2 });
+      assert.equal(audio.currentTime, 48, 'the next explicit seek still wins immediately');
+    } finally { player.destroy(); }
+  }
+});
+
+test('grace does not conceal a new stall, unavailable buffer, clock change or missing samples', async () => {
+  for (const issue of ['stall', 'buffer', 'clock', 'samples', 'expiry']) {
+    let now = 0;
+    const client = new Client();
+    const audio = new Audio();
+    audio.readyState = 4;
+    const player = new AudioPlayer(client, { audio, syncInterval: 0, monotonicNow: () => now });
+    try {
+      await flush();
+      audio.dispatchEvent(new Event('playing'));
+      const sample = (t, held) => {
+        now = t;
+        const target = 10 + t / 1000;
+        audio.currentTime = Math.max(10, target - .7 - (issue === 'stall' && t >= 5000 ? .55 : 0));
+        audio.buffered = { length: 1, start: () => 0, end: () => issue === 'buffer' && held ? target : 100 };
+        client.emit({ expectedPosition: target + (issue === 'clock' && t >= 5000 ? .4 : 0),
+          connected: !held, recoveringSync: held && issue !== 'expiry' });
+      };
+      for (let t = 250; t <= 4250; t += 250) sample(t, false);
+      for (let t = 4500; t <= 6250; t += 250) {
+        if (issue === 'samples' && t > 4500) continue;
+        sample(t, true);
+        assert.equal(audio.paused, issue === 'expiry');
+        assert.equal(audio.playbackRate, 1);
+        assert.ok(audio.currentTime < 10 + t / 1000, 'no correction without a fresh timeline');
+      }
+      sample(6500, false);
+      if (issue !== 'expiry') sample(7500, false);
+      assert.equal(audio.currentTime, client.state.expectedPosition, issue);
+    } finally { player.destroy(); }
+  }
+});
+
+
+test('a sync interruption cancels pending and active corrections before trusting the next room sample', () => {
+  const input = { playing: true, trusted: true, targetBuffered: true };
+  const steady = { playbackRate: 1, seek: null };
+  for (const lag of [.36, .72]) {
+    const drift = new PlaybackDrift();
+    const observe = now => drift.observe(10 + now / 1000 - lag, 10 + now / 1000, { ...input, now });
+    const hold = now => drift.hold(10 + now / 1000 - lag, 10 + now / 1000, { ...input, now });
+    assert.deepEqual(observe(0), steady);
+    hold(650);
+    assert.deepEqual(observe(960), steady, 'ignore a correction started before the outage');
+    assert.deepEqual(observe(1200), steady);
+    const correction = observe(1900);
+    if (lag < .55) {
+      assert.equal(correction.playbackRate, 1.02);
+      hold(2100);
+      assert.deepEqual(observe(2300), steady, 'an old speed adjustment cannot resume after the gap');
+    } else {
+      assert.equal(correction.seek, 11.9);
+    }
+  }
+});
