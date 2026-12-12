@@ -1430,6 +1430,7 @@ function openSongVersions(track, { replace = false, candidates = [] } = {}) {
   }
   versionSession?.controller.abort();
   const session = { track, replace, candidates, client: store, scope: state.scopeVersion,
+    search: replace ? null : searchSession, queryVersion: searchSession?.version,
     playbackVersion: state.playbackVersion, controller: new AbortController(), options: [] };
   versionSession = session;
   const dialog = openDialog('versions', `${dialogHeader('versions', replace ? '切换音源' : '选择歌曲来源')}
@@ -1475,9 +1476,12 @@ async function chooseSongVersion(button) {
   try {
     if (session.replace) await session.client.replaceSoloSource(button.dataset.id, audio?.getStatus().effectiveQuality || 'auto');
     else if (inSharedRoom()) await session.client.addTrack(button.dataset.id);
-    else await playSoloTrack(button.dataset.id);
-    if (versionSession === session && dialog.open) await dismissDialog(dialog);
-    if (!session.replace && $('#search-dialog')?.open) await dismissDialog($('#search-dialog'));
+    else if (!await playSoloTrack(button.dataset.id)) return;
+    if (versionSession !== session || !dialog.open) return;
+    await dismissDialog(dialog);
+    if (session.search && activeSearch(session.search) && session.search.version === session.queryVersion) {
+      await dismissDialog($('#search-dialog'));
+    }
   } catch (error) {
     if (versionSession === session && dialog.open) message.textContent = error.message || '切换失败，请重试。';
   } finally { buttons.forEach(option => { option.disabled = false; }); }
@@ -2034,7 +2038,13 @@ if (androidShell) {
 
 document.addEventListener('click',async event=>{
   if(event.target.closest('[data-offline-library]')){openDeviceMusic();return;}
-  const button=event.target.closest('button[data-action]');if(!button||button.disabled||!store)return;const{action,id}=button.dataset;const key=`${action}:${id||''}`;if(busy.has(key))return;
+  const button=event.target.closest('button[data-action]');
+  if(!button||button.disabled||!store)return;
+  const {action,id}=button.dataset;
+  const key=`${action}:${id||''}`;
+  // A → B → A is an intentional return to A, not a repeated tap on A.
+  const reselect = action === 'solo-play' && soloPlayIntent && soloPlayIntent.id !== id;
+  if(busy.has(key) && !reselect)return;
   if(action==='bug-feedback'){void submitPlaybackFeedback(button);return;}
   if(action==='feedback-location'){openFeedbackLocation();return;}
   if(action==='usage'){closeDialogs();await showUsageConsent({review:true});return;}
