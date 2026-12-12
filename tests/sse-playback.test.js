@@ -32,7 +32,7 @@ class Media extends EventTarget {
   removeAttribute(name) { if (name === 'src') this.src = ''; }
 }
 
-async function fixture(t, { requestTimeout = 10_000, currentSession = null, solo = false, missPause = false, firstSeek } = {}) {
+async function fixture(t, { requestTimeout = 10_000, currentSession = null, solo = false, missPause = false, firstSeek, bootstrap = {} } = {}) {
   let now = 100_000;
   let room = { revision: 1, playbackVersion: 1, current: track, queue: [], playing: true,
     position: 10, updatedAt: now, members: [], votes: [] };
@@ -49,7 +49,7 @@ async function fixture(t, { requestTimeout = 10_000, currentSession = null, solo
     eventSourceFactory: () => { const source = new Source(); sources.push(source); return source; },
     fetchImpl: async (path, options) => {
       if (solo && path.startsWith('/api/')) path = path.replace(/\?(?:space=solo.*)$/, '');
-      if (path === '/api/bootstrap') return Response.json(snapshot());
+      if (path === '/api/bootstrap') return Response.json({ ...snapshot(), ...bootstrap });
       if (path === '/api/session?space=solo') return Response.json({ user: currentSession });
       if (path === '/api/room' && options.method === 'GET') {
         reads.push(path);
@@ -101,6 +101,27 @@ async function fixture(t, { requestTimeout = 10_000, currentSession = null, solo
     },
   };
 }
+
+test('a polling-only bootstrap skips every stream attempt while honoring room updates and later reconnects', async t => {
+  const bootstrap = { roomEvents: false };
+  const f = await fixture(t, { bootstrap });
+  const { src, pauses } = f.audio;
+  for (let i = 0; i < 3; i++) {
+    f.advance(2000);
+    await f.client.refresh();
+  }
+  assert.equal(f.reads.length, 3);
+  assert.equal(f.sources.length, 0);
+  assert.equal(f.audio.src, src);
+  assert.equal(f.audio.pauses, pauses);
+  f.updateRoom({ playing: false, position: 16 });
+  await f.client.refresh();
+  assert.equal(f.audio.paused, true);
+  assert.equal(f.sources.length, 0);
+  delete bootstrap.roomEvents;
+  await f.client.connect();
+  assert.equal(f.sources.length, 1, 'a new bootstrap can enable streams again');
+});
 
 test('a rejected old SSE cookie does not end playback when the current cookie is valid', async t => {
   const f = await fixture(t, { currentSession: { username: 'tester' } });

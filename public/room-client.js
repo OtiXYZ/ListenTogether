@@ -1058,6 +1058,8 @@ export class RoomClient {
 
   _applyBootstrap(data) {
     if (!data?.user?.username || !Number.isFinite(data?.room?.revision)) throw new ApiError('服务器没有返回可用的房间状态。', { code: 'INVALID_RESPONSE' });
+    // Older servers omit this flag. Only skip SSE on a declared polling-only host.
+    this._roomEventsSupported = data.roomEvents !== false;
     this._diagnostics?.setFeedbackOwner?.(data.user.username);
     this._setListeningUser(data.user.username);
     this._user = data.user;
@@ -1132,7 +1134,8 @@ export class RoomClient {
   }
 
   _openStream() {
-    if (!this._active || !this._user || !this._eventSourceFactory || this._stream || this._monotonicClock() < this._nextStreamAttemptAt) return;
+    if (!this._active || !this._user || !this._roomEventsSupported || !this._eventSourceFactory
+      || this._stream || this._monotonicClock() < this._nextStreamAttemptAt) return;
     const generation = this._generation;
     let source;
     try {

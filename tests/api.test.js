@@ -47,6 +47,18 @@ function fixture(environment = {}, handlerOptions = {}, requestOrigin = 'https:/
   return { DB, request, login, importOwn, action, advance: milliseconds => { time += milliseconds; }, calls: () => ({ importCalls, resolveCalls }), resolveOptions: () => resolveOptions };
 }
 
+test('only a polling-only host opts out of event streams during bootstrap', async t => {
+  for (const options of [{}, { roomEvents: false }]) {
+    const f = fixture({}, options);
+    t.after(() => f.DB.close());
+    const cookie = await f.login('柠七');
+    const result = await f.request('/api/bootstrap', { cookie });
+    assert.equal(result.status, 200);
+    assert.equal(result.data.roomEvents, options.roomEvents);
+    assert.ok(Number.isFinite(result.data.room.revision));
+  }
+});
+
 test('personal playback transfer fences old commands and preserves the playhead and queue', async () => {
   const f = fixture();
   const first = await f.login('柠七');

@@ -1573,7 +1573,7 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
   bad('room-busy', '房间正在更新，请稍后再试。', 409);
 }
 
-export function createHandler({ importPlaylist = providerImport, resolveTrack = providerResolve, checkMembership = providerMembership, fetchLyrics = providerLyrics, fetchArtwork = providerArtwork, searchTracks = providerSearch, similarTracks = readSimilarTracks, readMusicPage = providerMusicPage, loadBilibiliLink = readBilibiliVideo, loadBilibiliTrack = readBilibiliTrack, fetchBilibiliAudio = streamBilibiliAudio, now = () => Date.now(), random = Math.random, resolverCache = new ResolverCache({ now }), homeCharts = createHomeCharts({ now }), homeDaily = createHomeDaily({ now }), requireAccountDevice, requireAccountPassword } = {}) {
+export function createHandler({ importPlaylist = providerImport, resolveTrack = providerResolve, checkMembership = providerMembership, fetchLyrics = providerLyrics, fetchArtwork = providerArtwork, searchTracks = providerSearch, similarTracks = readSimilarTracks, readMusicPage = providerMusicPage, loadBilibiliLink = readBilibiliVideo, loadBilibiliTrack = readBilibiliTrack, fetchBilibiliAudio = streamBilibiliAudio, now = () => Date.now(), random = Math.random, resolverCache = new ResolverCache({ now }), homeCharts = createHomeCharts({ now }), homeDaily = createHomeDaily({ now }), requireAccountDevice, requireAccountPassword, roomEvents = true } = {}) {
   const clientDiagnostics = createClientDiagnostics({ now });
   const spaces = createPlaybackSpaces({ bad, initialRoom });
   const discoverTracks = createTrackDiscovery({ searchTracks, now });
@@ -2525,6 +2525,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         const headers = deviceLogin && !await signupClientHash(env, owner.username) ? await enrollAccountDevice(request, env, owner, now()) : {};
         return timedJson({
           ...playbackScopeReceipt(space),
+          ...(roomEvents ? {} : { roomEvents: false }),
           user: {
             username: owner.username, avatar: profile ? parseJSON(profile.avatar_json, null) : null,
             ...(passwordAuth && !passwordHash ? { passwordSetupRequired: true } : {}),
@@ -2823,4 +2824,6 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
   return handle;
 }
 
-export const handleApi = createHandler({ requireAccountDevice: true });
+// The framework route serves snapshots only. The local HTTP server provides
+// its own /api/room/events endpoint outside this handler.
+export const handleApi = createHandler({ requireAccountDevice: true, roomEvents: false });
