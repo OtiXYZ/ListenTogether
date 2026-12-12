@@ -1,0 +1,134 @@
+/**
+ * Wall-clock playback using the full Web app, loopback HTTP/SSE and decoded test audio.
+ * node scripts/verify-listening-continuity.mjs <checkout> <output-dir> [seconds] [track-seconds]
+ * Playwright must be installed or TONGPIN_PLAYWRIGHT must point to playwright/index.mjs.
+ */
+import assert from 'node:assert/strict';
+import { appendFile, mkdir, writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { setTimeout as wait } from 'node:timers/promises';
+import { browserFor, fixture, joinPair, playing, queue, start } from './qa/listening-fixture.mjs';
+
+const [source, destination, seconds = '3660', duration = '220'] = process.argv.slice(2);
+assert.ok(source && destination && Number(seconds) > 0 && Number(duration) >= 5);
+assert.ok(Number(seconds) < 20 * Number(duration), 'The fixture needs tracks left in the queue');
+const out = resolve(destination);
+await mkdir(out, { recursive: true });
+const save = (name, data) => writeFile(resolve(out, name), JSON.stringify(data, null, 2) + '\n');
+const p95 = values => values.length ? Math.round(values.toSorted((a,b) => a-b)[Math.ceil(.95 * values.length)-1]) : null;
+const browser = await browserFor();
+const lab = await fixture({ source, duration: Number(duration) });
+const roles = ['host', 'guest', 'solo'];
+const materials = process.env.TONGPIN_REVERSE_THEMES ? ['glass', 'classic', 'classic'] : ['classic', 'glass', 'glass'];
+const report = { requestedSeconds: Number(seconds), trackSeconds: Number(duration), browser: browser.version(),
+  startedAt: null, elapsedSeconds: 0, sessions: {}, exceptions: [] };
+const pages = [];
+const drift = [];
+const clocks = new Map();
+const samplesPath = resolve(out, 'samples.jsonl');
+const snapshot = () => {
+  const { audio, store, audioStatus } = window.listeningQA();
+  const live = store.getPlaybackState();
+  const a = audio.audio;
+  const mini = document.querySelector('.ms-mini');
+  return { at: performance.timeOrigin + performance.now(), track: live.currentId,
+    version: live.playbackVersion, room: !!live.joinedRoomId, connected: live.connected, wanted: live.playing,
+    aligning: !!(live.startInMs || live.transition), status: audioStatus.state,
+    time: a.currentTime, rate: a.playbackRate, ready: a.readyState, paused: a.paused, ended: a.ended,
+    silent: a.muted || a.volume === 0, decodedBytes: a.webkitAudioDecodedByteCount ?? null,
+    mediaMatches: !!a.currentSrc && a.currentSrc === audio._url && audio._currentId === live.currentId,
+    titleMatches: !!live.current && mini?.textContent.includes(live.current.title),
+    glass: document.documentElement.hasAttribute('data-tongpin-glass'), events: window.qaEvents.splice(0) };
+};
+
+function observe(role, sample, now) {
+  const session = report.sessions[role];
+  const clock = clocks.get(role);
+  const expected = lab.tracks[session.tracks.length];
+  session.samples++;
+  if (sample.glass !== (session.theme === 'glass')) session.wrongTheme++;
+  if (sample.room !== (role !== 'solo')) session.wrongSpace++;
+  if (!sample.connected) session.offline++;
+  for (const event of sample.events) {
+    session.events[event.type] = (session.events[event.type] || 0) + 1;
+    if (event.type === 'pause' && !event.ended && event.time > .2 && event.time < Number(duration) - .35) {
+      session.midTrackPauses.push(event);
+    }
+  }
+  const active = !sample.paused && !sample.silent && sample.ready >= 3 && sample.time > .05 && sample.mediaMatches;
+  if (active && sample.track !== session.tracks.at(-1)) {
+    if (expected?.id !== sample.track) session.outOfOrder.push({ now, expected: expected?.id, actual: sample.track });
+    if (clock.last) session.gapsMs.push(Math.round(1000 * (now - clock.last.now -
+      Math.max(0, Number(duration) - clock.last.time) - sample.time)));
+    session.tracks.push(sample.track);
+    console.log(role, session.tracks.length, 'at', now.toFixed(1), 's');
+  }
+  if (active && sample.time > 1 && !sample.titleMatches) session.wrongTitle++;
+  const progressed = active && (!clock.last || sample.track !== clock.last.track || sample.time > clock.last.time + .02);
+  if (progressed) {
+    if (clock.stall) clock.stall.recovered = now;
+    clock.last = { track: sample.track, time: sample.time, now };
+    clock.stall = null;
+    session.lastDecodedAt = now;
+  } else if (clock.last && now - clock.last.now > 2 && !clock.stall) {
+    clock.stall = { after: clock.last.now, track: sample.track, status: sample.status, time: sample.time };
+    session.interruptions.push(clock.stall);
+  }
+  return active;
+}
+
+try {
+  for (const [i, role] of roles.entries()) {
+    const page = await lab.open(browser, ['隔离房主','隔离听众','隔离独听'][i], materials[i],
+      i ? {} : { viewport: { width: 1320, height: 810 } });
+    page.on('pageerror', e => report.exceptions.push({ role, name: e.name }));
+    pages.push(page);
+    report.sessions[role] = { theme: materials[i], samples: 0, tracks: [], gapsMs: [], events: {}, interruptions: [],
+      outOfOrder: [], midTrackPauses: [], wrongSpace: 0, offline: 0, wrongTheme: 0, wrongTitle: 0 };
+    clocks.set(role, {});
+    await page.evaluate(() => {
+      window.qaEvents = [];
+      for (const type of ['pause', 'waiting', 'playing', 'stalled', 'seeking', 'ended', 'loadstart', 'error']) {
+        document.addEventListener(type, e => {
+          if (e.target.id !== 'client-audio') return;
+          window.qaEvents.push({ type, at: Date.now(), time: e.target.currentTime, ended: e.target.ended });
+        }, true);
+      }
+    });
+  }
+  const [host, guest, solo] = pages;
+  await joinPair(host, guest);
+  for (const page of [host, solo]) assert.equal(await queue(page), 19);
+  await Promise.all([host, solo].map(start));
+  await Promise.all(pages.map(page => playing(page)));
+  const begin = performance.now();
+  report.startedAt = new Date().toISOString();
+  await writeFile(samplesPath, '');
+  let nextSave = 0;
+  do {
+    const samples = await Promise.all(pages.map(page => page.evaluate(snapshot)));
+    const now = (performance.now() - begin) / 1000;
+    const active = samples.map((sample, i) => observe(roles[i], sample, now));
+    const [a,b] = samples;
+    if (active[0] && active[1] && a.track === b.track && a.time > .5 && b.time > .5 && a.connected && b.connected) {
+      drift.push(Math.abs((a.time - b.time) * 1000 + b.at - a.at));
+    }
+    await appendFile(samplesPath, JSON.stringify({ now, samples }) + '\n');
+    report.elapsedSeconds = now;
+    if (now >= nextSave) {
+      await save('progress.json', report);
+      nextSave = now + 10;
+    }
+    if (now < Number(seconds)) await wait(450);
+  } while (report.elapsedSeconds < Number(seconds));
+  report.pair = { sampleCount: drift.length, p95Ms: p95(drift), maxMs: Math.round(Math.max(0, ...drift)) };
+  report.passed = !report.exceptions.length && drift.length > Number(seconds) && Object.values(report.sessions).every(session =>
+    !session.midTrackPauses.length && !session.interruptions.length && !session.wrongSpace && !session.offline &&
+    !session.outOfOrder.length && !session.wrongTitle && !session.wrongTheme && session.lastDecodedAt > Number(seconds) - 2 &&
+    session.tracks.length > Math.floor(Number(seconds) / (Number(duration) + 2)));
+  await save('report.json', report);
+  if (!report.passed) process.exitCode = 1;
+} finally {
+  await browser.close();
+  await lab.app.close();
+}
