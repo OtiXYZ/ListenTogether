@@ -56,6 +56,9 @@ export function playbackNotice(state, status, compact = false) {
     return compact ? '正在重连…' : room ? '房间连接中断，正在重连…' : '连接中断，正在重连…';
   }
   if (!status || status.currentId !== (state.currentId ?? state.track?.id)) return '';
+  if (status.state === 'blocked' && status.code === 'OUTPUT_INTERRUPTED') {
+    return compact ? '本机中断 · 点播放' : '本机播放反复中断，点播放重试';
+  }
   if (status.state === 'recovering-source') {
     if (status.retryPending) {
       if (compact) return '稍后自动重试';

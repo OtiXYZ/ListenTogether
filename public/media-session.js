@@ -19,6 +19,20 @@ export function mediaArtworkURL(cover) {
 
 const finite = value => Number.isFinite(Number(value)) ? Number(value) : 0;
 
+// The Android media service is already running for this output. Keep its
+// pause action and zero-speed buffering state during a bounded interruption.
+// A real pause, revoked session or another output always wins.
+export function androidTransportStatus(state, status, media, { sameTrack, preparing, expired = false }) {
+  if (state.soloNeedsTakeover || state.scopeChanging || state.localSoloPaused
+    || state.localRoomPaused || state.pausePending) return 'paused';
+  if (preparing) return expired ? 'paused' : 'buffering';
+  if (!sameTrack || !(state.playing || state.playPending) || ['error', 'blocked'].includes(status)) return 'paused';
+  if (status === 'playing' && !media.paused && (state.connected || state.recoveringSync)) return 'playing';
+  if (expired || !(state.connected || state.awaitingSync)) return 'paused';
+  return ['loading', 'ready', 'playing', 'recovering-source', 'disconnected'].includes(status)
+    || (status === 'paused' && media.ended) ? 'buffering' : 'paused';
+}
+
 export class WebMediaSession {
   constructor({ handlers = {}, session = globalThis.navigator?.mediaSession, Metadata = globalThis.MediaMetadata } = {}) {
     this.handlers = handlers;

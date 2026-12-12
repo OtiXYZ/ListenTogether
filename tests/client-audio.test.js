@@ -726,6 +726,69 @@ test('autoplay rejection is blocked, never playing, until an explicit unlock suc
   player.destroy();
 });
 
+test('resolved play followed by a system pause backs off and stops locally until a gesture', async t => {
+  for (const timing of ['before-resolution', 'after-resolution']) await t.test(timing, async t => {
+    const client = new FakeClient({ playing: true, connected: true, playbackVersion: 2, queue: [] });
+    const audio = new FakeAudio();
+    const blocks = [], diagnostics = [];
+    let now = 0;
+    client.reportDiagnostic = (type, data) => diagnostics.push([type, data]);
+    const play = audio.play.bind(audio);
+    audio.play = () => {
+      const promise = play();
+      if (timing === 'before-resolution') audio.pause();
+      return promise;
+    };
+    const player = new AudioPlayer(client, { audio, syncInterval: 0, monotonicNow: () => now,
+      onBlocked: error => blocks.push(error.code) });
+    t.after(() => player.destroy());
+    await flush();
+    if (timing === 'before-resolution') assert.notEqual(player.getStatus().state, 'playing');
+    const attempts = [];
+    for (let i = 1; i <= 40; ++i) {
+      audio.pause();
+      audio.dispatchEvent(new Event('pause'));
+      now += 100;
+      client.emit({ revision: i + 1, expectedPosition: 10 + now / 1000 });
+      await flush();
+      if (i <= 9) attempts.push(audio.plays);
+    }
+    assert.deepEqual(attempts, [1, 1, 2, 2, 2, 2, 2, 2, 3]);
+    assert.equal(audio.plays, 3);
+    assert.equal(player.getStatus().state, 'blocked');
+    assert.deepEqual(blocks, ['OUTPUT_INTERRUPTED']);
+    assert.equal(diagnostics.filter(([type, data]) => type === 'playback-stall' && data.code === blocks[0]).length, 1);
+    assert.deepEqual(client.calls.map(([method]) => method), ['resolve']);
+    audio.play = play;
+    assert.equal(await player.unlock(), true);
+    assert.equal(player.getStatus().state, 'playing');
+    assert.equal(audio.plays, 4);
+    assert.equal(audio.paused, false);
+  });
+});
+
+test('real progress and voluntary pauses restore the automatic start budget', async t => {
+  const client = new FakeClient({ playing: true, connected: true, playbackVersion: 2, queue: [] });
+  const audio = new FakeAudio();
+  let now = 0;
+  const player = new AudioPlayer(client, { audio, syncInterval: 0, monotonicNow: () => now });
+  t.after(() => player.destroy());
+  await flush();
+  for (let i = 0; i < 8; i++) {
+    if (i < 4) {
+      now += 600;
+      audio.currentTime += .6;
+      audio.dispatchEvent(new Event('timeupdate'));
+      audio.pause();
+    } else client.emit({ playing: false });
+    client.emit({ playing: true, expectedPosition: audio.currentTime });
+    await flush();
+    assert.equal(player.getStatus().state, 'playing');
+    assert.equal(audio.paused, false);
+  }
+  assert.equal(audio.plays, 9);
+});
+
 test('a slower old resolve cannot replace the current song', async () => {
   const client = new FakeClient();
   let resolveFirst;
