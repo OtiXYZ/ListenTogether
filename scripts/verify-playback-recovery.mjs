@@ -28,6 +28,11 @@ const resolveAttempts = new Map();
 // Optional extra timing samples keep the original replay schedule available
 // for comparison. Record fixture milestones only, never the resolved URLs.
 const measureAdvance = process.env.TONGPIN_MEASURE_ADVANCE === '1';
+const confirmSourceClock = process.env.TONGPIN_CONFIRM_SOURCE_CLOCK === '1';
+// A never-visible Chrome target may defer *all* media requests. Make this
+// explicit in foreground timing comparisons. Default keeps the old scenario.
+const foreground = process.env.TONGPIN_FOREGROUND_QA === '1';
+const streamRequests = new Map();
 const mediaAvailable = new Map();
 const handler = createHandler({
   requireAccountDevice: false, homeCharts: async () => tracks, homeDaily: async () => [],
@@ -50,8 +55,9 @@ const handler = createHandler({
       quality: { level: quality === 'standard' ? 'standard' : 'high', format: 'WAV', bitrate: 128000, lossless: false } };
   },
   fetchBilibiliAudio: async (source, request) => {
-    if (new URL(source.url).pathname === '/7/1') return new Response('expired', { status: 404 });
     const index = Number(new URL(source.url).pathname.split('/')[1]);
+    streamRequests.set(index, (streamRequests.get(index) || 0) + 1);
+    if (new URL(source.url).pathname === '/7/1') return new Response('expired', { status: 404 });
     if (!mediaAvailable.has(index)) mediaAvailable.set(index, performance.now());
     const match = /^bytes=(\d+)-(\d*)$/.exec(request.headers.get('range') || '');
     const start = match ? Number(match[1]) : 0;
@@ -179,6 +185,7 @@ const pageCode = String.raw`(async (user, login = true) => {
       const media = audio.audio;
       const state = client.getState();
       return { track: state.currentId, position: media.currentTime, paused: media.paused, ready: media.readyState, seeking: media.seeking,
+        visibility: document.visibilityState, networkState: media.networkState, wanted: state.playing,
         buffer: media.buffered.length ? media.buffered.end(media.buffered.length - 1) - media.currentTime : 0,
         sync: state.recoveringSync === true, connected: state.connected, status: audio.getStatus().state,
         localPause: state.localRoomPaused === true, errors: failures.length,
@@ -216,6 +223,7 @@ if (servePort) {
     const { browserContextId } = await send('Target.createBrowserContext');
     const { targetId } = await send('Target.createTarget', { url: origin + '/bilibili.svg', browserContextId });
     const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
+    if (foreground) await send('Emulation.setFocusEmulationEnabled', { enabled: true }, sessionId);
     await waitFor(() => browser(sessionId, 'location.origin === ' + JSON.stringify(origin)).catch(() => false), 'fixture page');
     await browser(sessionId, pageCode + '(' + JSON.stringify(user) + ')');
     const evaluate = code => browser(sessionId, code);
@@ -240,6 +248,10 @@ if (servePort) {
   await call(a, 'client.addTrack(' + track(0) + ')');
   await call(c, 'client.addTrack(' + track(8) + ')');
   await play(c);
+  if (foreground) await waitFor(async () => {
+    const row = await snapshot(c);
+    return row.ready >= 3 && row.position > .2 && !row.paused;
+  }, 'other room first decoded sample');
   const start = performance.now();
   await play(a);
   const started = await Promise.all([a, b].map(page => waitFor(async () => {
@@ -310,7 +322,10 @@ if (servePort) {
       revision: aligned[0].revision, playbackVersion: aligned[0].version });
     assert.equal(peerAfter.counters.pauses, peerBefore.counters.pauses);
   }
-  receipt.session.push({ otherRoom: (await snapshot(c)).track === tracks[8].id, otherRoomPlaying: !(await snapshot(c)).paused });
+  const other = await snapshot(c);
+  receipt.session.push({ otherRoom: other.track === tracks[8].id, otherRoomPlaying: !other.paused,
+    otherTime: other.position, otherReady: other.ready, otherVisibility: other.visibility, foreground });
+  if (foreground) assert.ok(other.track === tracks[8].id && !other.paused && other.ready >= 3 && other.position > 5);
   await call(c, 'client.goSolo()');
   await call(c, 'client.searchTracks("fixture", {platform:"bilibili"})');
   for (const index of [3, 4, 5, 6, 7, 9, 10]) {
@@ -321,13 +336,39 @@ if (servePort) {
     const result = await waitFor(async () => {
       const state = await snapshot(c);
       return state.track === tracks[index].id && (state.status === 'error' || !state.paused && state.position > .2) && state;
-    }, 'source case ' + index, 13_000);
+    }, 'source case ' + index, 13_000).catch(async error => {
+      // This fixture has no provider credentials. Keep a bounded diagnostic
+      // record of the decoder and control timeline, without request URLs.
+      console.error(JSON.stringify({ sourceCase: index, attempt: resolveAttempts.get(index), streams: streamRequests.get(index) || 0,
+        last: await snapshot(c), timeline: await call(c, 'events.slice(-12)') }));
+      throw error;
+    });
+    const firstAt = performance.now();
+    let sourceClock;
+    if (confirmSourceClock && result.status !== 'error') {
+      const ready = row => !row.paused && !row.seeking && row.ready >= 3 && row.status === 'playing';
+      let prior = result;
+      const pair = await waitFor(async () => {
+        const next = await snapshot(c);
+        const previous = prior;
+        prior = next;
+        if (!ready(previous) || !ready(next) || next.track !== tracks[index].id || previous.version !== next.version) return;
+        const elapsed = next.at - previous.at;
+        const moved = (next.position - previous.position) * 1000;
+        if (moved > 15 && moved < elapsed + 100) return { sampleMs: Math.round(elapsed), movedMs: Math.round(moved) };
+      }, 'confirmed decoder advancement ' + index, 5000);
+      const confirmed = performance.now();
+      assert.ok(mediaAvailable.has(index));
+      sourceClock = { ...pair, elapsedMs: Math.round(confirmed - attempt),
+        afterResponseMs: Math.round(confirmed - mediaAvailable.get(index)) };
+    }
     receipt.sources.push({ scenario: ['503', '502', '504', '429', 'expired HTTP 404'][index - 3]
       || (index === 9 ? 'persistent HTTP 503' : 'explicit authorization rejection'),
       result: result.status, code: result.code, resolveRequests: result.counters.resolves - before.counters.resolves,
-      finalErrors: result.errors - before.errors, firstOutcomeMs: Math.round(performance.now() - attempt),
+      finalErrors: result.errors - before.errors, firstOutcomeMs: Math.round(firstAt - attempt), sourceClock,
       ...(measureAdvance && mediaAvailable.has(index) && result.position > .2
-        ? { availableToDecodedMs: Math.round(performance.now() - mediaAvailable.get(index)) } : {}),
+        ? { availableToDecodedMs: Math.round(firstAt - mediaAvailable.get(index)) } : {}),
+      streams: streamRequests.get(index) || 0, visibility: result.visibility,
       providerAttempts: resolveAttempts.get(index), actualWavSeconds: result.position, playbackVersion: result.version });
   }
   await sampling;
