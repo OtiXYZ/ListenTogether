@@ -124,11 +124,13 @@ test('a missed solo heartbeat preserves buffered local playback but cannot outli
   await refresh;
   assert.equal(f.client.getState().connected, false);
   assert.equal(f.client.getState().recoveringSync, true);
+  assert.equal(f.client.getState().awaitingSync, true);
   assert.equal(f.audio.paused, false);
   f.advance(400);
   f.updateRoom({ soloOutput: 'remote' });
   f.sources[0].send('room', f.snapshot());
   assert.equal(f.client.getState().soloNeedsTakeover, true);
+  assert.equal(f.client.getState().awaitingSync, false);
   assert.equal(f.audio.paused, true);
   f.client._offline();
   assert.equal(f.client.getState().recoveringSync, false);
@@ -267,6 +269,7 @@ test('solo recovery respects the original deadline, permission revocation and a 
       await f.client.refresh();
     }
     assert.equal(f.client.getState().recoveringSync, false);
+    assert.equal(f.client.getState().awaitingSync, end === 'expire');
     assert.equal(f.audio.paused, true);
   }
 });

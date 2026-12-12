@@ -14,7 +14,7 @@ import { LyricsPage } from './lyrics-page.js';
 import { createPlaybackSettingsScreen } from './playback-effects.js';
 import { PlatformAuth } from './platform-auth.js';
 import { hasPlaybackFailure, roomPreparationLabel, toggleRoomPlayback } from './playback-actions.js';
-import { WebMediaSession } from './media-session.js';
+import { androidTransportStatus, WebMediaSession } from './media-session.js';
 import { SleepTimer, SLEEP_TIMER_MINUTES } from './sleep-timer.js';
 import { neteaseArtworkPath as trackArtworkPath } from './track-artwork.js';
 import { trackVipBadge } from './vip-badges.js';
@@ -103,6 +103,8 @@ let versionSession=null;
 let transferringSolo=false;
 const playerDevice = soloDeviceId();
 let androidMediaState=null;
+let androidBufferTimer=null;
+let androidBufferExpired=false;
 let androidMediaCommandPending=false;
 let sleepTimer=null;
 if (iosShell) {
@@ -703,7 +705,7 @@ async function startSession(){
   audio=new AudioPlayer(store,{
     resolvePublicAudioURL: androidShell ? window.TongpinResolveNetEasePublicAudio : null,
     onStatus:status=>{audioStatus=status;renderPlayback();maybeStartSoloTrack();void loadDiscoveries();},
-    onError:report,onBlocked:()=>notify('浏览器需要你点一下播放，才能开始收听。'),
+    onError:report,onBlocked:error=>notify(error?.code==='OUTPUT_INTERRUPTED'?error.message:'浏览器需要你点一下播放，才能开始收听。'),
   });
   audioStatus=audio.getStatus();
   audio.audio.id='client-audio';audio.audio.hidden=true;$('#app').append(audio.audio);
@@ -1161,7 +1163,14 @@ function postAndroidMediaState(data) {
   } catch { /* The room continues playing without system controls. */ }
 }
 
+function clearAndroidBufferWindow() {
+  clearTimeout(androidBufferTimer);
+  androidBufferTimer=null;
+  androidBufferExpired=false;
+}
+
 function clearAndroidMediaState() {
+  clearAndroidBufferWindow();
   if (!androidMediaState) return;
   androidMediaState=null;
   postAndroidMediaState({status:'none'});
@@ -1263,10 +1272,20 @@ function updateAndroidMediaState() {
   const sameTrack=audioStatus.currentId===track.id;
   const preparing=Boolean(roomPreparationLabel(state));
   if (audioStatus.currentId && !sameTrack && !preparing) return;
-  const playing=!preparing && (state.connected||state.recoveringSync) && sameTrack && audioStatus.state==='playing' && !audio.audio.paused && (state.playing||state.playPending);
+  const status=androidTransportStatus(state,audioStatus.state,audio.audio,{sameTrack,preparing,expired:androidBufferExpired});
+  const playing=status==='playing';
   // Publish after this device starts playback, including starts triggered by the room.
   if (!playing && !androidMediaState) return;
-  const status=playing?'playing':preparing||state.connected&&state.playing&&sameTrack&&['loading','recovering-source'].includes(audioStatus.state)?'buffering':'paused';
+  if (status==='buffering' && androidBufferTimer===null) {
+    // Progress updates do not extend this window. It affects only the
+    // notification, never the room grace period or permission to play.
+    androidBufferTimer=setTimeout(()=>{
+      androidBufferTimer=null;
+      androidBufferExpired=true;
+      if (state && androidMediaState) updateAndroidMediaState();
+    },20_000);
+  } else if (playing || !preparing && (!state.playing || state.localSoloPaused || state.localRoomPaused
+    || state.pausePending || ['blocked','error'].includes(audioStatus.state))) clearAndroidBufferWindow();
   const durationMs=Math.round((Number(track.duration)||0)*1000);
   const hasPosition=!preparing && sameTrack && audio.audio.readyState>=1;
   const positionMs=Math.min(durationMs, Math.round(Math.max(0, hasPosition?audio.currentTime:state.outputElapsed)*1000));

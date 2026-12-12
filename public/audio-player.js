@@ -254,6 +254,7 @@ export class AudioPlayer {
       this._sync(this._readPlaybackState());
     };
     this._stallSample = null;
+    this._autoStart = null;
     this._listeningSample = null;
     this._handlers = {
       loadedmetadata: () => this._metadataReady(true),
@@ -271,7 +272,11 @@ export class AudioPlayer {
         const sample = this._stallSample;
         if (sample?.media === this.audio && sample.generation === this._generation) sample.stalled = true;
       },
-      seeking: () => { this._listeningSample = null; this._stallSample = null; },
+      seeking: () => {
+        this._listeningSample = null;
+        this._stallSample = null;
+        if (this._autoStart) this._autoStart.position = this.currentTime;
+      },
       seeked: () => {
         const state = this._readPlaybackState();
         if (this._needsAlignment) this._sync(state);
@@ -281,6 +286,7 @@ export class AudioPlayer {
       },
       playing: () => {
         if (this._kind !== 'full' || ['error', 'blocked'].includes(this._status.state)) { this._pause('playback-guard'); return; }
+        if (this.audio.paused) return;
         this._buffering = false;
         this._bufferingSince = null;
         // Let the requested stream start before opening another decoder.
@@ -296,6 +302,7 @@ export class AudioPlayer {
       },
       waiting: () => {
         this._listeningSample = null;
+        if (this._autoStart && this.audio.readyState < 3) this._autoStart.starved = true;
         this._finishAudioFade();
         this._buffering = true;
         this._bufferingSince ??= Date.now();
@@ -345,6 +352,7 @@ export class AudioPlayer {
 
   _pause(reason) {
     if (!this.audio.paused) this._reportDiagnostic('media-pause', { action: reason });
+    this._autoStart = null;
     this._listeningSample = null;
     this.audio.pause();
   }
@@ -589,6 +597,8 @@ export class AudioPlayer {
     if (active && this._status.state === 'playing' && !this.audio.paused && !this.audio.ended && !this.audio.seeking
       && state.playing && state.currentId === this._currentId && !state.localRoomPaused && !state.scopeChanging) {
       this._renderedOutput = { id: this._currentId, scope: state.scopeVersion, generation: this._generation };
+      const start = this._autoStart;
+      if (start && this.currentTime - start.position >= .35 && this._monotonicNow() - start.at >= 300) this._autoStart = null;
     }
     if (!this.client.addListeningTime) return;
     const previous = this._listeningSample;
@@ -1386,6 +1396,24 @@ export class AudioPlayer {
     if (this._holdForRoomStart(this._readPlaybackState())) return null;
     if (!this.audio.paused && !this.audio.ended) { if (!this._buffering) this._setStatus('playing'); return Promise.resolve(true); }
     const generation = this._generation;
+    // A WebView can resolve play(), then immediately lose audio focus and
+    // pause again. Room updates must not start a loop or skip the song.
+    const now = this._monotonicNow();
+    const prior = this._autoStart;
+    const tries = prior?.media === this.audio && prior.generation === generation
+      && prior.key === this._playbackKey ? prior.tries : 0;
+    if (tries >= 3) {
+      const code = 'OUTPUT_INTERRUPTED';
+      const message = '本机播放反复中断，点播放重试。';
+      this._reportDiagnostic('playback-stall', { code, action: 'pause-retries' });
+      this._setStatus('blocked', { code, message });
+      this._onBlocked?.({ code, message });
+      return null;
+    }
+    // A decoder may become ready without a canplay event after a genuine
+    // buffer shortage. Allow its first recovery immediately, still bounded.
+    if (tries && !(tries === 1 && prior.starved) && now - prior.at < 300 * tries) return null;
+    this._autoStart = { media: this.audio, generation, key: this._playbackKey, at: now, position: this.currentTime, tries: tries + 1 };
     let attempt;
     try { attempt = this.audio.play(); }
     catch (error) { return this._playRejected(error, generation); }
@@ -1397,6 +1425,7 @@ export class AudioPlayer {
         this._setStatus(state.localRoomPaused ? 'local-paused' : 'paused');
         return false;
       }
+      if (this.audio.paused) return false;
       this._playbackActivated = true;
       this._setStatus('playing');
       this._observeTime();
@@ -1476,6 +1505,7 @@ export class AudioPlayer {
     }
     if (!this._url || this._kind !== 'full') return Promise.resolve(false);
     // Directly invoke play while transient user activation is still available.
+    this._autoStart = null;
     this._setStatus('ready');
     this._correctDrift(true);
     const generation = this._generation;
@@ -1492,6 +1522,7 @@ export class AudioPlayer {
         return false;
       }
       if (this._readPlaybackState().connected === false) { this._pause('playback-guard'); return false; }
+      if (this.audio.paused) return false;
       this._playbackActivated = true;
       // The caller may still be sending the matching room play action. _sync will pause if it fails.
       this._setStatus('playing');

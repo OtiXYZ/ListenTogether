@@ -2,6 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { playbackControl, playbackNotice, roomPreparationLabel, toggleRoomPlayback } from '../public/playback-actions.js';
 
+test('interrupted device output offers a local retry, never a room pause', () => {
+  const state = { playing: true, playbackScope: 'room', currentId: 'a' };
+  const status = { currentId: 'a', state: 'blocked', code: 'OUTPUT_INTERRUPTED' };
+  assert.equal(playbackControl(state, status).label, '开始本机收听');
+  assert.equal(playbackNotice(state, status, true), '本机中断 · 点播放');
+  assert.match(playbackNotice(state, status), /反复中断/);
+  assert.equal(playbackNotice({ ...state, currentId: 'b' }, status), '');
+});
+
 const deferred = () => {
   let resolve;
   let reject;
