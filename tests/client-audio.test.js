@@ -498,7 +498,9 @@ class FakeClient {
 }
 
 test('returning to a buffered background restart does not seek for the restart cost itself', async t => {
-  for (const delay of [.42, .72, 1.123]) await t.test(String(delay), async t => {
+  // The 45 s clock sample can expire long after returning to the foreground.
+  const cases = [[.42], [.72], [1.123], [1.127, 13.5], [.72, 2], [1.1, 0]];
+  for (const [delay, expires = Infinity] of cases) await t.test(`${delay}s restart, trust until ${expires}s`, async t => {
     const client = new FakeClient({ playing: true, connected: true, playbackVersion: 7, clockTrusted: true });
     const audio = new FakeAudio();
     audio.readyState = 4;
@@ -515,16 +517,16 @@ test('returning to a buffered background restart does not seek for the restart c
     client.emit({ connected: false });
     assert.ok(audio.paused);
     now += 8000;
-    client.emit({ connected: true, expectedPosition: 18 });
+    client.emit({ connected: true, expectedPosition: 18, clockTrusted: expires > 0 });
     await flush();
     assert.equal(audio.currentTime, 18);
     assert.equal(audio.paused, false);
     corrections.length = 0;
-    for (let step = 1; step <= 32; ++step) {
+    for (let step = 1; step <= 152; ++step) {
       now = 8000 + step * 250;
       const expectedPosition = 18 + step / 4;
       audio.currentTime = Math.max(18, expectedPosition - delay);
-      client.emit({ expectedPosition });
+      client.emit({ expectedPosition, clockTrusted: step / 4 < expires || step / 4 >= 33.5 });
       if (step === 6) {
         visibilityTarget.hidden = false;
         visibilityTarget.dispatchEvent(new Event('visibilitychange'));

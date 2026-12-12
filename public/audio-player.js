@@ -1385,7 +1385,7 @@ export class AudioPlayer {
     const duration = Number(this.audio.duration);
     const target = Number.isFinite(duration) ? Math.min(expected, Math.max(0, duration)) : expected;
     const correction = this._drift.observe(this.currentTime, target, {
-      now: this._monotonicNow(), force: this._needsAlignment, playing: state.playing,
+      now: this._monotonicNow(), force: this._needsAlignment, playing: state.playing, paused: this.audio.paused,
       trusted: state.clockTrusted !== false, hidden: Boolean(this._visibilityTarget?.hidden),
       targetBuffered: bufferedAhead(this.audio, target) >= .25,
     });

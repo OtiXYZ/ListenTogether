@@ -97,9 +97,9 @@ export class PlaybackDrift {
     this.alignment = null;
   }
 
-  aligned(now, target) {
+  aligned(now, target, restart = false) {
     this.reset();
-    this.alignment = { now, target };
+    this.alignment = { now, target, restart };
     this.lastSampleAt = now;
   }
 
@@ -122,14 +122,15 @@ export class PlaybackDrift {
     return lag >= .1 && lag <= start.lag + MAX_STEP_SECONDS;
   }
 
-  observe(actual, target, { now, force, playing, trusted, targetBuffered, hidden = false }) {
+  observe(actual, target, { now, force, playing, paused = false, trusted, targetBuffered, hidden = false }) {
     const steady = { playbackRate: 1, seek: null };
     if (!Number.isFinite(actual) || !Number.isFinite(target)) return steady;
     const error = target - actual;
     const distance = Math.abs(error);
     const direction = Math.sign(error);
     if (force || !playing) {
-      if (playing && trusted && (targetBuffered || target <= .35)) this.aligned(now, target);
+      const restart = paused && targetBuffered && distance >= .1;
+      if (playing && (restart || (trusted && (targetBuffered || target <= .35)))) this.aligned(now, target, restart);
       else this.reset();
       return distance < .1 ? steady : { ...steady, seek: Math.max(0, target), reason: 'playback-intent' };
     }
@@ -137,11 +138,12 @@ export class PlaybackDrift {
     this.lastSampleAt = now;
     if (interrupted) this.pending = null;
     if (this.alignment) {
-      // A buffered restart can finish while the screen is off. Keep observing
-      // that one alignment while both clocks are reliable. Otherwise showing
-      // the page seeks again for the same decoder delay. Hidden samples must
-      // never start an automatic seek or rate adjustment.
-      if (trusted && !interrupted && targetBuffered && this._followsAlignment(actual, target, now)) return steady;
+      // After a buffered seek from pause, a heartbeat may renew clock trust
+      // long after the decoder has restarted. Keep measuring against that one
+      // seek and monotonic time. A changed target or growing gap invalidates
+      // the observation. Never initiate a correction on an untrusted clock.
+      if ((trusted || this.alignment.restart) && !interrupted && targetBuffered
+        && this._followsAlignment(actual, target, now)) return steady;
       this.alignment = null;
     }
     if (hidden || !trusted || distance < .1 || this.rate?.direction === -direction
