@@ -107,6 +107,9 @@ test('client keeps server state separate from device preferences and observed me
   client.setAudioPosition(11.3, { trackId: track.id });
   assert.equal(client.getState().elapsed, 11.3);
   assert.equal(client.getState().expectedPosition, 13);
+  client.setAudioPosition(0, { trackId: track.id, active: false });
+  assert.equal(client.getState().outputElapsed, 11.3);
+  assert.equal(client.getState().expectedPosition, 13);
   client.setVolume(0);
   client.toggleMute();
   assert.equal(client.getState().volume, .65);

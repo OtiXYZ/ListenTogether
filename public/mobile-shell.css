@@ -479,6 +479,11 @@
 .mobile-shell .ms-mini-meta strong { display: block; font-size: 14px; font-weight: 650; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .mobile-shell .ms-mini-subtitle { display: block; margin-top: 4px; font-size: 9px; color: var(--theme-subtle); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mobile-shell .ms-mini-controls { position: relative; display: flex; flex: none; align-items: center; gap: 5px; }
+.mobile-shell .ms-mini-subtitle[data-interrupted] {
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--theme-ink);
+}
 .tg-mini-transport, .tg-mini-utilities { display: contents; }
 .tg-mini-utilities .ms-mini-badges { order: -1; }
 .tg-mini-volume { position: relative; display: none; }

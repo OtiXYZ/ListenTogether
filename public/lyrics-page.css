@@ -122,7 +122,7 @@ html.lyrics-leaving .lyrics-page[open] { pointer-events:none; }
   margin: 4px auto 0;
 }
 .lp-audio-note{grid-column:1 / 5;font-size:9px;text-align:left;color:#fff7;line-height:1.5;min-height:14px;margin:0;justify-self:start}
-.lp-audio-note[data-playback-failed] { font-size: 11px; color: #fff; }
+.lp-audio-note:is([data-playback-failed], [data-interrupted]) { font-size: 11px; color: #fff; }
 .lp-tools .lp-more-toggle { grid-column: 5; position: relative; }
 .lp-more-toggle[data-timer-active]::after {
   content: '';

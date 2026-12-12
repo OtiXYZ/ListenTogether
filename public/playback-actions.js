@@ -11,6 +11,63 @@ export function canPauseDuringSync(state, status) {
     && !state.soloNeedsTakeover && state.playing && status?.state === 'playing');
 }
 
+// Both player surfaces share the same scope decision as the actual command.
+// The server clock can still be running while this listener has no audio.
+function needsLocalPause(state, status) {
+  if (state.soloNeedsTakeover || state.scopeChanging || state.transition || state.startInMs || state.preparationLabel
+    || state.localRoomPaused || state.localSoloPaused) return false;
+  if (canPauseDuringSync(state, status)) return true;
+  const room = state.playbackScope === 'room' || state.solo === false;
+  return room && state.playing && state.connected !== false && status?.currentId === (state.currentId ?? state.track?.id)
+    && ['loading', 'recovering-source'].includes(status?.state);
+}
+
+export function playbackControl(state, status = {}) {
+  const room = state.playbackScope === 'room' || state.solo === false;
+  const preparation = state.preparationLabel || roomPreparationLabel(state);
+  const control = (label, showPause = false, disabled = false) => ({ label, showPause, disabled });
+  if (needsLocalPause(state, status)) return control('仅暂停本机', true);
+  if (state.connected === false) return control('等待重连', false, true);
+  if (state.soloNeedsTakeover) return control('在这台继续听');
+  if (preparation) return control(preparation, false, true);
+  if (state.localRoomPaused) return control('跟回房间');
+  if (state.localSoloPaused) return control('播放');
+  if (hasPlaybackFailure(state.currentId ?? state.track?.id, status)) return control('重试播放');
+  if (status.state === 'blocked') return control('开始本机收听');
+  if (state.playing) return control(room ? '共享暂停' : '暂停', true);
+  return control(room ? '共享播放' : '播放');
+}
+
+export function playbackNotice(state, status, compact = false) {
+  const room = state.playbackScope === 'room' || state.solo === false;
+  if (state.soloNeedsTakeover || state.preparationLabel || state.transition || state.startInMs) return '';
+  if (state.localRoomPaused || state.localSoloPaused) {
+    if (state.connected === false) return compact ? '已暂停 · 重连中' : '本机已暂停，重连后可手动接续';
+    if (state.localRoomPaused) return compact ? '已暂停 · 跟回' : '本机已暂停，点播放跟回房间';
+    return compact ? '已暂停 · 接续' : '本机已暂停，点播放接续当前进度';
+  }
+  if (state.connected === false) {
+    if (state.recoveringSync && status?.state === 'playing') {
+      return compact ? '继续播放 · 重连中' : '正在恢复同步，暂用本机缓冲播放';
+    }
+    return compact ? '正在重连…' : room ? '房间连接中断，正在重连…' : '连接中断，正在重连…';
+  }
+  if (!status || status.currentId !== (state.currentId ?? state.track?.id)) return '';
+  if (status.state === 'recovering-source') {
+    if (status.retryPending) {
+      if (compact) return '稍后自动重试';
+      return room && state.playing ? '即将重试音源，点暂停只影响这台设备' : '音源暂不可用，即将自动重试';
+    }
+    if (compact) return room ? '本机重试中' : '重试音源中';
+    return room && state.playing ? '本机正在重试音源，点暂停只影响这台设备' : '正在重试这首歌的音源…';
+  }
+  if (status.state === 'loading' && status.kind === 'full') {
+    if (compact) return '本机缓冲中';
+    return room && state.playing ? '本机缓冲中，点暂停只影响这台设备' : '本机未播放，歌词跟随已暂停。正在缓冲…';
+  }
+  return '';
+}
+
 export function roomPreparationLabel(state) {
   if (state.connected === false) return '';
   if (state.transition) return `正在准备下一首 · 已就绪 ${state.transition.ready}/${state.transition.total}`;
@@ -33,8 +90,9 @@ export async function toggleRoomPlayback(client, player) {
   if (!initial.currentId) return none('no-track');
   if (roomPreparationLabel(initial)) return none('room-preparing');
   const status = player?.getStatus?.() || {};
-  if (initial.localRoomPaused) {
-    return { action: initial.playing ? 'pause' : 'play', ready: true, response: await client.togglePlay() };
+  if (initial.localRoomPaused) return none('locally-paused');
+  if (needsLocalPause(initial, status)) {
+    return { action: 'local-pause', ready: client.pauseLocalRoom?.() === true };
   }
   if (initial.playing && !['blocked', 'error'].includes(status.state)) {
     return { action: 'pause', ready: true, response: await client.togglePlay() };
