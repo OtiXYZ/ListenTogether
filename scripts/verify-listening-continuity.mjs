@@ -3,6 +3,7 @@
  * node scripts/verify-listening-continuity.mjs <checkout> <output-dir> [seconds] [track-seconds] [chromium|webkit|mixed]
  * Mixed uses a Chromium host and solo listener with a WebKit guest.
  * TONGPIN_QA_AUDIO=aac encodes four distinct 44.1 kHz tones locally on macOS.
+ * TONGPIN_QA_SIGNAL=1 measures decoded test tones in silent 100 ms windows.
  * Playwright must be installed or TONGPIN_PLAYWRIGHT must point to playwright/index.mjs.
  */
 import assert from 'node:assert/strict';
@@ -10,6 +11,7 @@ import { appendFile, mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { browserFor, fixture, joinPair, playing, queue, start, testAudio } from './qa/listening-fixture.mjs';
+import { attachToneMeter, newSignal, observeSignal, signalPassed } from './qa/continuity-signal.mjs';
 
 const [source, destination, seconds = '3660', duration = '220', engine = 'chromium'] = process.argv.slice(2);
 assert.ok(['chromium', 'webkit', 'mixed'].includes(engine));
@@ -23,6 +25,8 @@ const encoding = await testAudio(Number(duration), process.env.TONGPIN_QA_AUDIO)
 const browser = await browserFor(engine === 'mixed' ? 'chromium' : engine);
 const guestBrowser = engine === 'mixed' ? await browserFor('webkit') : browser;
 const lab = await fixture({ source, duration: Number(duration), encoding });
+const meter = process.env.TONGPIN_QA_SIGNAL === '1';
+const tones = new Map(lab.tracks.map(({ id }, i) => [id, [220, 262, 330, 392][i % 4]]));
 const roles = ['host', 'guest', 'solo'];
 const materials = process.env.TONGPIN_REVERSE_THEMES ? ['glass', 'classic', 'classic'] : ['classic', 'glass', 'glass'];
 const report = { requestedSeconds: Number(seconds), trackSeconds: Number(duration), engine, browser: browser.version(),
@@ -44,6 +48,7 @@ const snapshot = () => {
     ready: a.readyState, paused: a.paused, seeking: a.seeking, ended: a.ended,
     silent: a.muted || a.volume === 0, decodedBytes: a.webkitAudioDecodedByteCount ?? null,
     mediaMatches: !!a.currentSrc && a.currentSrc === audio._url && audio._currentId === live.currentId,
+    signal: window.qaTone && { state: window.qaTone.probe.state, error: window.qaTone.error, rows: window.qaTone.rows.splice(0) },
     titleMatches: !!live.current && mini?.textContent.includes(live.current.title),
     glass: document.documentElement.hasAttribute('data-tongpin-glass'), events: window.qaEvents.splice(0) };
 };
@@ -52,6 +57,7 @@ function observe(role, sample, now) {
   const session = report.sessions[role];
   const clock = clocks.get(role);
   const expected = lab.tracks[session.tracks.length];
+  if (meter) observeSignal(session.signal, sample.signal, Number(duration), tones);
   session.samples++;
   if (sample.glass !== (session.theme === 'glass')) session.wrongTheme++;
   if (sample.room !== (role !== 'solo')) session.wrongSpace++;
@@ -140,8 +146,14 @@ try {
   const [host, guest, solo] = pages;
   await joinPair(host, guest);
   for (const page of [host, solo]) assert.equal(await queue(page), 19);
+  if (meter) {
+    for (const [i, page] of pages.entries()) {
+      report.sessions[roles[i]].signal = newSignal(await attachToneMeter(page));
+    }
+  }
   await Promise.all([host, solo].map(start));
   await Promise.all(pages.map(page => playing(page)));
+  if (meter) await Promise.all(pages.map(p => p.evaluate(() => { window.qaTone.rows.length = 0; })));
   const begin = performance.now();
   report.startedAt = new Date().toISOString();
   await writeFile(samplesPath, '');
@@ -168,6 +180,7 @@ try {
   } while (report.elapsedSeconds < Number(seconds));
   report.pair = { sampleCount: drift.length, p95Ms: p95(drift), maxMs: Math.round(Math.max(0, ...drift)) };
   report.passed = !report.exceptions.length && !report.sampleGaps.length && drift.length > Number(seconds) && Object.values(report.sessions).every(session =>
+    (!meter || signalPassed(session.signal, report.elapsedSeconds, session.tracks)) &&
     !session.midTrackPauses.length && !session.interruptions.length && !session.replays.length && !session.wrongSpace && !session.offline &&
     session.gapsMs.every(ms => ms <= 2000) && session.transitions.every(t => t.ms <= 2000) &&
     !session.outOfOrder.length && !session.wrongTitle && !session.wrongTheme && session.lastDecodedAt > Number(seconds) - 2 &&
