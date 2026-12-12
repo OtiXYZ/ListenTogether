@@ -381,6 +381,7 @@ export class RoomClient {
     const startAt = Number.isFinite(room.startAt) ? room.startAt : null;
     return clone({
       currentId: observing ? null : room.current?.id ?? null,
+      soloFinishedNaturally: !observing && !this._joinedRoom && room.soloFinishedNaturally === true,
       current: observing ? null : room.current,
       queue: !observing && room.queue.length ? [room.queue[0].id] : [],
       playing: !observing && Boolean(room.playing),
