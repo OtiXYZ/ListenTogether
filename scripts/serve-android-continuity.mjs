@@ -32,6 +32,7 @@ const trackList = (platform, length) => Array.from({ length }, (_, i) => {
 const songs = platform => trackList(platform, 12);
 
 function tone(hz) {
+  const continuous = process.env.TONGPIN_QA_CONTINUOUS === '1';
   const bytes = Buffer.alloc(44 + rate * 2 * duration);
   bytes.write('RIFF');
   bytes.writeUInt32LE(bytes.length - 8, 4);
@@ -46,7 +47,7 @@ function tone(hz) {
   bytes.write('data', 36);
   bytes.writeUInt32LE(bytes.length - 44, 40);
   for (let i = 0; i < rate * duration; i++) {
-    if (i % rate < rate * .12) bytes.writeInt16LE(Math.round(650 * Math.sin(2 * Math.PI * hz * i / rate)), 44 + i * 2);
+    if (continuous || i % rate < rate * .12) bytes.writeInt16LE(Math.round(650 * Math.sin(2 * Math.PI * hz * i / rate)), 44 + i * 2);
   }
   return bytes;
 }
