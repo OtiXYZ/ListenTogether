@@ -102,7 +102,10 @@ try {
   const equals = list => JSON.stringify(list) === JSON.stringify(ids);
   const requests = report.requests.map(r => r.id);
   const ended = report.events.filter(e => e.type === 'ended' && e.ended).map(e => e.id);
+  const lastEnd = report.events.findLastIndex(e => e.type === 'ended' && e.id === report.expected[0]);
   report.checks = {
+    finishedAtEnd: lastEnd >= 0 && !report.events.slice(lastEnd + 1).some(e => e.type === 'seeking')
+      && report.observations.at(-1)?.ended && report.observations.at(-1).playing === false,
     accepted: report.endedResponses.length === count - 1 && report.endedResponses.every(e => e.status === 200),
     confirmed: JSON.stringify(report.confirmed) === JSON.stringify(report.requests.map(r => r.version)),
     allEnded: equals(ended), sentOnce: equals(requests), noFalseSkip: !requests.includes(lab.tracks[0].id),

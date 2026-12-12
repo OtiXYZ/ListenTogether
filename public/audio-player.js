@@ -1375,6 +1375,12 @@ export class AudioPlayer {
     if (force) this._needsAlignment = true;
     const state = this._readPlaybackState();
     if (this._ending || this.audio.seeking || this.audio.readyState < 1 || !this._url || this._kind !== 'full' || state.localRoomPaused || state.connected === false) return;
+    // A rounded-down catalogue end would rewind the finished decoder and
+    // clear its native ended flag. Explicit seek and play clear this marker.
+    if (state.soloFinishedNaturally && !state.playing && this.audio.ended) {
+      this._needsAlignment = false;
+      return;
+    }
     const expected = this.client.getExpectedPosition();
     if (state.startAt && state.playing && expected <= .35 && this.audio.paused && this.currentTime < .1) {
       this._drift.aligned(this._monotonicNow(), expected);
