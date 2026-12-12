@@ -98,6 +98,7 @@ const DISCOVERY_FEEDBACK_KEY='tongpin-discovery-muted-artists:';
 let pendingFeedback, feedbackRetryAt=0;
 let usageExiting=false, connectingClient=null;
 let searchSession=null;
+let androidSearchReturn=null;
 let versionSession=null;
 let transferringSolo=false;
 const playerDevice = soloDeviceId();
@@ -1492,7 +1493,7 @@ async function chooseSongVersion(button) {
     if (versionSession !== session || !dialog.open) return;
     await dismissDialog(dialog);
     if (session.search && activeSearch(session.search) && session.search.version === session.queryVersion) {
-      await dismissDialog($('#search-dialog'));
+      await dismissSelectedSearch();
     }
   } catch (error) {
     if (versionSession === session && dialog.open) message.textContent = error.message || '切换失败，请重试。';
@@ -1747,8 +1748,18 @@ function openSearch(context){
   renderSearchControls();renderSearchResults();
   if (!roomSheet) $('#song-search').focus();
 }
+async function dismissSelectedSearch() {
+  const dialog = $('#search-dialog');
+  if (!androidShell) return dismissDialog(dialog);
+  // WebView dispatches Back asynchronously. An action already on its way to
+  // close search can otherwise reach the root after the committed selection
+  // has closed it, destroying the player. Allow just one such late event.
+  const pending = androidSearchReturn = { until: 0 };
+  await dismissDialog(dialog);
+  if (androidSearchReturn === pending && !dialog.open) pending.until = performance.now() + 1200;
+}
 async function finishRoomSearch(session, title) {
-  if (activeSearch(session)) await dismissDialog($('#search-dialog'));
+  if (activeSearch(session)) await dismissSelectedSearch();
   if (store === session.store) notify(`《${title}》${isRandomRoom(state)?'已加入点歌池':'已点给房间'}`);
 }
 async function addSearchResultToPlaylist(id) {
@@ -2031,12 +2042,21 @@ if (androidShell) {
   window.addEventListener('pagehide', () => { clearAndroidMediaState(); clearWebMediaState(); });
   // The topmost dialog follows its opening order, which can differ from DOM order.
   const openDialogs = new Set();
+  const clearSearchReturn = () => { androidSearchReturn = null; };
+  document.addEventListener('pointerdown', clearSearchReturn, true);
+  document.addEventListener('keydown', clearSearchReturn, true);
+  document.addEventListener('visibilitychange', clearSearchReturn);
   document.addEventListener('beforetoggle', event => {
     if (!(event.target instanceof HTMLDialogElement)) return;
     openDialogs.delete(event.target);
-    if (event.newState === 'open') openDialogs.add(event.target);
+    if (event.newState === 'open') {
+      clearSearchReturn();
+      openDialogs.add(event.target);
+    }
   }, true);
   window.addEventListener('tongpin:back', event => {
+    const justSelected = androidSearchReturn && performance.now() < androidSearchReturn.until;
+    clearSearchReturn();
     let dialog;
     for (const candidate of openDialogs) {
       if (candidate.isConnected && candidate.open) dialog = candidate;
@@ -2049,6 +2069,10 @@ if (androidShell) {
       else if (dialog.id === 'playback-settings-screen') playbackSettingsScreen.back();
       else void dismissDialog(dialog);
     } else if (mobileShell?.goBack()) event.preventDefault();
+    else if (justSelected && store && state?.user && !usageExiting) {
+      event.preventDefault();
+      notify('搜索已收起，再按一次返回可离开同频。');
+    }
   });
 }
 
@@ -2131,7 +2155,7 @@ document.addEventListener('click',async event=>{
       const queryVersion = session?.version;
       const selected = await playSoloTrack(id);
       if (selected && session && activeSearch(session) && queryVersion === session.version
-        && !document.querySelector('dialog[open]:not(#search-dialog)')) await dismissDialog($('#search-dialog'));
+        && !document.querySelector('dialog[open]:not(#search-dialog)')) await dismissSelectedSearch();
     }
     else if(action==='solo-add')await addTrackToRoom(id);
     else if(action==='solo-next')await playNextSolo(id);
