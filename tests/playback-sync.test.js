@@ -417,6 +417,37 @@ test('buffered decoder restart cost does not trigger a repeating correction cycl
   }
 });
 
+test('hidden samples cannot start a correction or mask a later clock step or media stall', () => {
+  const input = { playing: true, trusted: true, targetBuffered: true };
+  const steady = { playbackRate: 1, seek: null };
+  for (const lag of [.36, .8, 3]) {
+    const drift = new PlaybackDrift();
+    for (let now = 0; now <= 5000; now += 500) {
+      assert.deepEqual(drift.observe(10 + now / 1000 - lag, 10 + now / 1000, { ...input, now, hidden: true }), steady);
+    }
+    assert.deepEqual(drift.observe(15 - lag, 15, { ...input, now: 5001 }), steady);
+    const next = drift.observe(16 - lag, 16, { ...input, now: 6001 });
+    if (lag < .55) assert.equal(next.playbackRate, 1.02);
+    else assert.equal(next.seek, 16);
+  }
+  for (const cause of ['clock', 'loss', 'hidden gap', 'stall']) {
+    const drift = new PlaybackDrift();
+    assert.equal(drift.observe(0, 12, { ...input, hidden: true, now: 0, force: true }).seek, 12);
+    for (let now = 500; now <= 4000; now += 500) {
+      const target = 12 + now / 1000;
+      const actual = cause === 'stall' ? 12 : Math.max(12, target - .7);
+      assert.deepEqual(drift.observe(actual, target, {
+        ...input, now, hidden: true, trusted: cause !== 'loss' || now !== 2000,
+      }), steady);
+    }
+    const now = cause === 'hidden gap' ? 6000 : 4500;
+    const target = 12 + now / 1000 + (cause === 'clock' ? .35 : 0);
+    const observed = cause === 'stall' ? 12 : 12 + now / 1000 - .7;
+    assert.deepEqual(drift.observe(observed, target, { ...input, now }), steady);
+    assert.equal(drift.observe(observed + 1, target + 1, { ...input, now: now + 1000 }).seek, target + 1, cause);
+  }
+});
+
 test('fresh drift, a stalled decoder, clock steps and intent changes override post-seek observations', () => {
   for (const signal of ['stopped', 'clock', 'untrusted', 'paused', 'gap', 'unbuffered', 'creep', 'settled']) {
     const drift = new PlaybackDrift();

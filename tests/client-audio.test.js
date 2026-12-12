@@ -497,6 +497,46 @@ class FakeClient {
   async onEnded(id, revision) { this.calls.push(['ended', id, revision]); }
 }
 
+test('returning to a buffered background restart does not seek for the restart cost itself', async t => {
+  for (const delay of [.42, .72, 1.123]) await t.test(String(delay), async t => {
+    const client = new FakeClient({ playing: true, connected: true, playbackVersion: 7, clockTrusted: true });
+    const audio = new FakeAudio();
+    audio.readyState = 4;
+    audio.buffered = { length: 1, start: () => 0, end: () => 90 };
+    const corrections = [];
+    client.reportDiagnostic = (type, data) => { if (type === 'drift-correction') corrections.push(data); };
+    const visibilityTarget = new EventTarget();
+    let now = 0;
+    const player = new AudioPlayer(client, { audio, syncInterval: 0, visibilityTarget, monotonicNow: () => now });
+    t.after(() => player.destroy());
+    await flush();
+    visibilityTarget.hidden = true;
+    visibilityTarget.dispatchEvent(new Event('visibilitychange'));
+    client.emit({ connected: false });
+    assert.ok(audio.paused);
+    now += 8000;
+    client.emit({ connected: true, expectedPosition: 18 });
+    await flush();
+    assert.equal(audio.currentTime, 18);
+    assert.equal(audio.paused, false);
+    corrections.length = 0;
+    for (let step = 1; step <= 32; ++step) {
+      now = 8000 + step * 250;
+      const expectedPosition = 18 + step / 4;
+      audio.currentTime = Math.max(18, expectedPosition - delay);
+      client.emit({ expectedPosition });
+      if (step === 6) {
+        visibilityTarget.hidden = false;
+        visibilityTarget.dispatchEvent(new Event('visibilitychange'));
+      }
+    }
+    assert.deepEqual(corrections.map(d => d.action), []);
+    assert.equal(audio.playbackRate, 1);
+    client.emit({ playbackVersion: 8, expectedPosition: 2 });
+    assert.equal(audio.currentTime, 2);
+  });
+});
+
 test('a silent stream with no media error recovers locally once, including a stalled initial load', async t => {
   for (const kind of ['waiting', 'initial', 'frozen', 'seek', 'paused-seek']) await t.test(kind, async t => {
     let now = 0;
