@@ -3,6 +3,7 @@
 // node scripts/verify-android-background.mjs <file.json> emulator-NNNN <mode> [glass|classic]
 // Use 90 s songs except for natural (18 s). Each run picks a fresh result.
 // TONGPIN_QA_TRACE=1 also records bounded, sanitized diagnostics including drift corrections.
+// Optional TONGPIN_QA_FOREGROUND_SECONDS=35 observes later heartbeat clock samples. Use 180 s songs.
 // TONGPIN_QA_STRICT=1 rejects extra seeks and source reloads during fully buffered recovery.
 // Only for a baseline predating automatic search dismissal, TONGPIN_QA_MANUAL_CLOSE=1
 // permits a manual close *after* confirming playback. Record it separately from network recovery.
@@ -15,6 +16,8 @@ import { pathToFileURL } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 
 const [file, serial, mode = 'cycle', material = 'glass'] = process.argv.slice(2);
+const observeSeconds = Number(process.env.TONGPIN_QA_FOREGROUND_SECONDS || 7);
+assert.ok(Number.isInteger(observeSeconds) && observeSeconds >= 7 && observeSeconds <= 60);
 const modes = { cycle: [2100, 7300, 2100, 7300, 2100, 7300], double: [29800, 29800],
   'pause-early': [7300], 'pause-late': [7300], key: [40500], open: [40500], natural: [] };
 assert.ok(file && Object.hasOwn(modes, mode));
@@ -60,9 +63,11 @@ async function trace() {
     const previous = RoomClient.prototype.reportDiagnostic;
     const rows = [];
     const tracks = new Map();
+    let client;
     const token = value => typeof value === 'string' && /^[a-z0-9_.-]{1,64}$/i.test(value) ? value : undefined;
     function record(type, data) {
-      if (rows.length < 1600 && /^(user-action|room-state|room-sync|http-result|sse-.+|media-.+|source-.+|playback-stall|drift-correction)$/.test(type)) {
+      if (rows.length < 1600 && /^(user-action|room-state|room-sync|http-result|sse-.+|media-.+|source-.+|playback-stall|drift-correction|clock-sample)$/.test(type)) {
+        client = this;
         const state = this.getPlaybackState();
         const a = document.querySelector('#client-audio');
         const id = data.trackId || state.currentId;
@@ -85,7 +90,12 @@ async function trace() {
       try { record.call(this, type, data); } catch { /* Keep optional measurements isolated from playback. */ }
       return previous.call(this, type, data);
     };
-    window.finishQaTrace = () => { RoomClient.prototype.reportDiagnostic = previous; return rows; };
+    window.qaClock = () => client && ({ trusted: client.getPlaybackState().clockTrusted, expected: client.getExpectedPosition() });
+    window.finishQaTrace = () => {
+      RoomClient.prototype.reportDiagnostic = previous;
+      delete window.qaClock;
+      return rows;
+    };
   });
 }
 
@@ -160,6 +170,7 @@ const sample = () => page.evaluate(() => {
   const a = document.querySelector('#client-audio');
   const data = window.qaRecovery;
   return { at: Date.now(), hidden: document.hidden, online: navigator.onLine, t: a.currentTime, paused: a.paused,
+    ...window.qaClock?.(),
     ready: a.readyState, seeking: a.seeking, same: a === data.element && a.currentSrc === data.source,
     buffered: a.buffered.length ? a.buffered.end(a.buffered.length - 1) - a.currentTime : 0,
     pauses: data.events.filter(e => e[0] === 'pause').length,
@@ -280,7 +291,7 @@ try {
   // Observe long enough for the first foreground drift sample to settle.
   if (process.env.TONGPIN_QA_TRACE === '1') {
     result.foreground = [];
-    for (let i = 0; i < 28; ++i) { await wait(250); result.foreground.push(await sample()); }
+    for (let i = 0; i < observeSeconds * 4; ++i) { await wait(250); result.foreground.push(await sample()); }
   } else await wait(2150);
   result.end = await sample();
   assert.ok(foreground() && !result.end.paused && result.end.t > last.t + .5);
