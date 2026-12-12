@@ -254,12 +254,14 @@ export class MobileShell {
     document.fonts?.addEventListener('loadingdone', this.onTitleResize);
     this.onClick = event => this.handleClick(event);
     this.root.addEventListener('click', this.onClick);
-    this.root.addEventListener('pointerdown', event => {
-      if (!event.isPrimary || event.button !== 0) return;
+    this.root.addEventListener('mousedown', event => {
+      if (event.button !== 0) return;
       const trigger = event.target.closest('.tg-menu-fallback > :is(button.tg-menu-trigger, summary)');
       if (!trigger) return;
       if (document.activeElement !== trigger && !trigger.closest('[data-tp-track-menu]')?.querySelector('tongpin-glass-menu > button')) return;
-      // Keep the trigger focused through the press so Safari delivers the click to it.
+      // Keep Safari from blurring the fallback and swapping in a different
+      // button between mousedown and click. Cancelling touch pointerdown
+      // would also suppress WebKit's synthesized click.
       event.preventDefault();
       trigger.focus({ preventScroll: true });
     }, true);
@@ -1851,7 +1853,11 @@ export class MobileShell {
         const dialog = await this.callbacks[callback]?.(id, button.dataset.msPlaylistId);
         if (menuOwner && dialog instanceof HTMLDialogElement && dialog.open) {
           dialog.addEventListener('close', () => {
-            if (document.activeElement === document.body) {
+            // A native menu can switch back to its glass trigger while the
+            // dialog is open. Chromium may still report the closing button
+            // as active here and move focus to the body on the next frame.
+            const active = document.activeElement;
+            if (!dialog.open && (active === document.body || dialog.contains(active))) {
               trackMenuTrigger(this.root.querySelector(trackMenuSelector(menuOwner.dataset.tpTrackMenu)))?.focus({ preventScroll: true });
             }
           }, { once: true });
