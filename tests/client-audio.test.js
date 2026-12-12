@@ -802,8 +802,7 @@ test('a sync tick between the physical end and its queued event never restarts t
   await flush();
   assert.equal(client.calls.filter(([key]) => key === 'ended').length, 1);
   assert.equal(client.calls.filter(([key]) => key === 'history').length, 1);
-  // The same track can legitimately restart on a new timeline.
-  audio.ended = false;
+  // A new timeline can legitimately seek back before the ended flag clears.
   client.emit({ expectedPosition: 0, playbackVersion: 3 });
   await flush();
   assert.equal(audio.currentTime, 0);
