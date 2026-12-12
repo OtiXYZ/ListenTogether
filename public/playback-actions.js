@@ -7,9 +7,12 @@ export function hasPlaybackFailure(trackId, status) {
 }
 
 export function canPauseDuringSync(state, status) {
-  return Boolean(state?.recoveringSync && !state.connected && !state.localRoomPaused && !state.localSoloPaused
-    && !state.soloNeedsTakeover && state.playing && (status?.state === 'playing'
-      || (status?.state === 'loading' && status.kind === 'full' && status.currentId === (state.currentId ?? state.track?.id))));
+  if (!state || state.connected !== false || !state.playing || state.scopeChanging || state.localRoomPaused
+    || state.localSoloPaused || state.soloNeedsTakeover || state.transition || state.startInMs) return false;
+  const id = state.currentId ?? state.track?.id;
+  if (!id || status?.currentId !== id) return false;
+  if (state.awaitingSync && status.state === 'disconnected') return true;
+  return Boolean(state.recoveringSync && (status.state === 'playing' || status.state === 'loading' && status.kind === 'full'));
 }
 
 // Both player surfaces share the same scope decision as the actual command.
@@ -27,7 +30,7 @@ export function playbackControl(state, status = {}) {
   const room = state.playbackScope === 'room' || state.solo === false;
   const preparation = state.preparationLabel || roomPreparationLabel(state);
   const control = (label, showPause = false, disabled = false) => ({ label, showPause, disabled });
-  if (needsLocalPause(state, status)) return control('仅暂停本机', true);
+  if (needsLocalPause(state, status)) return control(status.state === 'disconnected' ? '取消自动接续' : '仅暂停本机', true);
   if (state.connected === false) return control('等待重连', false, true);
   if (state.soloNeedsTakeover) return control('在这台继续听');
   if (preparation) return control(preparation, false, true);
@@ -50,6 +53,9 @@ export function playbackNotice(state, status, compact = false) {
     return compact ? '已暂停 · 接续' : '本机已暂停，点播放接续当前进度';
   }
   if (state.connected === false) {
+    if (status?.state === 'disconnected' && canPauseDuringSync(state, status)) {
+      return compact ? '重连中 · 可暂停' : '重连后会自动接续，点暂停可取消本机接续';
+    }
     if (state.recoveringSync && status?.state === 'playing') {
       return compact ? '继续播放 · 重连中' : '正在恢复同步，暂用本机缓冲播放';
     }
@@ -78,6 +84,36 @@ export function roomPreparationLabel(state) {
   if (state.connected === false) return '';
   if (state.transition) return `正在准备下一首 · 已就绪 ${state.transition.ready}/${state.transition.total}`;
   return state.startInMs > 0 ? '即将同步播放' : '';
+}
+
+// A reconnect or canplay can change "pause here" into a shared command
+// between press and release. Preserve that local intent for the resulting
+// click only. Cancellation, a new song or a different room cannot inherit it.
+export function protectLocalPause(button, read) {
+  let press;
+  const cancel = () => { press = null; };
+  const remember = keyboard => {
+    const { client, state, status } = read() || {};
+    press = client && state && !button.disabled && needsLocalPause(state, status)
+      ? { keyboard, client, id: state.currentId, scope: state.scopeVersion, version: state.playbackVersion } : null;
+  };
+  button.addEventListener('pointerdown', event => {
+    if (event.button === 0 && event.isPrimary !== false) remember(false);
+  });
+  button.addEventListener('keydown', event => {
+    if (!event.repeat && (event.key === ' ' || event.key === 'Enter')) remember(true);
+  });
+  button.addEventListener('pointercancel', cancel);
+  button.addEventListener('blur', cancel);
+  button.addEventListener('click', event => {
+    const held = press;
+    cancel();
+    if (!held || (!held.keyboard && event.detail === 0)) return;
+    event.stopPropagation();
+    const { client, state } = read() || {};
+    if (client === held.client && state && state.currentId === held.id && state.scopeVersion === held.scope
+      && state.playbackVersion === held.version && !state.soloNeedsTakeover) client.pauseLocalOutput();
+  });
 }
 
 /**

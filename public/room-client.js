@@ -836,7 +836,11 @@ export class RoomClient {
   // No network write is safe while the latest playback version is unknown.
   // Only stop this output, and never infer a resume from connectivity alone.
   pauseDuringSync() {
-    if (!this._active || !this._user || this._connected || this._scopeChanging
+    return !this._connected && this.pauseLocalOutput();
+  }
+
+  pauseLocalOutput() {
+    if (!this._active || !this._user || this._scopeChanging || this._scopeSuspended
       || !(this._room.playing || this._transportBatch()?.play)) return false;
     if (this._joinedRoom) return this.pauseLocalRoom();
     if (!this._soloFirst || this._room.soloOutput !== 'local' || this._localSoloPaused) return false;

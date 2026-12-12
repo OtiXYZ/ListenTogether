@@ -1108,7 +1108,7 @@ export class LyricsPage {
           this.render();
         }, 250);
         this.render();
-      } else if (!this.state.localRoomPaused && ['blocked', 'error'].includes(this.state.status?.state) && this.state.playing) this.callbacks.onUnlock?.();
+      } else if (!this.state.localRoomPaused && !this.state.localSoloPaused && ['blocked', 'error'].includes(this.state.status?.state) && this.state.playing) this.callbacks.onUnlock?.();
       else this.callbacks.onPlay?.();
     }
   }

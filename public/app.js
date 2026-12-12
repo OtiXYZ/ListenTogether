@@ -13,7 +13,7 @@ import { mountPlaylistOrganizer, playlistOrganizerMarkup } from './playlist-orga
 import { LyricsPage } from './lyrics-page.js';
 import { createPlaybackSettingsScreen } from './playback-effects.js';
 import { PlatformAuth } from './platform-auth.js';
-import { hasPlaybackFailure, roomPreparationLabel, toggleRoomPlayback } from './playback-actions.js';
+import { hasPlaybackFailure, protectLocalPause, roomPreparationLabel, toggleRoomPlayback } from './playback-actions.js';
 import { androidTransportStatus, WebMediaSession } from './media-session.js';
 import { SleepTimer, SLEEP_TIMER_MINUTES } from './sleep-timer.js';
 import { neteaseArtworkPath as trackArtworkPath } from './track-artwork.js';
@@ -144,6 +144,8 @@ const lyricsPage=new LyricsPage({
   },
 });
 
+const playbackPress = () => ({ client: store, state, status: audioStatus });
+protectLocalPause(lyricsPage.dialog.querySelector('.lp-play'), () => !lyricsPage.preview && playbackPress());
 const inSharedRoom=()=>state?.playbackScope==='room';
 const roomRecapsPanel = new RoomRecapsPanel({ escape: esc, closeIcon: icon('close') });
 const roomPlaylistsPanel = new RoomPlaylistsPanel({ escape: esc,
@@ -850,6 +852,8 @@ function refreshLyricsPage() {
     showVolumeSlider:state.showVolumeSlider,
     connected:state.connected,
     recoveringSync:state.recoveringSync,
+    awaitingSync:state.awaitingSync,
+    scopeChanging:state.scopeChanging,
     localRoomPaused:state.localRoomPaused,
     localSoloPaused:state.localSoloPaused,
     canSkip:canSkipTrack(state),
@@ -871,7 +875,7 @@ function openPlayer({ fromMini = false } = {}) {
 
 async function playRoom() {
   if (state?.playing && !inSharedRoom()) soloPlayIntent = null;
-  if (state?.recoveringSync && !state.connected) return store.pauseDuringSync();
+  if (!state?.connected && (state?.recoveringSync || state?.awaitingSync)) return store.pauseDuringSync();
   if (state?.localRoomPaused) return toggleLocalRoomPause();
   if (state?.localSoloPaused) return store.resumeLocalSolo();
   if (state?.soloNeedsTakeover) {
@@ -1413,6 +1417,7 @@ function mountMobileShell() {
     onError:report,
   });
   mobileShell.mount($('#app'));
+  protectLocalPause(mobileShell.root.querySelector('.ms-mini-play'), playbackPress);
 }
 async function changePlaylistRefresh(id) {
   const playlist = state.playlists.find(item => item.id === id);

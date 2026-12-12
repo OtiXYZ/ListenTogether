@@ -312,6 +312,25 @@ test('a local stop outlives a reconnect and cannot write stale state or resume a
   assert.equal(f.client.getState().localSoloPaused, false);
 });
 
+test('releasing a local pause after the response still holds just this solo output', async t => {
+  const f = await fixture(t, { solo: true });
+  f.client._offline();
+  f.advance(5600);
+  assert.equal(f.client.getState().recoveringSync, false);
+  assert.equal(f.client.getState().awaitingSync, true);
+  await f.client.refresh();
+  assert.equal(f.client.pauseLocalOutput(), true);
+  assert.equal(f.client.getState().localSoloPaused, true);
+  assert.equal(f.client.getState().playing, true);
+  assert.equal(f.audio.paused, true);
+  assert.equal(f.client.pauseLocalOutput(), false);
+  f.updateRoom({ soloOutput: 'remote' });
+  await f.client.refresh();
+  assert.equal(f.client.pauseLocalOutput(), false);
+  assert.equal(f.client.resumeLocalSolo(), false);
+  assert.equal(f.audio.paused, true);
+});
+
 test('a lost pause request stops this device without replaying the write after reconnect', async t => {
   const f = await fixture(t, { solo: true, missPause: true });
   await assert.rejects(f.client.togglePlay(), { code: 'NETWORK_ERROR' });

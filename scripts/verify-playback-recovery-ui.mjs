@@ -20,7 +20,8 @@ const snapshot = page => page.evaluate(() => {
   };
   const subtitle = document.querySelector('.ms-mini-subtitle');
   return { status: audioStatus.state, track: state.currentId, version: state.playbackVersion,
-    connected: state.connected, sharedPlaying: state.playing, pausedHere: state.localRoomPaused || state.localSoloPaused,
+    connected: state.connected, recovering: state.recoveringSync, awaiting: state.awaitingSync,
+    sharedPlaying: state.playing, pausedHere: state.localRoomPaused || state.localSoloPaused,
     currentTime: a.currentTime, paused: a.paused, at: Date.now(), expected: state.expectedPosition,
     miniPosition: parseFloat(document.querySelector('.ms-mini-progress i').style.width) / 100 * state.current.duration,
     miniLabel: subtitle.textContent, clipped: subtitle.scrollWidth > subtitle.clientWidth + 1,
@@ -61,6 +62,65 @@ const fail = r => r.fulfill({ status: 503, json: { error: { code: 'PROVIDER_UNRE
 const active = p => p.waitForFunction(() => window.listeningQA().audioStatus.state === 'recovering-source');
 try {
   for (const theme of ['classic', 'glass']) {
+    for (const area of ['mini', 'immersive']) for (const scope of ['room', 'solo']) {
+      for (const timing of ['release', 'expired']) await run(theme, [scope, area, timing].join('-'), async (make, card, shot, listen) => {
+        const room = scope === 'room';
+        const host = await make();
+        const p = room ? await make() : host;
+        if (room) await joinPair(host, p);
+        await queue(host, 2);
+        await start(host);
+        await playing(host);
+        await playing(p);
+        const immersive = area === 'immersive';
+        const play = p.locator(immersive ? '.lp-play' : '.ms-mini-play');
+        if (immersive) await p.locator('.ms-mini-song').tap();
+        await wait(450);
+        listen(p);
+        await p.context().setOffline(true);
+        await p.waitForFunction(() => !window.listeningQA().store.getState().connected);
+        const expired = timing === 'expired';
+        if (expired) await p.waitForFunction(() => {
+          const { store, audio } = window.listeningQA();
+          return !store.getState().recoveringSync && audio.audio.paused;
+        }, null, { timeout: 8500 });
+        await wait(180);
+        card.before = await snapshot(p);
+        await shot(p, 'before');
+        const expected = expired ? '取消自动接续' : '仅暂停本机';
+        const target = immersive ? 'full' : 'mini';
+        if (!card.before[target].disabled) {
+          if (expired) await play.tap();
+          else {
+            const b = await play.boundingBox();
+            await p.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+            await p.mouse.down();
+          }
+        }
+        card.held = await snapshot(p);
+        await p.context().setOffline(false);
+        await p.waitForFunction(() => window.listeningQA().store.getState().connected);
+        await wait(120);
+        card.connected = await snapshot(p);
+        if (!expired && !card.before[target].disabled) await p.mouse.up();
+        await wait(1050);
+        card.after = await snapshot(p);
+        if (room) card.peer = await snapshot(host);
+        await shot(p, 'after');
+        if (card.after.pausedHere && card.after.sharedPlaying) {
+          await play.tap();
+          await playing(p, 0, 5000);
+          await wait(300);
+          card.resumed = await snapshot(p);
+        }
+        return card.before[target].action === expected && !card.before[target].disabled
+          && (!expired || card.held.pausedHere && card.connected.pausedHere && card.connected.paused)
+          && card.after.paused && card.after.pausedHere && card.after.sharedPlaying
+          && card.after[target].action === (room ? '跟回房间' : '播放') && !card.after.clipped
+          && (!room || !card.peer.paused && card.peer.version === card.before.version)
+          && card.resumed?.version === card.before.version && !card.resumed.paused && !card.writes.length;
+      });
+    }
     for (const location of ['mini', 'immersive']) await run(theme, location + '-retry', async (make, card, shot, listen) => {
       const host = await make();
       const guest = await make();
