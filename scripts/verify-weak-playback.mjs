@@ -16,6 +16,7 @@ import { createSecureServer } from 'node:http2';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
+import { pairedPlayback } from './qa/replay-motion.mjs';
 
 const [source, output, androidPort] = process.argv.slice(2);
 assert.ok(source && output, 'Usage: <checkout> <result.json> [<WebView CDP port>]');
@@ -447,8 +448,10 @@ try {
   }
   await stage('explicit-new-track', 3300);
   const result = await evaluate('qaReplay.data()');
+  const checks = lanes.map(lane => pairedPlayback(result, lane));
   await writeFile(output, JSON.stringify({ sources: ['WAV 128 kb/s', 'FLAC'], seconds: (Date.now()-started)/1000,
-    android, sharedPauseObserved, server: {counts:counters, wireSamples:Object.fromEntries(measure), splitMedia, windows}, ...result }, null, 2) + '\n');
+    android, sharedPauseObserved, checks, server: {counts:counters, wireSamples:Object.fromEntries(measure), splitMedia, windows}, ...result }, null, 2) + '\n');
+  assert.ok(checks.every(check => check.valid), 'No paired playback before explicit controls: ' + JSON.stringify(checks));
   console.error('Completed ' + (android ? 'WebView' : 'Chrome') + ' replay');
 } catch (error) {
   if (socket?.readyState === 1) {

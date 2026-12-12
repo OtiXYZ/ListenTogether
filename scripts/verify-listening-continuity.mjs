@@ -35,7 +35,8 @@ const snapshot = () => {
   return { at: performance.timeOrigin + performance.now(), track: live.currentId,
     version: live.playbackVersion, room: !!live.joinedRoomId, connected: live.connected, wanted: live.playing,
     aligning: !!(live.startInMs || live.transition), status: audioStatus.state,
-    time: a.currentTime, rate: a.playbackRate, ready: a.readyState, paused: a.paused, ended: a.ended,
+    time: a.currentTime, target: store.getExpectedPosition(), rate: a.playbackRate,
+    ready: a.readyState, paused: a.paused, ended: a.ended,
     silent: a.muted || a.volume === 0, decodedBytes: a.webkitAudioDecodedByteCount ?? null,
     mediaMatches: !!a.currentSrc && a.currentSrc === audio._url && audio._currentId === live.currentId,
     titleMatches: !!live.current && mini?.textContent.includes(live.current.title),
@@ -95,6 +96,24 @@ try {
     clocks.set(role, {});
     await page.evaluate(() => {
       window.qaEvents = [];
+      const { audio, webMedia } = window.listeningQA();
+      // Log incoming system commands separately from later DOM events.
+      // Forward each action unchanged, including pause during a long run.
+      for (const [name, handler] of Object.entries(webMedia?.handlers || {})) {
+        if (typeof handler !== 'function') continue;
+        webMedia.handlers[name] = function (...args) {
+          window.qaEvents.push({ type: 'system-' + name, at: Date.now(), time: audio.currentTime });
+          return handler.apply(this, args);
+        };
+      }
+      const record = audio._reportDiagnostic.bind(audio);
+      audio._reportDiagnostic = (type, details) => {
+        if (type === 'media-pause' && details?.action || type === 'drift-correction') {
+          window.qaEvents.push({ type, at: Date.now(), time: audio.currentTime, action: details.action,
+            reason: details.code, drift: details.drift });
+        }
+        return record(type, details);
+      };
       for (const type of ['pause', 'waiting', 'playing', 'stalled', 'seeking', 'ended', 'loadstart', 'error']) {
         document.addEventListener(type, e => {
           if (e.target.id !== 'client-audio') return;

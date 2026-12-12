@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
+import { moving, pairedPlayback } from './qa/replay-motion.mjs';
 
 const [output, ...roots] = process.argv.slice(2);
 assert.ok(output && roots.length);
@@ -12,8 +13,6 @@ const stats = values => {
   const percentile = p => a.length ? Math.round(a[Math.ceil(a.length * p) - 1]) : null;
   return { n: a.length, p50: percentile(.50), p95: percentile(.95), max: percentile(1) };
 };
-const moving = (a, b) => a && b && a.track && a.track === b.track && a.version === b.version
-  && !a.paused && !b.paused && a.ready >= 3 && b.ready >= 3 && !a.seeking && !b.seeking && b.p > a.p + .01;
 const elapsed = rows => ({ n: rows.length, ms: rows.reduce((total, x) => total + x.ms, 0) });
 
 function analyze(fixture, lane, file, group) {
@@ -102,7 +101,7 @@ function analyze(fixture, lane, file, group) {
   const peerEnd = peer.findLast(b => b.track && b.t >= times['explicit-new-track']);
   const original = affected.find(a => a.track)?.track;
   return {
-    group, file, lane, samples: affected.length,
+    group, file, lane, samples: affected.length, playback: pairedPlayback(fixture, lane),
     driftMs: stats(drift), steadyDriftMs: stats(steadyDrift),
     mediaBackMs: advancingAfter(times['media-restored'], steady),
     syncBackMs: advancingAfter(restored, end),
@@ -151,9 +150,11 @@ for (const lane of new Set(report.entries.map(r => r.lane))) {
     peerWaits: summarize(r => r.peer.waits), otherRoomWaits: summarize(r => r.other.waits),
     wrongTracks: sum(r => r.wrongTrack), writes: sum(r => r.listener.writes + r.peer.writes + r.other.writes),
     unexpectedStarts: sum(r => Number(r.idleStarted)),
+    validPlayback: runs.every(r => r.playback.valid && r.driftMs.n > 0),
     controlsPassed: runs.every(r => r.sharedPause && r.sharedNewTrack),
   };
 }
 await writeFile(output, JSON.stringify(report, null, 2) + '\n');
 for (const [lane, r] of Object.entries(report.lanes)) console.log(lane, r.samples, r.p95ByRun, r.waits, r.otherPauses, r.reloads);
+assert.ok(Object.values(report.lanes).every(r => r.validPlayback), 'Missing paired playback samples. Inspect entries[].playback.');
 
