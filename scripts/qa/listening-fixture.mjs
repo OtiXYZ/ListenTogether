@@ -32,15 +32,15 @@ function createWave(duration, frequency) {
   return wave;
 }
 
-export async function fixture({ source, duration = 220, count = 20, dbPath = ':memory:', port = 0,
+export async function fixture({ source, duration = 220, count = 20, dbPath = ':memory:', port = 0, platform = 'bilibili',
   resolveFault, streamFault, requestHook } = {}) {
   const root = resolve(source || '.');
   const load = file => import(pathToFileURL(join(root, file)));
   const { createHandler } = await load('server/api.js');
   const { createLocalServer } = await load('server/local-server.js');
   const tracks = Array.from({ length: count }, (_, i) => {
-    const sourceId = 'BV19test' + String(i).padStart(4, '0');
-    return { id: 'bilibili:' + sourceId, platform: 'bilibili', sourceId, title: '连续播放 ' + (i + 1), artist: '测试音轨', duration };
+    const sourceId = (platform === 'bilibili' ? 'BV19test' : '9854') + String(i).padStart(4, '0');
+    return { id: platform + ':' + sourceId, platform, sourceId, title: '连续播放 ' + (i + 1), artist: '测试音轨', duration };
   });
   const media = new Map();
   const attempts = Array(count).fill(0);
@@ -94,6 +94,20 @@ export async function fixture({ source, duration = 220, count = 20, dbPath = ':m
     const page = await context.newPage();
     page.setDefaultTimeout(12000);
     await context.route(url => url.origin !== origin, route => route.abort());
+    if (platform === 'netease') {
+      // Exercise the ordinary HTTPS preloader without contacting a provider.
+      await context.route(url => url.origin === 'https://audio.example.invalid', async route => {
+        const index = Number(new URL(route.request().url()).pathname.split('/')[1]);
+        const wave = createWave(duration, [220, 262, 330, 392][index % 4]);
+        const range = /^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range || '');
+        const offset = Number(range?.[1] || 0);
+        const end = range?.[2] ? Math.min(wave.length - 1, Number(range[2])) : wave.length - 1;
+        if (offset > end) return route.fulfill({ status: 416 });
+        await route.fulfill({ status: range ? 206 : 200, contentType: 'audio/wav', body: wave.subarray(offset, end + 1),
+          headers: { 'access-control-allow-origin': '*', 'accept-ranges': 'bytes', 'content-length': String(end + 1 - offset),
+            ...(range ? { 'content-range': `bytes ${offset}-${end}/${wave.length}` } : {}) } });
+      });
+    }
     await page.addInitScript(theme => {
       // Folia creates same-origin iframes. Don't reset a user's live settings
       // on a theme switch, a reload or when opening the full-screen player.
@@ -134,14 +148,14 @@ export async function joinPair(host, guest) {
   }
 }
 
-export async function queue(page, count = 20) {
-  return page.evaluate(async n => {
+export async function queue(page, count = 20, platform = 'bilibili') {
+  return page.evaluate(async ([n, platform]) => {
     const { store } = window.listeningQA();
-    const { tracks } = await store.searchTracks('fixture', { platform: 'bilibili' });
+    const { tracks } = await store.searchTracks('fixture', { platform });
     if (n > tracks.length) throw Error('Insufficient fixture tracks');
     for (const item of tracks.slice(0, n)) await store.addTrack(item.id);
     return store.getState().queue.length;
-  }, count);
+  }, [count, platform]);
 }
 
 export async function start(page) {
