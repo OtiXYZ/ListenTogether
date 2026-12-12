@@ -543,7 +543,7 @@ test('a silent stream with no media error recovers locally once, including a sta
   });
 });
 
-test('only a progressing initial stream can wait for metadata and that wait is bounded', async t => {
+test('initial stream progress buys a bounded wait for metadata', async t => {
   for (const kind of ['metadata-arrives', 'stops-receiving', 'unusable', 'already-loaded']) await t.test(kind, async t => {
     let now = 0;
     const client = new FakeClient({ playing: true, connected: true });
@@ -568,6 +568,37 @@ test('only a progressing initial stream can wait for metadata and that wait is b
     assert.equal(now, trigger[kind]);
     assert.equal(client.calls.length, kind === 'metadata-arrives' ? 1 : 2);
   });
+});
+
+test('opaque initial downloads receive the metadata window only while still loading', async t => {
+  for (const kind of ['first-load', 'unusable', 'stalled', 'same-origin', 'wrong-source', 'idle', 'cors', 'mid-song', 'lost-progress']) {
+    await t.test(kind, async t => {
+      let now = 0;
+      const client = new FakeClient({ playing: true, connected: true });
+      const audio = new FakeAudio();
+      const player = new AudioPlayer(client, { audio, syncInterval: 0, storage: null, monotonicNow: () => now });
+      t.after(() => player.destroy());
+      await flush();
+      audio.readyState = kind === 'mid-song' ? 2 : 0;
+      audio.networkState = kind === 'idle' ? 1 : 2;
+      audio.crossOrigin = kind === 'cors' ? 'anonymous' : null;
+      audio.currentSrc = kind === 'wrong-source' ? '' : audio.src;
+      audio.ownerDocument = { location: { origin: kind === 'same-origin' ? new URL(audio.src).origin : 'https://local.test' } };
+      audio.dispatchEvent(new Event('waiting'));
+      for (; now <= 16000; now += 1000) {
+        if (now === 3000 && kind === 'stalled') audio.dispatchEvent(new Event('stalled'));
+        if (now === 3000 && kind === 'lost-progress') audio.dispatchEvent(new Event('progress'));
+        if (now >= 13000 && kind === 'first-load') {
+          audio.readyState = 4;
+          audio.currentTime++;
+        }
+        player._checkStall();
+        if (client.calls.length > 1) break;
+      }
+      assert.equal(now, { 'first-load': 17000, unusable: 15000, 'lost-progress': 8000 }[kind] ?? 5000);
+      assert.equal(client.calls.length, kind === 'first-load' ? 1 : 2);
+    });
+  }
 });
 
 test('a waiting notification alone never refreshes a progressing, paused or superseded stream', async t => {

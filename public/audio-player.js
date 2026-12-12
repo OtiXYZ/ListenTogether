@@ -266,6 +266,10 @@ export class AudioPlayer {
           sample.lastProgress = this._monotonicNow();
         }
       },
+      stalled: () => {
+        const sample = this._stallSample;
+        if (sample?.media === this.audio && sample.generation === this._generation) sample.stalled = true;
+      },
       seeking: () => { this._listeningSample = null; this._stallSample = null; },
       seeked: () => {
         const state = this._readPlaybackState();
@@ -362,10 +366,17 @@ export class AudioPlayer {
       return;
     }
     if (now - sample.since < MEDIA_STALL_MS || this._alternate?.tier === 'standard') return;
-    // A silent socket still trips after five seconds. Continuing progress
-    // before metadata earns a bounded window, never an indefinite exemption.
-    if (this.audio.readyState === 0 && Number.isFinite(sample.lastProgress) && now - sample.since < METADATA_PROGRESS_LIMIT_MS
-      && now - sample.lastProgress < MEDIA_STALL_MS) return;
+    if (this.audio.readyState === 0 && now - sample.since < METADATA_PROGRESS_LIMIT_MS) {
+      // Before metadata Chromium withholds progress on an opaque media load.
+      // A slow external stream can still be receiving its first decoder block.
+      // Do not retry it early unless the browser reports a stall, or visible
+      // progress has actually stopped. Never extend a mid-song stall this way.
+      if (Number.isFinite(sample.lastProgress)) {
+        if (now - sample.lastProgress < MEDIA_STALL_MS) return;
+      } else if (!sample.stalled && !this.audio.crossOrigin && this.audio.networkState === 2
+        && this.audio.currentSrc === this._url && this.audio.ownerDocument?.location?.origin
+        && new URL(this._url).origin !== this.audio.ownerDocument.location.origin) return;
+    }
     this._stallSample = null;
     this._reportDiagnostic('playback-stall', { duration: Math.round((now - sample.since) / 1000),
       code: this.audio.readyState < 3 ? 'WAITING_FOR_DATA' : 'CLOCK_STOPPED' });
