@@ -55,7 +55,7 @@ export async function testAudio(seconds, mode) {
 }
 
 export async function fixture({ source, duration = 220, count = 20, dbPath = ':memory:', port = 0, platform = 'bilibili', encoding,
-  resolveFault, streamFault, requestHook } = {}) {
+  resolveFault, streamFault, requestHook, onDiagnostics } = {}) {
   const root = resolve(source || '.');
   const load = file => import(pathToFileURL(join(root, file)));
   const { createHandler } = await load('server/api.js');
@@ -100,7 +100,10 @@ export async function fixture({ source, duration = 220, count = 20, dbPath = ':m
     },
   });
   const app = createLocalServer({ dbPath, host: '127.0.0.1', port, handler, publicRoot: join(root, 'public'),
-    env: { HOMEPAGE: 'music.html', COOKIE_PATH: '/', CLIENT_DIAGNOSTICS: { write() {} } } });
+    env: { HOMEPAGE: 'music.html', COOKIE_PATH: '/', CLIENT_DIAGNOSTICS: {
+      // Keep test identities, sessions and batch identifiers out of receipts.
+      write: ({ events }) => onDiagnostics?.(events),
+    } } });
   // Expose the real module's live bindings only on this ephemeral loopback server.
   const appJS = await readFile(join(root, 'public/app.js'), 'utf8');
   const [serve] = app.server.listeners('request');
