@@ -1,17 +1,17 @@
 /**
  * Full app regression. Exercise single missed heartbeats and an open but starved media stream.
- * node scripts/verify-playback-interruptions.mjs <checkout> <result.json> [repetitions]
+ * node scripts/verify-playback-interruptions.mjs <checkout> <result.json> [repetitions] [chromium|webkit]
  */
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { setTimeout as wait } from 'node:timers/promises';
 import { browserFor, fixture, joinPair, queue, start, playing } from './qa/listening-fixture.mjs';
 
-const [source, output, repeat = '3'] = process.argv.slice(2);
+const [source, output, repeat = '3', engine = 'chromium'] = process.argv.slice(2);
 const repetitions = Number(repeat);
 assert.ok(source && output && Number.isSafeInteger(repetitions) && repetitions > 0);
-const browser = await browserFor();
-const results = { browser: browser.version(), reads: [], streams: [], errors: [] };
+const browser = await browserFor(engine);
+const results = { engine, browser: browser.version(), reads: [], streams: [], errors: [] };
 const save = () => writeFile(output, JSON.stringify(results, null, 2) + '\n');
 async function observe(page) {
   page.on('pageerror', error => results.errors.push(error.name));

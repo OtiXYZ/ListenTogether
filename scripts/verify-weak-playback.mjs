@@ -3,6 +3,8 @@
  * node scripts/verify-weak-playback.mjs <checkout> <result.json> [<WebView CDP port>]
  * TONGPIN_REPLAY_LANES picks a pair such as mixed-on,mixed-off. Run each pair
  * in its own Chrome process to avoid exceeding a single renderer's media budget.
+ * TONGPIN_REPLAY_SPLIT_MEDIA=1 serves provider audio on a second loopback
+ * origin. Leave unset to retain the original single-connection stress test.
  * For WebView, use an isolated package that trusts only the test loopback origin.
  * Set TONGPIN_REPLAY_PORT, TONGPIN_REPLAY_CERT and TONGPIN_REPLAY_KEY and reverse the port with ADB.
  */
@@ -90,7 +92,10 @@ function json(response, data, status = 200) {
   response.end(JSON.stringify(data));
 }
 let base;
-const server = createSecureServer({ allowHTTP1:true, key: await readFile(keyPath), cert: await readFile(certPath) }, (request, response) => {
+const splitMedia = process.env.TONGPIN_REPLAY_SPLIT_MEDIA === '1';
+assert.ok(!splitMedia || !android, 'WebView only trusts its own isolated fixture origin');
+const tls = { allowHTTP1:true, key: await readFile(keyPath), cert: await readFile(certPath) };
+const server = createSecureServer(tls, (request, response) => {
   void handle(request, response).catch(() => {
     if (!response.headersSent) json(response, { error: { code: 'fixture-failure' } }, 500);
     else response.destroy();
@@ -160,7 +165,7 @@ async function handle(request, response) {
     const ext = quality === 'standard' ? 'wav' : 'flac';
     const bytes = media.get(durationIndex + ':' + quality);
     return json(response, { kind: 'full', resolvedTrackId: track(durationIndex).id, source: 'fixture',
-      url: `${android ? base + '/music' : base}/api/fixture-audio/${durationIndex}/${quality}?qa=${clientKey}`,
+      url: `${android ? base + '/music' : mediaBase}/api/fixture-audio/${durationIndex}/${quality}?qa=${clientKey}`,
       quality: { format: ext, level: quality, lossless: quality !== 'standard', bitrate: Math.round(bytes.length * 8 / audioTime) } });
   }
   if (path === '/api/bootstrap' || path === '/api/room') {
@@ -204,10 +209,38 @@ function publish({ lo = false, duplicate = false } = {}) {
   }
 }
 const sockets = new Set();
-server.on('connection', socket => { sockets.add(socket); socket.on('close', () => sockets.delete(socket)); });
+const provider = splitMedia ? createSecureServer(tls, (req, res) => {
+  if (!req.url.startsWith('/api/fixture-audio/')) return json(res, {}, 404);
+  void handle(req, res).catch(() => res.destroy());
+}) : null;
+const windows = [];
+const connections = new Map();
+for (const endpoint of [server, provider].filter(Boolean)) {
+  endpoint.on('connection', socket => { sockets.add(socket); socket.on('close', () => sockets.delete(socket)); });
+  endpoint.on('session', session => {
+    const trace = { origin: endpoint === provider ? 'provider' : 'app', zeroWindow: [] };
+    connections.set(session, trace);
+    windows.push(trace);
+    session.on('close', () => connections.delete(session));
+  });
+}
+// A blocked HTTP/2 receive window can stall unrelated room reads sharing
+// this connection. Record the zero-window intervals without request URLs.
+const sampling = setInterval(() => {
+  for (const [session, trace] of connections) {
+    if (session.closed || session.destroyed || session.state.remoteWindowSize !== 0) continue;
+    const now = Date.now();
+    const last = trace.zeroWindow.at(-1);
+    if (last && now - last.end < 450) last.end = now;
+    else trace.zeroWindow.push({ start: now, end: now });
+  }
+}, 250);
+sampling.unref();
 const listener = server.listen(localPort, '127.0.0.1');
 await once(listener, 'listening');
 base = 'https://127.0.0.1:' + listener.address().port;
+if (provider) await once(provider.listen(0, '127.0.0.1'), 'listening');
+const mediaBase = provider ? 'https://127.0.0.1:' + provider.address().port : base;
 
 let processHandle, socket, sequence = 0;
 const pending = new Map();
@@ -415,7 +448,7 @@ try {
   await stage('explicit-new-track', 3300);
   const result = await evaluate('qaReplay.data()');
   await writeFile(output, JSON.stringify({ sources: ['WAV 128 kb/s', 'FLAC'], seconds: (Date.now()-started)/1000,
-    android, sharedPauseObserved, server: {counts:counters, wireSamples:Object.fromEntries(measure)}, ...result }, null, 2) + '\n');
+    android, sharedPauseObserved, server: {counts:counters, wireSamples:Object.fromEntries(measure), splitMedia, windows}, ...result }, null, 2) + '\n');
   console.error('Completed ' + (android ? 'WebView' : 'Chrome') + ' replay');
 } catch (error) {
   if (socket?.readyState === 1) {
@@ -426,10 +459,12 @@ try {
   }
   throw error;
 } finally {
+  clearInterval(sampling);
   socket?.close();
   processHandle?.kill();
   for (const session of sessions) session.response.end();
   for (const socket of sockets) socket.destroy();
+  if (provider) await new Promise(resolve => provider.close(resolve));
   await new Promise(resolve => server.close(resolve));
   if (processHandle?.exitCode === null) await Promise.race([once(processHandle, 'exit'), wait(2000)]);
   await rm(work, {force:true,recursive:true,maxRetries:3}).catch(() => {});
