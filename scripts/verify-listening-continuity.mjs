@@ -22,7 +22,7 @@ const lab = await fixture({ source, duration: Number(duration) });
 const roles = ['host', 'guest', 'solo'];
 const materials = process.env.TONGPIN_REVERSE_THEMES ? ['glass', 'classic', 'classic'] : ['classic', 'glass', 'glass'];
 const report = { requestedSeconds: Number(seconds), trackSeconds: Number(duration), engine, browser: browser.version(),
-  startedAt: null, elapsedSeconds: 0, sessions: {}, exceptions: [] };
+  startedAt: null, elapsedSeconds: 0, sessions: {}, exceptions: [], sampleGaps: [] };
 const pages = [];
 const drift = [];
 const clocks = new Map();
@@ -36,7 +36,7 @@ const snapshot = () => {
     version: live.playbackVersion, room: !!live.joinedRoomId, connected: live.connected, wanted: live.playing,
     aligning: !!(live.startInMs || live.transition), status: audioStatus.state,
     time: a.currentTime, target: store.getExpectedPosition(), rate: a.playbackRate,
-    ready: a.readyState, paused: a.paused, ended: a.ended,
+    ready: a.readyState, paused: a.paused, seeking: a.seeking, ended: a.ended,
     silent: a.muted || a.volume === 0, decodedBytes: a.webkitAudioDecodedByteCount ?? null,
     mediaMatches: !!a.currentSrc && a.currentSrc === audio._url && audio._currentId === live.currentId,
     titleMatches: !!live.current && mini?.textContent.includes(live.current.title),
@@ -91,7 +91,7 @@ function observe(role, sample, now) {
     clock.stall = { after: clock.last.now, track: sample.track, status: sample.status, time: sample.time };
     session.interruptions.push(clock.stall);
   }
-  return active;
+  return progressed && !sample.seeking;
 }
 
 try {
@@ -144,9 +144,13 @@ try {
   do {
     const samples = await Promise.all(pages.map(page => page.evaluate(snapshot)));
     const now = (performance.now() - begin) / 1000;
+    // If the OS or a renderer stops scheduling us, don't silently count the
+    // unsampled interval as continuous playback or an observed audio outage.
+    if (now - report.elapsedSeconds > 2) report.sampleGaps.push({ from: report.elapsedSeconds, to: now });
     const active = samples.map((sample, i) => observe(roles[i], sample, now));
     const [a,b] = samples;
-    if (active[0] && active[1] && a.track === b.track && a.time > .5 && b.time > .5 && a.connected && b.connected) {
+    if (active[0] && active[1] && a.track === b.track && a.version === b.version &&
+        a.time > .5 && b.time > .5 && a.connected && b.connected) {
       drift.push(Math.abs((a.time - b.time) * 1000 + b.at - a.at));
     }
     await appendFile(samplesPath, JSON.stringify({ now, samples }) + '\n');
@@ -158,7 +162,7 @@ try {
     if (now < Number(seconds)) await wait(450);
   } while (report.elapsedSeconds < Number(seconds));
   report.pair = { sampleCount: drift.length, p95Ms: p95(drift), maxMs: Math.round(Math.max(0, ...drift)) };
-  report.passed = !report.exceptions.length && drift.length > Number(seconds) && Object.values(report.sessions).every(session =>
+  report.passed = !report.exceptions.length && !report.sampleGaps.length && drift.length > Number(seconds) && Object.values(report.sessions).every(session =>
     !session.midTrackPauses.length && !session.interruptions.length && !session.replays.length && !session.wrongSpace && !session.offline &&
     session.gapsMs.every(ms => ms <= 2000) && session.transitions.every(t => t.ms <= 2000) &&
     !session.outOfOrder.length && !session.wrongTitle && !session.wrongTheme && session.lastDecodedAt > Number(seconds) - 2 &&
