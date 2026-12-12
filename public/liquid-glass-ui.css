@@ -392,6 +392,11 @@ html:not([data-tongpin-mini-layout]) .tg-mini-transport > tongpin-glass-pane,
 }
 .mobile-shell .ms-room-hero { border-radius: 26px; }
 .mobile-shell .ms-room-hero .ms-current[data-tp-glass-control="action"] { border-radius: 12px; }
+.playback-settings-header .playback-page-back[data-tp-glass-control="action"] {
+  border-radius: 999px;
+  padding-inline: 9px;
+  gap: 4px;
+}
 .mobile-shell .ms-room-tabs { border-radius: 999px; }
 .mobile-shell .ms-room-tabs button { border-radius: 999px; }
 .mobile-shell .ms-library-page .ms-playlist img { border-radius: 15px; }
