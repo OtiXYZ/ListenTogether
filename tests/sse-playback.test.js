@@ -32,7 +32,7 @@ class Media extends EventTarget {
   removeAttribute(name) { if (name === 'src') this.src = ''; }
 }
 
-async function fixture(t, { requestTimeout = 10_000, currentSession = null, solo = false, missPause = false } = {}) {
+async function fixture(t, { requestTimeout = 10_000, currentSession = null, solo = false, missPause = false, firstSeek } = {}) {
   let now = 100_000;
   let room = { revision: 1, playbackVersion: 1, current: track, queue: [], playing: true,
     position: 10, updatedAt: now, members: [], votes: [] };
@@ -74,11 +74,20 @@ async function fixture(t, { requestTimeout = 10_000, currentSession = null, solo
   });
   await client.connect();
   const audio = new Media();
+  if (firstSeek) {
+    audio.play = function () {
+      this.plays++;
+      this.paused = false;
+      this.seeking = true;
+      this.dispatchEvent(new Event('waiting'));
+      return firstSeek;
+    };
+  }
   const player = new AudioPlayer(client, { audio, storage: null, syncInterval: 0, eventTarget: null, visibilityTarget: null });
   t.after(() => { player.destroy(); client.disconnect(); });
   await flush();
   assert.equal(audio.paused, false);
-  assert.equal(player.getStatus().state, 'playing');
+  if (!firstSeek) assert.equal(player.getStatus().state, 'playing');
   return { client, player, audio, sources, reads, errors, snapshot,
     advance(milliseconds) { now += milliseconds; audio.advance(milliseconds / 1000); },
     updateRoom(changes) { room = { ...room, revision: room.revision + 1, playbackVersion: room.playbackVersion + 1, ...changes }; },
@@ -150,6 +159,56 @@ test('offline during a buffered seek lets the same output finish without issuing
     f.advance(4100);
     f.client.tick();
     assert.equal(f.audio.paused, true);
+  }
+});
+
+test('a missed heartbeat during the very first buffered alignment preserves an existing play request', async t => {
+  for (const settled of [false, true]) {
+    const start = Promise.withResolvers();
+    if (settled) start.resolve();
+    const f = await fixture(t, { solo: true, firstSeek: start.promise });
+    assert.equal(f.audio.seeking, true);
+    assert.equal(f.player.getStatus().state, settled ? 'playing' : 'loading');
+    assert.equal(f.player._renderedOutput, null);
+    f.client._offline();
+    assert.equal(f.audio.paused, false);
+    start.resolve();
+    await flush();
+    assert.equal(f.audio.paused, false);
+    assert.equal(f.player._renderedOutput, null);
+    f.audio.seeking = false;
+    for (const name of ['seeked', 'playing', 'timeupdate']) f.audio.dispatchEvent(new Event(name));
+    assert.equal(f.audio.plays, 1);
+    assert.equal(f.player.getStatus().state, 'playing');
+    f.advance(5100);
+    f.client.tick();
+    assert.equal(f.audio.paused, true);
+  }
+});
+
+test('a pending first play cannot override takeover or an unbuffered first alignment', async t => {
+  for (const takeover of [true, false]) {
+    const start = Promise.withResolvers();
+    const f = await fixture(t, { solo: true, firstSeek: start.promise });
+    if (takeover) {
+      // A failed poll leaves the stream open for the takeover notice.
+      const read = f.holdPoll();
+      const refresh = f.client.refresh();
+      read.fail();
+      await refresh;
+      assert.equal(f.audio.paused, false);
+      f.updateRoom({ soloOutput: 'remote' });
+      f.sources[0].send('room', f.snapshot());
+      assert.equal(f.client.getState().soloNeedsTakeover, true);
+    } else {
+      f.audio.buffered = { length: 0 };
+      f.client._offline();
+    }
+    start.resolve();
+    await flush();
+    assert.equal(f.audio.paused, true);
+    assert.equal(f.audio.plays, 1);
+    assert.equal(f.player._renderedOutput, null);
   }
 });
 
