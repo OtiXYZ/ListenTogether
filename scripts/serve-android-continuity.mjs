@@ -24,11 +24,12 @@ const cert = await readFile(join(directory, 'fixture.crt'));
 const fixture = 'http://127.0.0.1:45201';
 const android = 'https://127.0.0.1:4197';
 const platforms = ['netease', 'qq', 'bilibili'];
-const songs = platform => Array.from({ length: 12 }, (_, i) => {
+const trackList = (platform, length) => Array.from({ length }, (_, i) => {
   const sourceId = platform === 'qq' ? '003audit' + String(i).padStart(4, '0') : String(48101 + i);
   return { platform, sourceId, id: platform + ':' + sourceId, duration,
     title: '巡检曲目 ' + (i + 1), artist: '隔离试听', cover: '' };
 });
+const songs = platform => trackList(platform, 12);
 
 function tone(hz) {
   const bytes = Buffer.alloc(44 + rate * 2 * duration);
@@ -71,6 +72,11 @@ const handler = createHandler({
   homeCharts: async platform => songs(platform).slice(0, 10),
   homeDaily: async platform => ({ status: 'ready', tracks: songs(platform) }),
   similarTracks: async () => songs('netease'),
+  importPlaylist: async input => {
+    assert.ok(input.endsWith('48101'));
+    const tracks = trackList('netease', 45);
+    return { platform: 'netease', id: '48101', title: '含 45 首的验收歌单', tracks, total: tracks.length, partial: false };
+  },
   fetchLyrics: async () => ({ lrc: '[00:00.00]隔离试听' }),
   resolveTrack: async track => {
     const index = Number(track.id.at(-1)) % 2;

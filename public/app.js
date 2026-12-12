@@ -2109,6 +2109,13 @@ if (androidShell) {
   window.addEventListener('tongpin:back', event => {
     const justSelected = androidSearchReturn && performance.now() < androidSearchReturn.until;
     clearSearchReturn();
+    // Android dispatches on window itself. In WebView an earlier window
+    // listener can run before a later capture listener at that same target.
+    // Let a mounted menu consume Back before changing its underlying page.
+    if (!document.dispatchEvent(new Event('tongpin:dismiss-track-menu', { cancelable: true }))) {
+      event.preventDefault();
+      return;
+    }
     let dialog;
     for (const candidate of openDialogs) {
       if (candidate.isConnected && candidate.open) dialog = candidate;
