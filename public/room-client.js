@@ -1580,7 +1580,11 @@ export class RoomClient {
     }
     return this._roomAction({ action: 'room-playback-mode', mode });
   }
-  onEnded(currentId, revision, playbackVersion) { return this._roomAction({ action: 'ended', currentId, revision, ...(Number.isFinite(playbackVersion) ? { playbackVersion } : {}) }); }
+  onEnded(currentId, revision, playbackVersion, decodedDurationMs) {
+    return this._roomAction({ action: 'ended', currentId, revision,
+      ...(Number.isFinite(playbackVersion) ? { playbackVersion } : {}),
+      ...(Number.isSafeInteger(decodedDurationMs) ? { decodedDurationMs } : {}) });
+  }
 
   async saveBilibiliVideo(input) {
     const data = await this._request('/api/favorites/bilibili', { method: 'POST', body: input });
@@ -1603,10 +1607,11 @@ export class RoomClient {
     this._emit();
     return { ok: true, ...data };
   }
-  async recordHistory(trackId, playbackVersion) {
+  async recordHistory(trackId, playbackVersion, decodedDurationMs) {
     const session = this._generation, scope = this._scopeGeneration;
     const soloEnd = this._soloFirst && !this._joinedRoom && Number.isSafeInteger(playbackVersion);
     const body = soloEnd ? { trackId, playbackVersion } : { trackId };
+    if (soloEnd && Number.isSafeInteger(decodedDurationMs)) body.decodedDurationMs = decodedDurationMs;
     // A request that *arrives* after the next one can reorder the saved
     // list even if the UI rejects its stale reply. Order these writes only,
     // without blocking playback or retrying a failed predecessor.

@@ -1593,6 +1593,27 @@ test('public metadata can validate offline without playing and reconnect uses th
   player.destroy();
 });
 
+test('measured duration only accompanies the actual end of a local rounded-up solo track', async t => {
+  for (const [soloOutput, duration, position, expected] of [
+    ['local', 99.54, 99.54, 99540], ['local', 99.5, 99.5, 99500],
+    ['local', 99.49, 99.49, undefined], ['local', 100, 100, undefined],
+    ['local', 99.54, 60, undefined], [undefined, 99.54, 99.54, undefined],
+  ]) {
+    const client = new FakeClient({ playing: true, connected: true, soloOutput, playbackVersion: 4 });
+    const audio = new FakeAudio();
+    const events = [];
+    client.recordHistory = async (id, version, measured) => events.push(['history', measured]);
+    client.onEnded = async (id, revision, version, measured) => events.push(['ended', measured]);
+    const player = new AudioPlayer(client, { audio, syncInterval: 0 });
+    t.after(() => player.destroy());
+    await flush();
+    Object.assign(audio, { currentTime: position, duration, ended: true, paused: true });
+    audio.dispatchEvent(new Event('ended'));
+    await flush();
+    assert.deepEqual(events, [['history', expected], ['ended', expected]]);
+  }
+});
+
 test('a local solo decoder advances immediately even if the history response is slow', async t => {
   const client = new FakeClient({ playing: true, connected: true, soloOutput: 'local', playbackVersion: 4 });
   const audio = new FakeAudio();

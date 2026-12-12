@@ -1591,9 +1591,14 @@ export class AudioPlayer {
     this._setRate(1);
     this._observeTime();
     this._setStatus('paused');
+    // Include an extra argument only for a catalogue duration rounded up
+    // from this exact local decoder. Keep ordinary and room calls unchanged.
+    const durationHint = state.soloOutput === 'local' && this.audio.ended && duration > 0
+      && duration < track?.duration && Math.round(duration) === track.duration
+      && Math.abs(this.audio.currentTime - duration) < .1 ? [Math.round(duration * 1000)] : [];
     this._onTrackEnded?.({ currentId: trackId, preview: false });
     const saveHistory = async () => {
-      try { await this.client.recordHistory(trackId, state.playbackVersion); }
+      try { await this.client.recordHistory(trackId, state.playbackVersion, ...durationHint); }
       catch (error) { if (current()) this._onError?.(error); }
     };
     // A slow library response must not hold an active solo output at the
@@ -1603,7 +1608,7 @@ export class AudioPlayer {
     if (reconciled) return;
     if (!current() || this._readPlaybackState().localRoomPaused || this._readPlaybackState().connected === false) return;
     // Keep the version captured at the media event; a later seek must not be mistaken for its end.
-    try { await this.client.onEnded(trackId, state.revision, state.playbackVersion); }
+    try { await this.client.onEnded(trackId, state.revision, state.playbackVersion, ...durationHint); }
     catch (error) {
       if (!current()) return;
       // A concurrent vote/seek can supersede this end notification. Never retry a mutation.
