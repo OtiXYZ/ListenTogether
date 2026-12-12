@@ -449,7 +449,14 @@
   box-shadow: 0 3px 12px var(--theme-shadow);
 }
 .mobile-shell .ms-mini-progress { position: absolute; inset: 0; border-radius: inherit; overflow: hidden; pointer-events: none; }
-.mobile-shell .ms-mini-progress > i { display: block; height: 100%; background: var(--theme-accent); opacity: .07; transition: width .3s linear; width: 0; }
+.mobile-shell .ms-mini-progress > i {
+  display: block;
+  width: 0;
+  height: 100%;
+  background: linear-gradient(to right, var(--theme-accent), var(--theme-accent) calc(100% - 24px), transparent);
+  opacity: .07;
+  transition: width .3s linear;
+}
 [data-tongpin-progress-bar] .mobile-shell .ms-mini-progress {
   inset: 3px clamp(22px, 5%, 52px) auto;
   height: 2px;
@@ -457,7 +464,7 @@
 [data-tongpin-progress-bar] .mobile-shell .ms-mini[data-track]:not([data-track=""]) .ms-mini-progress {
   background: color-mix(in srgb, var(--theme-accent) 10%, transparent);
 }
-[data-tongpin-progress-bar] .mobile-shell .ms-mini-progress > i { opacity: .74; }
+[data-tongpin-progress-bar] .mobile-shell .ms-mini-progress > i { background: var(--theme-accent); opacity: .74; }
 @media (prefers-reduced-motion: reduce) {
   .mobile-shell .ms-mini-progress > i { transition: none; }
 }
