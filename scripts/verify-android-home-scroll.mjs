@@ -1,6 +1,7 @@
 // Requires an already signed-in *isolated* debug fixture from
-// build-android-playback-fixture.sh with a remote-output card on its homepage.
-// Usage: node scripts/verify-android-home-scroll.mjs <output> <emulator-NNNN> <forwarded-cdp-port>
+// build-android-playback-fixture.sh with a remote-output card on its homepage,
+// or the same fixture after taking over playback on this WebView and pausing it.
+// Usage: node scripts/verify-android-home-scroll.mjs <output> <emulator-NNNN> <forwarded-cdp-port> [runs] [card|resumed]
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -8,7 +9,9 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const [directory, serial, port, repetitions = '1'] = process.argv.slice(2);
+const [directory, serial, port, repetitions = '1', stateName = 'card'] = process.argv.slice(2);
+assert.ok(Number.isSafeInteger(+repetitions) && +repetitions > 0);
+assert.ok(['card', 'resumed'].includes(stateName));
 assert.match(serial, /^emulator-\d+$/);
 assert.match(port, /^\d+$/);
 const adb = (...args) => execFileSync('adb', ['-s', serial, ...args], { maxBuffer: 16_000_000 });
@@ -22,7 +25,7 @@ await mkdir(output, { recursive: true });
 const browser = await chromium.connectOverCDP('http://127.0.0.1:' + port, { noDefaults: true });
 const page = browser.contexts()[0].pages().find(p => p.url() === 'https://127.0.0.1:4197/music/');
 assert.ok(page);
-const results = { variants: [], errors: [], menu: [] };
+const results = { stateName, variants: [], errors: [], menu: [] };
 page.on('pageerror', error => results.errors.push(error.name));
 page.setDefaultTimeout(20000);
 const native = async file => {
@@ -36,13 +39,14 @@ const snapshot = async tag => {
 };
 const save = () => writeFile(join(output, 'checks.json'), JSON.stringify(results, null, 2));
 const home = page.locator('.ms-home-page');
+const checkCard = () => home.locator('.listening-continue').waitFor({ state: stateName === 'card' ? 'visible' : 'detached' });
 const frames = count => page.evaluate(async n => {
   for (let i = 0; i < n; i++) await new Promise(requestAnimationFrame);
 }, count);
 try {
   await page.locator('body.session-active').waitFor();
   await page.locator('.ms-tabs [data-ms-tab=home]').click();
-  await home.locator('.listening-continue').waitFor();
+  await checkCard();
   const session = await page.context().newCDPSession(page);
   await session.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
   for (const material of ['classic', 'glass', 'no-webgl']) {
@@ -61,7 +65,7 @@ try {
     await page.waitForFunction(want => document.documentElement.hasAttribute('data-tongpin-glass') === want, material !== 'classic');
     await page.locator('.ms-tabs [data-ms-tab=me]').click();
     await page.locator('.ms-tabs [data-ms-tab=home]').click();
-    await home.locator('.listening-continue').waitFor();
+    await checkCard();
     await home.locator('.listening-track').first().waitFor();
     await frames(12);
     for (let trial = 0; trial < Number(repetitions); trial++) {
@@ -82,6 +86,7 @@ try {
         document.body.append(marker);
         for (let f = 0; f < 10; f++) await new Promise(requestAnimationFrame);
         return { color, card: node.querySelector('.listening-continue')?.className, maxTop, scroll: node.scrollTop,
+          firstHeight: node.querySelector('.listening-track').getBoundingClientRect().height,
           width: innerWidth, height: innerHeight, scale: devicePixelRatio, canvases: document.querySelectorAll('canvas').length,
           liveMenus: node.querySelectorAll('tongpin-glass-menu > button').length,
           scrollFrameMs: { p50: diffs[17], p95: diffs[32], max: diffs.at(-1) } };
@@ -90,7 +95,8 @@ try {
       results.variants.push({ mode, ...state });
       await save();
       console.log(mode, state.canvases, state.scrollFrameMs);
-      assert.ok(state.card && state.scroll === 0 && state.maxTop > 270);
+      assert.equal(Boolean(state.card), stateName === 'card');
+      assert.ok(state.scroll === 0 && state.maxTop > 270);
       assert.equal(state.canvases > 0, material === 'glass');
     }
     await page.evaluate(() => document.querySelector('#scroll-check-mark')?.remove());
@@ -126,6 +132,7 @@ try {
     results.menu.push({ material, scrolled, glass, box, restored, home: await home.isVisible() });
     await save();
     assert.equal(glass, material === 'glass');
+    assert.ok(restored, 'Back must restore focus to the item that opened the menu');
     assert.ok(await home.isVisible());
   }
   assert.deepEqual(results.errors, []);
