@@ -119,9 +119,13 @@ function analyze(fixture, lane, file, group) {
 const report = { entries: [], lanes: {}, recovery: [] };
 for (const root of roots) {
   const group = basename(root);
-  const recovery = await read(join(root, 'recovery.json'));
-  report.recovery.push({ group, faults: recovery.faults, sources: recovery.sources, controls: recovery.controls,
-    driftMs: recovery.drift, startupMs: recovery.startupMs });
+  // A media origin comparison may have been recorded independently of
+  // provider recovery. Do not attribute unrelated attempts to this run.
+  if (process.env.TONGPIN_NETWORK_ONLY !== '1') {
+    const recovery = await read(join(root, 'recovery.json'));
+    report.recovery.push({ group, faults: recovery.faults, sources: recovery.sources, controls: recovery.controls,
+      driftMs: recovery.drift, startupMs: recovery.startupMs });
+  }
   for (const file of ['control', 'media', 'mixed']) {
     const data = await read(join(root, file + '.json'));
     for (const mode of ['on', 'off']) {
