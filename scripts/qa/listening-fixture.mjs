@@ -18,21 +18,21 @@ export async function browserFor(engine = 'chromium') {
     '--autoplay-policy=no-user-gesture-required', ...(process.platform === 'darwin' ? ['--use-angle=metal'] : [])] });
 }
 
-function createWave(duration, frequency) {
-  const frames = Math.round(8000 * duration);
+export function createWave(duration, frequency, sampleRate = 8000) {
+  const frames = Math.round(sampleRate * duration);
   const wave = Buffer.alloc(44 + 2 * frames);
   wave.write('RIFF'); wave.writeUInt32LE(wave.length - 8, 4); wave.write('WAVEfmt ', 8);
   wave.writeUInt32LE(16, 16); wave.writeUInt16LE(1, 20); wave.writeUInt16LE(1, 22);
-  wave.writeUInt32LE(8000, 24); wave.writeUInt32LE(16000, 28); wave.writeUInt16LE(2, 32);
+  wave.writeUInt32LE(sampleRate, 24); wave.writeUInt32LE(sampleRate * 2, 28); wave.writeUInt16LE(2, 32);
   wave.writeUInt16LE(16, 34); wave.write('data', 36); wave.writeUInt32LE(wave.length - 44, 40);
   for (let i = 0; i < frames; i++) {
-    const t = i / 8000;
+    const t = i / sampleRate;
     wave.writeInt16LE(Math.round(180 * Math.sin(2 * Math.PI * t * frequency) * (0.9 - t % .5)), 44 + i * 2);
   }
   return wave;
 }
 
-export async function fixture({ source, duration = 220, count = 20, dbPath = ':memory:', port = 0, platform = 'bilibili',
+export async function fixture({ source, duration = 220, count = 20, dbPath = ':memory:', port = 0, platform = 'bilibili', encoding,
   resolveFault, streamFault, requestHook } = {}) {
   const root = resolve(source || '.');
   const load = file => import(pathToFileURL(join(root, file)));
@@ -58,18 +58,19 @@ export async function fixture({ source, duration = 220, count = 20, dbPath = ':m
       const attempt = ++attempts[index];
       await resolveFault?.({ index, attempt, options });
       return { kind: 'full', url: `https://audio.example.invalid/${index}/${attempt}`,
-        expiresAt: Date.now() + 360_000, quality: { level: 'standard', format: 'WAV', bitrate: 128000, lossless: false } };
+        expiresAt: Date.now() + 360_000, quality: { level: 'standard', format: encoding?.format || 'WAV',
+          bitrate: encoding?.bitrate || 128000, lossless: false } };
     },
     fetchBilibiliAudio: async (item, request) => {
       const [, index, attempt] = new URL(item.url).pathname.split('/').map(Number);
       const tone = index % 4;
-      if (!media.has(tone)) media.set(tone, createWave(duration, [220, 262, 330, 392][tone]));
+      if (!media.has(tone)) media.set(tone, encoding?.bytes ?? createWave(duration, [220, 262, 330, 392][tone]));
       const wave = media.get(tone);
       const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers.get('range') || '');
       const start = Number(range?.[1] || 0);
       const end = range?.[2] ? Math.min(wave.length - 1, Number(range[2])) : wave.length - 1;
       if (start > end) return new Response(null, { status: 416 });
-      const headers = { 'content-type': 'audio/wav', 'accept-ranges': 'bytes', 'content-length': String(end - start + 1),
+      const headers = { 'content-type': encoding?.mime || 'audio/wav', 'accept-ranges': 'bytes', 'content-length': String(end - start + 1),
         ...(range ? { 'content-range': `bytes ${start}-${end}/${wave.length}` } : {}) };
       const body = wave.subarray(start, end + 1);
       return await streamFault?.({ index, attempt, request, headers, body, start }) ??
