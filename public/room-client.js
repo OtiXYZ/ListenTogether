@@ -58,6 +58,10 @@ const PLAYLIST_OPEN_TIMEOUT = 14_000;
 const ROOM_SYNC_GRACE_MS = 5_000;
 const transientSyncFailure = error => !error.status || error.status >= 500 || error.status === 429 || error.code === 'INVALID_RESPONSE';
 const ROOM_NETWORK_SAMPLE_MAX_AGE = 45_000;
+// Two recent round trips well below the solo-only 200 ms start lead.
+// Include server work and browser scheduling in the measured time.
+const SOLO_READY_RTT_MS = 120;
+const SOLO_READY_SAMPLE_AGE_MS = 12_000;
 const browserStorage = (name = 'localStorage') => { try { return globalThis[name] ?? null; } catch { return null; } };
 const browserSessionStorage = () => typeof window === 'undefined' ? null : browserStorage('sessionStorage');
 const storedVolume = value => Number.isFinite(value) ? clamp(value, 0, 1) : null;
@@ -622,6 +626,7 @@ export class RoomClient {
   }
 
   _resetRoomNetwork() {
+    this._fastSoloReads = [];
     this._roomNetworkGeneration = (this._roomNetworkGeneration ?? 0) + 1;
     this._roomNetwork = null;
     this._roomNetworkReported = null;
@@ -694,6 +699,13 @@ export class RoomClient {
       if (!current()) throw staleRequest();
       if (controller.signal.aborted) throw new DOMException('请求已取消。', 'AbortError');
       if (path === '/api/room' || path === '/api/bootstrap') this._validatePlaybackScope(data);
+      if (scoped && !this._joinedRoom && path === '/api/room' && roomNetworkGeneration === this._roomNetworkGeneration) {
+        const now = this._monotonicClock();
+        if (data.room?.soloOutput === 'local' && now >= sent.monotonicTime
+          && now - sent.monotonicTime <= SOLO_READY_RTT_MS && !this._visibilityTarget?.hidden) {
+          this._fastSoloReads = [...this._fastSoloReads.slice(-1), now];
+        } else this._fastSoloReads = [];
+      }
       if (measureRoomNetwork && roomNetworkGeneration === this._roomNetworkGeneration
         && !this._visibilityTarget?.hidden && Number.isFinite(data.room?.revision)) {
         if (roomNetwork) this._roomNetworkReported = roomNetwork;
@@ -721,6 +733,7 @@ export class RoomClient {
       return data;
     } catch (cause) {
       if (!current()) throw staleRequest(cause);
+      if (!this._joinedRoom && path === '/api/room') this._fastSoloReads = [];
       const error = timedOut ? new ApiError('连接超时，请稍后重试。', { code: 'NETWORK_ERROR', cause }) : cause;
       if (error?.name !== 'AbortError') {
         this.reportDiagnostic('http-result', {
@@ -1368,7 +1381,12 @@ export class RoomClient {
       throw error;
     }
   }
-  reportReady(currentId, playbackVersion) { return this._roomAction({ action: 'ready', currentId, playbackVersion }); }
+  reportReady(currentId, playbackVersion) {
+    const fastSolo = this._soloFirst && !this._joinedRoom && this._deviceId && this._room.soloOutput === 'local'
+      && this._room.transition && !this._visibilityTarget?.hidden && this._serverClock.trusted
+      && this._fastSoloReads.length === 2 && this._monotonicClock() - this._fastSoloReads[0] <= SOLO_READY_SAMPLE_AGE_MS;
+    return this._roomAction({ action: 'ready', currentId, playbackVersion, ...(fastSolo ? { fastSolo: true } : {}) });
+  }
   takeOverSoloOutput() { return this._roomAction({ action: 'takeover' }); }
   replaceSoloSource(trackId, quality) { return this._roomAction({ action: 'replace-source', trackId, quality }); }
   async songVersions(trackId, { quality = 'auto', signal, candidates = [] } = {}) {

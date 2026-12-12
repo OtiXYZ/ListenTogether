@@ -96,6 +96,7 @@ const UNKNOWN_RECHECK_MS = 60_000;
 const TRANSITION_GRACE_MS = 1_250;
 const TRANSITION_TIMEOUT_MS = 8_000;
 const TRANSITION_LEAD_MS = 750;
+const SOLO_READY_LEAD_MS = 200;
 const ROOM_NETWORK_HEADER = 'X-Tongpin-Room-Network';
 
 function stopSharing(offers, sidHash, platform) {
@@ -590,7 +591,7 @@ function transitionStatus({ id, key }, state, online, readiness, report) {
   return { deadlineAt: startedAt + TRANSITION_TIMEOUT_MS, ready: barrier.ready.size, total, quorum };
 }
 
-function settleTransition(state, transition, now) {
+function settleTransition(state, transition, now, report) {
   if (!transition) return false;
   const { deadlineAt, ready, total, quorum } = transition;
   const allReady = total > 0 && ready === total;
@@ -598,7 +599,12 @@ function settleTransition(state, transition, now) {
   if (!allReady && !quorumReady && now < deadlineAt) return false;
   delete state.transitionStartedAt;
   state.playing = true;
-  state.updatedAt = now + TRANSITION_LEAD_MS;
+  // Only the current output may shorten its own scheduled start after
+  // decoding. Keep room, timeout, takeover and older client timings intact.
+  const fastSolo = state.soloPlayback && total === 1 && ready === 1 && report?.fastSolo
+    && report.currentId === state.current?.id && report.playbackVersion === state.playbackVersion
+    && ownsSoloOutput(state.soloDevice, report.sidHash, report.device);
+  state.updatedAt = now + (fastSolo ? SOLO_READY_LEAD_MS : TRANSITION_LEAD_MS);
   // Publishing the start time keeps this track's playback intent intact so
   // clients still resolving its audio can use the same generation.
   return true;
@@ -654,7 +660,7 @@ async function readRoom(db, online, clock, readiness, report, { id = ROOM_ID, ke
     row.state.votes = votes;
     const transition = transitionStatus(space, row.state, online, readiness, report);
     changed = clearInactiveSleepTimer(row.state, online) || changed;
-    changed = settleTransition(row.state, transition, now) || changed;
+    changed = settleTransition(row.state, transition, now, report) || changed;
     changed = reconcilePlayback(row.state, now, random) || changed;
     const threshold = majority(online.members.length);
     const qualified = row.state.queue.length && row.state.votes.length >= threshold;
@@ -2524,7 +2530,8 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
               const { state } = await roomRow(env.DB, currentTime, { id: space.id });
               assertSoloOutput(state, currentSession.sidHash, device);
             }
-            const report = { currentId: data.currentId, playbackVersion: data.playbackVersion, sidHash: currentSession.sidHash };
+            const report = { currentId: data.currentId, playbackVersion: data.playbackVersion, sidHash: currentSession.sidHash,
+              fastSolo: space.kind === 'solo' && data.fastSolo === true, device };
             const room = await readRoom(env.DB, online, now, readinessByRoom, report, { ...space, random });
             result = { room, skipped: false };
           } else {

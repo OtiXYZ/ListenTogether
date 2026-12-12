@@ -523,3 +523,39 @@ test('SSE session errors tear down the session and cannot be revived by late mes
   await assert.rejects(client.togglePlay(), error => error.code === 'ROOM_OFFLINE');
   client.disconnect();
 });
+
+test('solo ready needs recent low-latency responses and a local visible output to request a shorter lead', async t => {
+  for (const signal of ['fast', 'one', 'hidden', 'expired', 'slow', 'network-error', 'remote', 'no-device']) {
+    await t.test(signal, async t => {
+      let time = 100_000, delay = 35, sent, failed = false;
+      const visible = Object.assign(new EventTarget(), { hidden: false });
+      const client = new RoomClient({ ...clientOptions, clock: () => time, soloFirst: true,
+        deviceId: signal === 'no-device' ? null : 'a'.repeat(32), visibilityTarget: visible,
+        fetchImpl: async (path, options) => {
+          const body = options?.body && JSON.parse(options.body);
+          if (body?.action === 'ready') sent = body;
+          if (failed) return json({ error: { code: 'busy' } }, 503);
+          time += delay;
+          return json(envelope({ serverTime: time - delay / 2, playbackScope: 'solo',
+            room: room({ soloOutput: signal === 'remote' ? 'remote' : 'local', playing: false, position: 0,
+              transition: { deadlineAt: time + 8000, ready: 0, total: 1, quorum: 1 } }) }));
+        } });
+      t.after(() => client.disconnect());
+      await client.connect();
+      await client.refresh();
+      if (signal !== 'one') await client.refresh();
+      if (signal === 'slow') { delay = 240; await client.refresh(); }
+      if (signal === 'hidden') visible.hidden = true;
+      if (signal === 'expired') time += 12_001;
+      if (signal === 'network-error') {
+        failed = true;
+        await client.refresh();
+        failed = false;
+        await client.refresh();
+      }
+      await client.reportReady(track.id, 1);
+      assert.deepEqual(sent, { action: 'ready', currentId: track.id, playbackVersion: 1,
+        ...(signal === 'fast' ? { fastSolo: true } : {}) });
+    });
+  }
+});
