@@ -139,6 +139,31 @@ function renderHomeSections(page, fragment, samePage) {
     if (home.children[i] !== item) home.insertBefore(item, home.children[i] || null);
   });
 }
+// Compare the exact markup before glass, filtering and popovers decorate
+// the DOM. A remote like or a song ending must not detach an unrelated
+// menu halfway through a press. Replace changed controls, including any
+// new permissions or labels, instead of reusing listeners for old songs.
+const collectionMarkup = new WeakMap();
+function renderCollectionPage(page, fragment, samePage, next) {
+  const list = samePage && page.querySelector('#ms-collection-results');
+  const previous = list && collectionMarkup.get(list);
+  if (!previous || previous.frame !== next.frame || list.children.length !== next.rows.length) {
+    const target = fragment.querySelector('#ms-collection-results');
+    target.innerHTML = next.rows.join('');
+    collectionMarkup.set(target, next);
+    page.replaceChildren(fragment);
+    return;
+  }
+  const template = document.createElement('template');
+  next.rows.forEach((markup, index) => {
+    if (markup === previous.rows[index]) return;
+    template.innerHTML = markup;
+    list.children[index].replaceWith(template.content);
+    // The replacement must pass the active filter, even if its text changed.
+    delete list.dataset.query;
+  });
+  collectionMarkup.set(list, next);
+}
 const MAX_GLASS_TRACK_ROWS = 100;
 const TITLE_SCROLL_PIXELS_PER_SECOND = 30;
 const COLLECTION_SEARCH = '.ms-collection-filter input';
@@ -534,7 +559,9 @@ export class MobileShell {
       const importStatus = samePage ? page.querySelector('.playlist-import-status') : null;
       const inviteBanner = samePage ? page.querySelector('.ms-invite-banner') : null;
       const focused = document.activeElement?.closest('.mobile-shell .ms-page [data-ms-action]');
-      const activeMenu = samePage ? document.activeElement?.closest('[data-tp-track-menu], [data-track-menu-owner]') : null;
+      // On touch, a newly mounted glass menu may not move focus into the popup.
+      const activeMenu = samePage ? document.activeElement?.closest('[data-tp-track-menu], [data-track-menu-owner]')
+        || document.querySelector('[data-track-menu-owner][data-open]') : null;
       const menuKey = activeMenu?.dataset.tpTrackMenu || activeMenu?.dataset.trackMenuOwner;
       const menuRow = menuKey && page.querySelector(trackMenuSelector(menuKey))?.closest('.listening-track, .ms-track');
       const nearbyMenu = menuRow && (menuRow.nextElementSibling || menuRow.previousElementSibling)?.querySelector('[data-tp-track-menu]');
@@ -552,7 +579,8 @@ export class MobileShell {
       const focusTarget = !samePage && this.animateCollectionNavigation(page);
       const voteButton = samePage ? page.querySelector('.ms-vote') : null;
       const content = document.createElement('template');
-      content.innerHTML = this.renderTab();
+      const rendered = this.renderTab();
+      content.innerHTML = typeof rendered === 'string' ? rendered : rendered.frame;
       const roomHistory = content.content.querySelector('.ms-room-history');
       if (samePage && roomHistory) roomHistory.open = page.querySelector('.ms-room-history')?.open === true;
       const chartViewport = samePage && page.querySelector('.listening-chart-viewport');
@@ -585,6 +613,8 @@ export class MobileShell {
         }
       } else if (this.tab === 'home' && !this.activeHomeFeed) {
         renderHomeSections(page, content.content, samePage);
+      } else if (typeof rendered !== 'string') {
+        renderCollectionPage(page, content.content, samePage, rendered);
       } else page.replaceChildren(content.content);
       page.dataset.view = pageKey;
       this.applyCollectionFilter(page);
@@ -1145,23 +1175,26 @@ export class MobileShell {
     const note = !opening && playlist && (this.state.playlistOpenFailed ? PLAYLIST_REFRESH_FALLBACK
       : playlist.partial ? `已保存 ${playlist.tracks.length} / ${playlist.total} 首，部分曲目未能读取。` : '');
     const filter = !opening && ids.length ? `<div class="ms-collection-filter">
-      <label>${icon('search')}<input type="search" value="${escape(this.collectionFilter)}" maxlength="80"
+      <label>${icon('search')}<input type="search" maxlength="80"
         aria-label="在列表内搜索" aria-controls="ms-collection-results" placeholder="在列表内搜歌名、歌手或专辑"
         autocomplete="off" enterkeyhint="search"></label>
       <button class="ms-icon-button" type="button" data-ms-action="clear-collection-search" aria-label="清除搜索" hidden>${icon('close')}</button>
       <span class="sr-only" aria-live="polite" data-ms-collection-count></span>
     </div>` : '';
     const catalog = filter ? this.catalogById() : null;
-    return `${this.header(playlist ? '歌单' : title, { backLabel: '返回我的音乐', showSearch: !opening && (Boolean(filter) || bilibili), bilibili, collectionFilter: true })}<main class="ms-main ms-collection-page"><section class="ms-collection-intro"><div class="ms-collection-art${favorites ? ' ms-favorite-art' : history ? ' ms-history-art' : ''}">${playlist ? this.playlistArtwork(playlist) : icon(favorites ? 'heart' : 'clock')}</div><div><h2>${escape(title)}</h2>${playlist && !custom ? badge(playlist.platform) + (refresh ? ' <span class="ms-private-label">只读</span>' : '') : `<span class="ms-private-label">${custom ? '自建歌单' : '只属于你的音乐'}</span>`}${opening ? '' : `<p>${ids.length} ${bilibili ? '条视频' : '首歌曲'}</p>`}${playAll}</div></section>
+    const frame = `${this.header(playlist ? '歌单' : title, { backLabel: '返回我的音乐', showSearch: !opening && (Boolean(filter) || bilibili), bilibili, collectionFilter: true })}<main class="ms-main ms-collection-page"><section class="ms-collection-intro"><div class="ms-collection-art${favorites ? ' ms-favorite-art' : history ? ' ms-history-art' : ''}">${playlist ? this.playlistArtwork(playlist) : icon(favorites ? 'heart' : 'clock')}</div><div><h2>${escape(title)}</h2>${playlist && !custom ? badge(playlist.platform) + (refresh ? ' <span class="ms-private-label">只读</span>' : '') : `<span class="ms-private-label">${custom ? '自建歌单' : '只属于你的音乐'}</span>`}${opening ? '' : `<p>${ids.length} ${bilibili ? '条视频' : '首歌曲'}</p>`}${playAll}</div></section>
       <div class="ms-collection-toolbar"><span>${icon('list')}${bilibili ? '视频列表' : '歌曲列表'} ${opening ? '' : `<b>${ids.length}</b>`}</span>${toolbar}</div>
       ${note ? `<p class="ms-import-note" role="status">${note}</p>` : ''}
       ${filter}
       ${opening ? '<div class="playlist-opening" role="status"><span class="playlist-spinner" aria-hidden="true"></span>正在更新歌单…</div>'
-        : ids.length ? `<div class="ms-tracks" id="ms-collection-results"${ids.length > MAX_GLASS_TRACK_ROWS ? ' data-tp-glass-ignore' : ''}>${ids.map((id, index) => this.trackRow(id, index, {
-          track: catalog.get(id) || playlist?.tracks[index],
-          preview: bilibili, playlistId: collectionId, customPlaylistId: custom ? playlist.id : '',
-        })).join('')}</div><p class="ms-collection-no-results" hidden>没有匹配的歌曲</p>` : empty}
+        : ids.length ? `<div class="ms-tracks" id="ms-collection-results"${ids.length > MAX_GLASS_TRACK_ROWS ? ' data-tp-glass-ignore' : ''}></div><p class="ms-collection-no-results" hidden>没有匹配的歌曲</p>` : empty}
       </main>`;
+    if (!filter) return frame;
+    const rows = ids.map((id, index) => this.trackRow(id, index, {
+      track: catalog.get(id) || playlist?.tracks[index],
+      preview: bilibili, playlistId: collectionId, customPlaylistId: custom ? playlist.id : '',
+    })).filter(Boolean);
+    return { frame, rows };
   }
 
   updateCollectionFilter(value) {
@@ -1173,6 +1206,10 @@ export class MobileShell {
     const list = page.querySelector('#ms-collection-results');
     if (!list) return;
     const raw = this.collectionFilter;
+    // Keep typed text out of the static frame comparison. A first update
+    // after filtering should preserve the open result just like later ones.
+    const input = page.querySelector(COLLECTION_SEARCH);
+    if (input.value !== raw) input.value = raw;
     page.querySelector('[data-ms-action="clear-collection-search"]').hidden = !raw;
     const query = searchText(raw);
     if (query === (list.dataset.query || '')) return;
