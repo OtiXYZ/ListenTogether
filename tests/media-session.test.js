@@ -47,7 +47,7 @@ test('media session actions drive playback only through injected callbacks', () 
     Metadata: FakeMetadata,
     handlers: {
       onPlay: () => calls.push('play'),
-      onPause: () => calls.push('pause'),
+      onPause: action => calls.push(action),
       onSeek: seconds => calls.push(['seek', seconds]),
       onSeekRelative: delta => calls.push(['relative', delta]),
       onPrevious: () => calls.push('previous'),
@@ -61,7 +61,7 @@ test('media session actions drive playback only through injected callbacks', () 
   session.handlers.seekforward({ seekOffset: 15 });
   session.handlers.seekbackward({});
   session.handlers.previoustrack();
-  assert.deepEqual(calls, ['play', 'pause', 'pause', ['seek', 42.5], ['relative', 15], ['relative', -10], 'previous']);
+  assert.deepEqual(calls, ['play', 'pause', 'stop', ['seek', 42.5], ['relative', 15], ['relative', -10], 'previous']);
   media.update({ track, connected: true, playing: true, status: 'playing', canSeek: true, duration: 240, canNext: false });
   assert.equal(session.handlers.nexttrack, null);
   media.update({ track, connected: true, playing: true, status: 'playing', canSeek: true, duration: 240, canNext: true, canPrevious: false });

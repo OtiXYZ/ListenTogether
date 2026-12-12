@@ -12,6 +12,8 @@
 - 媒体事件包括 `media-pause`、`media-waiting`、`media-stalled`、`media-playing`、`media-canplay`、`media-seeking`、`media-seeked`、`media-ended`、`media-error`。
 - 播放与页面事件包括 `playback-stall`、`visibility`、`source-load`、`room-sync`、`source-recovery`、`drift-correction`、`user-action`。
 
+排查曲中暂停时，先看同一曲目和播放版本的 `user-action`。`web-media-pause`、`web-media-stop`、`web-media-play` 标记浏览器媒体会话入口。`android-media-pause` 和 `android-media-play` 标记 Android 桥接入口。接着看本机暂停、房间操作及 `media-pause` 的顺序。入口记录只能说明系统向页面送达了该命令，不能区分耳机按键、锁屏控制、其他应用或系统策略。只记录固定动作名和已有状态字段。
+
 `data` 允许的字段如下。
 
 | 类型 | 字段与限制 |
