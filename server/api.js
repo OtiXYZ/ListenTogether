@@ -97,6 +97,7 @@ const TRANSITION_GRACE_MS = 1_250;
 const TRANSITION_TIMEOUT_MS = 8_000;
 const TRANSITION_LEAD_MS = 750;
 const SOLO_READY_LEAD_MS = 200;
+const SOLO_DECODER_TAIL_MS = 1800;
 const ROOM_NETWORK_HEADER = 'X-Tongpin-Room-Network';
 
 function stopSharing(offers, sidHash, platform) {
@@ -661,7 +662,15 @@ async function readRoom(db, online, clock, readiness, report, { id = ROOM_ID, ke
     const transition = transitionStatus(space, row.state, online, readiness, report);
     changed = clearInactiveSleepTimer(row.state, online) || changed;
     changed = settleTransition(row.state, transition, now, report) || changed;
-    changed = reconcilePlayback(row.state, now, random) || changed;
+    // A read (including an SSE poll) can hit the catalogue duration before
+    // the decoder. Replacing the audio here truncates its tail and cancels
+    // the real ended event. Only an online, device-owned solo output gets
+    // this bounded window. Its ended command advances immediately. A missing
+    // report still falls back to the room clock, without counting a listen.
+    const { playing, current, position, updatedAt, soloDevice, soloPlayback } = row.state;
+    const letDecoderFinish = playing && soloPlayback && soloDevice?.decoderEnd === true && online.sessions.has(soloDevice.sidHash)
+      && current?.duration > position && now < updatedAt + (current.duration - position) * 1000 + SOLO_DECODER_TAIL_MS;
+    if (!letDecoderFinish) changed = reconcilePlayback(row.state, now, random) || changed;
     const threshold = majority(online.members.length);
     const qualified = row.state.queue.length && row.state.votes.length >= threshold;
     if (!changed && !qualified) return snapshot(row, online, now, transition, id);
@@ -1512,7 +1521,15 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
       if (typeof data.name !== 'string' || !data.name.trim() || [...data.name.trim()].length > 24) bad('invalid-name', '房间名称需要 1 到 24 个字。');
       state.roomName = data.name.trim();
     } else bad('unknown-action', '未知房间操作。');
-    if (solo) boundSoloOrder(state, SOLO_QUEUE_LIMIT);
+    if (solo) {
+      // Keep the capability on the private output, so a second device's
+      // read cannot truncate it or carry it across a takeover.
+      if (device && ownsSoloOutput(state.soloDevice, sidHash, device)) {
+        if (data.decoderEnd === true) state.soloDevice.decoderEnd = true;
+        else delete state.soloDevice.decoderEnd;
+      }
+      boundSoloOrder(state, SOLO_QUEUE_LIMIT);
+    }
     if (await saveCAS(db, row, space.id, now)) {
       if (bridge) return { track: xenoTrack(track) };
       const transition = transitionStatus(space, state, online, readiness);

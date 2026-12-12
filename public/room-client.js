@@ -216,6 +216,8 @@ export class RoomClient {
     this._resolvePublicQQ = resolvePublicQQ;
     this._soloFirst = soloFirst;
     this._soloListenVersion = 0;
+    this._historySequence = 0;
+    this._acceptedHistory = 0;
     this._deviceId = deviceId;
     this._syncListeningStats = syncListeningStats;
     this._joinedRoom = null;
@@ -386,6 +388,7 @@ export class RoomClient {
     const startAt = Number.isFinite(room.startAt) ? room.startAt : null;
     return clone({
       currentId: observing ? null : room.current?.id ?? null,
+      soloOutput: this._soloFirst && !this._joinedRoom ? room.soloOutput : undefined,
       soloFinishedNaturally: !observing && !this._joinedRoom && room.soloFinishedNaturally === true,
       current: observing ? null : room.current,
       queue: !observing && room.queue.length ? [room.queue[0].id] : [],
@@ -1356,7 +1359,9 @@ export class RoomClient {
     const scope = this._scopeGeneration;
     const session = this._generation;
     try {
-      const data = await this._request('/api/room', { method: 'POST', body: action });
+      const body = this._soloFirst && !this._joinedRoom && this._deviceId && action.action !== 'ready'
+        ? { ...action, decoderEnd: true } : action;
+      const data = await this._request('/api/room', { method: 'POST', body });
       if (scope !== this._scopeGeneration || session !== this._generation) {
         throw new ApiError('登录或播放环境已更新，请重试。', { code: 'SESSION_CHANGED' });
       }
@@ -1595,9 +1600,13 @@ export class RoomClient {
     return { ok: true, ...data };
   }
   async recordHistory(trackId, playbackVersion) {
+    const sequence = ++this._historySequence;
     const soloEnd = this._soloFirst && !this._joinedRoom && Number.isSafeInteger(playbackVersion);
     const body = soloEnd ? { trackId, playbackVersion } : { trackId };
     const data = await this._request('/api/history', { method: 'POST', body });
+    // Responses can now cross a second, short song. Keep the newer list.
+    if (sequence < this._acceptedHistory) return { ok: true, history: this._library.history };
+    this._acceptedHistory = sequence;
     if (Number.isSafeInteger(data.soloListenVersion)) this._soloListenVersion = Math.max(this._soloListenVersion, data.soloListenVersion);
     this._library.history = data.history || [];
     this._rebuildCatalog();

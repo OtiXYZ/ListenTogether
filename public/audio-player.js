@@ -1532,8 +1532,14 @@ export class AudioPlayer {
     this._observeTime();
     this._setStatus('paused');
     this._onTrackEnded?.({ currentId: trackId, preview: false });
-    try { await this.client.recordHistory(trackId, state.playbackVersion); }
-    catch (error) { if (current()) this._onError?.(error); }
+    const saveHistory = async () => {
+      try { await this.client.recordHistory(trackId, state.playbackVersion); }
+      catch (error) { if (current()) this._onError?.(error); }
+    };
+    // A slow library response must not hold an active solo output at the
+    // end. The server also recognises this version after a natural advance.
+    if (state.soloOutput === 'local' && !reconciled) void saveHistory();
+    else await saveHistory();
     if (reconciled) return;
     if (!current() || this._readPlaybackState().localRoomPaused || this._readPlaybackState().connected === false) return;
     // Keep the version captured at the media event; a later seek must not be mistaken for its end.
