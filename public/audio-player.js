@@ -1343,6 +1343,7 @@ export class AudioPlayer {
     if (this._ending || this.audio.seeking || this.audio.readyState < 1 || !this._url || this._kind !== 'full' || state.localRoomPaused || state.connected === false) return;
     const expected = this.client.getExpectedPosition();
     if (state.startAt && state.playing && expected <= .35 && this.audio.paused && this.currentTime < .1) {
+      this._drift.aligned(this._monotonicNow(), expected);
       this._setRate(1);
       this._needsAlignment = false;
       return;

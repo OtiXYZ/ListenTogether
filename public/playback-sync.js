@@ -2,6 +2,8 @@ export const NEXT_PRELOAD_WINDOW = 25;
 const MAX_CLOCK_DELAY_MS = 350;
 const CLOCK_STEP_MS = 130;
 const CLOCK_AGREEMENT_MS = 85;
+const SETTLE_AFTER_SEEK_MS = 3000;
+const MAX_STEP_SECONDS = .18;
 
 /** NTP-style samples on a monotonic local timeline, immune to wall-clock changes. */
 export class ServerClock {
@@ -92,6 +94,32 @@ export class PlaybackDrift {
     this.rate = null;
     this.lastSampleAt = -Infinity;
     this.neutralUntil = -Infinity;
+    this.alignment = null;
+  }
+
+  aligned(now, target) {
+    this.reset();
+    this.alignment = { now, target };
+    this.lastSampleAt = now;
+  }
+
+  // On some decoders each seek or rate change itself stops the clock briefly,
+  // even for a fully buffered target. Repeating it for the resulting *fixed*
+  // offset can produce an audible skip every four seconds. Only learn that
+  // offset directly after our own alignment, with a moving room clock.
+  _followsAlignment(actual, target, now) {
+    const start = this.alignment;
+    const elapsed = (now - start.now) / 1000;
+    const lag = target - actual;
+    if (Math.abs(target - start.target - elapsed) > MAX_STEP_SECONDS || lag < -.1 || lag > 2) return false;
+    if (now - start.now < SETTLE_AFTER_SEEK_MS) return true;
+    if (start.lag == null) {
+      if (lag < .27 || actual - start.target < .75) return false;
+      start.lag = lag;
+    }
+    // Keep measuring the original error. A later stall must not move the
+    // reference forward, even if drift accumulates in tiny increments.
+    return lag >= .1 && lag <= start.lag + MAX_STEP_SECONDS;
   }
 
   observe(actual, target, { now, force, playing, trusted, targetBuffered }) {
@@ -101,12 +129,17 @@ export class PlaybackDrift {
     const distance = Math.abs(error);
     const direction = Math.sign(error);
     if (force || !playing) {
-      this.reset();
+      if (playing && trusted && (targetBuffered || target <= .35)) this.aligned(now, target);
+      else this.reset();
       return distance < .1 ? steady : { ...steady, seek: Math.max(0, target), reason: 'playback-intent' };
     }
     const interrupted = now - this.lastSampleAt > 1250;
     this.lastSampleAt = now;
     if (interrupted) this.pending = null;
+    if (this.alignment) {
+      if (trusted && !interrupted && targetBuffered && this._followsAlignment(actual, target, now)) return steady;
+      this.alignment = null;
+    }
     if (!trusted || distance < .1 || this.rate?.direction === -direction
       || (this.rate && (interrupted || now >= this.rate.until))) {
       if (this.rate) this.neutralUntil = now + 3000;
@@ -125,8 +158,8 @@ export class PlaybackDrift {
     }
     if (now - this.pending.since < 850) return { ...steady, playbackRate: this.rate?.value ?? 1 };
     if (large && targetBuffered) {
-      this.reset();
-      this.neutralUntil = now + 3000;
+      this.aligned(now, target);
+      this.neutralUntil = now + SETTLE_AFTER_SEEK_MS;
       return { ...steady, seek: Math.max(0, target), reason: 'buffered-convergence' };
     }
     if (large) {
