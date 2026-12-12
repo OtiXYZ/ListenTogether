@@ -147,10 +147,29 @@ export class PlaybackDrift {
     return true;
   }
 
-  observe(actual, target, { now, force, playing, paused = false, trusted, targetBuffered, hidden = false }) {
+  observe(actual, target, { now, force, playing, paused = false, trusted, targetBuffered, hidden = false, completedSeek }) {
     const steady = { playbackRate: 1, seek: null };
     if (!Number.isFinite(actual) || !Number.isFinite(target)) return steady;
     const error = target - actual;
+    // A delayed seek can finish several seconds behind the same timeline.
+    // Catch up before playing a stale fragment, only on the first completion
+    // of an explicit alignment. Automatic corrections never arm another one.
+    if (completedSeek) {
+      const elapsed = (now - completedSeek.now) / 1000;
+      if (force || !playing || paused || !trusted || hidden || !targetBuffered
+        || Math.abs(actual - completedSeek.target) > MAX_STEP_SECONDS
+        || Math.abs(target - completedSeek.target - elapsed) > MAX_STEP_SECONDS) return steady;
+      if (elapsed <= .55 && !this.alignment) {
+        // The initial request lacked buffered data, but arrived in time to
+        // observe this alignment with the usual decoder-start safeguards.
+        this.aligned(completedSeek.now, completedSeek.target);
+      } else if (error > 2) {
+        this.aligned(now, target);
+        this.neutralUntil = now + SETTLE_AFTER_SEEK_MS;
+        return { ...steady, seek: target, reason: 'delayed-seek' };
+      }
+      return steady;
+    }
     const distance = Math.abs(error);
     const direction = Math.sign(error);
     if (force || !playing) {

@@ -746,6 +746,116 @@ test('audio uses a direct CDN src, observed media time and drift correction', as
   player.destroy();
 });
 
+test('a seek outside known data stays a local wait until the media clock advances', async t => {
+  // WebKit can fire seeking/seeked at HAVE_FUTURE_DATA and never signal waiting.
+  const client = new FakeClient({ playing: true, playbackVersion: 1, connected: true });
+  const audio = new FakeAudio();
+  audio.readyState = 4;
+  let through = 28;
+  let now = 0;
+  audio.buffered = { length: 1, start: () => 0, end: () => through };
+  const player = new AudioPlayer(client, { audio, syncInterval: 0, monotonicNow: () => now });
+  t.after(() => player.destroy());
+  await flush();
+  client.emit({ playbackVersion: 2, expectedPosition: 53 });
+  assert.equal(audio.currentTime, 53);
+  audio.readyState = 3;
+  audio.dispatchEvent(new Event('seeking'));
+  audio.dispatchEvent(new Event('seeked'));
+  audio.dispatchEvent(new Event('playing'));
+  assert.equal(player.getStatus().state, 'loading');
+  assert.equal(audio.paused, false, 'the room may keep playing while the device waits');
+  for (now = 250; now < 2500; now += 250) {
+    client.emit({ expectedPosition: 53 + now / 1000 });
+    assert.equal(audio.currentTime, 53);
+    assert.equal(player.getStatus().state, 'loading');
+  }
+  through = 90;
+  client.state.expectedPosition = 55.5;
+  audio.dispatchEvent(new Event('progress'));
+  assert.equal(audio.currentTime, 55.5, 'the updated target is now buffered');
+  audio.dispatchEvent(new Event('seeked'));
+  audio.dispatchEvent(new Event('playing'));
+  assert.equal(player.getStatus().state, 'loading');
+  audio.currentTime += .15;
+  now += 150;
+  client.emit({ expectedPosition: 55.65 });
+  assert.equal(player.getStatus().state, 'playing');
+  assert.equal(audio.currentTime, 55.65);
+  assert.equal(client.calls.filter(([type]) => type === 'resolve').length, 1);
+});
+
+test('a known gap that fills promptly avoids a needless decoder restart after seeking', async t => {
+  const client = new FakeClient({ playing: true, playbackVersion: 1 });
+  const audio = new FakeAudio();
+  audio.readyState = 4;
+  let now = 0, through = 28;
+  audio.buffered = { length: 1, start: () => 0, end: () => through };
+  const player = new AudioPlayer(client, { audio, syncInterval: 0, monotonicNow: () => now });
+  t.after(() => player.destroy());
+  await flush();
+  client.emit({ playbackVersion: 2, expectedPosition: 53 });
+  audio.dispatchEvent(new Event('seeked'));
+  now = 330;
+  through = 90;
+  client.state.expectedPosition = 53.33;
+  audio.dispatchEvent(new Event('progress'));
+  for (now = 500; now <= 6200; now += 250) {
+    const t = 53 + Math.max(0, now / 1000 - .62);
+    audio.currentTime = t;
+    client.emit({ expectedPosition: 53 + now / 1000 });
+    assert.equal(audio.currentTime, t);
+    assert.equal(audio.playbackRate, 1);
+  }
+  assert.equal(player.getStatus().state, 'playing');
+});
+
+test('a slow native seek can catch up once before replaying stale audio, and only on the original timeline', async t => {
+  for (const cause of ['slow', 'timeout-clock', 'hidden', 'new-target', 'insufficient', 'local-pause', 'disconnected', 'new-version']) {
+    await t.test(cause, async t => {
+      const client = new FakeClient({ playing: true, playbackVersion: 1, connected: true });
+      const audio = new FakeAudio();
+      audio.readyState = 4;
+      let now = 0;
+      const visibilityTarget = new EventTarget();
+      audio.buffered = { length: 1, start: () => 0, end: () => cause === 'insufficient' ? 54 : 90 };
+      const diagnostics = [];
+      client.reportDiagnostic = (type, value) => {
+        if (type === 'drift-correction') diagnostics.push(value.code);
+      };
+      const player = new AudioPlayer(client, { audio, syncInterval: 0, visibilityTarget, monotonicNow: () => now });
+      t.after(() => player.destroy());
+      await flush();
+      client.emit({ playbackVersion: 2, expectedPosition: 53 });
+      audio.seeking = true;
+      audio.readyState = 1;
+      audio.dispatchEvent(new Event('waiting'));
+      now = 2560;
+      visibilityTarget.hidden = cause === 'hidden';
+      client.emit({ playbackVersion: cause === 'new-version' ? 3 : 2, expectedPosition: cause === 'new-target' ? 64 : 55.56,
+        clockTrusted: cause !== 'timeout-clock', localRoomPaused: cause === 'local-pause', connected: cause !== 'disconnected' });
+      audio.seeking = false;
+      audio.readyState = 4;
+      audio.dispatchEvent(new Event('seeked'));
+      if (cause === 'slow') {
+        assert.equal(audio.currentTime, 55.56);
+        // A second delayed seeked must not recursively schedule corrections.
+        now += 2560;
+        client.state.expectedPosition += 2.56;
+        audio.dispatchEvent(new Event('waiting'));
+        audio.dispatchEvent(new Event('seeked'));
+        assert.equal(audio.currentTime, 55.56);
+      } else if (cause === 'new-version') {
+        assert.equal(audio.currentTime, 55.56, 'the newer request replaces the late one');
+      } else {
+        assert.equal(audio.currentTime, 53);
+      }
+      assert.equal(diagnostics.filter(code => code === 'delayed-seek').length, cause === 'slow' ? 1 : 0);
+    });
+  }
+});
+
+
 test('a slow seek resumes buffered audio before catching up to the moving room clock', async t => {
   const client = new FakeClient({ playing: true, playbackVersion: 1 });
   const audio = new FakeAudio();
