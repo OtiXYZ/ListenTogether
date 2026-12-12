@@ -1192,3 +1192,48 @@ test('only a ready, current solo output can opt into the shorter start lead', as
     assert.equal((await send()).data.room.playing, false);
   });
 });
+
+test('only an opted-in active solo decoder can finish its tail before a read advances the queue', async t => {
+  for (const mode of ['ended', 'deadline', 'second-device', 'seek-to-end', 'invalid', 'transfer']) await t.test(mode, async t => {
+    const f = await fixture(t);
+    const owner = await f.login('甲');
+    const [first, second] = STARTER_TRACKS;
+    const endpoint = '/api/room' + solo + '&device=';
+    const send = body => f.request(endpoint + 'a'.repeat(32), owner, body);
+    const other = body => f.request(endpoint + 'b'.repeat(32), owner, body);
+    const staged = (await send({ action: 'select', trackId: first.id })).data.room;
+    await send({ action: 'enqueue', trackId: second.id });
+    const active = (await send({ action: 'play', ...intent(staged), decoderEnd: mode === 'invalid' ? 'true' : true })).data.room;
+    if (mode === 'seek-to-end') {
+      await send({ action: 'seek', ...intent(active), position: first.duration, decoderEnd: true });
+    } else {
+      if (mode === 'transfer') {
+        // A takeover by an older client must not inherit the first device's option.
+        const moved = await other({ action: 'takeover', ...intent(active) });
+        assert.equal(moved.status, 200);
+        f.advance(moved.data.room.startAt - moved.data.serverTime);
+      }
+      f.advance(first.duration * 1000 + 1);
+    }
+    let snapshot = (await (mode === 'second-device' ? other() : send())).data.room;
+    assert.ok(!Object.hasOwn(snapshot, 'soloDevice'));
+    if (['ended', 'deadline', 'second-device'].includes(mode)) {
+      assert.equal(snapshot.current.id, first.id);
+      assert.equal(snapshot.playbackVersion, active.playbackVersion);
+      assert.equal(snapshot.playing, true);
+      f.advance(1600);
+      assert.equal((await send()).data.room.current.id, first.id);
+      if (mode === 'ended') {
+        snapshot = (await send({ action: 'ended', ...intent(active), decoderEnd: true })).data.room;
+      } else {
+        f.advance(200);
+        snapshot = (await send()).data.room;
+      }
+    }
+    assert.equal(snapshot.current.id, second.id);
+    assert.equal(snapshot.playbackVersion, active.playbackVersion + (mode === 'seek-to-end' || mode === 'transfer' ? 2 : 1));
+    assert.ok(snapshot.transition);
+    const fresh = (await f.request('/api/bootstrap' + solo, owner)).data;
+    assert.deepEqual(fresh.history, [], 'clock and end notifications alone cannot count a listen');
+  });
+});
