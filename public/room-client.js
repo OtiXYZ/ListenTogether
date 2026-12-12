@@ -56,6 +56,7 @@ const listeningSeconds = value => Number.isFinite(value) && value >= 0 ? value :
 const DEFAULT_VOLUME = .65;
 const PLAYLIST_OPEN_TIMEOUT = 14_000;
 const ROOM_SYNC_GRACE_MS = 5_000;
+const transientSyncFailure = error => !error.status || error.status >= 500 || error.status === 429 || error.code === 'INVALID_RESPONSE';
 const ROOM_NETWORK_SAMPLE_MAX_AGE = 45_000;
 const browserStorage = (name = 'localStorage') => { try { return globalThis[name] ?? null; } catch { return null; } };
 const browserSessionStorage = () => typeof window === 'undefined' ? null : browserStorage('sessionStorage');
@@ -920,9 +921,9 @@ export class RoomClient {
   _loseRoomSync(code, since = this._monotonicClock()) {
     const wasConnected = this._connected;
     this._connected = false;
-    // Only an established shared timeline may keep playing. AudioPlayer verifies
-    // that its currently decoded media still belongs to that timeline.
-    if (wasConnected && this._user && (!this._soloFirst || this._joinedRoom)
+    // Only keep an established output. A spectator cannot take over another
+    // device's solo session just because the network dropped.
+    if (wasConnected && this._user && (!this._soloFirst || this._joinedRoom || this._room.soloOutput === 'local')
       && this._room.current && this._room.playing && !this._room.transition
       && !(this._room.startAt > this._serverClock.now()) && !this._scopeChanging && !this._scopeSuspended) {
       this._syncDeadline = since + ROOM_SYNC_GRACE_MS;
@@ -1152,7 +1153,7 @@ export class RoomClient {
       this._resetRoomSync();
       this._connected = false;
       this._emit();
-    } else if (!error.status || error.status >= 500 || error.status === 429 || error.code === 'INVALID_RESPONSE') {
+    } else if (transientSyncFailure(error)) {
       if (this._loseRoomSync(error.code)) return;
     }
     const key = `${error.code}:${error.message}`;
@@ -1180,6 +1181,7 @@ export class RoomClient {
     const generation = this._generation;
     const scopeGeneration = this._scopeGeneration;
     const current = () => generation === this._generation && scopeGeneration === this._scopeGeneration;
+    const confirmationAtStart = this._lastRoomConfirmation;
     const operation = (async () => {
       try {
         const bootstrap = !this._user;
@@ -1191,7 +1193,10 @@ export class RoomClient {
         this._openStream();
         this._emit();
       } catch (error) {
-        if (current()) this._handleFailure(error);
+        // A later SSE snapshot or acknowledged write can overtake this read.
+        // Never let an old transport error undo it. Access errors still apply.
+        if (current() && !(this._connected && this._lastRoomConfirmation > confirmationAtStart
+          && transientSyncFailure(error))) this._handleFailure(error);
       }
       return this.getState();
     })();

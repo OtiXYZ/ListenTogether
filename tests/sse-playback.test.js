@@ -32,7 +32,7 @@ class Media extends EventTarget {
   removeAttribute(name) { if (name === 'src') this.src = ''; }
 }
 
-async function fixture(t, { requestTimeout = 10_000, currentSession = null } = {}) {
+async function fixture(t, { requestTimeout = 10_000, currentSession = null, solo = false } = {}) {
   let now = 100_000;
   let room = { revision: 1, playbackVersion: 1, current: track, queue: [], playing: true,
     position: 10, updatedAt: now, members: [], votes: [] };
@@ -41,12 +41,14 @@ async function fixture(t, { requestTimeout = 10_000, currentSession = null } = {
   const reads = [];
   const errors = [];
   const snapshot = () => ({ user: { username: 'tester' }, room, playlists: [], favorites: [], history: [],
+    ...(solo ? { playbackScope: 'solo', room: { soloOutput: 'local', ...room } } : {}),
     serverTime: now, serverReceivedAt: now });
   const client = new RoomClient({ storage: null, clock: () => now, monotonicClock: () => now,
-    pollInterval: 0, requestTimeout, eventTarget: null, visibilityTarget: null,
+    pollInterval: 0, requestTimeout, eventTarget: null, visibilityTarget: null, soloFirst: solo,
     onError: error => errors.push(error),
     eventSourceFactory: () => { const source = new Source(); sources.push(source); return source; },
     fetchImpl: async (path, options) => {
+      if (solo && path.startsWith('/api/')) path = path.replace(/\?(?:space=solo.*)$/, '');
       if (path === '/api/bootstrap') return Response.json(snapshot());
       if (path === '/api/session?space=solo') return Response.json({ user: currentSession });
       if (path === '/api/room' && options.method === 'GET') {
@@ -102,6 +104,63 @@ test('a rejected old SSE cookie does not end playback when the current cookie is
   assert.equal(f.audio.src, oldAudio);
   assert.equal(f.audio.paused, false);
   assert.deepEqual(f.errors, []);
+});
+
+test('a missed solo heartbeat preserves buffered local playback but cannot outlive a takeover', async t => {
+  const f = await fixture(t, { solo: true });
+  const read = f.holdPoll();
+  const refresh = f.client.refresh();
+  read.fail();
+  await refresh;
+  assert.equal(f.client.getState().connected, false);
+  assert.equal(f.client.getState().recoveringSync, true);
+  assert.equal(f.audio.paused, false);
+  f.advance(400);
+  f.updateRoom({ soloOutput: 'remote' });
+  f.sources[0].send('room', f.snapshot());
+  assert.equal(f.client.getState().soloNeedsTakeover, true);
+  assert.equal(f.audio.paused, true);
+  f.client._offline();
+  assert.equal(f.client.getState().recoveringSync, false);
+});
+
+test('solo recovery respects the original deadline, permission revocation and a newer pause', async t => {
+  for (const end of ['expire', 'revoked', 'pause']) {
+    const f = await fixture(t, { solo: true });
+    f.client._offline();
+    f.advance(4800);
+    f.client._offline();
+    f.client.tick();
+    assert.equal(f.audio.paused, false);
+    if (end === 'expire') {
+      f.advance(201);
+      f.client.tick();
+    } else if (end === 'revoked') {
+      const held = f.holdPoll();
+      const refresh = f.client.refresh();
+      held.release({ error: { code: 'forbidden' } }, 403);
+      await refresh;
+    } else {
+      f.updateRoom({ playing: false });
+      await f.client.refresh();
+    }
+    assert.equal(f.client.getState().recoveringSync, false);
+    assert.equal(f.audio.paused, true);
+  }
+});
+
+test('a stale failed poll must not undo a more recent confirmed stream snapshot', async t => {
+  const f = await fixture(t);
+  const pending = f.holdPoll();
+  const refresh = f.client.refresh();
+  f.advance(100);
+  f.updateRoom({ position: 12 });
+  f.sources[0].send('room', f.snapshot());
+  pending.fail();
+  await refresh;
+  assert.equal(f.client.getState().connected, true);
+  assert.equal(f.client.getState().revision, 2);
+  assert.equal(f.audio.paused, false);
 });
 
 test('an SSE-only failure keeps audible playback while HTTP is pending and returning a healthy snapshot', async t => {
