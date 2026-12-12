@@ -50,6 +50,10 @@ const playerOptics: GlassOptics = {
   ...dockOptics, borderAlpha: 0.2,
   dark: { borderAlpha: 0.2 },
 };
+const playerActionOptics: GlassOptics = {
+  ...playerOptics, bendDepth: 0.56, refraction: 1.65, frostMix: 0.42,
+  rimShine: 0.48, borderAlpha: 0.32, dark: { borderAlpha: 0.28 },
+};
 
 type Kind = 'action' | 'link' | 'field' | 'range' | 'switch' | 'check' | 'choice' | 'panel' | 'dock' | 'segments' | 'menu';
 type Control = {
@@ -99,9 +103,11 @@ function surfaceProps({ owner, kind }: Control): GlassLayerProps {
       except: '.ms-page, .ms-queue-rail, .ms-mini, .ms-tabs', swell: false,
     };
   }
-  if (owner.matches('.lp-transport')) {
+  if (owner.matches('.lp-transport, .lp-back, .lp-like-current, .lp-more-toggle')) {
+    const transport = owner.classList.contains('lp-transport');
     return {
-      material: 'clear', tint: 0.25, blur: 5, optics: playerOptics, backdrop: '.lyrics-page',
+      material: 'clear', tint: transport ? 0.25 : 0.36, blur: transport ? 5 : 2,
+      optics: transport ? playerOptics : playerActionOptics, backdrop: '.lyrics-page',
       except: '.lp-body, .lp-header', swell: false,
     };
   }
