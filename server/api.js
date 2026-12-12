@@ -1217,6 +1217,18 @@ async function mutateLibrary(db, username, key, transform) {
   bad('library-busy', '音乐库正在更新，请稍后再试。', 409);
 }
 
+// Providers round their duration to whole seconds. A genuine decoder end
+// may precede that value by up to half a second. Do not spend the tail
+// allowance waiting for data the active solo output has already rendered.
+function reachedRoundedEnd(state, data, sidHash, device, now) {
+  if (!Number.isSafeInteger(data.decodedDurationMs) || !state.current || !state.playing || !state.soloPlayback
+      || state.soloDevice?.decoderEnd !== true || !ownsSoloOutput(state.soloDevice, sidHash, device)
+      || data.playbackVersion !== state.playbackVersion) return false;
+  const seconds = data.decodedDurationMs / 1000;
+  return seconds > 0 && seconds < state.current.duration && Math.round(seconds) === state.current.duration
+    && elapsed(state, now) >= seconds;
+}
+
 function confirmedSoloEnd(state, data, sidHash, device, now) {
   const marker = state.soloPlayback?.lastNaturalEnd;
   if (marker && marker.track?.id === data.trackId && marker.version === data.playbackVersion) {
@@ -1232,7 +1244,8 @@ function confirmedSoloEnd(state, data, sidHash, device, now) {
       || (state.soloDevice && !ownsSoloOutput(state.soloDevice, sidHash, device))) return null;
   // Public track durations and the decoded media can differ slightly.
   const duration = state.current.duration;
-  return duration > 0 && duration - elapsed(state, now) <= Math.min(2, duration * .02) ? state.current : null;
+  const nearEnd = duration > 0 && duration - elapsed(state, now) <= Math.min(2, duration * .02);
+  return nearEnd || reachedRoundedEnd(state, data, sidHash, device, now) ? state.current : null;
 }
 
 async function recordConfirmedSoloListen(db, username, track, version) {
@@ -1523,6 +1536,9 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
       if (state.votes.length >= threshold) skipped = advanceFromVote(row, now, threshold, random);
     } else if (data.action === 'ended') {
       if (data.currentId !== state.current?.id || (!Object.hasOwn(data, 'playbackVersion') && data.revision !== row.revision)) bad('stale-playback', '歌曲状态已更新。', 409);
+      if (solo && device && data.decoderEnd === true && reachedRoundedEnd(state, data, sidHash, device, now)) {
+        state.position = state.current.duration;
+      }
       if (!state.playing || !state.current || elapsed(state, now) < (state.current.duration || Infinity)) bad('not-ended', '歌曲尚未播放完毕。', 409);
       const previousId = state.current.id;
       if (solo && device && data.decoderEnd === true && data.playbackVersion === state.playbackVersion) {

@@ -1238,6 +1238,57 @@ test('only an opted-in active solo decoder can finish its tail before a read adv
   });
 });
 
+test('only the current solo output may finish within the exact rounded catalogue second', async t => {
+  const first = { ...ownTrack, duration: 6 };
+  const second = STARTER_TRACKS[0];
+  const f = await fixture(t, { playlist: { platform: 'netease', id: '321', title: '取整', tracks: [first, second], total: 2 } });
+  const owner = await f.login('甲');
+  await f.request('/api/playlists/import', owner, { url: 'netease:321' });
+  const scope = solo + '&device=' + 'a'.repeat(32);
+  const send = data => f.request('/api/room' + scope, owner, data);
+  const staged = (await send({ action: 'select', trackId: first.id })).data.room;
+  await send({ action: 'enqueue', trackId: second.id });
+  const active = (await send({ action: 'play', ...intent(staged), decoderEnd: true })).data.room;
+  const event = { action: 'ended', ...intent(active), decoderEnd: true, decodedDurationMs: 5540 };
+  const history = { trackId: first.id, playbackVersion: active.playbackVersion, decodedDurationMs: 5540 };
+  const record = () => f.request('/api/history' + scope, owner, history);
+  f.advance(5539);
+  assert.equal((await send(event)).status, 409);
+  assert.equal((await record()).data.soloListenVersion, undefined);
+  f.advance(1);
+  const other = '/api/room' + solo + '&device=' + 'b'.repeat(32);
+  assert.equal((await f.request(other, owner, event)).status, 409);
+  for (const decodedDurationMs of [undefined, -1, 5499, 5540.1, '5540', 5541, 6000]) {
+    assert.equal((await send({ ...event, decodedDurationMs })).status, 409);
+  }
+  assert.equal((await send({ ...event, decoderEnd: false })).status, 409);
+  assert.equal((await record()).data.soloListenVersion, active.playbackVersion);
+  const result = await send(event);
+  assert.equal(result.status, 200);
+  assert.equal(result.data.room.current.id, second.id);
+  assert.equal(result.data.room.playbackVersion, active.playbackVersion + 1);
+  assert.equal((await send(event)).status, 409);
+  assert.equal((await record()).data.soloListenVersion, active.playbackVersion);
+});
+
+test('a single decoder cannot advance a shared room before its catalogue time', async t => {
+  const f = await fixture(t);
+  const owner = await f.login('甲');
+  const { room } = (await f.request('/api/spaces', owner, { action: 'create', name: '时钟', code: 'ClockRoom' })).data;
+  const route = '/api/room' + inRoom(room) + '&device=' + 'a'.repeat(32);
+  const send = data => f.request(route, owner, data);
+  const first = STARTER_TRACKS.find(track => Number.isInteger(track.duration));
+  await send({ action: 'enqueue', trackId: first.id });
+  await send({ action: 'enqueue', trackId: STARTER_TRACKS[0].id });
+  const active = (await send({ action: 'play', decoderEnd: true })).data.room;
+  f.advance(first.duration * 1000 - 460);
+  const end = { action: 'ended', ...intent(active), decoderEnd: true, decodedDurationMs: first.duration * 1000 - 460 };
+  assert.equal((await send(end)).data.error.code, 'not-ended');
+  assert.equal((await send()).data.room.current.id, first.id);
+  f.advance(460);
+  assert.equal((await send(end)).data.room.current.id, STARTER_TRACKS[0].id);
+});
+
 test('a late solo history report needs a recent end acknowledged by the same device', async t => {
   for (const mode of ['same', 'observer', 'takeover', 'expired', 'skip']) await t.test(mode, async t => {
     const f = await fixture(t);
