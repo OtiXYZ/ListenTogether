@@ -8,7 +8,7 @@ import { hasPlaybackFailure, roomPreparationLabel } from './playback-actions.js'
 import { formatRoomActivity, libraryPlaylists, canRefreshPlaylist, PLAYLIST_REFRESH_FALLBACK } from './room-client.js';
 import { dismissDialog, openSlidingDialog } from './dialog-slide.js';
 import { VoteProgress, voteProgressMarkup } from './vote-progress.js';
-import { homeDailyVisible, homeMusicSections, homeMusicTitle, listeningSearch, placeTrackMenu, renderHomeMusicPage, renderListeningHome, renderPrivateRoomGate } from './listening-home.js';
+import { homeDailyVisible, homeMusicSections, homeMusicTitle, listeningSearch, placeTrackMenu, renderHomeMusicPage, renderListeningHome, renderPrivateRoomGate, renderTrackMenu } from './listening-home.js';
 import { appearanceChange, canUseAppearanceOptions, experimentEnabled, interfaceExperiments, setExperiment } from './theme.js';
 
 export const TONGPIN_VERSION = '1.4.0';
@@ -55,6 +55,11 @@ const GLYPHS = {
   trash: '<path d="M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/>',
 };
 const icon = name => `<svg class="ms-icon" viewBox="0 0 24 24" aria-hidden="true">${GLYPHS[name] || GLYPHS.music}</svg>`;
+const trackMenuSelector = key => `[data-tp-track-menu="${CSS.escape(key)}"]`;
+function trackMenuTrigger(menu) {
+  const buttons = menu?.querySelectorAll(':scope > tongpin-glass-menu > button, :scope > .tg-menu-fallback > :is(button, summary)');
+  return buttons && Array.from(buttons).find(button => button.getClientRects().length);
+}
 function profileOption(action, label, glyph, { dialog = true } = {}) {
   return `<button type="button" data-ms-action="${action}"${dialog ? ' aria-haspopup="dialog"' : ''}>
     ${profileOptionContent(label, glyph)}
@@ -249,6 +254,15 @@ export class MobileShell {
     document.fonts?.addEventListener('loadingdone', this.onTitleResize);
     this.onClick = event => this.handleClick(event);
     this.root.addEventListener('click', this.onClick);
+    this.root.addEventListener('pointerdown', event => {
+      if (!event.isPrimary || event.button !== 0) return;
+      const trigger = event.target.closest('.tg-menu-fallback > :is(button.tg-menu-trigger, summary)');
+      if (!trigger) return;
+      if (document.activeElement !== trigger && !trigger.closest('[data-tp-track-menu]')?.querySelector('tongpin-glass-menu > button')) return;
+      // Keep the trigger focused through the press so Safari delivers the click to it.
+      event.preventDefault();
+      trigger.focus({ preventScroll: true });
+    }, true);
     this.root.addEventListener('toggle', event => {
       const target = event.target;
       if (!target.matches('.tg-menu-items[popover]')) return;
@@ -286,6 +300,8 @@ export class MobileShell {
     };
     this.onHomeFeedEscape = event => {
       if (event.key !== 'Escape' || event.defaultPrevented || document.querySelector('dialog[open]')) return;
+      if (event.composedPath().some(node => node instanceof HTMLElement && node.hasAttribute('data-track-menu-owner'))
+        || this.root.querySelector('tongpin-glass-menu > button[aria-expanded="true"]')) return;
       if (this.dismissTrackMenu()) {
         event.preventDefault();
         return;
@@ -488,6 +504,11 @@ export class MobileShell {
       const importStatus = samePage ? page.querySelector('.playlist-import-status') : null;
       const inviteBanner = samePage ? page.querySelector('.ms-invite-banner') : null;
       const focused = document.activeElement?.closest('.mobile-shell .ms-page [data-ms-action]');
+      const activeMenu = samePage ? document.activeElement?.closest('[data-tp-track-menu], [data-track-menu-owner]') : null;
+      const menuKey = activeMenu?.dataset.tpTrackMenu || activeMenu?.dataset.trackMenuOwner;
+      const menuRow = menuKey && page.querySelector(trackMenuSelector(menuKey))?.closest('.listening-track, .ms-track');
+      const nearbyMenu = menuRow && (menuRow.nextElementSibling || menuRow.previousElementSibling)?.querySelector('[data-tp-track-menu]');
+      const menuShelf = menuRow?.closest('[data-home-shelf]')?.dataset.homeShelf;
       const roomHistorySummaryFocused = samePage && document.activeElement === page.querySelector('.ms-room-history > summary');
       const searchInput = samePage && document.activeElement?.matches(COLLECTION_SEARCH) ? document.activeElement : null;
       const focusAction = focused?.dataset.msAction;
@@ -551,6 +572,13 @@ export class MobileShell {
         const replacement = page.querySelector(COLLECTION_SEARCH);
         replacement?.focus({ preventScroll: true });
         replacement?.setSelectionRange(searchInput.selectionStart, searchInput.selectionEnd, searchInput.selectionDirection);
+      } else if (menuRow && !menuRow.isConnected) {
+        const shelf = menuShelf && page.querySelector(`[data-home-shelf="${menuShelf}"]`);
+        const replacement = trackMenuTrigger(page.querySelector(trackMenuSelector(menuKey)))
+          || shelf?.querySelector('[data-ms-action="undo-discovery"]') || shelf?.querySelector('h2')
+          || (nearbyMenu && trackMenuTrigger(page.querySelector(trackMenuSelector(nearbyMenu.dataset.tpTrackMenu))))
+          || page.querySelector('.ms-detail-header [data-ms-action="back"]');
+        replacement?.focus({ preventScroll: true });
       } else if (focusAction || roomHistorySummaryFocused) {
         const replacement = [...page.querySelectorAll('[data-ms-action]')].find(b => b.dataset.msAction === focusAction && b.dataset.msId === focusId && b.dataset.msTab === focusTab && b.dataset.msView === focusView && !b.disabled);
         const shelf = focused?.closest('[data-home-shelf]')?.dataset.homeShelf;
@@ -788,7 +816,6 @@ export class MobileShell {
         activeFeed: this.activeHomeFeed, chartPlatform: this.homeChartPlatform, feeds: this.homeMusic?.feeds,
         image: track => this.trackImage(track), icon, badge, currentId, queue, connected,
         inRoom: this.inRoom, saveTrack: !this.inRoom && Boolean(this.callbacks.onSaveTrack),
-        coverLayout: experimentEnabled('home-layout'),
       })}</main>`;
   }
 
@@ -1120,6 +1147,8 @@ export class MobileShell {
 
   trackRow(id, index, { track = this.getTrack(id), queued = false, preview = false, playlistId = '', customPlaylistId = '', reorder = false } = {}) {
     if (!track) return '';
+    const title = escape(track.title);
+    const collectionMenu = !queued && Boolean(playlistId);
     const current = id === this.state.currentId;
     const alreadyQueued = this.queuedIds.has(id);
     const random = isRandomRoom(this.state);
@@ -1134,32 +1163,47 @@ export class MobileShell {
     const offline = this.state.connected === false;
     const liked = this.likedIds.has(id);
     const requester = track.requestedBy === this.state.user.username ? '你' : track.requestedBy;
-    const audition = (preview || (customPlaylistId && track.platform === 'bilibili')) ? `<button class="ms-icon-button ms-track-preview" data-ms-action="bilibili-preview" data-ms-id="${escape(id)}" aria-label="试听：${escape(track.title)}" ${offline ? 'disabled' : ''}>${icon('play')}</button>` : '';
-    const like = !queued && !customPlaylistId ? `<button class="ms-track-like ms-icon-button${liked ? ' ms-liked' : ''}" data-ms-action="like" data-ms-id="${escape(id)}" aria-label="${liked ? '取消收藏' : '收藏'}：${escape(track.title)}" aria-pressed="${liked}" ${offline ? 'disabled' : ''}>${icon('heart')}</button>` : '';
-    const removeFromPlaylist = customPlaylistId ? `<button class="ms-icon-button ms-track-action" data-ms-action="playlist-remove-track" data-ms-id="${escape(id)}" data-ms-playlist-id="${escape(customPlaylistId)}" aria-label="从歌单移除：${escape(track.title)}" ${offline ? 'disabled' : ''}>${icon('trash')}</button>` : '';
     const isNext = this.state.queue[0] === id && Boolean(this.state.currentId);
-    const playNext = !this.inRoom && !current ? `<button type="button" class="ms-icon-button ms-track-next" data-ms-action="play-next"
-      data-ms-id="${escape(id)}" aria-label="下一首播放：${escape(track.title)}" title="${isNext ? '已是下一首' : '下一首播放'}"
-      ${offline || isNext ? 'disabled' : ''}>${icon('play-next')}</button>` : '';
-    const save = !queued && !this.inRoom && this.callbacks.onSaveTrack ? `<button type="button" class="ms-icon-button ms-track-save" data-ms-action="save-track"
-      data-ms-id="${escape(id)}" aria-label="存到歌单：${escape(track.title)}" title="存到歌单" aria-haspopup="dialog"
-      ${offline ? 'disabled' : ''}>${icon('save')}</button>` : '';
+    const actions = (menuItem = '') => {
+      const caption = label => collectionMenu ? `<span>${label}</span>` : '';
+      const likeLabel = liked ? '取消收藏' : '收藏';
+      const nextLabel = isNext ? '已是下一首' : '下一首播放';
+      const audition = (preview || (customPlaylistId && track.platform === 'bilibili'))
+        ? `<button type="button" class="ms-icon-button ms-track-preview" data-ms-action="bilibili-preview" data-ms-id="${escape(id)}" ${menuItem}
+            aria-label="试听：${title}" title="试听" ${offline ? 'disabled' : ''}>${icon('play')}${caption('试听')}</button>` : '';
+      const like = !queued && !customPlaylistId
+        ? `<button type="button" class="ms-track-like ms-icon-button${liked ? ' ms-liked' : ''}" data-ms-action="like" data-ms-id="${escape(id)}" ${menuItem}
+            aria-label="${likeLabel}：${title}" title="${likeLabel}" aria-pressed="${liked}" ${offline ? 'disabled' : ''}>${icon('heart')}${caption(likeLabel)}</button>` : '';
+      const removeFromPlaylist = customPlaylistId
+        ? `<button type="button" class="ms-icon-button ms-track-action" data-ms-action="playlist-remove-track" data-ms-id="${escape(id)}" data-ms-playlist-id="${escape(customPlaylistId)}" ${menuItem}
+            aria-label="从歌单移除：${title}" title="从歌单移除" ${offline ? 'disabled' : ''}>${icon('trash')}${caption('从歌单移除')}</button>` : '';
+      const playNext = !this.inRoom && !current ? `<button type="button" class="ms-icon-button ms-track-next" data-ms-action="play-next"
+        data-ms-id="${escape(id)}" ${menuItem} aria-label="下一首播放：${title}" title="${nextLabel}"
+        ${offline || isNext ? 'disabled' : ''}>${icon('play-next')}${caption(nextLabel)}</button>` : '';
+      const save = !queued && !this.inRoom && this.callbacks.onSaveTrack ? `<button type="button" class="ms-icon-button ms-track-save" data-ms-action="save-track"
+        data-ms-id="${escape(id)}" ${menuItem} aria-label="存到歌单：${title}" title="存到歌单" aria-haspopup="dialog"
+        ${offline ? 'disabled' : ''}>${icon('save')}${caption('存到歌单')}</button>` : '';
+      return `${audition}${like}${removeFromPlaylist}${playNext}${save}
+        <button type="button" class="ms-track-action ms-icon-button" data-ms-action="${addAction}" data-ms-id="${escape(id)}" ${menuItem}
+          ${offline || (!queued && added) ? 'disabled' : ''} aria-label="${addLabel}：${title}"${collectionMenu ? ` title="${addLabel}"` : ''}>${icon(queued ? 'close' : added ? 'check' : 'plus')}${caption(addLabel)}</button>`;
+    };
     const grip = reorder ? `<button type="button" draggable="true" class="ms-queue-grip" data-ms-action="queue-reorder" data-ms-id="${escape(id)}"
       aria-label="调整顺序：${escape(track.title)}" aria-describedby="ms-queue-reorder-hint" ${offline ? 'disabled' : ''}>${icon('grip')}</button>` : '';
     const artwork = `<span class="ms-track-image">${this.trackImage(track)}</span>`;
     const poolRow = queued && random;
     const poolStatus = poolRow ? current ? '当前歌曲' : isNext ? '随机下一首' : '' : '';
     const subtitle = queued && this.inRoom && requester ? `${requester} 点的歌` : track.artist;
-    const trackCopy = `<span class="ms-track-copy"><strong><span>${escape(track.title)}</span>${badge(track.platform)}${trackVipBadge(track)}</strong>
+    const trackCopy = `<span class="ms-track-copy"><strong><span>${title}</span>${badge(track.platform)}${trackVipBadge(track)}</strong>
       <small>${poolStatus ? `<b class="ms-room-pool-status">${poolStatus}</b>${subtitle ? ' · ' : ''}` : ''}${escape(subtitle)}</small></span>`;
     const trackContent = queued ? artwork + trackCopy
       : `<button class="ms-track-main" ${offline && ['add', 'solo-play', 'play-collection'].includes(rowAction) ? 'disabled' : ''}
-          data-ms-action="${rowAction}" data-ms-id="${escape(id)}" data-ms-playlist-id="${escape(playlistId)}" aria-label="${rowLabel}：${escape(track.title)}">${artwork}${trackCopy}</button>`;
+          data-ms-action="${rowAction}" data-ms-id="${escape(id)}" data-ms-playlist-id="${escape(playlistId)}" aria-label="${rowLabel}：${title}">${artwork}${trackCopy}</button>`;
     const searchable = playlistId ? ` data-ms-search-text="${escape(searchText([track.title, track.artist, track.album].join(' ')))}"` : '';
+    const rowActions = collectionMenu ? renderTrackMenu({
+      key: `collection-${escape(playlistId)}-${escape(id)}`, title, menuId: `collection-track-actions-${index}`, actions,
+    }) : actions();
     return `<div class="ms-track${current ? ' ms-track-current' : ''}"${queued ? ` data-ms-queued-id="${escape(id)}"` : ''}${searchable}>${grip}<span class="ms-track-index">${current ? '<i class="ms-row-wave"><i></i><i></i><i></i></i>' : poolRow ? '' : String(index + 1).padStart(2, '0')}</span>
-      ${trackContent}${audition}${like}${removeFromPlaylist}${playNext}${save}
-      <button class="ms-track-action ms-icon-button" data-ms-action="${addAction}" data-ms-id="${escape(id)}"
-          ${offline || (!queued && added) ? 'disabled' : ''} aria-label="${addLabel}：${escape(track.title)}">${icon(queued ? 'close' : added ? 'check' : 'plus')}</button></div>`;
+      ${trackContent}${rowActions}</div>`;
   }
 
   renderMe() {
@@ -1681,8 +1725,9 @@ export class MobileShell {
     const details = nativeMenu?.closest('details[open]');
     if (details) {
       details.open = false;
-      details.querySelector('summary')?.focus({ preventScroll: true });
     }
+    const menuOwner = nativeMenu?.closest('[data-tp-track-menu]');
+    trackMenuTrigger(menuOwner)?.focus({ preventScroll: true });
     const fromQueue = this.sheet.contains(button);
     if (fromQueue && !this.sheet.classList.contains('dialog-slide-visible')) return;
     const action = button.dataset.msAction;
@@ -1800,7 +1845,16 @@ export class MobileShell {
       else if (action === 'solo-autoplay') await this.callbacks[callback]?.(this.state.playbackOrder?.autoContinue !== true);
       else if (action === 'shuffle-queue') await this.callbacks[callback]?.({ shuffle: this.state.playbackOrder?.shuffle !== true });
       else if (action === 'repeat-queue') await this.callbacks[callback]?.({ repeat: NEXT_REPEAT[button.dataset.mode] });
-      else await this.callbacks[callback]?.(id, button.dataset.msPlaylistId);
+      else {
+        const dialog = await this.callbacks[callback]?.(id, button.dataset.msPlaylistId);
+        if (menuOwner && dialog instanceof HTMLDialogElement && dialog.open) {
+          dialog.addEventListener('close', () => {
+            if (document.activeElement === document.body) {
+              trackMenuTrigger(this.root.querySelector(trackMenuSelector(menuOwner.dataset.tpTrackMenu)))?.focus({ preventScroll: true });
+            }
+          }, { once: true });
+        }
+      }
       if (action === 'copy-invite' && !this.roomTabs) await this.dismissRoomInvite();
       else if (action === 'copy-invite' && this.newRoomId) {
         this.newRoomId = null;
