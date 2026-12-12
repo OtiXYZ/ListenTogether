@@ -264,8 +264,18 @@ export class RoomClient {
     this._streamFailures = 0;
     this._lastPollAt = -Infinity;
     this._resetRoomNetwork();
-    this._resume = () => {
-      if (!this._active || this._visibilityTarget?.hidden) return;
+    this._resume = event => {
+      if (!this._active) return;
+      if (event?.type === 'online' && !this._connected) {
+        this._cancelPoll();
+        // A background player still needs a fresh room state, but must not
+        // reactivate a superseded device or scope.
+        if (this._visibilityTarget?.hidden && this._user && this._room.playing) {
+          this._poll(true);
+          return;
+        }
+      }
+      if (this._visibilityTarget?.hidden) return;
       this._poll(true, { reactivate: true });
       void this._pollPlaylistImports();
     };
@@ -278,6 +288,7 @@ export class RoomClient {
     };
     this._offline = () => {
       if (!this._active) return;
+      this._cancelPoll();
       this._closeStream();
       this._loseRoomSync('OFFLINE');
     };
@@ -1188,6 +1199,14 @@ export class RoomClient {
   /** A read-only refresh is safe to repeat; mutations are never retried automatically. */
   refresh() { return this._poll(true); }
 
+  _cancelPoll() {
+    // A response from the previous network can hang until the request timeout.
+    // Cancel only the read. Do not abort or replay in-flight user actions.
+    this._pollController?.abort();
+    this._pollController = null;
+    this._polling = null;
+  }
+
   _poll(force = false, { reactivate = false } = {}) {
     if (!this._active || this._scopeChanging || this._spaceOperation) return Promise.resolve(this.getState());
     if (this._scopeSuspended && !reactivate) return Promise.resolve(this.getState());
@@ -1205,13 +1224,15 @@ export class RoomClient {
       && this._monotonicClock() - this._lastPollAt < this._heartbeatInterval) return Promise.resolve(this.getState());
     const generation = this._generation;
     const scopeGeneration = this._scopeGeneration;
-    const current = () => generation === this._generation && scopeGeneration === this._scopeGeneration;
+    const controller = this._pollController = new AbortController();
+    const { signal } = controller;
+    const current = () => !signal.aborted && generation === this._generation && scopeGeneration === this._scopeGeneration;
     const confirmationAtStart = this._lastRoomConfirmation;
     const operation = (async () => {
       try {
         const bootstrap = !this._user;
-        const data = bootstrap ? await this._request('/api/bootstrap')
-          : await this._request('/api/room', { observe: !reactivate });
+        const data = bootstrap ? await this._request('/api/bootstrap', { signal })
+          : await this._request('/api/room', { observe: !reactivate, signal });
         if (!current()) return this.getState();
         if (bootstrap) this._applyBootstrap(data);
         else this._acceptRoomSnapshot(data);
@@ -1226,7 +1247,10 @@ export class RoomClient {
       return this.getState();
     })();
     this._polling = operation;
-    operation.finally(() => { if (this._polling === operation) this._polling = null; });
+    operation.finally(() => {
+      if (this._polling === operation) this._polling = null;
+      if (this._pollController === controller) this._pollController = null;
+    });
     return operation;
   }
 
