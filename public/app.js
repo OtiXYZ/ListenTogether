@@ -680,7 +680,10 @@ async function startSession(){
     getState:()=>store===client ? state : null,
     pause:intent=>client.pauseSoloForTimer(intent),
     armEnd:(enabled,intent)=>client.setSoloSleepAfterTrack(enabled,intent),
-    onChange:refreshSleepTimer,
+    onChange:timer=>{
+      if (timer.waitingForConnection && client === store) client.pauseDuringSync();
+      refreshSleepTimer(timer);
+    },
     onError:report,
   });
   refreshSleepTimer(sleepTimer.getState());
@@ -840,6 +843,7 @@ function refreshLyricsPage() {
     connected:state.connected,
     recoveringSync:state.recoveringSync,
     localRoomPaused:state.localRoomPaused,
+    localSoloPaused:state.localSoloPaused,
     canSkip:canSkipTrack(state),
     canPrevious:Boolean(state.playbackOrder?.canPrevious && !roomPreparationLabel(state)),
     solo:!inSharedRoom(),
@@ -858,6 +862,8 @@ function openPlayer({ fromMini = false } = {}) {
 }
 
 async function playRoom() {
+  if (state?.recoveringSync && !state.connected) return store.pauseDuringSync();
+  if (state?.localSoloPaused) return store.resumeLocalSolo();
   if (state?.soloNeedsTakeover) {
     if (transferringSolo) return;
     transferringSolo = true;
@@ -1017,7 +1023,7 @@ async function playSoloTrack(id, playlistId=null, pageId=null) {
   if(selectingSolo || inSharedRoom() || state?.scopeChanging || !state?.connected) return;
   if(state.soloNeedsTakeover) { notify('当前由另一台设备播放，请先选择「在这台继续听」。'); return; }
   if(!pageId && !playlistId && state.currentId===id && audioStatus.state==='playing') return;
-  if(!pageId && !playlistId && state.currentId===id && ['paused','ready','blocked','error'].includes(audioStatus.state)) {
+  if(!pageId && !playlistId && state.currentId===id && (state.localSoloPaused || ['paused','ready','blocked','error'].includes(audioStatus.state))) {
     await playRoom();
     return;
   }
@@ -1141,13 +1147,21 @@ function clearAndroidMediaState() {
   postAndroidMediaState({status:'none'});
 }
 
+function pauseFromMediaControl() {
+  const current = store?.getState();
+  if (!current?.playing || current.localRoomPaused || current.localSoloPaused || current.soloNeedsTakeover) return;
+  if (!current.connected) return store.pauseDuringSync();
+  // A platform pause is never a request to unlock or retry a failed source.
+  return store.togglePlay().catch(report);
+}
+
 const webMedia = androidShell ? null : new WebMediaSession({ handlers: {
   onPlay:()=>{
     if (!state?.connected) return;
     if (state.localRoomPaused) toggleLocalRoomPause().catch(report);
-    else if (!state.playing || ['blocked','error'].includes(audioStatus.state)) playRoom().catch(report);
+    else if (state.localSoloPaused || !state.playing || ['blocked','error'].includes(audioStatus.state)) playRoom().catch(report);
   },
-  onPause:()=>{ if (state?.connected && state.playing && !state.localRoomPaused && !state.soloNeedsTakeover) playRoom().catch(report); },
+  onPause:pauseFromMediaControl,
   onSeek:seconds=>{ if(state?.connected&&!roomPreparationLabel(state)) store?.seek(seconds).catch(report); },
   onSeekRelative:delta=>{ if(!state?.connected||roomPreparationLabel(state)) return; const duration=Number(state.current?.duration)||Infinity; store?.seek(Math.max(0,Math.min(duration,Number(state.elapsed)+delta))).catch(report); },
   onPrevious:()=>{
@@ -1954,14 +1968,18 @@ function stopForUsageExit(){
 if (androidShell) {
   window.TongpinMediaCommand=async (action, positionMs)=>{
     const room=store?.getState();
-    if (!androidMediaState || androidMediaCommandPending || !room?.connected || !room.current || !audio) return;
+    if (!androidMediaState || androidMediaCommandPending || !room?.current || !audio) return;
+    if (!room.connected) {
+      if (action === 'pause') pauseFromMediaControl();
+      return;
+    }
     if (action!=='next' && roomPreparationLabel(room)) return;
     androidMediaCommandPending=true;
     try {
       const canRetry=['blocked','error'].includes(audio.getStatus().state);
       if (action==='play' && room.localRoomPaused) await toggleLocalRoomPause();
-      else if (action==='play' && (!room.playing || canRetry)) await playRoom();
-      if (action==='pause' && room.playing && !room.localRoomPaused) await store.togglePlay();
+      else if (action==='play' && (room.localSoloPaused || !room.playing || canRetry)) await playRoom();
+      if (action==='pause') await pauseFromMediaControl();
       if (action==='next' && canSkipTrack(room)) await voteRoom();
       if (action==='previous' && room.playbackScope==='solo') await previousSoloTrack();
       if (action==='seek' && Number.isFinite(positionMs) && positionMs>=0) await store.seek(positionMs/1000);
