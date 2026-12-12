@@ -308,6 +308,7 @@ export class AudioPlayer {
     const state = this._readPlaybackState();
     this.client.reportDiagnostic?.(type, {
       trackId: this._currentId, currentTime: this.currentTime,
+      revision: state.revision, playbackVersion: state.playbackVersion, hidden: Boolean(this._visibilityTarget?.hidden),
       expectedPosition: this.client.getExpectedPosition(), bufferedAhead: bufferedAhead(this.audio),
       readyState: this.audio.readyState, networkState: this.audio.networkState,
       playbackRate: this.audio.playbackRate, paused: Boolean(this.audio.paused),
@@ -954,7 +955,7 @@ export class AudioPlayer {
     const connected = state.connected !== false;
     if (state.localRoomPaused) {
       this._drift.reset();
-      this._pause('pause-local-room');
+      this._pause(state.joinedRoomId ? 'pause-local-room' : 'pause-local-solo');
       this._setRate(1);
     } else if (this._wasLocallyPaused) this._needsAlignment = true;
     this._wasLocallyPaused = state.localRoomPaused === true;
