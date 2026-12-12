@@ -125,6 +125,27 @@ test('a missed solo heartbeat preserves buffered local playback but cannot outli
   assert.equal(f.client.getState().recoveringSync, false);
 });
 
+test('changing network replaces only the stale read and confirms a newer timeline immediately', async t => {
+  for (const solo of [false, true]) {
+    const f = await fixture(t, { solo });
+    const held = f.holdPoll();
+    const oldRead = f.client.refresh();
+    const original = f.snapshot();
+    f.client._offline();
+    f.advance(300);
+    f.updateRoom({ playing: false });
+    f.client._resume({ type: 'online' });
+    assert.equal(f.reads.length, 2);
+    held.release(original);
+    await oldRead;
+    await flush();
+    assert.equal(f.client.getState().connected, true);
+    assert.equal(f.client.getState().playing, false);
+    assert.equal(f.audio.paused, true);
+    assert.deepEqual(f.errors, []);
+  }
+});
+
 test('solo recovery respects the original deadline, permission revocation and a newer pause', async t => {
   for (const end of ['expire', 'revoked', 'pause']) {
     const f = await fixture(t, { solo: true });
