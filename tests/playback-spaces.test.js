@@ -1237,3 +1237,40 @@ test('only an opted-in active solo decoder can finish its tail before a read adv
     assert.deepEqual(fresh.history, [], 'clock and end notifications alone cannot count a listen');
   });
 });
+
+test('a late solo history report needs a recent end acknowledged by the same device', async t => {
+  for (const mode of ['same', 'observer', 'takeover', 'expired', 'skip']) await t.test(mode, async t => {
+    const f = await fixture(t);
+    const owner = await f.login('甲');
+    const [first, second] = STARTER_TRACKS;
+    const a = solo + '&device=' + 'a'.repeat(32), b = solo + '&device=' + 'b'.repeat(32);
+    const act = async (data, scope = a) => {
+      const result = await f.request('/api/room' + scope, owner, { ...data, decoderEnd: true });
+      assert.equal(result.status, 200, JSON.stringify(result.data));
+      return result.data.room;
+    };
+    const staged = await act({ action: 'select', trackId: first.id });
+    await act({ action: 'enqueue', trackId: second.id });
+    const active = await act({ action: 'play', ...intent(staged) });
+    if (mode !== 'skip') f.advance(first.duration * 1000 + 5);
+    let room = await act({ action: mode === 'skip' ? 'next' : 'ended', ...intent(active) });
+    if (room.transition) {
+      room = await act({ action: 'ready', ...intent(room) });
+      f.advance(900);
+    }
+    room = await act({ action: 'seek', ...intent(room), position: second.duration - 2 });
+    f.advance(2100);
+    room = await act({ action: 'ended', ...intent(room) });
+    assert.ok(!Object.hasOwn(room, 'decoderEnds'));
+    if (mode === 'takeover') await act({ action: 'takeover', ...intent(room) }, b);
+    if (mode === 'expired') f.advance(10001);
+    const report = () => f.request('/api/history' + (mode === 'observer' ? b : a), owner,
+      { trackId: first.id, playbackVersion: active.playbackVersion });
+    const answer = await report();
+    assert.equal(answer.status, 200);
+    assert.equal(answer.data.soloListenVersion, mode === 'same' ? active.playbackVersion : undefined);
+    await report();
+    const saved = await f.db.prepare('SELECT solo_listens_json FROM user_library WHERE username = ?').bind('甲').first();
+    assert.equal(JSON.parse(saved.solo_listens_json || '[]').length, mode === 'same' ? 1 : 0);
+  });
+});

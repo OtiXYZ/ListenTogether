@@ -1451,3 +1451,62 @@ test('public metadata can validate offline without playing and reconnect uses th
   assert.equal(player.getStatus().state, 'playing');
   player.destroy();
 });
+
+test('a local solo decoder advances immediately even if the history response is slow', async t => {
+  const client = new FakeClient({ playing: true, connected: true, soloOutput: 'local', playbackVersion: 4 });
+  const audio = new FakeAudio();
+  let finish;
+  client.recordHistory = (id, version) => {
+    client.calls.push(['history', id, version]);
+    return new Promise(resolve => { finish = resolve; });
+  };
+  const player = new AudioPlayer(client, { audio, syncInterval: 0 });
+  t.after(() => player.destroy());
+  await flush();
+  audio.currentTime = 100;
+  audio.ended = true;
+  audio.dispatchEvent(new Event('ended'));
+  audio.dispatchEvent(new Event('ended'));
+  assert.deepEqual(client.calls.filter(([k]) => k === 'history'), [['history', track.id, 4]]);
+  assert.equal(client.calls.filter(([k]) => k === 'ended').length, 1);
+  finish();
+  await flush();
+  assert.equal(client.calls.filter(([k]) => k === 'ended').length, 1);
+});
+
+test('history writes keep completion order, recover from a rejected predecessor and stop on disconnect', async t => {
+  for (const mode of ['normal', 'failure', 'disconnect']) await t.test(mode, async t => {
+    let finish;
+    const sent = [];
+    const client = new RoomClient({ soloFirst: true, storage: null, pollInterval: 0, eventSourceFactory: null,
+      fetchImpl: async (path, options) => {
+        const api = new URL(path, 'http://localhost').pathname;
+        if (api === '/api/bootstrap') return json(scopedSnapshot(bootstrap()));
+        assert.equal(api, '/api/history');
+        const body = JSON.parse(options.body);
+        sent.push(body.trackId);
+        if (sent.length === 1) return new Promise(resolve => { finish = resolve; });
+        return json({ history: [track2, track], soloListenVersion: 9 });
+      },
+    });
+    t.after(() => client.disconnect());
+    await client.connect();
+    const a = client.recordHistory(track.id, 8);
+    const b = client.recordHistory(track2.id, 9);
+    const settled = Promise.allSettled([a, b]);
+    assert.deepEqual(sent, [track.id]);
+    if (mode === 'disconnect') client.disconnect();
+    finish(mode === 'failure' ? json({ error: { code: 'temporary' } }, 503) : json({ history: [track], soloListenVersion: 8 }));
+    const [one, two] = await settled;
+    assert.equal(one.status, mode === 'normal' ? 'fulfilled' : 'rejected');
+    if (mode === 'disconnect') {
+      assert.deepEqual(sent, [track.id]);
+      assert.equal(two.status, 'rejected');
+    } else {
+      assert.deepEqual(sent, [track.id, track2.id]);
+      assert.equal(two.status, 'fulfilled');
+      assert.deepEqual(client.getState().history, [track2.id, track.id]);
+      assert.equal(client.getState().soloListenVersion, 9);
+    }
+  });
+});
