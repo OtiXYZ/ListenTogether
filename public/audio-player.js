@@ -278,9 +278,10 @@ export class AudioPlayer {
         if (this._kind !== 'full' || ['error', 'blocked'].includes(this._status.state)) { this._pause('playback-guard'); return; }
         this._buffering = false;
         this._bufferingSince = null;
-        if (this._readPlaybackState().playing && this._readPlaybackState().connected !== false && !this._ending) {
+        const state = this._readPlaybackState();
+        if (state.playing && !this._ending && (state.connected !== false || this._canHoldRoomAudio(state))) {
           this._playbackActivated = true;
-          this._correctDrift();
+          if (state.connected !== false) this._correctDrift();
           this._setStatus('playing');
         }
       },
@@ -571,7 +572,7 @@ export class AudioPlayer {
     this.client.setAudioPosition?.(this.currentTime, { trackId: this._currentId, active });
     if (active && this._status.state === 'playing' && !this.audio.paused && !this.audio.ended && !this.audio.seeking
       && state.playing && state.currentId === this._currentId && !state.localRoomPaused && !state.scopeChanging) {
-      this._renderedOutput = { id: this._currentId, scope: state.scopeVersion };
+      this._renderedOutput = { id: this._currentId, scope: state.scopeVersion, generation: this._generation };
     }
     if (!this.client.addListeningTime) return;
     const previous = this._listeningSample;
@@ -965,11 +966,18 @@ export class AudioPlayer {
   }
 
   _canHoldRoomAudio(state) {
-    return state.recoveringSync === true && state.playing && !state.localRoomPaused && !state.transition
-      && !state.startInMs && this._timelineKey(state) === this._playbackKey
-      && this._url && this._kind === 'full' && this._status.state === 'playing' && !this._ending
-      && !this.audio.paused && !this.audio.ended && !this.audio.seeking
-      && this.audio.readyState >= 3 && bufferedAhead(this.audio) > .15;
+    if (state.recoveringSync !== true || !state.playing || state.localRoomPaused || state.transition
+      || state.startInMs || state.scopeChanging || this._timelineKey(state) !== this._playbackKey
+      || !this._url || this._kind !== 'full' || this._ending || this._sourceRecovery
+      || this.audio.paused || this.audio.ended || this.audio.error || this.audio.readyState < 1
+      || !(bufferedAhead(this.audio) > .15)) return false;
+    if (this._status.state === 'playing' && !this.audio.seeking && this.audio.readyState >= 3) return true;
+    // Seeking inside a fully buffered file can briefly produce HAVE_METADATA
+    // and waiting. Let an existing decoder finish that seek within the same
+    // grace period. Never start a new source or issue play() while offline.
+    const prior = this._renderedOutput;
+    return (this.audio.seeking || this._status.state === 'loading') && ['playing', 'loading'].includes(this._status.state)
+      && prior?.id === state.currentId && prior.scope === state.scopeVersion && prior.generation === this._generation;
   }
 
   _sync(state) {

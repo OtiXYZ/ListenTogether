@@ -125,6 +125,47 @@ test('a missed solo heartbeat preserves buffered local playback but cannot outli
   assert.equal(f.client.getState().recoveringSync, false);
 });
 
+test('offline during a buffered seek lets the same output finish without issuing a second play', async t => {
+  for (const solo of [false, true]) {
+    const f = await fixture(t, { solo });
+    f.audio.dispatchEvent(new Event('timeupdate'));
+    const plays = f.audio.plays;
+    f.audio.currentTime = 46;
+    f.audio.readyState = 1;
+    f.audio.seeking = true;
+    f.audio.dispatchEvent(new Event('seeking'));
+    f.client._offline();
+    assert.equal(f.audio.paused, false);
+    f.audio.dispatchEvent(new Event('waiting'));
+    f.client.tick();
+    assert.equal(f.audio.paused, false);
+    f.audio.seeking = false;
+    f.audio.readyState = 4;
+    for (const name of ['seeked', 'canplay', 'playing']) f.audio.dispatchEvent(new Event(name));
+    f.advance(1200);
+    f.client.tick();
+    assert.equal(f.audio.plays, plays);
+    assert.equal(f.audio.paused, false);
+    assert.equal(f.player.getStatus().state, 'playing');
+    f.advance(4100);
+    f.client.tick();
+    assert.equal(f.audio.paused, true);
+  }
+});
+
+test('the buffered-seek exception cannot keep an empty range or failed decoder active', async t => {
+  for (const error of [null, { code: 3 }]) {
+    const f = await fixture(t);
+    f.audio.dispatchEvent(new Event('timeupdate'));
+    f.audio.currentTime = error ? 42 : 156;
+    f.audio.seeking = true;
+    f.audio.error = error;
+    f.client._offline();
+    assert.equal(f.audio.paused, true);
+    assert.equal(f.player.getStatus().state, 'disconnected');
+  }
+});
+
 test('changing network replaces only the stale read and confirms a newer timeline immediately', async t => {
   for (const solo of [false, true]) {
     const f = await fixture(t, { solo });
