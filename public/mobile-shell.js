@@ -1388,10 +1388,12 @@ export class MobileShell {
       && this.status.currentId === state.currentId && this.status.state === 'playing';
     const play = this.root.querySelector('.ms-mini-play');
     const { label, showPause, disabled } = playbackControl(state, this.status);
-    if (play.getAttribute('aria-label') !== label || !play.children.length) {
-      play.innerHTML = icon(showPause ? 'pause' : 'play');
-      play.setAttribute('aria-label', label);
+    const symbol = showPause ? 'pause' : 'play';
+    if (play.dataset.symbol !== symbol || !play.children.length) {
+      play.dataset.symbol = symbol;
+      play.innerHTML = icon(symbol);
     }
+    if (play.getAttribute('aria-label') !== label) play.setAttribute('aria-label', label);
     play.disabled = !track || disabled;
     play.setAttribute('aria-pressed', String(playing));
     const next = mini.querySelector('.ms-mini-next');

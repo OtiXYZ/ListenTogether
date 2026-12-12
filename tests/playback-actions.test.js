@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { playbackControl, playbackNotice, roomPreparationLabel, toggleRoomPlayback } from '../public/playback-actions.js';
+import { playbackControl, playbackNotice, protectLocalPause, roomPreparationLabel, toggleRoomPlayback } from '../public/playback-actions.js';
 
 test('interrupted device output offers a local retry, never a room pause', () => {
   const state = { playing: true, playbackScope: 'room', currentId: 'a' };
@@ -32,6 +32,53 @@ function fixture(changes = {}, status = {}) {
   };
   return { state, calls, client, player, setUnlock: operation => { unlock = operation; } };
 }
+
+test('the listener can cancel automatic resumption after sync grace only for a known output', () => {
+  for (const playbackScope of ['solo', 'room']) {
+    const { state, player } = fixture({ playbackScope, playing: true, connected: false, awaitingSync: true }, { state: 'disconnected' });
+    const status = player.getStatus();
+    assert.deepEqual(playbackControl(state, status), { label: '取消自动接续', showPause: true, disabled: false });
+    assert.match(playbackNotice(state, status), /自动接续/);
+    for (const changes of [{ awaitingSync: false }, { scopeChanging: true }, { soloNeedsTakeover: true }, { playing: false },
+      { localRoomPaused: true }, { localSoloPaused: true }, { currentId: 'netease:2' }]) {
+      const blocked = { ...state, ...changes };
+      assert.equal(playbackControl(blocked, status).disabled, true);
+      assert.doesNotMatch(playbackNotice(blocked, status), /自动接续/);
+    }
+  }
+});
+
+test('a local press cannot become a shared command on reconnect or act on a replacement output', () => {
+  for (const mode of ['pointer', 'keyboard', 'version', 'song', 'client', 'room', 'takeover', 'cancel', 'ordinary']) {
+    const f = fixture({ playbackScope: 'room', playing: true, connected: false, recoveringSync: true, scopeVersion: 2 },
+      { state: 'playing' });
+    const state = f.state;
+    const button = new EventTarget();
+    let client = { pauseLocalOutput: () => f.calls.push('local') };
+    const fire = (type, changes) => {
+      const event = Object.assign(new Event(type), changes);
+      let consumed = false;
+      event.stopPropagation = () => { consumed = true; };
+      button.dispatchEvent(event);
+      return consumed;
+    };
+    protectLocalPause(button, () => ({ client, state, status: f.player.getStatus() }));
+    if (mode === 'ordinary') state.connected = true;
+    if (mode === 'keyboard') fire('keydown', { key: ' ' });
+    else fire('pointerdown', { button: 0 });
+    state.connected = true;
+    state.recoveringSync = false;
+    if (mode === 'version') ++state.playbackVersion;
+    if (mode === 'song') state.currentId = 'netease:2';
+    if (mode === 'client') client = { ...client };
+    if (mode === 'room') ++state.scopeVersion;
+    if (mode === 'takeover') state.soloNeedsTakeover = true;
+    if (mode === 'cancel') fire('pointercancel');
+    assert.equal(fire('click', { detail: mode === 'keyboard' ? 0 : 1 }), !['cancel', 'ordinary'].includes(mode), mode);
+    assert.deepEqual(f.calls, ['pointer', 'keyboard'].includes(mode) ? ['local'] : [], mode);
+    assert.equal(fire('click', { detail: 1 }), false, 'one activation only');
+  }
+});
 
 test('a failed native start leaves the shared room paused', async () => {
   const f = fixture();
