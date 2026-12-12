@@ -712,6 +712,28 @@ test('previews are refused without changing the room; a full end notifies the ro
   full.destroy();
 });
 
+test('a final solo seek records only locally rendered, ended media, without issuing another advance', async t => {
+  for (const mode of ['seeked-only', 'duplicate-ended', 'fresh-load', 'not-ended', 'new-scope', 'local-pause', 'explicit-pause']) {
+    await t.test(mode, async t => {
+      const client = new FakeClient({ playing: mode !== 'fresh-load', connected: true, scopeVersion: 1, playbackVersion: 2 });
+      const audio = new FakeAudio();
+      const player = new AudioPlayer(client, { audio, syncInterval: 0 });
+      t.after(() => player.destroy());
+      await flush();
+      client.emit({ playing: false, expectedPosition: 100, playbackVersion: 4,
+        soloFinishedNaturally: mode !== 'explicit-pause', scopeVersion: mode === 'new-scope' ? 2 : 1,
+        localRoomPaused: mode === 'local-pause' });
+      audio.currentTime = 100;
+      audio.ended = mode !== 'not-ended';
+      audio.dispatchEvent(new Event('seeked'));
+      if (mode === 'duplicate-ended') audio.dispatchEvent(new Event('ended'));
+      await flush();
+      const writes = client.calls.filter(([action]) => action === 'history' || action === 'ended');
+      assert.deepEqual(writes, ['seeked-only', 'duplicate-ended'].includes(mode) ? [['history', track.id]] : []);
+    });
+  }
+});
+
 test('unavailable media refreshes metadata once and never advances the queue', async () => {
   const client = new FakeClient({ playing: true });
   const audio = new FakeAudio();

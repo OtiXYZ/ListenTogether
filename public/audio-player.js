@@ -206,6 +206,7 @@ export class AudioPlayer {
     this._loading = null;
     this._playPromise = null;
     this._playbackActivated = false;
+    this._renderedOutput = null;
     this._readyReport = null;
     this._scheduledStart = null;
     this._next = null;
@@ -257,7 +258,13 @@ export class AudioPlayer {
       canplay: () => this._canPlay(),
       timeupdate: () => this._observeTime(),
       seeking: () => { this._listeningSample = null; this._stallSample = null; },
-      seeked: () => { if (this._needsAlignment) this._sync(this._readPlaybackState()); },
+      seeked: () => {
+        const state = this._readPlaybackState();
+        if (this._needsAlignment) this._sync(state);
+        // Chromium can fire only seeked if the final solo snapshot pauses
+        // the element before the seek reaches its end. Require BOTH clocks.
+        if (this.audio.ended && !state.playing && state.soloFinishedNaturally) void this._handleEnded();
+      },
       playing: () => {
         if (this._kind !== 'full' || ['error', 'blocked'].includes(this._status.state)) { this._pause('playback-guard'); return; }
         this._buffering = false;
@@ -543,6 +550,10 @@ export class AudioPlayer {
     const active = this._kind === 'full' && this.audio.readyState >= 1 && Boolean(this._url)
       && (state.connected !== false || this._canHoldRoomAudio(state)) && ['playing', 'paused', 'ready'].includes(this._status.state);
     this.client.setAudioPosition?.(this.currentTime, { trackId: this._currentId, active });
+    if (active && this._status.state === 'playing' && !this.audio.paused && !this.audio.ended && !this.audio.seeking
+      && state.playing && state.currentId === this._currentId && !state.localRoomPaused && !state.scopeChanging) {
+      this._renderedOutput = { id: this._currentId, scope: state.scopeVersion };
+    }
     if (!this.client.addListeningTime) return;
     const previous = this._listeningSample;
     const audible = !this._destroyed && active && state.currentId === this._currentId && state.playing
@@ -993,6 +1004,7 @@ export class AudioPlayer {
     if (this._alternate && (this._alternate.playbackKey !== key || !state.playing
       || this._visibilityTarget?.hidden || state.localRoomPaused || sharingChanged)) this._discardAlternate();
     if (state.currentId !== this._currentId) {
+      this._renderedOutput = null;
       const nextSource = this._takeNext(state.currentId);
       this._currentId = state.currentId;
       this._finishSourceRecovery();
@@ -1417,6 +1429,9 @@ export class AudioPlayer {
     this.finishRoomStart(this._roomStart);
     const state = this._readPlaybackState();
     const trackId = this._currentId;
+    const reconciled = !state.playing && state.soloFinishedNaturally;
+    if (state.scopeChanging || state.currentId !== trackId || state.transition || (reconciled &&
+      (!this.audio.ended || this._renderedOutput?.id !== trackId || this._renderedOutput.scope !== state.scopeVersion))) return;
     const current = () => !this._destroyed && this._currentId === trackId
       && this._readPlaybackState().scopeVersion === state.scopeVersion;
     const key = this._timelineKey(state);
@@ -1429,6 +1444,7 @@ export class AudioPlayer {
       return;
     }
     this._ending = true;
+    this._renderedOutput = null;
     this._discardAlternate();
     this._endedKey = key;
     this._setRate(1);
@@ -1437,6 +1453,7 @@ export class AudioPlayer {
     this._onTrackEnded?.({ currentId: trackId, preview: false });
     try { await this.client.recordHistory(trackId, state.playbackVersion); }
     catch (error) { if (current()) this._onError?.(error); }
+    if (reconciled) return;
     if (!current() || this._readPlaybackState().localRoomPaused || this._readPlaybackState().connected === false) return;
     // Keep the version captured at the media event; a later seek must not be mistaken for its end.
     try { await this.client.onEnded(trackId, state.revision, state.playbackVersion); }
