@@ -122,7 +122,7 @@ export class PlaybackDrift {
     return lag >= .1 && lag <= start.lag + MAX_STEP_SECONDS;
   }
 
-  observe(actual, target, { now, force, playing, trusted, targetBuffered }) {
+  observe(actual, target, { now, force, playing, trusted, targetBuffered, hidden = false }) {
     const steady = { playbackRate: 1, seek: null };
     if (!Number.isFinite(actual) || !Number.isFinite(target)) return steady;
     const error = target - actual;
@@ -137,10 +137,14 @@ export class PlaybackDrift {
     this.lastSampleAt = now;
     if (interrupted) this.pending = null;
     if (this.alignment) {
+      // A buffered restart can finish while the screen is off. Keep observing
+      // that one alignment while both clocks are reliable. Otherwise showing
+      // the page seeks again for the same decoder delay. Hidden samples must
+      // never start an automatic seek or rate adjustment.
       if (trusted && !interrupted && targetBuffered && this._followsAlignment(actual, target, now)) return steady;
       this.alignment = null;
     }
-    if (!trusted || distance < .1 || this.rate?.direction === -direction
+    if (hidden || !trusted || distance < .1 || this.rate?.direction === -direction
       || (this.rate && (interrupted || now >= this.rate.until))) {
       if (this.rate) this.neutralUntil = now + 3000;
       this.pending = null;
