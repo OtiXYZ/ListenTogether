@@ -25,6 +25,10 @@ wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
 wav.write('data', 36); wav.writeUInt32LE(wav.length - 44, 40);
 for (let index = 44; index < wav.length; index += 2) wav.writeInt16LE(Math.round(512 * Math.sin((index - 44) * Math.PI * 440 / 8000)), index);
 const resolveAttempts = new Map();
+// Optional extra timing samples keep the original replay schedule available
+// for comparison. Record fixture milestones only, never the resolved URLs.
+const measureAdvance = process.env.TONGPIN_MEASURE_ADVANCE === '1';
+const mediaAvailable = new Map();
 const handler = createHandler({
   requireAccountDevice: false, homeCharts: async () => tracks, homeDaily: async () => [],
   searchTracks: async () => ({ tracks, platforms: [{ platform: 'bilibili', state: 'ok', total: tracks.length }] }),
@@ -47,6 +51,8 @@ const handler = createHandler({
   },
   fetchBilibiliAudio: async (source, request) => {
     if (new URL(source.url).pathname === '/7/1') return new Response('expired', { status: 404 });
+    const index = Number(new URL(source.url).pathname.split('/')[1]);
+    if (!mediaAvailable.has(index)) mediaAvailable.set(index, performance.now());
     const match = /^bytes=(\d+)-(\d*)$/.exec(request.headers.get('range') || '');
     const start = match ? Number(match[1]) : 0;
     const end = match?.[2] ? Math.min(wav.length - 1, Number(match[2])) : wav.length - 1;
@@ -172,7 +178,7 @@ const pageCode = String.raw`(async (user, login = true) => {
     snapshot: () => {
       const media = audio.audio;
       const state = client.getState();
-      return { track: state.currentId, position: media.currentTime, paused: media.paused, ready: media.readyState,
+      return { track: state.currentId, position: media.currentTime, paused: media.paused, ready: media.readyState, seeking: media.seeking,
         buffer: media.buffered.length ? media.buffered.end(media.buffered.length - 1) - media.currentTime : 0,
         sync: state.recoveringSync === true, connected: state.connected, status: audio.getStatus().state,
         localPause: state.localRoomPaused === true, errors: failures.length,
@@ -280,13 +286,27 @@ if (servePort) {
       return !left.paused && !right.paused && Math.abs(left.position - right.position) < .5 && [left, right];
     }, 'resynchronize after ' + type, 7000);
     const peerAfter = await snapshot(b);
+    const resumedWithinMs = Math.round(performance.now() - freshAt);
+    let advanceMs;
+    if (measureAdvance) {
+      let prior = aligned[0];
+      const ready = row => row.ready >= 3 && !row.paused && !row.seeking && row.connected;
+      await waitFor(async () => {
+        const row = await snapshot(a);
+        const moved = ready(row) && ready(prior) && row.track === prior.track && row.version === prior.version
+          && row.position - prior.position > .015 && row.position - prior.position < (row.at - prior.at) / 1000 + .1;
+        prior = row;
+        return moved;
+      }, 'advancing media clock after ' + type, 7000);
+      advanceMs = Math.round(performance.now() - reconnectAt);
+    }
     receipt.faults.push({ type, inputMs: duration, bufferBeforeSec: +before.buffer.toFixed(2), stoppedMs,
       recoveringImmediately: after.sync, readRequests: aligned[0].counters.reads - before.counters.reads,
       newPauses: aligned[0].counters.pauses - before.counters.pauses,
       peerPauses: peerAfter.counters.pauses - peerBefore.counters.pauses,
       roomWritesDuringOutage: beforeReconnect.counters.posted - before.counters.posted,
       freshSnapshotMs: Math.round(freshAt - reconnectAt),
-      resumedWithinMs: Math.round(performance.now() - freshAt), resumedGapMs: Math.round(Math.abs(aligned[0].position - aligned[1].position) * 1000),
+      resumedWithinMs, advanceMs, resumedGapMs: Math.round(Math.abs(aligned[0].position - aligned[1].position) * 1000),
       revision: aligned[0].revision, playbackVersion: aligned[0].version });
     assert.equal(peerAfter.counters.pauses, peerBefore.counters.pauses);
   }
@@ -306,6 +326,8 @@ if (servePort) {
       || (index === 9 ? 'persistent HTTP 503' : 'explicit authorization rejection'),
       result: result.status, code: result.code, resolveRequests: result.counters.resolves - before.counters.resolves,
       finalErrors: result.errors - before.errors, firstOutcomeMs: Math.round(performance.now() - attempt),
+      ...(measureAdvance && mediaAvailable.has(index) && result.position > .2
+        ? { availableToDecodedMs: Math.round(performance.now() - mediaAvailable.get(index)) } : {}),
       providerAttempts: resolveAttempts.get(index), actualWavSeconds: result.position, playbackVersion: result.version });
   }
   await sampling;
