@@ -48,7 +48,7 @@ export async function fixture({ source, duration = 220, count = 20, dbPath = ':m
     requireAccountPassword: true,
     homeCharts: async () => [], homeDaily: async () => ({ status: 'ready', tracks: [] }),
     similarTracks: async () => [], fetchLyrics: async () => ({ lrc: '[00:00]连续播放验证' }),
-    searchTracks: async () => ({ tracks, platforms: [{ platform: 'bilibili', state: 'ok', total: tracks.length }] }),
+    searchTracks: async () => ({ tracks, platforms: [{ platform, state: 'ok', total: tracks.length }] }),
     resolveTrack: async (track, options) => {
       const index = tracks.findIndex(candidate => candidate.id === track.id);
       assert.ok(index >= 0);
