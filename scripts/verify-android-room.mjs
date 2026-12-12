@@ -1,6 +1,9 @@
 // Start a fresh serve-android-continuity.mjs with 180 s songs, then sign in
 // with verify-android-session.mjs. Only the disposable loopback QA emulator.
 // node scripts/verify-android-room.mjs <result.json> emulator-NNNN [glass|classic]
+// Or use 325 s continuous AAC tones, with TONGPIN_QA_CONTINUOUS=1 and
+// TONGPIN_QA_AUDIO=aac on the fixture. Pass an additional solo|room and
+// 3660 here for the screen-off run. Only use the disposable debug emulator.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -11,7 +14,8 @@ import { pathToFileURL } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 import { browserFor, joinPair, queue, start } from './qa/listening-fixture.mjs';
 
-const [file, serial, material = 'glass'] = process.argv.slice(2);
+const [file, serial, material = 'glass', endurance, seconds = '3660'] = process.argv.slice(2);
+if (endurance) assert.ok(['solo', 'room'].includes(endurance) && Number.isInteger(+seconds) && +seconds >= 30);
 assert.ok(file && /^emulator-\d+$/.test(serial) && ['glass', 'classic'].includes(material));
 const app = 'xyz.otisuki.tongpin.weakqa';
 const shell = (...args) => execFileSync('adb', ['-s', serial, 'shell', ...args], { encoding: 'utf8' }).trim();
@@ -115,7 +119,7 @@ const sample = p => p.evaluate(ext => {
   const ms = value => Math.round(value * 1000);
   const id = value => Number(value?.match(/^netease:481(\d\d)$/)?.[1]) || null;
   const current = id(s.currentId);
-  const title = document.querySelector('.ms-current-title-text')?.textContent;
+  const title = document.querySelector(s.playbackScope === 'solo' ? '.ms-mini-meta strong' : '.ms-current-title-text')?.textContent;
   const events = window.qaRoom.events;
   const count = name => events.filter(r => r.type === name).length;
   return { at: Date.now(), t: ms(a.currentTime), target: ms(store.getExpectedPosition()), current,
@@ -245,6 +249,34 @@ try {
   await cut(false);
   await signIn();
   await Promise.all([watch(host, 'host'), watch(device, 'device')]);
+  if (endurance) {
+    const { verifyScreenOff } = await import('./qa/android-endurance.mjs');
+    await verifyScreenOff({ seconds: +seconds, scope: endurance, file, result, save, device, host,
+      sample, events, awake, service, foreground, lock, wake, check, setPhase: phase => { label = phase; } });
+  } else {
+    await verifyOutages();
+  }
+  check('runtime', !result.errors.length);
+  result.ok = result.checks.every(r => r.passed);
+  if (!result.ok) process.exitCode = 1;
+} finally {
+  await cut(false).catch(() => {});
+  wake();
+  for (const [key, p] of [['device', device], ['host', host]]) {
+    result.events[key] = await events(p).catch(() => []);
+    await p.evaluate(() => {
+      window.qaRoom?.controller.abort();
+      delete window.qaRoom;
+      delete window.listeningQA;
+    }).catch(() => {});
+  }
+  await save();
+  await net.detach();
+  await chrome.close();
+  await mobile.close();
+}
+
+async function verifyOutages() {
   await joinPair(host, device);
   await queue(host, 4, 'netease');
   await start(host);
@@ -264,22 +296,4 @@ try {
   check('foreground', awake() && foreground() && !result.stages.at(-1).after.at(-1).a.hidden);
   check('no unsolicited controls', result.writes.filter(r => r.label !== 'setup')
     .map(r => r.key + '/' + r.kind).join(',') === 'host/seek,device/vote,host/vote');
-  check('runtime', !result.errors.length);
-  result.ok = result.checks.every(r => r.passed);
-  if (!result.ok) process.exitCode = 1;
-} finally {
-  await cut(false).catch(() => {});
-  wake();
-  for (const [key, p] of [['device', device], ['host', host]]) {
-    result.events[key] = await events(p).catch(() => []);
-    await p.evaluate(() => {
-      window.qaRoom?.controller.abort();
-      delete window.qaRoom;
-      delete window.listeningQA;
-    }).catch(() => {});
-  }
-  await save();
-  await net.detach();
-  await chrome.close();
-  await mobile.close();
 }
