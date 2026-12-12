@@ -241,7 +241,27 @@ function renderSegments(group: HTMLElement) {
 }
 
 function TrackMenu({ owner }: { owner: HTMLElement }) {
+  // A closed ellipsis in a regular list has no visible glass. On WebView,
+  // painting a canvas for every one on scroll is especially expensive. Use
+  // the existing button until the first activation, then keep the real
+  // GlassMenu mounted for focus return until the row leaves the viewport.
+  const [mounted, setMounted] = useState(() => !document.documentElement.hasAttribute('data-tongpin-android')
+    || !!owner.closest('.tg-album-shelf'));
   const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (mounted) return;
+    const trigger = owner.querySelector<HTMLElement>('.tg-menu-fallback > :is(.tg-menu-trigger, summary)');
+    if (!trigger) return;
+    const activate = (event: Event) => {
+      if (event.defaultPrevented || !getGlassEngine() || owner.querySelector('.tg-menu-items[data-menu-open], details[open]')) return;
+      event.preventDefault();
+      trigger.blur();
+      setMounted(true);
+      setOpen(true);
+    };
+    trigger.addEventListener('click', activate);
+    return () => trigger.removeEventListener('click', activate);
+  }, [mounted, owner]);
   useEffect(() => {
     if (!open) return;
     const goBack = (event: Event) => {
@@ -252,6 +272,7 @@ function TrackMenu({ owner }: { owner: HTMLElement }) {
     window.addEventListener('tongpin:back', goBack, true);
     return () => window.removeEventListener('tongpin:back', goBack, true);
   }, [open]);
+  if (!mounted) return null;
   const actions = Array.from(owner.querySelectorAll<HTMLButtonElement>('.tg-menu-items button'));
   return <GlassMenu tempo="quick" open={open} onOpenChange={setOpen}>
     <GlassMenuTrigger className="tg-menu-trigger" aria-label={owner.dataset.menuLabel}>
