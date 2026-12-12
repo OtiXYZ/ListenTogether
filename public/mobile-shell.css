@@ -42,6 +42,8 @@
   height: auto;
   pointer-events: none;
 }
+/* Keep each page's header stacked with its own content while the pages slide. */
+.mobile-shell:has(> .ms-page-snapshot) > .ms-page { isolation: isolate; }
 .mobile-shell *, :is(.ms-sheet, .ms-queue-rail) * { box-sizing: border-box; }
 .mobile-shell button, :is(.ms-sheet, .ms-queue-rail) button {
   font-family: inherit;
