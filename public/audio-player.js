@@ -1488,7 +1488,7 @@ export class AudioPlayer {
     this.audio.load?.();
     this._kind = null;
     this._quality = null;
-    this._setStatus('recovering-source', { message: '正在恢复这首歌的音源…' });
+    this._setStatus('recovering-source', { message: '正在恢复这首歌的音源…', retryPending: delay > 0 });
     const recovery = { fresh, scope: state.scopeVersion };
     const current = () => this._sourceRecovery === recovery && generation === this._generation
       && this._readPlaybackState().currentId === trackId && this._readPlaybackState().scopeVersion === recovery.scope;
@@ -1504,7 +1504,11 @@ export class AudioPlayer {
     }, SOURCE_RECOVERY_TIMEOUT);
     recovery.deadline?.unref?.();
     if (delay > 0) {
-      recovery.retry = setTimeout(() => { if (current()) void this._loadTrack(trackId, null, quality, recovery); }, delay);
+      recovery.retry = setTimeout(() => {
+        if (!current()) return;
+        this._setStatus('recovering-source', { message: '正在恢复这首歌的音源…' });
+        if (current()) void this._loadTrack(trackId, null, quality, recovery);
+      }, delay);
       recovery.retry?.unref?.();
     } else void this._loadTrack(trackId, null, quality, recovery);
     return true;

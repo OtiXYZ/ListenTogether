@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { roomPreparationLabel, toggleRoomPlayback } from '../public/playback-actions.js';
+import { playbackControl, playbackNotice, roomPreparationLabel, toggleRoomPlayback } from '../public/playback-actions.js';
 
 const deferred = () => {
   let resolve;
@@ -58,6 +58,34 @@ test('a healthy playing room can still be paused without another audio start', a
   const result = await toggleRoomPlayback(f.client, f.player);
   assert.equal(result.action, 'pause');
   assert.deepEqual(f.calls, ['pause']);
+});
+
+test('both players stop only the waiting output, and a paused listener must follow before sharing playback', async () => {
+  for (const state of ['loading', 'recovering-source']) {
+    const f = fixture({ playbackScope: 'room', playing: true }, { state, kind: 'full' });
+    const status = f.player.getStatus();
+    f.client.pauseLocalRoom = () => { f.calls.push('local'); f.state.localRoomPaused = true; return true; };
+    assert.deepEqual(playbackControl(f.state, status), { label: '仅暂停本机', showPause: true, disabled: false });
+    assert.deepEqual(playbackControl({ track: { id: f.state.currentId }, solo: false, playing: true }, status),
+      playbackControl(f.state, status));
+    assert.match(playbackNotice(f.state, status), /只影响这台设备/);
+    assert.equal((await toggleRoomPlayback(f.client, f.player)).action, 'local-pause');
+    assert.equal(playbackControl(f.state, status).label, '跟回房间');
+    assert.equal((await toggleRoomPlayback(f.client, f.player)).reason, 'locally-paused');
+    assert.deepEqual(f.calls, ['local']);
+  }
+});
+
+test('solo recovery distinguishes retry, reconnect, and manual pause without room wording', async () => {
+  const f = fixture({ playbackScope: 'solo', playing: true }, { state: 'recovering-source', retryPending: true });
+  const status = f.player.getStatus();
+  assert.match(playbackNotice(f.state, status), /即将自动重试/);
+  assert.equal(playbackControl(f.state, status).label, '暂停');
+  assert.equal((await toggleRoomPlayback(f.client, f.player)).action, 'pause');
+  assert.deepEqual(f.calls, ['pause']);
+  f.state.connected = false;
+  assert.equal(playbackControl(f.state, status).disabled, true);
+  assert.doesNotMatch(playbackNotice(f.state, status), /房间/);
 });
 
 test('playback controls leave preparation and scheduled start on the shared timeline', async () => {

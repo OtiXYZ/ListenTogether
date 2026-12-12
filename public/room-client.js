@@ -424,6 +424,10 @@ export class RoomClient {
       startAt,
       startInMs,
       elapsed,
+      // The shared clock remains authoritative for sync and future seeks.
+      // UI progress stays at the last sample actually observed on this output.
+      outputElapsed: this._needsSoloTakeover() ? expectedPosition
+        : room.transition || startInMs || sample?.trackId !== room.current?.id ? 0 : sample?.observed ?? 0,
       expectedPosition,
       volume: this._volume,
       muted: this._muted,
@@ -478,7 +482,9 @@ export class RoomClient {
   /** The controller supplies observed media time; this never advances the room. */
   setAudioPosition(seconds, { trackId, active = true } = {}) {
     if (trackId !== this._room.current?.id || !Number.isFinite(seconds)) return;
-    this._audioPosition = { trackId, seconds: Math.max(0, seconds), active };
+    const position = Math.max(0, seconds);
+    const previous = this._audioPosition?.trackId === trackId ? this._audioPosition.observed : 0;
+    this._audioPosition = { trackId, seconds: position, active, observed: active ? position : previous };
   }
 
   _setListeningUser(username) {

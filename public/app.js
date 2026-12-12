@@ -867,6 +867,7 @@ function openPlayer({ fromMini = false } = {}) {
 async function playRoom() {
   if (state?.playing && !inSharedRoom()) soloPlayIntent = null;
   if (state?.recoveringSync && !state.connected) return store.pauseDuringSync();
+  if (state?.localRoomPaused) return toggleLocalRoomPause();
   if (state?.localSoloPaused) return store.resumeLocalSolo();
   if (state?.soloNeedsTakeover) {
     if (transferringSolo) return;
@@ -1209,7 +1210,7 @@ function updateWebMediaState(){
     track:{id:track.id,title:track.title,artist:track.artist,album:track.album,cover:track.cover},
     playing, connected:state.connected||playing,
     status:sameTrack?audioStatus.state:'',
-    position:hasPosition?media.currentTime:state.elapsed,
+    position:hasPosition?media.currentTime:state.outputElapsed,
     duration:Number(track.duration)||0,
     canSeek:Boolean(state.connected&&hasPosition&&audioStatus.kind==='full'&&(Number(track.duration)||0)>0),
     canNext:canSkipTrack(state),
@@ -1242,7 +1243,7 @@ function updateAndroidMediaState() {
   const status=playing?'playing':preparing||state.connected&&state.playing&&sameTrack&&['loading','recovering-source'].includes(audioStatus.state)?'buffering':'paused';
   const durationMs=Math.round((Number(track.duration)||0)*1000);
   const hasPosition=!preparing && sameTrack && audio.audio.readyState>=1;
-  const positionMs=Math.min(durationMs, Math.round(Math.max(0, hasPosition?audio.currentTime:state.elapsed)*1000));
+  const positionMs=Math.min(durationMs, Math.round(Math.max(0, hasPosition?audio.currentTime:state.outputElapsed)*1000));
   const data={
     title:String(track.title||'同频').slice(0,160), artist:String(track.artist||'').slice(0,160),
     album:String(track.album||'').slice(0,160), artwork:androidArtworkURL(track.cover), status, durationMs,

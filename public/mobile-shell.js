@@ -4,7 +4,7 @@ import { appPath, appURL } from './app-path.js';
 import { formatAudioQuality, isPlayingSharedAudio } from './audio-player.js';
 import { neteaseArtworkPath } from './track-artwork.js';
 import { memberVipBadges, renderTrackVip, trackVipBadge } from './vip-badges.js';
-import { canPauseDuringSync, hasPlaybackFailure, roomPreparationLabel } from './playback-actions.js';
+import { hasPlaybackFailure, playbackControl, playbackNotice, roomPreparationLabel } from './playback-actions.js';
 import { formatRoomActivity, libraryPlaylists, canRefreshPlaylist, PLAYLIST_REFRESH_FALLBACK } from './room-client.js';
 import { dismissDialog, openSlidingDialog } from './dialog-slide.js';
 import { VoteProgress, voteProgressMarkup } from './vote-progress.js';
@@ -1326,16 +1326,13 @@ export class MobileShell {
     const failed = !preparationLabel && hasPlaybackFailure(state.currentId, this.status);
     const feedback = this.root.querySelector('.ms-playback-feedback');
     if (feedback) feedback.hidden = !failed;
-    const subtitle = state.localSoloPaused ? (state.connected ? '本机已暂停 · 点播放接续' : '本机已暂停 · 正在重连…')
-      : state.localRoomPaused ? '本机已暂停'
-      : state.recoveringSync ? '正在恢复同步…'
-      : state.connected === false ? '连接已断开，正在重连…'
-      : state.soloNeedsTakeover ? '另一台设备 · 在这台继续听'
-      : preparationLabel || (failed ? '播放失败 · 点播放重试' : this.status.state === 'blocked' ? '点播放，开始收听'
-        : this.status.state === 'recovering-source' ? '正在恢复这首歌的音源…'
+    const notice = playbackNotice(state, this.status, true);
+    const subtitle = state.soloNeedsTakeover ? '另一台设备 · 在这台继续听'
+      : preparationLabel || notice || (failed ? '失败 · 点播放重试' : this.status.state === 'blocked' ? '点播放开始听'
         : this.status.state === 'loading' ? '正在获取音源…' : isPlayingSharedAudio(state, this.status) ? '正在使用会员增益' : track?.artist || '');
     const subtitleNode = mini.querySelector('.ms-mini-subtitle');
-    subtitleNode.textContent = subtitle;
+    if (subtitleNode.textContent !== subtitle) subtitleNode.textContent = subtitle;
+    subtitleNode.toggleAttribute('data-interrupted', Boolean(notice || failed));
     subtitleNode.hidden = !subtitle;
     const qualityStatus = this.status.currentId === state.currentId ? this.status : {};
     const qualityLabel = formatAudioQuality(qualityStatus, { compact: true });
@@ -1347,15 +1344,15 @@ export class MobileShell {
     qualityNode.dataset.lossless = String(qualityStatus.quality?.lossless === true);
     qualityNode.dataset.limited = String(qualityStatus.qualityLimited === true);
     const remoteSolo = state.soloNeedsTakeover;
-    const playing = !remoteSolo && !preparationLabel && this.status.currentId === state.currentId && this.status.state === 'playing';
+    const playing = !remoteSolo && !preparationLabel && !state.localRoomPaused && !state.localSoloPaused && state.playing
+      && this.status.currentId === state.currentId && this.status.state === 'playing';
     const play = this.root.querySelector('.ms-mini-play');
-    const localPause = canPauseDuringSync(state, this.status);
-    const showPause = !remoteSolo && !state.localSoloPaused && state.playing && (state.localRoomPaused || !['blocked', 'error'].includes(this.status.state));
-    const label = localPause ? '仅暂停本机' : state.soloNeedsTakeover ? '在这台继续听' : preparationLabel
-      || (this.status.state === 'blocked' && !state.localRoomPaused ? '开始收听' : this.inRoom ? (showPause ? '共享暂停' : '共享播放') : (showPause ? '暂停' : '播放'));
-    const playLabel = failed && !state.soloNeedsTakeover && !state.localRoomPaused ? '重试播放' : label;
-    if (play.getAttribute('aria-label') !== playLabel || !play.children.length) { play.innerHTML = icon(showPause && !preparationLabel ? 'pause' : 'play'); play.setAttribute('aria-label', playLabel); }
-    play.disabled = !track || (state.connected === false && !localPause) || (!state.soloNeedsTakeover && Boolean(preparationLabel));
+    const { label, showPause, disabled } = playbackControl(state, this.status);
+    if (play.getAttribute('aria-label') !== label || !play.children.length) {
+      play.innerHTML = icon(showPause ? 'pause' : 'play');
+      play.setAttribute('aria-label', label);
+    }
+    play.disabled = !track || disabled;
     play.setAttribute('aria-pressed', String(playing));
     const next = mini.querySelector('.ms-mini-next');
     const voted = this.inRoom && state.votes?.includes(state.user.username);
@@ -1382,7 +1379,8 @@ export class MobileShell {
     const miniSong = this.root.querySelector('.ms-mini-song');
     miniSong.disabled = !track;
     miniSong.setAttribute('aria-label', track ? `打开播放器：${track.title}` : '暂无播放歌曲');
-    this.root.querySelector('.ms-mini-progress i').style.width = `${track?.duration ? Math.min(100, Math.max(0, state.elapsed / track.duration * 100)) : 0}%`;
+    const elapsed = state.outputElapsed ?? state.elapsed;
+    this.root.querySelector('.ms-mini-progress i').style.width = `${track?.duration ? Math.min(100, Math.max(0, elapsed / track.duration * 100)) : 0}%`;
     this.root.querySelector('.ms-mini-art').classList.toggle('ms-mini-art-playing', playing);
   }
 
