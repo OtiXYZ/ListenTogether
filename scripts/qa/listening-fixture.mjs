@@ -1,8 +1,9 @@
 // Local-only full UI playback fixture. No credentials, music services or preview DB.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -30,6 +31,27 @@ export function createWave(duration, frequency, sampleRate = 8000) {
     wave.writeInt16LE(Math.round(180 * Math.sin(2 * Math.PI * t * frequency) * (0.9 - t % .5)), 44 + i * 2);
   }
   return wave;
+}
+
+// The default 8 kHz stream keeps endurance and low-bandwidth comparisons unchanged.
+export async function testAudio(seconds, mode) {
+  if (!mode || mode === 'wav') return undefined;
+  if (mode === 'wav44') {
+    return { tones: [220, 262, 330, 392].map(hz => createWave(seconds, hz, 44100)),
+      mime: 'audio/wav', format: 'WAV', bitrate: 44100 * 16 };
+  }
+  assert.equal(mode, 'aac', 'Use wav, wav44 or aac for the listening fixture');
+  const dir = await mkdtemp(join(tmpdir(), 'tongpin-continuity-'));
+  const tones = [];
+  try {
+    for (const hz of [220, 262, 330, 392]) {
+      const input = join(dir, hz + '.wav'), output = join(dir, hz + '.m4a');
+      await writeFile(input, createWave(seconds, hz, 44100));
+      execFileSync('/usr/bin/afconvert', ['-f', 'm4af', '-d', 'aac', input, output]);
+      tones.push(await readFile(output));
+    }
+    return { tones, mime: 'audio/mp4', format: 'AAC', bitrate: Math.round(tones[0].length * 8 / seconds) };
+  } finally { await rm(dir, { recursive: true, force: true }); }
 }
 
 export async function fixture({ source, duration = 220, count = 20, dbPath = ':memory:', port = 0, platform = 'bilibili', encoding,

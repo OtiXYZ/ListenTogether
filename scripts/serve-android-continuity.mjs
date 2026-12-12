@@ -1,7 +1,7 @@
 // Only for build-android-playback-fixture.sh. Usage:
 // node scripts/serve-android-continuity.mjs <QA-directory> [song-seconds]
 // Run verify-android-session.mjs to sign in, then verify-android-background.mjs.
-// Optional TONGPIN_QA_AUDIO=aac uses a 44.1 kHz AAC fixture (macOS afconvert).
+// Optional TONGPIN_QA_AUDIO=wav44 or aac selects 44.1 kHz WAV or AAC (macOS afconvert).
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -17,6 +17,7 @@ assert.ok(directory);
 assert.ok(Number.isInteger(+seconds) && +seconds >= 15 && +seconds <= 600);
 const duration = +seconds;
 const aac = process.env.TONGPIN_QA_AUDIO === 'aac';
+const rate = aac || process.env.TONGPIN_QA_AUDIO === 'wav44' ? 44100 : 8000;
 const extension = aac ? 'm4a' : 'wav';
 const key = await readFile(join(directory, 'fixture.key'));
 const cert = await readFile(join(directory, 'fixture.crt'));
@@ -30,7 +31,6 @@ const songs = platform => Array.from({ length: 12 }, (_, i) => {
 });
 
 function tone(hz) {
-  const rate = aac ? 44100 : 8000;
   const bytes = Buffer.alloc(44 + rate * 2 * duration);
   bytes.write('RIFF');
   bytes.writeUInt32LE(bytes.length - 8, 4);
@@ -77,7 +77,7 @@ const handler = createHandler({
     return {
       kind: 'full', expiresAt: Date.now() + 900_000,
       url: android + '/music/tone-' + index + '.' + extension,
-      quality: { level: 'standard', format: aac ? 'AAC' : 'WAV', bitrate: aac ? Math.round(waves[index].length * 8 / duration) : 128000 },
+      quality: { level: 'standard', format: aac ? 'AAC' : 'WAV', bitrate: aac ? Math.round(waves[index].length * 8 / duration) : rate * 16 },
     };
   },
 });
