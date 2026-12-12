@@ -483,6 +483,29 @@ test('fresh drift, a stalled decoder, clock steps and intent changes override po
   }
 });
 
+test('a restart across clock sampling loss does not hide later clock changes, stalls or missing evidence', () => {
+  for (const issue of ['target', 'stall', 'gap', 'buffer', 'settled', 'not buffered at restart']) {
+    const drift = new PlaybackDrift();
+    const input = { playing: true, targetBuffered: true, trusted: true };
+    const steady = { playbackRate: 1, seek: null };
+    assert.equal(drift.observe(0, 12, { ...input, force: true, paused: true, now: 0, hidden: true,
+      targetBuffered: issue !== 'not buffered at restart' }).seek, 12);
+    for (let now = 250; now <= 10000; now += 250) {
+      if (issue === 'gap' && now >= 6000 && now < 7500) continue;
+      const target = 12 + now / 1000;
+      const lag = issue === 'settled' && now === 6000 ? .01 : issue === 'stall' && now >= 6000 ? 1.25 : .75;
+      const observation = drift.observe(Math.max(12, target - lag), target, {
+        ...input, now, hidden: now < 1800, trusted: now < 500, targetBuffered: issue !== 'buffer' || now !== 6000,
+      });
+      assert.deepEqual(observation, steady);
+    }
+    const next = 22.25 + (issue === 'target' ? .35 : 0);
+    const actual = 22.25 - (issue === 'stall' ? 1.25 : .75);
+    assert.deepEqual(drift.observe(actual, next, { ...input, now: 10250 }), steady);
+    assert.equal(drift.observe(actual + 1, next + 1, { ...input, now: 11250 }).seek, next + 1, issue);
+  }
+});
+
 test('an automatic alignment can still recover from a second real stall during decoder startup', () => {
   const drift = new PlaybackDrift();
   const input = { playing: true, trusted: true, targetBuffered: true };
