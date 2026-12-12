@@ -426,6 +426,12 @@ export class AudioPlayer {
     return true;
   }
 
+  cancelRoomStart() {
+    if (!this._roomStart) return false;
+    this.finishRoomStart(this._roomStart);
+    return true;
+  }
+
   finishRoomStart(start) {
     if (!start || this._roomStart !== start) return;
     this._roomStart = null;

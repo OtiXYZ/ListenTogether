@@ -249,6 +249,7 @@ export class RoomClient {
     this._lastPollError = '';
     this._timer = null;
     this._polling = null;
+    this._transport = null;
     this._generation = 0;
     this._active = false;
     this._requests = new Set();
@@ -398,7 +399,9 @@ export class RoomClient {
       connected: this._connected,
       recoveringSync: this._recoveringSync(),
       clockTrusted: this._serverClock.trusted,
-      localRoomPaused: this._localRoomPaused || this._localSoloPaused,
+      // Mute this output as soon as Pause is requested, even behind a seek.
+      // The hold is temporary and never changes the saved local-room setting.
+      localRoomPaused: this._localRoomPaused || this._localSoloPaused || Boolean(this._transportBatch()?.pause),
       joinedRoomId: this._joinedRoom?.id ?? null,
       scopeChanging: this._scopeChanging,
       scopeVersion: this._scopeGeneration,
@@ -407,6 +410,7 @@ export class RoomClient {
 
   getState() {
     const room = this._room;
+    const transport = this._transportBatch();
     const serverNow = this._serverClock.now();
     const startAt = Number.isFinite(room.startAt) ? room.startAt : null;
     const startInMs = startAt === null ? 0 : Math.max(0, startAt - serverNow);
@@ -461,6 +465,8 @@ export class RoomClient {
       recoveringSync: this._recoveringSync(),
       localRoomPaused: this._localRoomPaused,
       localSoloPaused: this._localSoloPaused,
+      playPending: Boolean(!room.playing && transport?.play),
+      pausePending: Boolean(transport?.pause),
       playbackScope: this._soloFirst && !this._joinedRoom ? 'solo' : 'room',
       soloOutput: room.soloOutput || 'idle',
       soloNeedsTakeover: this._needsSoloTakeover(),
@@ -814,7 +820,8 @@ export class RoomClient {
   // No network write is safe while the latest playback version is unknown.
   // Only stop this output, and never infer a resume from connectivity alone.
   pauseDuringSync() {
-    if (!this._active || !this._user || this._connected || this._scopeChanging || !this._room.playing) return false;
+    if (!this._active || !this._user || this._connected || this._scopeChanging
+      || !(this._room.playing || this._transportBatch()?.play)) return false;
     if (this._joinedRoom) return this.pauseLocalRoom();
     if (!this._soloFirst || this._room.soloOutput !== 'local' || this._localSoloPaused) return false;
     this._localSoloPaused = true;
@@ -1049,6 +1056,7 @@ export class RoomClient {
     ++this._generation;
     if (this._soloFirst) ++this._scopeGeneration;
     this._active = false;
+    this._transport = null;
     this._joinedRoom = null;
     this._resetRoomNetwork();
     this._localSoloPaused = false;
@@ -1350,7 +1358,10 @@ export class RoomClient {
       if (action.action === 'replace-source') {
         if (error.status === 401 || inactivePlaybackSpace(error)) this._handleFailure(error);
       } else if (action.action !== 'ready' || error.status !== 409) this._handleFailure(error);
-      if (action.action === 'pause' && transientSyncFailure(error) && scope === this._scopeGeneration
+      // A pause queued behind a failed play/seek must survive the next
+      // snapshot even though sending a shared write is no longer safe.
+      const pausing = action.action === 'pause' || (['play', 'seek'].includes(action.action) && this._transportBatch()?.pause);
+      if (pausing && transientSyncFailure(error) && scope === this._scopeGeneration
         && session === this._generation && action.currentId === this._room.current?.id
         && action.playbackVersion === this._room.playbackVersion) this.pauseDuringSync();
       if (error.status === 409) this.refresh();
@@ -1367,10 +1378,66 @@ export class RoomClient {
     if (!Array.isArray(result?.tracks)) throw new ApiError('服务器没有返回歌曲来源，请重试。', { code: 'INVALID_RESPONSE' });
     return result.tracks;
   }
-  togglePlay() { return this._roomAction({ action: this._room.playing ? 'pause' : 'play' }); }
+  _transportBatch() {
+    const batch = this._transport;
+    if (!batch || !this._active || batch.scope !== this._scopeGeneration || batch.session !== this._generation
+      || batch.id !== this._room.current?.id || this._scopeChanging || this._needsSoloTakeover()) return null;
+    // An SSE snapshot can confirm this command just before its HTTP response.
+    const version = this._room.playbackVersion;
+    return version === batch.version || version === batch.version + 1 ? batch : null;
+  }
+
+  _transportAction(command) {
+    if (!this._connected || !this._room.current || this._scopeChanging || this._needsSoloTakeover()
+      || !Number.isSafeInteger(this._room.playbackVersion)) {
+      return this._roomAction(command);
+    }
+    // These three commands each advance playbackVersion. Never send another
+    // with the same version or replay it on a newer, unrelated timeline.
+    const batch = this._transportBatch() || {
+      scope: this._scopeGeneration, session: this._generation,
+      id: this._room.current.id, version: this._room.playbackVersion,
+    };
+    this._transport = batch;
+    const type = command.action;
+    if (batch[type]) {
+      // Only replace a seek that has not left this device yet.
+      if (type === 'seek') batch.seek.command.position = command.position;
+      return batch[type].promise;
+    }
+    const job = { command };
+    const send = previous => {
+      if (previous) {
+        const ack = previous.room;
+        if (this._transportBatch() !== batch || !this._connected || ack?.current?.id !== batch.id
+          || ack.playbackVersion !== batch.version + 1 || ack.playbackVersion !== this._room.playbackVersion
+          || this._localRoomPaused || this._localSoloPaused) {
+          throw new ApiError('播放状态已更新，请重新确认。', { code: 'stale-playback', status: 409 });
+        }
+        batch.version = ack.playbackVersion;
+      }
+      if (type === 'seek') delete batch.seek;
+      return this._roomAction(command);
+    };
+    batch[type] = job;
+    const request = batch.tail ? batch.tail.then(send) : send();
+    batch.tail = job.promise = request.finally(() => {
+      if (batch[type] === job) delete batch[type];
+      if (batch !== this._transport) return;
+      if (batch.tail === job.promise) this._transport = null;
+      if (type !== 'seek' && this._active && batch.session === this._generation && batch.scope === this._scopeGeneration) this._emit();
+    });
+    if (type !== 'seek') this._emit();
+    return job.promise;
+  }
+
+  togglePlay() {
+    const waiting = this._transportBatch();
+    return this._transportAction({ action: this._room.playing || waiting?.play || waiting?.pause ? 'pause' : 'play' });
+  }
   seek(position) {
     if (!Number.isFinite(position)) return Promise.reject(new ApiError('无效的播放进度。', { code: 'INVALID_POSITION' }));
-    return this._roomAction({ action: 'seek', position: Math.max(0, position) });
+    return this._transportAction({ action: 'seek', position: Math.max(0, position) });
   }
   addTrack(trackId, { pageId } = {}) { return this._roomAction({ action: 'enqueue', trackId, pageId }); }
   roomSuggestions(signal) { return this._request('/api/room-suggestions', { signal }, 10_000); }

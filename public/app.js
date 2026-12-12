@@ -839,6 +839,8 @@ function refreshLyricsPage() {
     userColor:state.members.find(member=>member.id===state.user.username)?.color,
     elapsed:state.elapsed,
     playing:state.playing && !state.soloNeedsTakeover,
+    playPending:state.playPending,
+    pausePending:state.pausePending,
     soloNeedsTakeover:state.soloNeedsTakeover,
     preparationLabel:roomPreparationLabel(state),
     volume:state.muted?0:state.volume,
@@ -1167,6 +1169,15 @@ function clearAndroidMediaState() {
 function pauseFromMediaControl() {
   soloPlayIntent = null;
   const current = store?.getState();
+  if (current?.playPending && current.connected && !current.localRoomPaused && !current.localSoloPaused) {
+    return store.togglePlay().catch(report);
+  }
+  if (current && !current.playing) {
+    // Pause can arrive while play() is waiting for decodable data, before
+    // there is a server request to follow with a matching pause.
+    audio?.cancelRoomStart();
+    return;
+  }
   if (!current?.playing || current.localRoomPaused || current.localSoloPaused || current.soloNeedsTakeover) return;
   if (!current.connected) return store.pauseDuringSync();
   // A pause/stop callback on a device which isn't rendering the shared song
@@ -1180,7 +1191,7 @@ function pauseFromMediaControl() {
 
 const webMedia = androidShell ? null : new WebMediaSession({ handlers: {
   onPlay:()=>{
-    if (!state?.connected) return;
+    if (!state?.connected || state.playPending || state.pausePending) return;
     if (state.localRoomPaused) toggleLocalRoomPause().catch(report);
     else if (state.localSoloPaused || !state.playing || ['blocked','error'].includes(audioStatus.state)) playRoom().catch(report);
   },
@@ -1204,7 +1215,7 @@ function updateWebMediaState(){
   const sameTrack=audioStatus.currentId===track.id;
   const media=audio?.audio;
   const preparing=Boolean(roomPreparationLabel(state));
-  const playing=Boolean(!preparing&&state.playing&&sameTrack&&audioStatus.state==='playing'&&media&&!media.paused&&(state.connected||state.recoveringSync));
+  const playing=Boolean(!preparing&&(state.playing||state.playPending)&&sameTrack&&audioStatus.state==='playing'&&media&&!media.paused&&(state.connected||state.recoveringSync));
   const hasPosition=Boolean(!preparing&&sameTrack&&media&&media.readyState>=1&&Number.isFinite(media.currentTime));
   webMedia.update({
     track:{id:track.id,title:track.title,artist:track.artist,album:track.album,cover:track.cover},
@@ -1237,7 +1248,7 @@ function updateAndroidMediaState() {
   const sameTrack=audioStatus.currentId===track.id;
   const preparing=Boolean(roomPreparationLabel(state));
   if (audioStatus.currentId && !sameTrack && !preparing) return;
-  const playing=!preparing && (state.connected||state.recoveringSync) && sameTrack && audioStatus.state==='playing' && !audio.audio.paused && state.playing;
+  const playing=!preparing && (state.connected||state.recoveringSync) && sameTrack && audioStatus.state==='playing' && !audio.audio.paused && (state.playing||state.playPending);
   // Publish after this device starts playback, including starts triggered by the room.
   if (!playing && !androidMediaState) return;
   const status=playing?'playing':preparing||state.connected&&state.playing&&sameTrack&&['loading','recovering-source'].includes(audioStatus.state)?'buffering':'paused';
@@ -1995,13 +2006,17 @@ function stopForUsageExit(){
 if (androidShell) {
   window.TongpinMediaCommand=async (action, positionMs)=>{
     const room=store?.getState();
-    if (!androidMediaState || androidMediaCommandPending || !room?.current || !audio) return;
+    if (!androidMediaState || !room?.current || !audio) return;
+    if (androidMediaCommandPending && (!['play','pause','seek'].includes(androidMediaCommandPending)
+        || !['pause','seek'].includes(action))) return;
+    if (action === 'play' && (room.playPending || room.pausePending)) return;
     if (!room.connected) {
       if (action === 'pause') pauseFromMediaControl();
       return;
     }
     if (action!=='next' && roomPreparationLabel(room)) return;
-    androidMediaCommandPending=true;
+    const ownsCommand = !androidMediaCommandPending;
+    if (ownsCommand) androidMediaCommandPending=action;
     try {
       const canRetry=['blocked','error'].includes(audio.getStatus().state);
       if (action==='play' && room.localRoomPaused) await toggleLocalRoomPause();
@@ -2011,7 +2026,7 @@ if (androidShell) {
       if (action==='previous' && room.playbackScope==='solo') await previousSoloTrack();
       if (action==='seek' && Number.isFinite(positionMs) && positionMs>=0) await store.seek(positionMs/1000);
     } catch (error) { report(error); }
-    finally { androidMediaCommandPending=false; }
+    finally { if (ownsCommand) androidMediaCommandPending=false; }
   };
   window.addEventListener('pagehide', () => { clearAndroidMediaState(); clearWebMediaState(); });
   // The topmost dialog follows its opening order, which can differ from DOM order.

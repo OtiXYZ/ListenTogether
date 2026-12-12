@@ -215,6 +215,96 @@ test('playback controls bind to current context while readiness preserves its ca
   } finally { client.disconnect(); }
 });
 
+test('slow seeks coalesce only unsent positions, carry the acknowledged version and preserve a pause', async t => {
+  const bodies = [];
+  let release;
+  const client = new RoomClient({ ...clientOptions, fetchImpl: async (_path, options) => {
+    if (options.method !== 'POST') return json(envelope());
+    const body = JSON.parse(options.body);
+    bodies.push(body);
+    if (bodies.length === 1) await new Promise(resolve => { release = resolve; });
+    const version = body.playbackVersion + 1;
+    return json(envelope({ room: room({ revision: version, playbackVersion: version,
+      position: body.position ?? 78, playing: body.action !== 'pause' }) }));
+  } });
+  t.after(() => client.disconnect());
+  await client.connect();
+  const first = client.seek(12);
+  const second = client.seek(42);
+  const last = client.seek(78);
+  const pause = client.togglePlay();
+  const repeated = client.togglePlay();
+  await flush();
+  assert.equal(client.getState().pausePending, true);
+  assert.equal(client.getPlaybackState().localRoomPaused, true);
+  assert.equal(bodies.length, 1);
+  release();
+  await Promise.all([first, second, last, pause, repeated]);
+  assert.deepEqual(bodies.map(b => [b.action, b.position, b.playbackVersion]),
+    [['seek', 12, 1], ['seek', 78, 2], ['pause', undefined, 3]]);
+  assert.equal(client.getState().playing, false);
+  assert.equal(client.getState().pausePending, false);
+  assert.equal(client.getPlaybackState().localRoomPaused, false);
+});
+
+test('a seek queued behind an old request never moves a new song or a newer remote timeline', async () => {
+  for (const song of [track, { ...track, id: 'qq:next' }]) {
+    let release;
+    const source = new Source();
+    const bodies = [];
+    const client = new RoomClient({ ...clientOptions, eventSourceFactory: () => source,
+      fetchImpl: async (_path, options) => {
+        if (options.method !== 'POST') return json(envelope());
+        bodies.push(JSON.parse(options.body));
+        await new Promise(resolve => { release = resolve; });
+        return json(envelope({ room: room({ revision: 2, playbackVersion: 2, position: 44 }) }));
+      } });
+    try {
+      await client.connect();
+      const first = client.seek(44);
+      const queued = client.seek(78);
+      await flush();
+      source.send('room', envelope({ room: room({ current: song, revision: 3, playbackVersion: 3, position: 5 }) }));
+      release();
+      await first;
+      await assert.rejects(queued, error => error.code === 'stale-playback');
+      assert.equal(bodies.length, 1);
+      assert.equal(client.getState().currentId, song.id);
+      assert.equal(client.getExpectedPosition(), 5);
+    } finally { client.disconnect(); }
+  }
+});
+
+test('a lost seek followed by pause holds only this listener through reconnection', async t => {
+  let release;
+  let time = 100_000;
+  const roomId = 'cba0b410-ca69-45bf-949d-2d46ae95b3c4';
+  const writes = [];
+  const client = new RoomClient({ ...clientOptions, soloFirst: true, fetchImpl: async (path, options) => {
+    const target = new URL(path, 'http://localhost');
+    if (target.pathname === '/api/spaces') return json({ room: { id: roomId, name: '房间' } });
+    const playbackScope = target.searchParams.get('space');
+    if (options.method !== 'POST') return json(envelope({ serverTime: ++time, playbackScope,
+      ...(playbackScope === 'room' ? { roomId } : {}) }));
+    writes.push(JSON.parse(options.body));
+    await new Promise(resolve => { release = resolve; });
+    return json({}, 503);
+  } });
+  t.after(() => client.disconnect());
+  await client.connect();
+  await client.joinRoom('fixture-room');
+  const seek = client.seek(20);
+  const pause = client.togglePlay();
+  await flush();
+  release();
+  await Promise.all([assert.rejects(seek), assert.rejects(pause)]);
+  await client.refresh();
+  assert.equal(writes.length, 1);
+  assert.equal(client.getState().connected, true);
+  assert.equal(client.getState().playing, true);
+  assert.equal(client.getState().localRoomPaused, true);
+});
+
 test('room preparation and scheduled start retain a zero timeline until the estimated server deadline', async () => {
   const source = new Source();
   let wallTime = 80_000;

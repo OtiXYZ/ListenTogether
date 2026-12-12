@@ -1356,7 +1356,7 @@ export class MobileShell {
     qualityNode.dataset.lossless = String(qualityStatus.quality?.lossless === true);
     qualityNode.dataset.limited = String(qualityStatus.qualityLimited === true);
     const remoteSolo = state.soloNeedsTakeover;
-    const playing = !remoteSolo && !preparationLabel && !state.localRoomPaused && !state.localSoloPaused && state.playing
+    const playing = !remoteSolo && !preparationLabel && !state.localRoomPaused && !state.localSoloPaused && (state.playing || state.playPending)
       && this.status.currentId === state.currentId && this.status.state === 'playing';
     const play = this.root.querySelector('.ms-mini-play');
     const { label, showPause, disabled } = playbackControl(state, this.status);

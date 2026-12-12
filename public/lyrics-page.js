@@ -720,7 +720,7 @@ export class LyricsPage {
     this.moreDialog.querySelector('[data-lp-more="feedback"]').hidden = this.preview || !this.callbacks.onFeedback
       || Boolean(preparationLabel) || !hasPlaybackFailure(track.id, status);
     this.$('[data-lp="more"]').hidden = !this.moreDialog.querySelector('.lp-more-actions button:not([hidden])');
-    this.$('.lp-progress').disabled = play.disabled || !connected || takeover || !(track.duration > 0);
+    this.$('.lp-progress').disabled = (play.disabled && !this.state.pausePending) || !connected || takeover || !(track.duration > 0);
     this.$('.lp-volume').hidden = !showVolumeSlider;
     const slider = this.$('#lp-volume');
     if (document.activeElement !== slider) slider.value = volume * 100;
