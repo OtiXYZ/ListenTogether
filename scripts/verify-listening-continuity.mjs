@@ -53,6 +53,15 @@ function observe(role, sample, now) {
   if (!sample.connected) session.offline++;
   for (const event of sample.events) {
     session.events[event.type] = (session.events[event.type] || 0) + 1;
+    if (event.type === 'ended' || (event.type === 'media-pause' && event.action === 'track-change' && event.time > .2)) {
+      clock.boundary ??= { end: event.at, via: event.type, lastPosition: event.time };
+    }
+    if (clock.boundary && event.type === 'loadstart') clock.boundary.load ??= event.at;
+    if (clock.boundary && event.type === 'canplay') clock.boundary.ready ??= event.at;
+    if (clock.boundary && event.type === 'playing') {
+      session.transitions.push({ ...clock.boundary, play: event.at, ms: event.at - clock.boundary.end });
+      clock.boundary = null;
+    }
     if (event.type === 'pause' && !event.ended && event.time > .2 && event.time < Number(duration) - .35) {
       session.midTrackPauses.push(event);
     }
@@ -91,7 +100,7 @@ try {
       i ? {} : { viewport: { width: 1320, height: 810 } });
     page.on('pageerror', e => report.exceptions.push({ role, name: e.name }));
     pages.push(page);
-    report.sessions[role] = { theme: materials[i], samples: 0, tracks: [], gapsMs: [], events: {}, interruptions: [],
+    report.sessions[role] = { theme: materials[i], samples: 0, tracks: [], gapsMs: [], transitions: [], events: {}, interruptions: [],
       outOfOrder: [], midTrackPauses: [], replays: [], wrongSpace: 0, offline: 0, wrongTheme: 0, wrongTitle: 0 };
     clocks.set(role, {});
     await page.evaluate(() => {
@@ -114,7 +123,7 @@ try {
         }
         return record(type, details);
       };
-      for (const type of ['pause', 'waiting', 'playing', 'stalled', 'seeking', 'ended', 'loadstart', 'error']) {
+      for (const type of ['pause', 'waiting', 'playing', 'canplay', 'stalled', 'seeking', 'ended', 'loadstart', 'error']) {
         document.addEventListener(type, e => {
           if (e.target.id !== 'client-audio') return;
           window.qaEvents.push({ type, at: Date.now(), time: e.target.currentTime, ended: e.target.ended });
@@ -150,6 +159,7 @@ try {
   report.pair = { sampleCount: drift.length, p95Ms: p95(drift), maxMs: Math.round(Math.max(0, ...drift)) };
   report.passed = !report.exceptions.length && drift.length > Number(seconds) && Object.values(report.sessions).every(session =>
     !session.midTrackPauses.length && !session.interruptions.length && !session.replays.length && !session.wrongSpace && !session.offline &&
+    session.gapsMs.every(ms => ms <= 2000) && session.transitions.every(t => t.ms <= 2000) &&
     !session.outOfOrder.length && !session.wrongTitle && !session.wrongTheme && session.lastDecodedAt > Number(seconds) - 2 &&
     session.tracks.length > Math.floor(Number(seconds) / (Number(duration) + 2)));
   await save('report.json', report);
