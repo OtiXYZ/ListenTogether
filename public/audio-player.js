@@ -129,6 +129,7 @@ const METADATA_PROGRESS_LIMIT_MS = 15_000;
 const RESOLVE_RETRY_DELAY = 2_100;
 const ALTERNATE_TIMEOUT = 20_000;
 const ALTERNATE_RETRY = 15_000;
+const UPGRADE_WARMUP = 2_000;
 const HANDOFF_TOLERANCE = .12;
 const PRELOAD_SEEK_LEAD = 1.5;
 const AUDIO_HANDOFF_MS = 75;
@@ -282,6 +283,10 @@ export class AudioPlayer {
         if (this._kind !== 'full' || ['error', 'blocked'].includes(this._status.state)) { this._pause('playback-guard'); return; }
         this._buffering = false;
         this._bufferingSince = null;
+        // Let the requested stream start before opening another decoder.
+        if (this._sourceRequestQuality === 'standard') {
+          this._alternateRetryAt = Math.max(this._alternateRetryAt, Date.now() + UPGRADE_WARMUP);
+        }
         const state = this._readPlaybackState();
         if (state.playing && !this._ending && (state.connected !== false || this._canHoldRoomAudio(state))) {
           this._playbackActivated = true;
@@ -703,6 +708,7 @@ export class AudioPlayer {
     const alternate = this._alternate;
     if (!alternate) return;
     this._alternate = null;
+    alternate.release?.();
     alternate.controller.abort();
     clearTimeout(alternate.timer);
     clearTimeout(alternate.handoffTimer);
@@ -766,6 +772,33 @@ export class AudioPlayer {
     }, ALTERNATE_TIMEOUT);
     alternate.timer.unref?.();
     const quality = preference ?? (tier === 'lossless' ? this._effectiveQuality(false) : 'standard');
+    // Concurrent speculative FLAC downloads can fill the shared HTTP/2
+    // receive window and starve room events or a second tab's first play.
+    // Only the optional upgrade contends. A busy tab keeps the standard
+    // stream for this song. Never queue upgrades behind earlier intents.
+    if (tier === 'lossless') {
+      try {
+        const locks = this.audio.ownerDocument?.defaultView?.navigator?.locks;
+        if (locks?.request) {
+          void locks.request('tongpin-auto-lossless', { ifAvailable: true }, lock => {
+            if (this._alternate !== alternate) return;
+            if (!lock) return this._discardAlternate(Infinity);
+            return new Promise(resolve => {
+              alternate.release = resolve;
+              this._loadAlternate(alternate, quality);
+            });
+          }).catch(() => {
+            if (this._alternate === alternate) this._discardAlternate(Infinity);
+          });
+          return;
+        }
+      } catch { /* Some WebViews restrict the Locks API. Keep the normal buffered handoff. */ }
+    }
+    this._loadAlternate(alternate, quality);
+  }
+
+  _loadAlternate(alternate, quality) {
+    const { tier, trackId } = alternate;
     void this.client.resolveTrack(trackId, { signal: alternate.controller.signal, quality }).then(resolved => {
       if (this._alternate !== alternate || this._currentId !== trackId) return;
       const metadata = qualitySnapshot(resolved.quality);
@@ -930,6 +963,7 @@ export class AudioPlayer {
       previous.removeAttribute('id');
     }
     this._alternate = null;
+    alternate.release?.();
     clearTimeout(alternate.timer);
     clearTimeout(alternate.handoffTimer);
     this._upgradedThisTrack ||= alternate.tier === 'lossless';
