@@ -402,3 +402,65 @@ test('an ended failure does not loop or retry mutations, and a newer seek restar
     assert.equal(player.getStatus().state, 'playing');
   } finally { player.destroy(); }
 });
+
+test('buffered decoder restart cost does not trigger a repeating correction cycle', () => {
+  for (const startup of [true, false]) for (const lag of [.39, .65, 1.42]) {
+    const drift = new PlaybackDrift();
+    const base = startup ? 0 : 31;
+    const input = { playing: true, trusted: true, targetBuffered: true };
+    assert.equal(drift.observe(startup ? 0 : 10, base, { ...input, now: 0, force: true }).seek, startup ? null : 31);
+    for (let now = 250; now <= 20_000; now += 250) {
+      const actual = base + Math.max(0, now / 1000 - lag);
+      assert.deepEqual(drift.observe(actual, base + now / 1000, { ...input, now }), { playbackRate: 1, seek: null });
+    }
+    assert.equal(drift.observe(50, 16, { ...input, now: 20_001, force: true }).seek, 16);
+  }
+});
+
+test('fresh drift, a stalled decoder, clock steps and intent changes override post-seek observations', () => {
+  for (const signal of ['stopped', 'clock', 'untrusted', 'paused', 'gap', 'unbuffered', 'creep', 'settled']) {
+    const drift = new PlaybackDrift();
+    const input = { playing: true, trusted: true, targetBuffered: true };
+    const observe = (now, lag, options) => drift.observe(10 + now / 1000 - lag, 10 + now / 1000, { ...input, now, ...options });
+    assert.equal(observe(0, 5, { force: true }).seek, 10);
+    for (let now = 250; now <= 5000; now += 250) {
+      assert.equal(observe(now, Math.min(now / 1000, .7)).seek, null);
+    }
+    if (signal === 'paused') {
+      assert.equal(observe(5250, .7, { playing: false }).seek, 15.25);
+      continue;
+    }
+    if (signal === 'clock') {
+      assert.equal(drift.observe(14.55, 21, { ...input, now: 5250 }).seek, null);
+      assert.equal(drift.observe(15.55, 22, { ...input, now: 6250 }).seek, 22);
+      continue;
+    }
+    let at = 5250;
+    if (signal === 'untrusted') observe(at, .7, { trusted: false });
+    if (signal === 'unbuffered') observe(at, .7, { targetBuffered: false });
+    if (signal === 'settled') observe(at, .04);
+    if (signal === 'gap') at = 7000;
+    if (signal === 'creep') {
+      for (let n = 1; n < 6; n++) {
+        assert.equal(observe(at, .7 + .03 * n).seek, null);
+        at += 250;
+      }
+    }
+    const lag = signal === 'creep' || signal === 'stopped' ? .95 : .7;
+    assert.equal(observe(at, lag).seek, null);
+    assert.equal(observe(at + 1000, signal === 'stopped' ? lag + 1 : lag).seek, 11 + at / 1000, signal);
+  }
+});
+
+test('an automatic alignment can still recover from a second real stall during decoder startup', () => {
+  const drift = new PlaybackDrift();
+  const input = { playing: true, trusted: true, targetBuffered: true };
+  assert.equal(drift.observe(0, 5, { ...input, now: 0 }).seek, null);
+  assert.equal(drift.observe(1, 6, { ...input, now: 1000 }).seek, 6);
+  let retried;
+  for (let now = 1250; now <= 5200; now += 250) {
+    const correction = drift.observe(6, 5 + now / 1000, { ...input, now });
+    if (correction.seek !== null) retried = now;
+  }
+  assert.equal(retried, 5000);
+});
