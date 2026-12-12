@@ -1,21 +1,25 @@
 // node scripts/verify-listening-pcm.mjs <checkout> <receipt.json> [chromium|webkit]
+// TONGPIN_QA_AUDIO=wav44 (44.1 kHz WAV) or aac (macOS afconvert). Default WAV is 8 kHz.
 // Check the decoded signal before the OS mixer. Never capture system or microphone audio.
 // The test fixture generates a different sine wave for each track on the same origin.
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
-import { browserFor, fixture, playing, queue, start, joinPair } from './qa/listening-fixture.mjs';
+import { browserFor, fixture, playing, queue, start, joinPair, testAudio } from './qa/listening-fixture.mjs';
 
 const [source, output, engine = 'chromium'] = process.argv.slice(2);
 assert.ok(source && output);
+const duration = 40;
+const encoding = await testAudio(duration, process.env.TONGPIN_QA_AUDIO);
 let outage = false;
-const site = await fixture({ source, count: 4, duration: 40, requestHook(req, res) {
+const site = await fixture({ source, count: 4, duration, encoding, requestHook(req, res) {
   if (!outage || req.method !== 'GET' || !req.url.startsWith('/api/room?space=solo')) return false;
   res.writeHead(503, { 'Content-Type': 'application/json' });
   res.end('{"error":{"code":"fixture-outage","message":"fixture"}}');
   return true;
 } });
 const browser = await browserFor(engine);
-const result = { engine, version: browser.version(), monitors: [], checks: [], passed: false };
+const result = { engine, version: browser.version(), format: encoding?.format || 'WAV',
+  sampleRate: encoding ? 44100 : 8000, monitors: [], checks: [], passed: false };
 const save = () => writeFile(output, JSON.stringify(result, null, 2) + '\n');
 async function meter(page, who) {
   const info = await page.evaluate(async () => {

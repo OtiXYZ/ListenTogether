@@ -6,12 +6,10 @@
  * Playwright must be installed or TONGPIN_PLAYWRIGHT must point to playwright/index.mjs.
  */
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { appendFile, mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
-import { browserFor, createWave, fixture, joinPair, playing, queue, start } from './qa/listening-fixture.mjs';
+import { browserFor, fixture, joinPair, playing, queue, start, testAudio } from './qa/listening-fixture.mjs';
 
 const [source, destination, seconds = '3660', duration = '220', engine = 'chromium'] = process.argv.slice(2);
 assert.ok(['chromium', 'webkit', 'mixed'].includes(engine));
@@ -21,27 +19,14 @@ const out = resolve(destination);
 await mkdir(out, { recursive: true });
 const save = (name, data) => writeFile(resolve(out, name), JSON.stringify(data, null, 2) + '\n');
 const p95 = values => values.length ? Math.round(values.toSorted((a,b) => a-b)[Math.ceil(.95 * values.length)-1]) : null;
-async function aac(seconds) {
-  const dir = await mkdtemp(resolve(tmpdir(), 'tongpin-continuity-'));
-  const tones = [];
-  try {
-    for (const hz of [220, 262, 330, 392]) {
-      const input = resolve(dir, hz + '.wav'), output = resolve(dir, hz + '.m4a');
-      await writeFile(input, createWave(seconds, hz, 44100));
-      execFileSync('/usr/bin/afconvert', ['-f', 'm4af', '-d', 'aac', input, output]);
-      tones.push(await readFile(output));
-    }
-    return { tones, mime: 'audio/mp4', format: 'AAC', bitrate: Math.round(tones[0].length * 8 / seconds) };
-  } finally { await rm(dir, { recursive: true, force: true }); }
-}
-const encoding = process.env.TONGPIN_QA_AUDIO === 'aac' ? await aac(Number(duration)) : undefined;
+const encoding = await testAudio(Number(duration), process.env.TONGPIN_QA_AUDIO);
 const browser = await browserFor(engine === 'mixed' ? 'chromium' : engine);
 const guestBrowser = engine === 'mixed' ? await browserFor('webkit') : browser;
 const lab = await fixture({ source, duration: Number(duration), encoding });
 const roles = ['host', 'guest', 'solo'];
 const materials = process.env.TONGPIN_REVERSE_THEMES ? ['glass', 'classic', 'classic'] : ['classic', 'glass', 'glass'];
 const report = { requestedSeconds: Number(seconds), trackSeconds: Number(duration), engine, browser: browser.version(),
-  guestBrowser: guestBrowser.version(), format: encoding?.format || 'WAV',
+  guestBrowser: guestBrowser.version(), format: encoding?.format || 'WAV', sampleRate: encoding ? 44100 : 8000,
   startedAt: null, elapsedSeconds: 0, sessions: {}, exceptions: [], sampleGaps: [] };
 const pages = [];
 const drift = [];
