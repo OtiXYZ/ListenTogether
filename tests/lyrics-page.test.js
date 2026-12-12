@@ -145,6 +145,24 @@ test('immersive artwork falls back to the scoped proxy and stops after the place
   page.recoverArtwork(image);
 });
 
+test('immersive artwork waits for the new image and ignores stale load and error events', () => {
+  const page = Object.create(LyricsPage.prototype);
+  const image = { complete: true, naturalWidth: 200, currentSrc: 'https://example.com/a.jpg', dataset: {} };
+  page.requestArtwork(image, 'https://example.com/b.jpg');
+  assert.equal(image.dataset.artworkPending, '');
+  image.complete = false;
+  page.showLoadedArtwork(image);
+  page.recoverArtwork(image);
+  assert.equal(image.src, 'https://example.com/b.jpg');
+  assert.equal(image.dataset.artworkPending, '');
+  image.currentSrc = image.src;
+  image.complete = true;
+  page.showLoadedArtwork(image);
+  page.recoverArtwork(image);
+  assert.equal(image.dataset.artworkPending, undefined);
+  assert.equal(image.src, 'https://example.com/b.jpg');
+});
+
 test('immersive artwork with no proxy falls back to the placeholder', () => {
   const page = Object.create(LyricsPage.prototype);
   const image = {
