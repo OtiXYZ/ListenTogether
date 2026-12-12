@@ -12,7 +12,7 @@ import { GlassMenu, GlassMenuContent, GlassMenuItem, GlassMenuTrigger } from '..
 
 const actions = 'button, a[href], summary, [role="button"], [role="menuitem"], [role="tab"]';
 const fields = 'input:not([type="hidden"]), select, textarea';
-const docks = '.ms-mini, .ms-tabs, .lp-transport, .listening-track-meta, .tg-mini-transport, .tg-queue-modes';
+const docks = '.ms-mini, .ms-tabs, .lp-transport, .tg-mini-transport, .tg-queue-modes';
 const panels = 'dialog:not(.lyrics-page, .ms-profile-dialog, .playback-settings-screen), #toast';
 const segments = '.search-scope-tabs[role="tablist"]';
 const menus = '[data-tp-track-menu]';
@@ -251,7 +251,8 @@ function TrackMenu({ owner }: { owner: HTMLElement }) {
     <GlassMenuTrigger className="tg-menu-trigger" aria-label={owner.dataset.menuLabel}>
       <span aria-hidden="true">⋯</span>
     </GlassMenuTrigger>
-    <GlassMenuContent className="tg-track-menu-popup" align="end" aria-label={owner.dataset.menuLabel}>
+    <GlassMenuContent className="tg-track-menu-popup" align="end" aria-label={owner.dataset.menuLabel}
+      data-track-menu-owner={owner.dataset.tpTrackMenu}>
       {actions.map(button => <GlassMenuItem
         className="tg-track-menu-item" key={button.title} disabled={button.disabled} onSelect={() => button.click()}
       >{button.title}</GlassMenuItem>)}

@@ -15,7 +15,7 @@
   color: var(--theme-muted);
   font-size: 14px;
 }
-.listening-search svg, .listening-track-meta button svg {
+.listening-search svg {
   width: 18px;
   height: 18px;
   flex-shrink: 0;
@@ -118,45 +118,8 @@
 .listening-track .listening-copy .ms-source {
   flex-shrink: 0;
 }
-.listening-track-meta {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-}
-.listening-track-meta .listening-queue-add {
-  display: grid;
-  place-items: center;
-  width: 36px;
-  height: 44px;
-  flex: none;
-  border-radius: 50%;
-  color: var(--theme-accent);
-}
 @media (max-width: 520px) {
-  .mobile-shell .listening-track:has(> .listening-track-meta > button:nth-child(3)) {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0;
-    padding-block: 3px;
-    contain-intrinsic-block-size: auto 116px;
-  }
-  .mobile-shell .listening-track:has(> .listening-track-meta > button:nth-child(3)) > .listening-track-play {
-    min-height: 54px;
-    padding-block: 2px 0;
-  }
-  .mobile-shell .listening-track:has(> .listening-track-meta > button:nth-child(3)) .listening-copy {
-    gap: 2px;
-  }
-  .mobile-shell .listening-track:has(> .listening-track-rank):has(> .listening-track-meta > button:nth-child(3)) {
-    grid-template-columns: 24px minmax(0, 1fr);
-    column-gap: 6px;
-  }
-  .mobile-shell .listening-track:has(> .listening-track-meta > button:nth-child(3)) > .listening-track-rank {
-    grid-row: 1 / 3;
-    align-self: start;
-    margin-block-start: 28px;
-  }
-  .mobile-shell .listening-track:has(> .listening-track-meta > button:nth-child(3)) .listening-copy strong {
+  .listening-track:not(.tg-album-shelf *) .listening-copy strong {
     display: -webkit-box;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
@@ -165,21 +128,6 @@
     font-size: 16px;
     font-weight: 680;
     line-height: 1.35;
-  }
-  .mobile-shell .listening-track-meta:has(> button:nth-child(3)) {
-    justify-self: start;
-    /* Align the first icon with the song text while keeping the larger hit target. */
-    margin-inline-start: 50px;
-    gap: 0;
-  }
-  .mobile-shell .listening-track-meta .listening-queue-add {
-    width: 44px;
-    height: 44px;
-    color: var(--theme-muted);
-  }
-  .mobile-shell .listening-track-meta .listening-queue-add svg {
-    width: 16px;
-    height: 16px;
   }
 }
 .listening-home .listening-continue {
@@ -539,7 +487,6 @@
 .listening-room-code-hint { margin: 0; color: var(--theme-muted); font-size: 12px; }
 @media (hover: hover) {
   .listening-home .listening-search:hover, .listening-track .listening-track-play:hover,
-  .listening-track-meta .listening-queue-add:hover,
   .listening-platform-grid .listening-platform-card:hover { border-color: var(--tile-accent); }
 }
 @media (min-width: 1150px) {
@@ -785,9 +732,25 @@ tongpin-glass-menu { display: block; }
 }
 .tg-track-actions .tg-menu-trigger:focus-visible,
 .tg-menu-fallback summary:focus-visible { outline: 2px solid var(--theme-accent); outline-offset: 3px; }
-.tg-track-actions:has(> tongpin-glass-menu > button):not(:has(.tg-menu-fallback[open], .tg-menu-items[data-menu-open])) > .tg-menu-fallback,
-.tg-track-actions:has(.tg-menu-fallback[open], .tg-menu-items[data-menu-open]) > tongpin-glass-menu { display: none; }
+.tg-track-actions:has(> tongpin-glass-menu > button):not(:has(.tg-menu-fallback:is([open], :focus-within), .tg-menu-items[data-menu-open])) > .tg-menu-fallback,
+.tg-track-actions:has(.tg-menu-fallback:is([open], :focus-within), .tg-menu-items[data-menu-open]) > tongpin-glass-menu { display: none; }
 .tg-track-actions .tg-menu-trigger[data-glass-tone="light"] { color: #15202d; }
+.tg-track-actions:not(.tg-album-shelf *) :is(.tg-menu-trigger, summary) {
+  width: 44px;
+  height: 44px;
+  border: 0;
+  background: transparent;
+  color: var(--theme-muted);
+  backdrop-filter: none;
+  --glass-tint: var(--theme-panel);
+}
+.tg-track-actions:not(.tg-album-shelf *) :is(.tg-menu-trigger, summary):is(:hover, :focus-visible, [aria-expanded="true"]) {
+  background: var(--theme-soft);
+  color: var(--theme-ink);
+}
+.tg-track-actions:not(.tg-album-shelf *) .tg-menu-trigger:not(:is(:hover, :focus-visible, :active, [aria-expanded="true"], [data-glass-morphing])) > canvas {
+  opacity: 0;
+}
 @media (hover: hover) and (pointer: fine) {
   .tg-album-shelf .listening-track .tg-track-actions { opacity: .85; }
   .tg-album-shelf .listening-track:is(:hover, :focus-within) .tg-track-actions { opacity: 1; }
@@ -815,18 +778,23 @@ tongpin-glass-menu { display: block; }
 .tg-menu-items[data-menu-open] { visibility: visible; }
 .tg-album-shelf .tg-track-actions:has(> details[open]) { position: relative; inset: auto; margin-top: 8px; }
 details.tg-menu-fallback .tg-menu-items { margin-top: 6px; }
-.tg-menu-items > button {
+.tg-menu-items > button, .mobile-shell .tg-menu-items > button {
   display: flex;
   align-items: center;
   justify-content: flex-start;
   gap: 6px;
-  min-height: 36px;
+  min-height: 40px;
+  height: auto;
   width: 100%;
+  margin: 0;
   padding-inline: 8px;
+  border-radius: 8px;
+  color: inherit;
   text-align: start;
   white-space: nowrap;
 }
 .tg-menu-items > button:focus-visible { outline: 2px solid var(--theme-accent); outline-offset: -2px; }
+.tg-menu-items > button:not(:disabled):hover { background: var(--theme-soft); }
 .tg-menu-items svg { width: 14px; height: 14px; }
 .tg-home .listening-platform-card {
   height: auto;

@@ -171,22 +171,6 @@ dialog[data-tp-glass-control="panel"]::backdrop { background-color: color-mix(in
 .mobile-shell .ms-mini-controls .ms-mini-queue { inline-size: 40px; block-size: 40px; }
 .mobile-shell .ms-tabs > button:not(.ms-tab-active) > tongpin-glass-pane { opacity: .24; }
 .mobile-shell .ms-tabs > button:not(.ms-tab-active):is(:hover, :focus-visible) > tongpin-glass-pane { opacity: .74; }
-.listening-track-meta[data-tp-glass-control] {
-  --tp-coat: var(--tp-glass-panel);
-  --tp-coat-line: color-mix(in srgb, var(--tp-glass-line) 65%, transparent);
-  border-radius: 23px;
-  gap: 0;
-}
-.listening-track-meta[data-tp-glass-control] > button {
-  border-radius: 50%;
-}
-.listening-track-meta[data-tp-glass-control] > button > tongpin-glass-pane { opacity: 0; }
-.listening-track-meta[data-tp-glass-control] > button:is(:hover, :focus-visible, :active, [aria-pressed="true"]) > tongpin-glass-pane { opacity: .85; }
-@media (max-width: 520px) {
-  .mobile-shell .listening-track-meta:has(> button:nth-child(3)) > tongpin-glass-pane {
-    display: none;
-  }
-}
 .lyrics-page {
   --tp-glass-fill: color-mix(in srgb, var(--lp-color-1) 78%, var(--lp-white));
   --tp-glass-panel: var(--lp-color-2);

@@ -951,7 +951,7 @@ function openSaveTrack(trackId) {
   const track=trackById(trackId);
   if (!track) return;
   const choices=state.playlists.filter(list=>list.platform==='custom');
-  openDialog('info',`${dialogHeader('info','存到歌单')}<form class="dialog-body solo-save-form" id="solo-save-form" data-track-id="${esc(trackId)}" data-scope-version="${state.scopeVersion}">
+  return openDialog('info',`${dialogHeader('info','存到歌单')}<form class="dialog-body solo-save-form" id="solo-save-form" data-track-id="${esc(trackId)}" data-scope-version="${state.scopeVersion}">
     <p>《${esc(track.title)}》</p>
     <label for="solo-save-destination">选择歌单</label>
     <select class="text-input" id="solo-save-destination" name="destination">${choices.map(list=>
@@ -1718,6 +1718,7 @@ function openBilibiliTool(mode, id) {
   closeDialogs();
   bilibiliLibrary?.destroy();
   bilibiliLibrary = new BilibiliLibrary(store, { mode, track, silenceMainAudio: () => audio?.silenceForPreview() });
+  return bilibiliLibrary.dialog;
 }
 function openSettings() {
   if (!inSharedRoom()) return;
