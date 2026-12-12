@@ -1335,7 +1335,7 @@ export class AudioPlayer {
     // The element can reach its end before the queued pause/ended events.
     // Calling play() in that window replays the OLD song from zero. A real
     // replay, seek or repeat first aligns the decoder to the new position.
-    if (this.audio.ended) return null;
+    if (this.audio.ended && (!Number.isFinite(this.audio.duration) || this.currentTime >= this.audio.duration - .25)) return null;
     if (this._destroyed || this._ending || this._sourceRecovery || !this._url || this._kind !== 'full' || this._playPromise || this._readPlaybackState().connected === false || ['blocked', 'error'].includes(this._status.state)) return this._playPromise;
     if (this._holdForRoomStart(this._readPlaybackState())) return null;
     if (!this.audio.paused && !this.audio.ended) { if (!this._buffering) this._setStatus('playing'); return Promise.resolve(true); }
