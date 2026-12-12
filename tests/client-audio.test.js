@@ -498,7 +498,7 @@ class FakeClient {
 }
 
 test('a silent stream with no media error recovers locally once, including a stalled initial load', async t => {
-  for (const kind of ['waiting', 'initial', 'frozen', 'seek']) await t.test(kind, async t => {
+  for (const kind of ['waiting', 'initial', 'frozen', 'seek', 'paused-seek']) await t.test(kind, async t => {
     let now = 0;
     const client = new FakeClient({ playing: true, connected: true, playbackVersion: 2 });
     const audio = new FakeAudio();
@@ -512,8 +512,9 @@ test('a silent stream with no media error recovers locally once, including a sta
     await flush();
     if (kind === 'initial') audio.currentTime = 0;
     audio.readyState = kind === 'frozen' ? 4 : kind === 'initial' ? 0 : 2;
-    audio.seeking = kind === 'seek';
+    audio.seeking = kind === 'seek' || kind === 'paused-seek';
     if (kind !== 'frozen') audio.dispatchEvent(new Event('waiting'));
+    if (kind === 'paused-seek') audio.pause();
     player._checkStall();
     now += 4999;
     player._checkStall();
@@ -540,6 +541,41 @@ test('a silent stream with no media error recovers locally once, including a sta
     assert.equal(player.getStatus().code, 'MEDIA_STALLED');
     assert.deepEqual(client.calls.map(([action]) => action), ['resolve', 'resolve']);
     assert.equal(audio.paused, true);
+  });
+});
+
+test('an expired background connection waits for foreground or user control and respects newer state', async t => {
+  for (const end of ['unlock', 'open', 'pause', 'local-pause', 'next']) await t.test(end, async t => {
+    const client = new FakeClient({ playing: true, connected: true, playbackVersion: 2, queue: [] });
+    const audio = new FakeAudio();
+    const visibilityTarget = new EventTarget();
+    visibilityTarget.hidden = true;
+    const player = new AudioPlayer(client, { audio, visibilityTarget, syncInterval: 0 });
+    t.after(() => player.destroy());
+    await flush();
+    assert.equal(audio.plays, 1);
+    client.emit({ connected: false });
+    assert.equal(audio.paused, true);
+    player.deferBackgroundResume();
+    assert.equal(player.getStatus().code, 'AWAITING_FOREGROUND');
+    client.emit({ connected: true, expectedPosition: 51, playbackVersion: 3,
+      playing: end !== 'pause', localRoomPaused: end === 'local-pause',
+      ...(end === 'next' ? { current: track2, currentId: track2.id } : {}) });
+    await flush();
+    assert.equal(audio.paused, true);
+    assert.equal(audio.plays, 1);
+    if (end === 'unlock') assert.equal(await player.unlock(), true);
+    else {
+      visibilityTarget.hidden = false;
+      visibilityTarget.dispatchEvent(new Event('visibilitychange'));
+    }
+    await flush();
+    const remainsPaused = end === 'pause' || end === 'local-pause';
+    assert.equal(audio.paused, remainsPaused);
+    assert.equal(audio.plays, remainsPaused ? 1 : 2);
+    if (!remainsPaused) assert.equal(audio.currentTime, 51);
+    assert.equal(player.getStatus().currentId, end === 'next' ? track2.id : track.id);
+    assert.ok(client.calls.every(([action]) => action === 'resolve'));
   });
 });
 
