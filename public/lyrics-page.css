@@ -377,6 +377,9 @@ html.lyrics-leaving .lyrics-page[open] { pointer-events:none; }
   padding: 0;
   margin: 0;
 }
+@media (max-width: 479px) {
+  .playback-effects-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .playback-effects-options label, .playback-effect-switch, .playback-effect-range {
   display: flex;
   border: 1px solid var(--theme-line, #ddd6ca);
