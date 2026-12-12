@@ -145,6 +145,13 @@
 .listening-home .listening-search + .listening-continue {
   margin-block-start: 14px;
 }
+/* On Android WebView a continuation card can leave stale tiles from the
+   chart on top of the songs during reverse scroll. Isolate just these two
+   adjacent sections, not every track or the whole scrolling page. */
+html[data-tongpin-android] .ms-home-page > .listening-home:has(.listening-continue)
+  > :is(.listening-platform-music, [data-home-shelf="for-you"]) {
+  will-change: transform;
+}
 .listening-continue .listening-copy { flex: 1; }
 .listening-continue-icon {
   display: grid;
