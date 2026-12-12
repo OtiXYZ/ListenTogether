@@ -48,16 +48,16 @@ export function playbackNotice(state, status, compact = false) {
   const room = state.playbackScope === 'room' || state.solo === false;
   if (state.soloNeedsTakeover || state.preparationLabel || state.transition || state.startInMs) return '';
   if (state.localRoomPaused || state.localSoloPaused) {
-    if (state.connected === false) return compact ? '已暂停 · 重连中' : '本机已暂停，重连后可手动接续';
+    if (state.connected === false) return compact ? '已暂停 · 重连' : '本机已暂停，重连后可手动接续';
     if (state.localRoomPaused) return compact ? '已暂停 · 跟回' : '本机已暂停，点播放跟回房间';
     return compact ? '已暂停 · 接续' : '本机已暂停，点播放接续当前进度';
   }
   if (state.connected === false) {
     if (status?.state === 'disconnected' && canPauseDuringSync(state, status)) {
-      return compact ? '重连中 · 可暂停' : '重连后会自动接续，点暂停可取消本机接续';
+      return compact ? '待自动接续' : '重连后会自动接续，点暂停取消';
     }
     if (state.recoveringSync && status?.state === 'playing') {
-      return compact ? '继续播放 · 重连中' : '正在恢复同步，暂用本机缓冲播放';
+      return compact ? '在播 · 重连中' : '正在恢复同步，暂用本机缓冲播放';
     }
     return compact ? '正在重连…' : room ? '房间连接中断，正在重连…' : '连接中断，正在重连…';
   }

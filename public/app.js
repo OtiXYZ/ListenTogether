@@ -2471,10 +2471,21 @@ document.addEventListener('load', event => {
   else void applyHomeCoverContrast(image, path);
 }, true);
 window.addEventListener('resize', () => refreshHomeCoverContrast(document));
+// The fallback itself must decode with the network off. A missing src with
+// a CSS background still draws a broken-image badge in some WebViews.
+const offlineRecord = 'data:image/svg+xml,' + encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+  + '<rect width="64" height="64" fill="#869299" fill-opacity=".13"/>'
+  + '<circle cx="32" cy="32" r="26" fill="#24282c"/><circle cx="32" cy="32" r="20" stroke="#42474d" fill="none"/>'
+  + '<circle cx="32" cy="32" r="10" fill="#e67f55"/><circle cx="32" cy="32" r="2" fill="#fff9ec"/></svg>');
 document.addEventListener('error', event => {
   const image = event.target;
   // Both layers belong to the immersive player's scoped artwork retry.
-  if (!(image instanceof HTMLImageElement) || image.matches('.lp-art, .lp-art-haze') || image.closest('.platform-auth-dialog') || image.src === appURL('assets/favicon.svg')) return;
+  if (!(image instanceof HTMLImageElement) || image.matches('.lp-art, .lp-art-haze') || image.closest('.platform-auth-dialog') || image.src === offlineRecord) return;
+  if (image.src === appURL('assets/favicon.svg')) {
+    if (image.hasAttribute('data-artwork-track')) image.src = offlineRecord;
+    return;
+  }
   if (image.parentElement?.classList.contains('listening-platform-photo')) {
     image.parentElement.hidden = true;
     image.closest('.listening-platform-card')?.removeAttribute('data-has-cover');
