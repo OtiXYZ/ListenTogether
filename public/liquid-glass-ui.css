@@ -341,6 +341,15 @@ html[data-tongpin-glass] .mobile-shell .ms-room-header > .ms-header {
   background: var(--theme-panel);
 }
 .tg-track-menu-popup .tg-track-menu-item { min-height: 44px; padding-inline: 10px; font-size: 13px; color: inherit; }
+.tg-track-menu-item .tg-track-menu-icon { display: inline-flex; pointer-events: none; }
+.tg-track-menu-item .ms-icon {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.tg-track-menu-popup .tg-track-menu-item:is([data-disabled], [aria-disabled="true"]) { opacity: .55; }
 .tg-track-menu-popup [data-highlighted] { background: var(--theme-tint); }
 .tg-mini-transport[data-tp-glass-control] {
   --tp-coat: var(--tg-soft);

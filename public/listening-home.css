@@ -803,6 +803,13 @@ details.tg-menu-fallback .tg-menu-items { margin-top: 6px; }
 .tg-menu-items > button:focus-visible { outline: 2px solid var(--theme-accent); outline-offset: -2px; }
 .tg-menu-items > button:not(:disabled):hover { background: var(--theme-soft); }
 .tg-menu-items svg { width: 14px; height: 14px; }
+.mobile-shell .tg-menu-items > .ms-track-like.ms-liked { color: inherit; }
+.mobile-shell .tg-menu-items > .ms-track-like.ms-liked .ms-icon,
+.tg-track-menu-popup .tg-track-menu-item[data-liked] .ms-icon {
+  color: color-mix(in srgb, #c78269 80%, var(--theme-ink));
+  fill: currentColor;
+  stroke: currentColor;
+}
 .tg-home .listening-platform-card {
   height: auto;
   min-height: 94px;

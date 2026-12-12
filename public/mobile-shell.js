@@ -1220,7 +1220,7 @@ export class MobileShell {
         ? `<button type="button" class="ms-icon-button ms-track-action" data-ms-action="playlist-remove-track" data-ms-id="${escape(id)}" data-ms-playlist-id="${escape(customPlaylistId)}" ${menuItem}
             aria-label="从歌单移除：${title}" title="从歌单移除" ${offline ? 'disabled' : ''}>${icon('trash')}${caption('从歌单移除')}</button>` : '';
       const playNext = !this.inRoom && !current ? `<button type="button" class="ms-icon-button ms-track-next" data-ms-action="play-next"
-        data-ms-id="${escape(id)}" ${menuItem} aria-label="下一首播放：${title}" title="${nextLabel}"
+        data-ms-id="${escape(id)}" ${menuItem} aria-label="${nextLabel}：${title}" title="${nextLabel}"
         ${offline || isNext ? 'disabled' : ''}>${icon('play-next')}${caption(nextLabel)}</button>` : '';
       const save = !queued && !this.inRoom && this.callbacks.onSaveTrack ? `<button type="button" class="ms-icon-button ms-track-save" data-ms-action="save-track"
         data-ms-id="${escape(id)}" ${menuItem} aria-label="存到歌单：${title}" title="存到歌单" aria-haspopup="dialog"
