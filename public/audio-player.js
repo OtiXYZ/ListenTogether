@@ -1082,7 +1082,11 @@ export class AudioPlayer {
     this._wasLocallyPaused = state.localRoomPaused === true;
     if (this._sourceRecovery && this._sourceRecovery.scope !== state.scopeVersion) this._finishSourceRecovery();
     if (!connected && this._canHoldRoomAudio(state)) {
-      this._drift.reset();
+      const target = this.client.getExpectedPosition();
+      this._drift.hold(this.currentTime, target, {
+        now: this._monotonicNow(), trusted: state.clockTrusted !== false,
+        targetBuffered: bufferedAhead(this.audio, target) >= .25,
+      });
       this._discardAlternate();
       this._setRate(1);
       this._observeTime();
