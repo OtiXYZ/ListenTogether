@@ -98,6 +98,7 @@ const TRANSITION_TIMEOUT_MS = 8_000;
 const TRANSITION_LEAD_MS = 750;
 const SOLO_READY_LEAD_MS = 200;
 const SOLO_DECODER_TAIL_MS = 1800;
+const HISTORY_REQUEST_MS = 10_000;
 const ROOM_NETWORK_HEADER = 'X-Tongpin-Room-Network';
 
 function stopSharing(offers, sidHash, platform) {
@@ -1221,6 +1222,12 @@ function confirmedSoloEnd(state, data, sidHash, device, now) {
   if (marker && marker.track?.id === data.trackId && marker.version === data.playbackVersion) {
     return !marker.output || ownsSoloOutput(marker.output, sidHash, device) ? marker.track : null;
   }
+  // A short track can finish while the previous history request is still
+  // in flight. Require an earlier accepted ended command on this output.
+  if (ownsSoloOutput(state.soloDevice, sidHash, device) && state.soloPlayback?.decoderEnds?.some(end =>
+    end.id === data.trackId && end.version === data.playbackVersion && end.at <= now && now - end.at <= HISTORY_REQUEST_MS)) {
+    return [state.current, ...(state.recent || [])].find(track => track?.id === data.trackId) || null;
+  }
   if (state.current?.id !== data.trackId || state.playbackVersion !== data.playbackVersion || !state.playing
       || (state.soloDevice && !ownsSoloOutput(state.soloDevice, sidHash, device))) return null;
   // Public track durations and the decoded media can differ slightly.
@@ -1409,7 +1416,10 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
       prepareRoomDraw(state, random);
     } else if (data.action === 'takeover') {
       if (!device) bad('solo-transfer-unavailable', '此设备暂时无法接续播放。', 409);
-      if (!ownsSoloOutput(state.soloDevice, sidHash, device)) delete state.soloPlayback.sleepAfter;
+      if (!ownsSoloOutput(state.soloDevice, sidHash, device)) {
+        delete state.soloPlayback.sleepAfter;
+        delete state.soloPlayback.decoderEnds;
+      }
       state.soloDevice = { sidHash, device };
       state.position = elapsed(state, now);
       state.playing = Boolean(state.current && !state.queueFinished);
@@ -1515,6 +1525,13 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
       if (data.currentId !== state.current?.id || (!Object.hasOwn(data, 'playbackVersion') && data.revision !== row.revision)) bad('stale-playback', '歌曲状态已更新。', 409);
       if (!state.playing || !state.current || elapsed(state, now) < (state.current.duration || Infinity)) bad('not-ended', '歌曲尚未播放完毕。', 409);
       const previousId = state.current.id;
+      if (solo && device && data.decoderEnd === true && data.playbackVersion === state.playbackVersion) {
+        const prior = state.soloPlayback.decoderEnds || [];
+        state.soloPlayback.decoderEnds = [
+          { id: previousId, version: state.playbackVersion, at: now },
+          ...prior.filter(end => now - end.at <= HISTORY_REQUEST_MS),
+        ].slice(0, 8);
+      }
       reconcilePlayback(state, now, random);
       skipped = state.current.id !== previousId;
     } else if (data.action === 'rename') {

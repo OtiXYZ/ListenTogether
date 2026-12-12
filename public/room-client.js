@@ -216,8 +216,7 @@ export class RoomClient {
     this._resolvePublicQQ = resolvePublicQQ;
     this._soloFirst = soloFirst;
     this._soloListenVersion = 0;
-    this._historySequence = 0;
-    this._acceptedHistory = 0;
+    this._historyWrite = null;
     this._deviceId = deviceId;
     this._syncListeningStats = syncListeningStats;
     this._joinedRoom = null;
@@ -1600,18 +1599,28 @@ export class RoomClient {
     return { ok: true, ...data };
   }
   async recordHistory(trackId, playbackVersion) {
-    const sequence = ++this._historySequence;
+    const session = this._generation, scope = this._scopeGeneration;
     const soloEnd = this._soloFirst && !this._joinedRoom && Number.isSafeInteger(playbackVersion);
     const body = soloEnd ? { trackId, playbackVersion } : { trackId };
-    const data = await this._request('/api/history', { method: 'POST', body });
-    // Responses can now cross a second, short song. Keep the newer list.
-    if (sequence < this._acceptedHistory) return { ok: true, history: this._library.history };
-    this._acceptedHistory = sequence;
-    if (Number.isSafeInteger(data.soloListenVersion)) this._soloListenVersion = Math.max(this._soloListenVersion, data.soloListenVersion);
-    this._library.history = data.history || [];
-    this._rebuildCatalog();
-    this._emit();
-    return { ok: true, ...data };
+    // A request that *arrives* after the next one can reorder the saved
+    // list even if the UI rejects its stale reply. Order these writes only,
+    // without blocking playback or retrying a failed predecessor.
+    const save = async () => {
+      if (session !== this._generation || scope !== this._scopeGeneration) {
+        throw new ApiError('播放环境已更新，请重试。', { code: 'SESSION_CHANGED' });
+      }
+      const data = await this._request('/api/history', { method: 'POST', body });
+      if (Number.isSafeInteger(data.soloListenVersion)) this._soloListenVersion = Math.max(this._soloListenVersion, data.soloListenVersion);
+      this._library.history = data.history || [];
+      this._rebuildCatalog();
+      this._emit();
+      return { ok: true, ...data };
+    };
+    const prior = this._historyWrite;
+    const task = prior?.session === session && prior.scope === scope ? prior.task.then(save, save) : save();
+    this._historyWrite = { session, scope, task };
+    try { return await task; }
+    finally { if (this._historyWrite?.task === task) this._historyWrite = null; }
   }
   async refreshLibrary() {
     // Discard stale reads when background imports and playlist edits overlap.
