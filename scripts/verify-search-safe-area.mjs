@@ -87,7 +87,7 @@ try {
       return { title: store.getState().current?.title, paused: a.paused, elapsed: a.currentTime,
         decoded: a.currentSrc ? new URL(a.currentSrc).pathname.split('/')[1] : null };
     });
-    for (const mode of ['new-query', 'reopen', 'rapid']) {
+    for (const mode of ['new-query', 'reopen', 'rapid', 'back-to-first', 'system-pause']) {
       await reset();
       let release, started;
       const first = new Promise(resolve => { started = resolve; });
@@ -107,11 +107,16 @@ try {
       const match = url => url.pathname === '/api/room';
       await page.route(match, intercept);
       try {
-        await play(mode === 'new-query' ? 4 : mode === 'reopen' ? 6 : 1);
+        await play(mode === 'new-query' ? 4 : mode === 'reopen' ? 6 : mode === 'back-to-first' ? 8 : 1);
         await Promise.race([first, page.waitForTimeout(1500)]);
         if (mode === 'rapid') {
           await play(2);
           if (await input.isVisible()) await play(3);
+        } else if (mode === 'back-to-first') {
+          await play(9);
+          if (await input.isVisible()) await play(8);
+        } else if (mode === 'system-pause') {
+          await page.evaluate(() => window.listeningQA().webMedia.handlers.onPause());
         } else {
           if (mode === 'reopen') await reset();
           await input.fill('新的查询');
@@ -122,10 +127,12 @@ try {
       await page.waitForTimeout(1800);
       const selected = await active();
       const stays = await input.isVisible() && await input.inputValue() === '新的查询';
-      const valid = mode === 'rapid'
+      const valid = mode === 'system-pause' ? selected.paused && await input.isVisible()
+        : mode === 'back-to-first' ? selections.length === 1 && await closed() && selected.title === '连续播放 8' && selected.decoded === '7'
+        : mode === 'rapid'
         ? selections.length === 2 && await closed() && selected.title === '连续播放 3' && selected.decoded === '2'
         : stays && selections.length === 1 && selected.title === (mode === 'reopen' ? '连续播放 6' : '连续播放 4');
-      verify(mode, valid && !selected.paused && selected.elapsed > 0, { selections, stays, ...selected });
+      verify(mode, valid && (mode === 'system-pause' || !selected.paused && selected.elapsed > 0), { selections, stays, ...selected });
       await page.unroute(match, intercept);
       await save();
     }
