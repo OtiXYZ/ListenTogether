@@ -137,8 +137,15 @@
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: 0;
-    padding-block: 4px;
-    contain-intrinsic-block-size: auto 110px;
+    padding-block: 3px;
+    contain-intrinsic-block-size: auto 116px;
+  }
+  .mobile-shell .listening-track:has(> .listening-track-meta > button:nth-child(3)) > .listening-track-play {
+    min-height: 54px;
+    padding-block: 2px 0;
+  }
+  .mobile-shell .listening-track:has(> .listening-track-meta > button:nth-child(3)) .listening-copy {
+    gap: 2px;
   }
   .mobile-shell .listening-track:has(> .listening-track-rank):has(> .listening-track-meta > button:nth-child(3)) {
     grid-template-columns: 24px minmax(0, 1fr);
@@ -161,7 +168,8 @@
   }
   .mobile-shell .listening-track-meta:has(> button:nth-child(3)) {
     justify-self: start;
-    margin-inline-start: 64px;
+    /* Align the first icon with the song text while keeping the larger hit target. */
+    margin-inline-start: 50px;
     gap: 0;
   }
   .mobile-shell .listening-track-meta .listening-queue-add {
