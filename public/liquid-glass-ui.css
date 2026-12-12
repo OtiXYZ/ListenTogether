@@ -63,7 +63,9 @@ tongpin-glass-pane {
 }
 [data-tp-glass-control="action"]:is(:disabled, [aria-disabled="true"]) > tongpin-glass-pane { opacity: .48; }
 [data-tp-glass-control="action"].ms-mini-song:disabled > tongpin-glass-pane { opacity: 0; }
-[data-tp-glass-control]:is([data-tp-glass-control="panel"], [data-tp-glass-control="dock"], .tg-feature-play, .listening-search):has(> tongpin-glass-pane[data-glass-ready]) {
+/* A toast changes width with each message. Keep its contrasting fill behind
+   the glass while WebKit resizes and presents the next canvas frame. */
+[data-tp-glass-control]:where(:not(#toast)):is([data-tp-glass-control="panel"], [data-tp-glass-control="dock"], .tg-feature-play, .listening-search):has(> tongpin-glass-pane[data-glass-ready]) {
   background-color: transparent !important;
   border-color: transparent !important;
 }
