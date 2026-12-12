@@ -1,4 +1,4 @@
-// node scripts/verify-solo-end-history.mjs <checkout> <report.json> [chromium|webkit] [normal|slow|late]
+// node scripts/verify-solo-end-history.mjs <checkout> <report.json> [chromium|webkit] [normal|slow|late] [WAV seconds]
 // Six real, unaccelerated songs. Skip the first and let the remaining five
 // finish. In the slow lane keep the first *response*, after the server has
 // committed it. In the late lane hold the request before it reaches storage.
@@ -10,11 +10,16 @@ import { browserFor, fixture, playing, queue, start } from './qa/listening-fixtu
 const [source, output, engine = 'chromium', mode = 'normal'] = process.argv.slice(2);
 assert.ok(source && output);
 assert.ok(['normal', 'slow', 'late'].includes(mode));
-const duration = 5;
+// Provider results store whole seconds. Exercise both sides of the rounding
+// boundary with 5.54 and 6.46 seconds of actual WAV data, catalogued as 6.
+const duration = Number(process.argv[6] || '5');
+assert.ok(Number.isFinite(duration) && duration >= 4 && duration <= 7);
 const count = 6;
 const browser = await browserFor(engine);
 const lab = await fixture({ source, duration, count });
+for (const track of lab.tracks) track.duration = Math.round(duration);
 const report = { engine, browser: browser.version(), mode, duration, count, events: [], errors: [],
+  catalogSeconds: Math.round(duration), endedResponses: [],
   requests: [], confirmed: [], advance: [], observations: [], expected: lab.tracks.slice(1).map(t => t.id).reverse(), passed: false };
 const save = () => writeFile(output, JSON.stringify(report, null, 2) + '\n');
 try {
@@ -22,6 +27,12 @@ try {
   await queue(page, count);
   page.on('pageerror', e => report.errors.push(e.name));
   page.on('response', async response => {
+    const request = response.request();
+    if (new URL(response.url()).pathname === '/api/room' && request.method() === 'POST' && request.postDataJSON()?.action === 'ended') {
+      const { playbackVersion, decodedDurationMs } = request.postDataJSON();
+      report.endedResponses.push({ at: Date.now(), status: response.status(), playbackVersion, decodedDurationMs });
+      return;
+    }
     if (new URL(response.url()).pathname !== '/api/history') return;
     const data = await response.json().catch(() => null);
     if (Number.isInteger(data?.soloListenVersion)) report.confirmed.push(data.soloListenVersion);
@@ -92,6 +103,7 @@ try {
   const requests = report.requests.map(r => r.id);
   const ended = report.events.filter(e => e.type === 'ended' && e.ended).map(e => e.id);
   report.checks = {
+    accepted: report.endedResponses.length === count - 1 && report.endedResponses.every(e => e.status === 200),
     confirmed: JSON.stringify(report.confirmed) === JSON.stringify(report.requests.map(r => r.version)),
     allEnded: equals(ended), sentOnce: equals(requests), noFalseSkip: !requests.includes(lab.tracks[0].id),
     localOrder: equals(report.local.toReversed()), persisted: equals(report.reopened.toReversed()),
