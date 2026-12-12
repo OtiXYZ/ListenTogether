@@ -1151,6 +1151,11 @@ function pauseFromMediaControl() {
   const current = store?.getState();
   if (!current?.playing || current.localRoomPaused || current.localSoloPaused || current.soloNeedsTakeover) return;
   if (!current.connected) return store.pauseDuringSync();
+  // A pause/stop callback on a device which isn't rendering the shared song
+  // must not interrupt everyone else, or let a retry undo that local pause.
+  const status = audio?.getStatus();
+  if (current.playbackScope === 'room' && (status?.currentId !== current.currentId
+    || status?.state !== 'playing' || audio.audio.paused)) return store.pauseLocalRoom();
   // A platform pause is never a request to unlock or retry a failed source.
   return store.togglePlay().catch(report);
 }
