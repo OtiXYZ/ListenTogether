@@ -1593,6 +1593,29 @@ test('public metadata can validate offline without playing and reconnect uses th
   player.destroy();
 });
 
+test('a completed solo queue stays at the decoded end until an explicit backward seek or restart', async t => {
+  const client = new FakeClient({ playing: true, connected: true, soloOutput: 'local', playbackVersion: 4 });
+  const audio = new FakeAudio();
+  const player = new AudioPlayer(client, { audio, syncInterval: 0 });
+  t.after(() => player.destroy());
+  await flush();
+  Object.assign(audio, { duration: 100.46, currentTime: 100.46, paused: true, ended: true });
+  audio.dispatchEvent(new Event('ended'));
+  await flush();
+  client.emit({ soloFinishedNaturally: true, expectedPosition: 100, playing: false, playbackVersion: 5 });
+  client.emit({ volume: .3 });
+  assert.equal(audio.currentTime, 100.46);
+  assert.equal(audio.paused, true);
+  assert.equal(client.calls.filter(([event]) => event === 'ended').length, 1);
+  client.emit({ soloFinishedNaturally: false, expectedPosition: 35, playbackVersion: 6 });
+  assert.equal(audio.currentTime, 35);
+  assert.equal(audio.paused, true);
+  client.emit({ playing: true, expectedPosition: 0, playbackVersion: 7 });
+  await flush();
+  assert.equal(audio.currentTime, 0);
+  assert.equal(audio.paused, false);
+});
+
 test('measured duration only accompanies the actual end of a local rounded-up solo track', async t => {
   for (const [soloOutput, duration, position, expected] of [
     ['local', 99.54, 99.54, 99540], ['local', 99.5, 99.5, 99500],
