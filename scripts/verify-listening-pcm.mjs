@@ -1,5 +1,6 @@
 // node scripts/verify-listening-pcm.mjs <checkout> <receipt.json> [chromium|webkit]
 // TONGPIN_QA_AUDIO=wav44 (44.1 kHz WAV) or aac (macOS afconvert). Default WAV is 8 kHz.
+// TONGPIN_QA_EARLY_METER=1 attaches before playback to control for analyser warm-up.
 // Check the decoded signal before the OS mixer. Never capture system or microphone audio.
 // The test fixture generates a different sine wave for each track on the same origin.
 import assert from 'node:assert/strict';
@@ -9,6 +10,7 @@ import { browserFor, fixture, playing, queue, start, joinPair, testAudio } from 
 const [source, output, engine = 'chromium'] = process.argv.slice(2);
 assert.ok(source && output);
 const duration = 40;
+const earlyMeter = process.env.TONGPIN_QA_EARLY_METER === '1';
 const encoding = await testAudio(duration, process.env.TONGPIN_QA_AUDIO);
 let outage = false;
 const site = await fixture({ source, count: 4, duration, encoding, requestHook(req, res) {
@@ -18,7 +20,7 @@ const site = await fixture({ source, count: 4, duration, encoding, requestHook(r
   return true;
 } });
 const browser = await browserFor(engine);
-const result = { engine, version: browser.version(), format: encoding?.format || 'WAV',
+const result = { engine, version: browser.version(), earlyMeter, format: encoding?.format || 'WAV',
   sampleRate: encoding ? 44100 : 8000, monitors: [], checks: [], passed: false };
 const save = () => writeFile(output, JSON.stringify(result, null, 2) + '\n');
 async function meter(page, who) {
@@ -75,9 +77,10 @@ async function sample(page, stage, frequency, count = 4) {
 try {
   const solo = await site.open(browser, '音频独听', 'glass');
   await queue(solo, 3);
+  if (earlyMeter) await meter(solo, 'solo');
   await start(solo);
   await playing(solo);
-  await meter(solo, 'solo');
+  if (!earlyMeter) await meter(solo, 'solo');
   await solo.waitForTimeout(350);
   await sample(solo, 'before', 220);
   for (let i = 0; i < 3; i++) {
@@ -109,9 +112,11 @@ try {
   const guest = await site.open(browser, '音频乙', 'glass');
   await joinPair(host, guest);
   await queue(host, 3);
+  const meterPair = () => Promise.all([meter(host, 'host'), meter(guest, 'guest')]);
+  if (earlyMeter) await meterPair();
   await start(host);
   await Promise.all([host, guest].map(p => playing(p)));
-  await Promise.all([meter(host, 'host'), meter(guest, 'guest')]);
+  if (!earlyMeter) await meterPair();
   await host.waitForTimeout(450);
   const pair = (label, a, b) => Promise.all([sample(host, 'host-' + label, a), sample(guest, 'guest-' + label, b)]);
   await pair('first', 220, 220);
