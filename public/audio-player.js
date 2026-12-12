@@ -144,14 +144,16 @@ function resolvedMediaURL(value) {
   return url;
 }
 
-function bufferedAhead(media, position = media.currentTime) {
+function bufferedAhead(media, position = media.currentTime, unknown = 0) {
   try {
-    for (let index = 0; index < media.buffered.length; index++) {
-      const end = media.buffered.end(index);
-      if (media.buffered.start(index) <= position + .05 && end >= position) return end - position;
+    const ranges = media.buffered;
+    if (!ranges?.length) return unknown;
+    for (let index = 0; index < ranges.length; index++) {
+      const end = ranges.end(index);
+      if (ranges.start(index) <= position + .05 && end >= position) return end - position;
     }
-  } catch { /* Detached media can invalidate a buffered range. */ }
-  return 0;
+    return 0;
+  } catch { return unknown; } // Detached media can invalidate a buffered range.
 }
 
 /** Keep one active media element for the shared timeline and its playback events. */
@@ -174,6 +176,8 @@ export class AudioPlayer {
     this.client = client;
     this.audio = audio || new Audio();
     this._drift = new PlaybackDrift();
+    this._intentSeek = null;
+    this._seekWait = null;
     this._monotonicNow = monotonicNow;
     this._resolvePublicAudioURL = resolvePublicAudioURL;
     this.audio.preload = 'metadata';
@@ -264,6 +268,8 @@ export class AudioPlayer {
       canplay: () => this._canPlay(),
       timeupdate: () => this._observeTime(),
       progress: () => {
+        // WebKit sometimes reports seeked before receiving the target bytes.
+        if (this._seekWait && this._intentSeek && !this.audio.seeking) this._settleSeek();
         // Before metadata, Chrome may download for over 12s at 144 kb/s
         // while reporting zero buffered ranges. Only credit this very load.
         const sample = this._stallSample;
@@ -282,7 +288,9 @@ export class AudioPlayer {
       },
       seeked: () => {
         const state = this._readPlaybackState();
+        if (this._seekWait && !this.audio.seeking) this._seekWait.landed = this.currentTime;
         if (this._needsAlignment) this._sync(state);
+        else this._settleSeek();
         // Chromium can fire only seeked if the final solo snapshot pauses
         // the element before the seek reaches its end. Require BOTH clocks.
         if (this.audio.ended && !state.playing && state.soloFinishedNaturally) void this._handleEnded();
@@ -594,6 +602,16 @@ export class AudioPlayer {
   }
 
   _setStatus(state, extra = {}) {
+    // WebKit can report seeked and HAVE_FUTURE_DATA with the clock frozen
+    // outside every buffered range. Until this output actually advances,
+    // keep the local pause action instead of pausing the entire room.
+    const seek = this._seekWait;
+    if (seek && state === 'playing') {
+      if (seek.media === this.audio && seek.generation === this._generation && seek.key === this._playbackKey
+        && (this.audio.seeking || this.audio.readyState < 3 || this.currentTime < (seek.landed ?? seek.target) + .03)) {
+        state = 'loading';
+      } else this._seekWait = null;
+    }
     const weakNetworkReason = this._sourceRequestQuality === 'standard' && this.usesWeakNetwork()
       ? '弱网优化正在播放标准音质。' : '';
     const next = {
@@ -1074,6 +1092,10 @@ export class AudioPlayer {
     else this.audio.volume = normalizedVolume(volume, this._loudnessDb, this._normalizeLoudness);
     this.audio.muted = muted;
     const connected = state.connected !== false;
+    if (!connected || state.localRoomPaused || !state.playing) {
+      this._intentSeek = null;
+      this._seekWait = null;
+    }
     if (state.localRoomPaused) {
       this._drift.reset();
       this._pause(state.joinedRoomId ? 'pause-local-room' : 'pause-local-solo');
@@ -1114,7 +1136,12 @@ export class AudioPlayer {
     const playbackChanged = key !== this._playbackKey;
     this._playbackKey = key;
     if (playbackChanged || reconnected) this._needsAlignment = true;
-    if (playbackChanged) { this._ending = false; this._endedKey = null; }
+    if (playbackChanged) {
+      this._ending = false;
+      this._endedKey = null;
+      this._intentSeek = null;
+      this._seekWait = null;
+    }
     if (this._alternate && (this._alternate.playbackKey !== key || !state.playing
       || this._visibilityTarget?.hidden || state.localRoomPaused || sharingChanged)) this._discardAlternate();
     if (state.currentId !== this._currentId) {
@@ -1374,7 +1401,18 @@ export class AudioPlayer {
     }
   }
 
-  _correctDrift(force = false) {
+  _settleSeek() {
+    const seek = this._intentSeek;
+    if (!seek || this.audio.seeking || this._needsAlignment) return;
+    const state = this._readPlaybackState();
+    if (seek.key !== this._timelineKey(state) || seek.generation !== this._generation || seek.media !== this.audio
+      || !state.playing || state.scopeChanging || state.transition || this._sourceRecovery || this._destroyed) return;
+    if (this._seekWait === seek && bufferedAhead(this.audio, this.client.getExpectedPosition()) < .25) return;
+    this._intentSeek = null;
+    if (this._buffering || this._seekWait === seek) this._correctDrift(false, seek);
+  }
+
+  _correctDrift(force = false, completedSeek = null) {
     if (this.isRoomStartPending(this._roomStart)) return;
     if (force) this._needsAlignment = true;
     const state = this._readPlaybackState();
@@ -1394,8 +1432,9 @@ export class AudioPlayer {
     }
     const duration = Number(this.audio.duration);
     const target = Number.isFinite(duration) ? Math.min(expected, Math.max(0, duration)) : expected;
+    const now = this._monotonicNow();
     const correction = this._drift.observe(this.currentTime, target, {
-      now: this._monotonicNow(), force: this._needsAlignment, playing: state.playing, paused: this.audio.paused,
+      now, completedSeek, force: this._needsAlignment, playing: state.playing, paused: this.audio.paused,
       trusted: state.clockTrusted !== false, hidden: Boolean(this._visibilityTarget?.hidden),
       targetBuffered: bufferedAhead(this.audio, target) >= .25,
     });
@@ -1409,8 +1448,20 @@ export class AudioPlayer {
     this._setRate(correction.playbackRate);
     if (correction.seek !== null) {
       this._listeningSample = null;
+      const seek = { now, target: correction.seek, media: this.audio, key: this._timelineKey(state), generation: this._generation };
+      this._intentSeek = correction.reason === 'playback-intent' && state.playing
+        && state.clockTrusted !== false ? seek : null;
+      // An empty or inaccessible TimeRanges does not establish a gap.
+      const missing = this.audio.readyState >= 2 && bufferedAhead(this.audio, seek.target, null) === 0;
+      const awayFromEnd = !Number.isFinite(duration) || duration - seek.target > .25;
+      this._seekWait = state.playing && awayFromEnd && (missing || this._seekWait || completedSeek) ? seek : null;
       try { this.audio.currentTime = correction.seek; }
-      catch { return; } // Keep pending alignment if the browser defers seeking.
+      catch {
+        this._intentSeek = null;
+        this._seekWait = null;
+        return; // Keep pending alignment if the browser defers seeking.
+      }
+      if (this._seekWait && this._status.state === 'playing') this._setStatus('loading');
     }
     this._needsAlignment = false;
   }
