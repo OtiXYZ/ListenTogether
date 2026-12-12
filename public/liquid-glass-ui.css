@@ -215,14 +215,20 @@ dialog[data-tp-glass-control="panel"]::backdrop { background-color: color-mix(in
 .lyrics-page .lp-transport > :is(.lp-icon, .lp-switch):not(:hover, :focus-visible, :active) > tongpin-glass-pane {
   opacity: 0;
 }
-.lyrics-page :is(.lp-back, .lp-like-current, .lp-more-toggle)[data-tp-glass-control="action"] {
-  --tp-coat: var(--lp-control-hover);
-}
-.lyrics-page :is(.lp-back, .lp-like-current, .lp-more-toggle):not(:hover, :focus-visible, :active, [aria-expanded="true"]) > tongpin-glass-pane {
-  opacity: 0;
+.lyrics-page :is(.lp-back, .lp-like-current, .lp-more-toggle) {
+  --glass-tint: color-mix(in srgb, var(--lp-color-1) 80%, var(--lp-white));
+  --tp-coat: color-mix(in srgb, var(--glass-tint) 43%, transparent);
+  --tp-coat-line: var(--lp-control-hover);
 }
 .lyrics-page :is(.lp-back, .lp-like-current, .lp-more-toggle):is(:hover, :focus-visible, :active, [aria-expanded="true"]):not(:has(> tongpin-glass-pane[data-glass-ready])) {
-  background-color: var(--lp-control-hover);
+  --tp-coat: color-mix(in srgb, var(--glass-tint) 65%, transparent);
+}
+.lyrics-page :is(.lp-back, .lp-like-current, .lp-more-toggle):not(:has(> tongpin-glass-pane)) {
+  background-color: var(--tp-coat);
+  box-shadow: inset 0 0 0 1px var(--tp-coat-line);
+}
+.lyrics-page :is(.lp-back, .lp-like-current, .lp-more-toggle):has(> tongpin-glass-pane[data-glass-ready]) {
+  background-color: transparent;
 }
 .lyrics-page input.lp-progress { min-height: 28px; }
 .lyrics-page .lp-progress::-webkit-slider-runnable-track {
