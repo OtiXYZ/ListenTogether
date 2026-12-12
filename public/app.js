@@ -1167,9 +1167,22 @@ function clearAndroidMediaState() {
   postAndroidMediaState({status:'none'});
 }
 
-function pauseFromMediaControl() {
+// The OS can dispatch a transport command without a click in the page. Record
+// its entry before a local pause or a room write obscures the original state.
+function recordMediaCommand(action, room) {
+  if (!room?.currentId) return;
+  const media = audio?.audio;
+  store?.reportDiagnostic('user-action', {
+    action, trackId: room.currentId, shared: room.playbackScope === 'room',
+    connected: room.connected, playing: room.playing, paused: media?.paused,
+    currentTime: media?.currentTime, readyState: media?.readyState,
+  });
+}
+
+function pauseFromMediaControl(command) {
   soloPlayIntent = null;
   const current = store?.getState();
+  recordMediaCommand(androidShell ? 'android-media-pause' : command === 'stop' ? 'web-media-stop' : 'web-media-pause', current);
   if (current?.playPending && current.connected && !current.localRoomPaused && !current.localSoloPaused) {
     return store.togglePlay().catch(report);
   }
@@ -1192,6 +1205,7 @@ function pauseFromMediaControl() {
 
 const webMedia = androidShell ? null : new WebMediaSession({ handlers: {
   onPlay:()=>{
+    recordMediaCommand('web-media-play', state);
     if (!state?.connected || state.playPending || state.pausePending) return;
     if (state.localRoomPaused) toggleLocalRoomPause().catch(report);
     else if (state.localSoloPaused || !state.playing || ['blocked','error'].includes(audioStatus.state)) playRoom().catch(report);
@@ -2020,6 +2034,7 @@ if (androidShell) {
   window.TongpinMediaCommand=async (action, positionMs)=>{
     const room=store?.getState();
     if (!androidMediaState || !room?.current || !audio) return;
+    if (action === 'play') recordMediaCommand('android-media-play', room);
     if (androidMediaCommandPending && (!['play','pause','seek'].includes(androidMediaCommandPending)
         || !['pause','seek'].includes(action))) return;
     if (action === 'play' && (room.playPending || room.pausePending)) return;

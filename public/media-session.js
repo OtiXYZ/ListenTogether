@@ -39,8 +39,8 @@ export class WebMediaSession {
 
   _bind() {
     this._action('play', () => this.handlers.onPlay?.());
-    this._action('pause', () => this.handlers.onPause?.());
-    this._action('stop', () => this.handlers.onPause?.());
+    this._action('pause', () => this.handlers.onPause?.('pause'));
+    this._action('stop', () => this.handlers.onPause?.('stop'));
     this._action('seekto', details => { if (Number.isFinite(Number(details?.seekTime))) this.handlers.onSeek?.(Math.max(0, Number(details.seekTime))); });
     this._action('seekbackward', details => this.handlers.onSeekRelative?.(-Math.abs(finite(details?.seekOffset) || 10)));
     this._action('seekforward', details => this.handlers.onSeekRelative?.(Math.abs(finite(details?.seekOffset) || 10)));

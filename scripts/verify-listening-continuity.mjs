@@ -111,7 +111,8 @@ try {
       for (const [name, handler] of Object.entries(webMedia?.handlers || {})) {
         if (typeof handler !== 'function') continue;
         webMedia.handlers[name] = function (...args) {
-          window.qaEvents.push({ type: 'system-' + name, at: Date.now(), time: audio.currentTime });
+          window.qaEvents.push({ type: 'system-' + name, at: Date.now(), time: audio.currentTime,
+            action: name === 'onPause' ? (args[0] === 'stop' ? 'stop' : 'pause') : undefined });
           return handler.apply(this, args);
         };
       }
