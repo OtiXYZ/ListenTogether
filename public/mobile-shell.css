@@ -702,6 +702,23 @@
 /* Reserve the content box. The row adds 18px of padding and a 1px border. */
 .mobile-shell [data-ms-search-text] { content-visibility: auto; contain-intrinsic-block-size: auto 49px; }
 .mobile-shell .ms-collection-page .ms-track-index { width: 23px; }
+/* Rows use content-visibility. Keep the focus ring inside the row's paint
+   bounds, including the last item when the list is scrolled to the end. */
+.ms-collection-page .tg-track-actions :is(.tg-menu-trigger, summary):focus-visible {
+  outline-offset: -3px;
+}
+@media (max-width: 390px) {
+  .mobile-shell .ms-collection-page .ms-track-copy { position: relative; }
+  .mobile-shell .ms-collection-page .ms-track-copy .ms-source {
+    position: absolute;
+    inset-inline-start: 0;
+    inset-block-end: 1px;
+  }
+  .mobile-shell .ms-collection-page .ms-track-copy:has(.ms-source) small {
+    padding-inline-start: 16px;
+    min-height: 13px;
+  }
+}
 @media (max-width: 520px) {
   .mobile-shell .ms-collection-page .ms-track-copy strong {
     font-size: 15px;

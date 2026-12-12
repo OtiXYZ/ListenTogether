@@ -49,6 +49,9 @@ export async function fixture({ source, duration = 220, count = 20, dbPath = ':m
     homeCharts: async () => [], homeDaily: async () => ({ status: 'ready', tracks: [] }),
     similarTracks: async () => [], fetchLyrics: async () => ({ lrc: '[00:00]连续播放验证' }),
     searchTracks: async () => ({ tracks, platforms: [{ platform, state: 'ok', total: tracks.length }] }),
+    importPlaylist: async () => ({
+      platform, id: '48101', title: '菜单验证歌单', tracks, total: tracks.length, partial: false,
+    }),
     resolveTrack: async (track, options) => {
       const index = tracks.findIndex(candidate => candidate.id === track.id);
       assert.ok(index >= 0);

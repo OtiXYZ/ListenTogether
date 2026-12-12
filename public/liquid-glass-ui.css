@@ -330,7 +330,7 @@ html[data-tongpin-glass] .mobile-shell .ms-room-header > .ms-header {
   border-color: var(--theme-line);
   background: var(--theme-panel);
 }
-.tg-track-menu-popup .tg-track-menu-item { min-height: 38px; padding-inline: 10px; font-size: 13px; color: inherit; }
+.tg-track-menu-popup .tg-track-menu-item { min-height: 44px; padding-inline: 10px; font-size: 13px; color: inherit; }
 .tg-track-menu-popup [data-highlighted] { background: var(--theme-tint); }
 .tg-mini-transport[data-tp-glass-control] {
   --tp-coat: var(--tg-soft);
