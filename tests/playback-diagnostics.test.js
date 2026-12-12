@@ -297,6 +297,7 @@ test('RoomClient injects telemetry without logging healthy room heartbeat reques
 
 test('AudioPlayer records native media snapshots, pause reasons and one stall per episode', async () => {
   const events = [];
+  let now = 0;
   const audio = new EventTarget();
   Object.assign(audio, { readyState: 4, networkState: 2, currentTime: 10, duration: 120, paused: true, playbackRate: 1,
     buffered: { length: 1, start: () => 0, end: () => 20 }, load() {}, removeAttribute() {},
@@ -304,13 +305,18 @@ test('AudioPlayer records native media snapshots, pause reasons and one stall pe
   const state = { currentId: 'netease:1', current: { id: 'netease:1', duration: 120 }, playing: true, connected: true, volume: .5, queue: [], expectedPosition: 10 };
   const client = { getState: () => state, getExpectedPosition: () => 10, subscribe: () => () => {},
     reportDiagnostic: (type, data) => events.push({ type, data }), resolveTrack: async () => ({ kind: 'full', url: 'https://cdn.example/private?token=secret' }) };
-  const player = new AudioPlayer(client, { audio, syncInterval: 0, storage: null, eventTarget: null, visibilityTarget: null });
+  const player = new AudioPlayer(client, { audio, syncInterval: 0, storage: null, eventTarget: null, visibilityTarget: null, monotonicNow: () => now });
   try {
     await new Promise(resolve => setImmediate(resolve));
     audio.dispatchEvent(new Event('waiting'));
     audio.dispatchEvent(new Event('stalled'));
-    player._checkStall(); player._checkStall(); player._checkStall();
+    player._checkStall();
+    now += 5000;
+    player._checkStall(); player._checkStall();
+    await new Promise(resolve => setImmediate(resolve));
     assert.equal(events.filter(event => event.type === 'playback-stall').length, 1);
+    assert.equal(events.find(event => event.type === 'playback-stall').data.duration, 5);
+    assert.ok(events.some(event => event.type === 'source-recovery' && event.data.action === 'stall'));
     assert.equal(events.find(event => event.type === 'media-waiting').data.bufferedAhead, 10);
     assert.equal(events.find(event => event.type === 'source-load').data.sourceHost, 'cdn.example');
     assert.ok(!JSON.stringify(events).includes('secret'));
@@ -319,7 +325,11 @@ test('AudioPlayer records native media snapshots, pause reasons and one stall pe
     assert.ok(events.some(event => event.type === 'media-pause' && event.data.action === 'room-paused'));
     audio.currentTime = 11;
     state.playing = true;
-    player._checkStall(); player._checkStall();
+    player._sync(state);
+    await new Promise(resolve => setImmediate(resolve));
+    player._checkStall();
+    now += 5000;
+    player._checkStall();
     assert.equal(events.filter(event => event.type === 'playback-stall').length, 2);
   } finally { player.destroy(); }
 });

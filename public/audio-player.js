@@ -122,6 +122,7 @@ const STANDARD_RESERVE = 6;
 const LOSSLESS_RESERVE = 8;
 const RECOVERY_RESERVE = 3;
 const SOURCE_RECOVERY_TIMEOUT = 9_000;
+const MEDIA_STALL_MS = 5_000;
 const RESOLVE_RETRY_DELAY = 2_100;
 const ALTERNATE_TIMEOUT = 20_000;
 const ALTERNATE_RETRY = 15_000;
@@ -248,13 +249,12 @@ export class AudioPlayer {
       this._sync(this._readPlaybackState());
     };
     this._stallSample = null;
-    this._stallReported = false;
     this._listeningSample = null;
     this._handlers = {
       loadedmetadata: () => this._metadataReady(true),
       canplay: () => this._canPlay(),
       timeupdate: () => this._observeTime(),
-      seeking: () => { this._listeningSample = null; },
+      seeking: () => { this._listeningSample = null; this._stallSample = null; },
       seeked: () => { if (this._needsAlignment) this._sync(this._readPlaybackState()); },
       playing: () => {
         if (this._kind !== 'full' || ['error', 'blocked'].includes(this._status.state)) { this._pause('playback-guard'); return; }
@@ -292,7 +292,7 @@ export class AudioPlayer {
     this._visibilityTarget?.addEventListener('visibilitychange', this._resume);
     this._syncTimer = syncInterval > 0 ? setInterval(() => this._sync(this._readPlaybackState()), syncInterval) : null;
     this._syncTimer?.unref?.();
-    this._stallTimer = setInterval(() => this._checkStall(), 5_000);
+    this._stallTimer = setInterval(() => this._checkStall(), 1_000);
     this._stallTimer?.unref?.();
     this._sync(this._readPlaybackState());
   }
@@ -322,16 +322,33 @@ export class AudioPlayer {
 
   _checkStall() {
     const state = this._readPlaybackState();
+    if (this._destroyed || !state.playing || state.connected === false || state.scopeChanging || state.localRoomPaused
+      || state.transition || state.startInMs || this._ending || this._sourceRecovery || this._loading
+      || state.currentId !== this._currentId || !this._url || this._kind !== 'full'
+      || this.audio.paused || this.audio.ended || ['blocked', 'error'].includes(this._status.state)) {
+      this._stallSample = null;
+      return;
+    }
+    // A pending play() or an open HTTP connection can hang indefinitely without
+    // an error event. Measure the media clock, not a single waiting/stalled event.
     const sample = this._stallSample;
-    const currentTime = this.currentTime;
-    const eligible = !this._destroyed && state.playing && state.connected !== false
-      && this._kind === 'full' && !this._ending && !state.transition && !state.startInMs
-      && !this.audio.seeking && !['blocked', 'error'].includes(this._status.state);
-    if (eligible && sample?.trackId === this._currentId && Math.abs(currentTime - sample.currentTime) < .1) {
-      if (!this._stallReported) this._reportDiagnostic('playback-stall', { duration: 5 });
-      this._stallReported = true;
-    } else this._stallReported = false;
-    this._stallSample = eligible ? { trackId: this._currentId, currentTime } : null;
+    const key = this._timelineKey(state);
+    const now = this._monotonicNow();
+    const time = this.currentTime;
+    const ahead = bufferedAhead(this.audio);
+    if (!sample || sample.key !== key || sample.generation !== this._generation || sample.media !== this.audio
+      || Math.abs(time - sample.time) >= .1 || (this.audio.readyState < 3 && ahead > sample.ahead + .1)) {
+      this._stallSample = { key, generation: this._generation, media: this.audio, time, ahead, since: now };
+      return;
+    }
+    if (now - sample.since < MEDIA_STALL_MS || this._alternate?.tier === 'standard') return;
+    this._stallSample = null;
+    this._reportDiagnostic('playback-stall', { duration: Math.round((now - sample.since) / 1000),
+      code: this.audio.readyState < 3 ? 'WAITING_FOR_DATA' : 'CLOCK_STOPPED' });
+    const error = Object.assign(new Error('本机播放进度停滞，请检查网络后重试。'), { code: 'MEDIA_STALLED' });
+    if (this._publicOuter || !this._beginSourceRecovery(error, {
+      stage: 'stall', fresh: true, quality: this._sourceRequestQuality || undefined,
+    })) this._fail(error);
   }
 
   get currentTime() { return Number(this.audio.currentTime) || 0; }

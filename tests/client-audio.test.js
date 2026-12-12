@@ -494,6 +494,98 @@ class FakeClient {
   async onEnded(id, revision) { this.calls.push(['ended', id, revision]); }
 }
 
+test('a silent stream with no media error recovers locally once, including a stalled initial load', async t => {
+  for (const kind of ['waiting', 'initial', 'frozen', 'seek']) await t.test(kind, async t => {
+    let now = 0;
+    const client = new FakeClient({ playing: true, connected: true, playbackVersion: 2 });
+    const audio = new FakeAudio();
+    const requests = [];
+    client.resolve = async (id, options) => {
+      requests.push({ id, fresh: options.fresh });
+      return { url: 'https://m10.music.126.net/song' + requests.length + '.mp3', kind: 'full' };
+    };
+    const player = new AudioPlayer(client, { audio, syncInterval: 0, storage: null, monotonicNow: () => now });
+    t.after(() => player.destroy());
+    await flush();
+    if (kind === 'initial') audio.currentTime = 0;
+    audio.readyState = kind === 'frozen' ? 4 : kind === 'initial' ? 0 : 2;
+    audio.seeking = kind === 'seek';
+    if (kind !== 'frozen') audio.dispatchEvent(new Event('waiting'));
+    player._checkStall();
+    now += 4999;
+    player._checkStall();
+    assert.equal(requests.length, 1);
+    now += 1;
+    client.state.expectedPosition = 17;
+    player._checkStall();
+    await flush();
+    assert.equal(requests.length, 2);
+    assert.equal(requests[1].fresh, true);
+    audio.seeking = false;
+    audio.readyState = 4;
+    audio.dispatchEvent(new Event('canplay'));
+    await flush();
+    assert.equal(player.getStatus().state, 'playing');
+    assert.equal(audio.paused, false);
+    assert.equal(audio.currentTime, 17);
+    assert.match(audio.src, /song2/);
+    player._checkStall();
+    now += 5100;
+    player._checkStall();
+    await flush();
+    assert.equal(player.getStatus().state, 'error');
+    assert.equal(player.getStatus().code, 'MEDIA_STALLED');
+    assert.deepEqual(client.calls.map(([action]) => action), ['resolve', 'resolve']);
+    assert.equal(audio.paused, true);
+  });
+});
+
+test('a waiting notification alone never refreshes a progressing, paused or superseded stream', async t => {
+  let now = 0;
+  const client = new FakeClient({ playing: true, connected: true, playbackVersion: 1 });
+  const audio = new FakeAudio();
+  const player = new AudioPlayer(client, { audio, syncInterval: 0, storage: null, monotonicNow: () => now });
+  t.after(() => player.destroy());
+  await flush();
+  audio.readyState = 2;
+  audio.dispatchEvent(new Event('waiting'));
+  player._checkStall();
+  for (const change of [{}, { playbackVersion: 2 }, { localRoomPaused: true }, { localRoomPaused: false, playing: false },
+    { playing: true, connected: false }, { connected: true, transition: {} }, { transition: null, startInMs: 200 }]) {
+    now += 6000;
+    if (!Object.keys(change).length) audio.currentTime += 3;
+    client.emit(change);
+    player._checkStall();
+    assert.equal(client.calls.length, 1);
+  }
+});
+
+test('progressing slow downloads keep their bytes and an ordinary seek resets the stall window', async t => {
+  let now = 0, end = 10;
+  const client = new FakeClient({ playing: true, connected: true });
+  const audio = new FakeAudio();
+  const player = new AudioPlayer(client, { audio, syncInterval: 0, storage: null, monotonicNow: () => now });
+  t.after(() => player.destroy());
+  await flush();
+  audio.readyState = 2;
+  audio.buffered = { length: 1, start: () => 0, end: () => end };
+  audio.dispatchEvent(new Event('waiting'));
+  player._checkStall();
+  end += 1;
+  now += 5200;
+  player._checkStall();
+  assert.equal(client.calls.length, 1);
+  now += 4000;
+  audio.dispatchEvent(new Event('seeking'));
+  player._checkStall();
+  now += 2000;
+  player._checkStall();
+  assert.equal(client.calls.length, 1);
+  now += 3000;
+  player._checkStall();
+  assert.equal(client.calls.length, 2);
+});
+
 test('audio uses a direct CDN src, observed media time and drift correction', async () => {
   const client = new FakeClient();
   const audio = new FakeAudio();
