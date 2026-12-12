@@ -56,6 +56,9 @@ try {
     if (message.text().startsWith(prefix)) result.rows.at(-1)?.events.push(JSON.parse(message.text().slice(prefix.length)));
   });
   for (let i = 0; i <= +runs; i++) {
+    // Do not attribute the next form submission to the preceding row's
+    // result-button probe, which also listens inside the search dialog.
+    await page.evaluate(() => window.returnProbe?.abort());
     const row = { i, expires: i === +runs, events: [] };
     result.rows.push(row);
     await tap(page.locator('.listening-search:visible').first());
@@ -77,7 +80,9 @@ try {
         media: document.querySelector('#client-audio')?.currentTime,
       }));
       const dialog = document.querySelector('#search-dialog');
-      dialog.addEventListener('click', () => log('select'), { signal, capture: true });
+      dialog.addEventListener('click', e => {
+        if (e.target.closest('[data-action="solo-play"]')) log('select');
+      }, { signal, capture: true });
       dialog.addEventListener('close', () => log('closed'), { signal });
       let checkedSecond = false;
       window.addEventListener('tongpin:back', e => {
@@ -95,6 +100,7 @@ try {
     await tap(page.locator('#search-results .search-result [data-action=solo-play]:enabled').nth(i % 2));
     await page.locator('#search-dialog[open]').waitFor({ state: 'detached' });
     row.observedClosed = Date.now();
+    assert.equal(row.events.filter(e => e.type === 'select').length, 1);
     if (row.expires) {
       await wait(2200);
       row.normalBack = await page.evaluate(() => window.dispatchEvent(new Event('tongpin:back', { cancelable: true })));

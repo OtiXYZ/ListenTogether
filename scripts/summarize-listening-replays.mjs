@@ -157,4 +157,3 @@ for (const lane of new Set(report.entries.map(r => r.lane))) {
 await writeFile(output, JSON.stringify(report, null, 2) + '\n');
 for (const [lane, r] of Object.entries(report.lanes)) console.log(lane, r.samples, r.p95ByRun, r.waits, r.otherPauses, r.reloads);
 assert.ok(Object.values(report.lanes).every(r => r.validPlayback), 'Missing paired playback samples. Inspect entries[].playback.');
-
