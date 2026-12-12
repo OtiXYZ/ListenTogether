@@ -8,7 +8,8 @@ export function hasPlaybackFailure(trackId, status) {
 
 export function canPauseDuringSync(state, status) {
   return Boolean(state?.recoveringSync && !state.connected && !state.localRoomPaused && !state.localSoloPaused
-    && !state.soloNeedsTakeover && state.playing && status?.state === 'playing');
+    && !state.soloNeedsTakeover && state.playing && (status?.state === 'playing'
+      || (status?.state === 'loading' && status.kind === 'full' && status.currentId === (state.currentId ?? state.track?.id))));
 }
 
 // Both player surfaces share the same scope decision as the actual command.
