@@ -98,6 +98,56 @@ try {
     });
   }
 
+  await run('active-room-media-commands', {}, async (create, result) => {
+    const host = await create('classic');
+    const guest = await create('glass');
+    await joinPair(host, guest);
+    await queue(host, 3);
+    await start(host);
+    await Promise.all([playing(host), playing(guest)]);
+    result.before = await snapshot(guest);
+    // Dispatch the actual browser bindings through a fixture MediaSession,
+    // without sending media keys to any other session on the host.
+    await guest.evaluate(() => {
+      const { store, webMedia } = window.listeningQA();
+      const diagnostic = store.reportDiagnostic.bind(store);
+      const log = window.mediaEntryLog = [];
+      store.reportDiagnostic = (type, data) => {
+        if (type === 'user-action') log.push({ action: data.action, playing: data.playing,
+          paused: data.paused, shared: data.shared, connected: data.connected });
+        return diagnostic(type, data);
+      };
+      const handlers = window.testMediaKeys = {};
+      new webMedia.constructor({ handlers: webMedia.handlers, Metadata: class {},
+        session: { setActionHandler(name, fn) { handlers[name] = fn; } } });
+    });
+    const post = [];
+    guest.on('request', req => {
+      if (req.method() === 'POST' && new URL(req.url()).pathname === '/api/room') post.push(req.postDataJSON().action);
+    });
+    await guest.evaluate(() => window.testMediaKeys.pause());
+    for (const p of [host, guest]) await p.waitForFunction(() => {
+      const { store, audio } = window.listeningQA();
+      return !store.getState().playing && audio.audio.paused;
+    });
+    await guest.evaluate(() => window.testMediaKeys.stop());
+    await wait(350);
+    result.paused = await Promise.all([host, guest].map(snapshot));
+    assert.ok(result.paused.every(s => s.paused && !s.active));
+    assert.equal(post.length, 1, 'stop after pause should not toggle or repeat the write');
+    await guest.evaluate(() => window.testMediaKeys.play());
+    await Promise.all([playing(host), playing(guest)]);
+    result.after = await Promise.all([host, guest].map(snapshot));
+    result.writes = post;
+    result.commands = await guest.evaluate(() => window.mediaEntryLog);
+    const entries = result.commands.filter(r => r.action?.startsWith('web-media-'));
+    assert.deepEqual(entries.map(e => e.action), ['web-media-pause', 'web-media-stop', 'web-media-play']);
+    assert.ok(entries.every(e => e.connected && e.shared));
+    assert.ok(entries[0].playing && !entries[0].paused && !entries[1].playing && entries[1].paused);
+    assert.equal(post.length, 2);
+    assert.ok(result.after.every(s => s.track === result.before.track && !s.paused));
+  });
+
   await run('system-pause-after-source-failure', {
     resolveFault: ({ attempt }) => {
       if (attempt === 1) throw Object.assign(new Error('Fixture unavailable'), {
