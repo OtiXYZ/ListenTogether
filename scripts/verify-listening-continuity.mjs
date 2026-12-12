@@ -1,27 +1,47 @@
 /**
  * Wall-clock playback using the full Web app, loopback HTTP/SSE and decoded test audio.
- * node scripts/verify-listening-continuity.mjs <checkout> <output-dir> [seconds] [track-seconds] [chromium|webkit]
+ * node scripts/verify-listening-continuity.mjs <checkout> <output-dir> [seconds] [track-seconds] [chromium|webkit|mixed]
+ * Mixed uses a Chromium host and solo listener with a WebKit guest.
+ * TONGPIN_QA_AUDIO=aac encodes four distinct 44.1 kHz tones locally on macOS.
  * Playwright must be installed or TONGPIN_PLAYWRIGHT must point to playwright/index.mjs.
  */
 import assert from 'node:assert/strict';
-import { appendFile, mkdir, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
-import { browserFor, fixture, joinPair, playing, queue, start } from './qa/listening-fixture.mjs';
+import { browserFor, createWave, fixture, joinPair, playing, queue, start } from './qa/listening-fixture.mjs';
 
 const [source, destination, seconds = '3660', duration = '220', engine = 'chromium'] = process.argv.slice(2);
-assert.ok(['chromium', 'webkit'].includes(engine));
+assert.ok(['chromium', 'webkit', 'mixed'].includes(engine));
 assert.ok(source && destination && Number(seconds) > 0 && Number(duration) >= 5);
 assert.ok(Number(seconds) < 20 * Number(duration), 'The fixture needs tracks left in the queue');
 const out = resolve(destination);
 await mkdir(out, { recursive: true });
 const save = (name, data) => writeFile(resolve(out, name), JSON.stringify(data, null, 2) + '\n');
 const p95 = values => values.length ? Math.round(values.toSorted((a,b) => a-b)[Math.ceil(.95 * values.length)-1]) : null;
-const browser = await browserFor(engine);
-const lab = await fixture({ source, duration: Number(duration) });
+async function aac(seconds) {
+  const dir = await mkdtemp(resolve(tmpdir(), 'tongpin-continuity-'));
+  const tones = [];
+  try {
+    for (const hz of [220, 262, 330, 392]) {
+      const input = resolve(dir, hz + '.wav'), output = resolve(dir, hz + '.m4a');
+      await writeFile(input, createWave(seconds, hz, 44100));
+      execFileSync('/usr/bin/afconvert', ['-f', 'm4af', '-d', 'aac', input, output]);
+      tones.push(await readFile(output));
+    }
+    return { tones, mime: 'audio/mp4', format: 'AAC', bitrate: Math.round(tones[0].length * 8 / seconds) };
+  } finally { await rm(dir, { recursive: true, force: true }); }
+}
+const encoding = process.env.TONGPIN_QA_AUDIO === 'aac' ? await aac(Number(duration)) : undefined;
+const browser = await browserFor(engine === 'mixed' ? 'chromium' : engine);
+const guestBrowser = engine === 'mixed' ? await browserFor('webkit') : browser;
+const lab = await fixture({ source, duration: Number(duration), encoding });
 const roles = ['host', 'guest', 'solo'];
 const materials = process.env.TONGPIN_REVERSE_THEMES ? ['glass', 'classic', 'classic'] : ['classic', 'glass', 'glass'];
 const report = { requestedSeconds: Number(seconds), trackSeconds: Number(duration), engine, browser: browser.version(),
+  guestBrowser: guestBrowser.version(), format: encoding?.format || 'WAV',
   startedAt: null, elapsedSeconds: 0, sessions: {}, exceptions: [], sampleGaps: [] };
 const pages = [];
 const drift = [];
@@ -96,7 +116,7 @@ function observe(role, sample, now) {
 
 try {
   for (const [i, role] of roles.entries()) {
-    const page = await lab.open(browser, ['隔离房主','隔离听众','隔离独听'][i], materials[i],
+    const page = await lab.open(role === 'guest' ? guestBrowser : browser, ['隔离房主','隔离听众','隔离独听'][i], materials[i],
       i ? {} : { viewport: { width: 1320, height: 810 } });
     page.on('pageerror', e => report.exceptions.push({ role, name: e.name }));
     pages.push(page);
@@ -170,6 +190,7 @@ try {
   await save('report.json', report);
   if (!report.passed) process.exitCode = 1;
 } finally {
+  if (guestBrowser !== browser) await guestBrowser.close();
   await browser.close();
   await lab.app.close();
 }

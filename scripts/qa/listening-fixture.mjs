@@ -64,7 +64,7 @@ export async function fixture({ source, duration = 220, count = 20, dbPath = ':m
     fetchBilibiliAudio: async (item, request) => {
       const [, index, attempt] = new URL(item.url).pathname.split('/').map(Number);
       const tone = index % 4;
-      if (!media.has(tone)) media.set(tone, encoding?.bytes ?? createWave(duration, [220, 262, 330, 392][tone]));
+      if (!media.has(tone)) media.set(tone, encoding?.tones?.[tone] ?? encoding?.bytes ?? createWave(duration, [220, 262, 330, 392][tone]));
       const wave = media.get(tone);
       const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers.get('range') || '');
       const start = Number(range?.[1] || 0);
