@@ -272,3 +272,77 @@ test('quality changes during disconnection or a local pause never wake or discar
     } finally { player.destroy(); }
   }
 });
+
+test('starting weak-network playback gets its own head start before an automatic upgrade', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  const { player, active, requests, update } = setup();
+  t.after(() => player.destroy());
+  await flush();
+  active.currentTime = 30;
+  active.end = 60;
+  active.dispatchEvent(new Event('playing'));
+  t.mock.timers.tick(1999);
+  update();
+  assert.equal(requests.length, 1);
+  t.mock.timers.tick(1);
+  update();
+  assert.deepEqual(requests.map(r => r.quality), ['standard', 'auto']);
+});
+
+test('another tab preparing lossless never blocks requested audio or queues a stale upgrade', async t => {
+  for (const outcome of ['busy', 'cancel', 'changed', 'unavailable', 'denied', 'destroy', 'handoff']) await t.test(outcome, async t => {
+    const { player, active, spare, requests, update } = setup();
+    await flush();
+    t.after(() => player.destroy());
+    let held = false, calls = 0, fulfill;
+    const locks = { async request(name, options, action) {
+      calls++;
+      assert.equal(name, 'tongpin-auto-lossless');
+      assert.deepEqual(options, { ifAvailable: true });
+      if (outcome === 'denied') throw new Error('restricted');
+      if (outcome === 'busy') return action(null);
+      if (outcome === 'changed') await new Promise(resolve => { fulfill = resolve; });
+      held = true;
+      try { await action({ name }); } finally { held = false; }
+    } };
+    active.ownerDocument = { defaultView: { navigator: { get locks() {
+      if (outcome === 'unavailable') throw new Error('storage disabled');
+      return locks;
+    } } } };
+    active.currentTime = 15;
+    active.end = 40;
+    update();
+    await flush();
+    assert.equal(active.paused, false);
+    if (outcome === 'busy' || outcome === 'denied') {
+      update();
+      assert.deepEqual(requests.map(r => r.quality), ['standard']);
+      assert.equal(calls, 1);
+      await player.setQualityPreference('high');
+      assert.deepEqual(requests.map(r => r.quality), ['standard', 'high']);
+      assert.equal(calls, 1);
+    } else if (outcome === 'changed') {
+      update({ playing: false, playbackVersion: 2 });
+      fulfill();
+      await flush();
+      assert.equal(requests.length, 1);
+      assert.equal(active.paused, true);
+    } else if (outcome === 'unavailable') {
+      assert.equal(requests.length, 2);
+      assert.equal(calls, 0);
+    } else {
+      assert.equal(held, true);
+      assert.equal(requests.length, 2);
+      if (outcome === 'handoff') {
+        spare.currentTime = 15;
+        spare.end = 40;
+        update();
+        await new Promise(resolve => setTimeout(resolve, 12));
+        assert.equal(player.audio, spare);
+      } else if (outcome === 'cancel') update({ playing: false, playbackVersion: 2 });
+      else player.destroy();
+      await flush();
+    }
+    assert.equal(held, false);
+  });
+});
