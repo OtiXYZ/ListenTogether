@@ -280,9 +280,20 @@ function TrackMenu({ owner }: { owner: HTMLElement }) {
     </GlassMenuTrigger>
     <GlassMenuContent className="tg-track-menu-popup" align="end" aria-label={owner.dataset.menuLabel}
       data-track-menu-owner={owner.dataset.tpTrackMenu}>
-      {actions.map(button => <GlassMenuItem
-        className="tg-track-menu-item" key={button.title} disabled={button.disabled} onSelect={() => button.click()}
-      >{button.title}</GlassMenuItem>)}
+      {actions.map(button => {
+        // Reuse only the original decorative glyph. The native button keeps
+        // ownership of the action, its disabled state and the song identity.
+        const icon = button.querySelector(':scope > svg');
+        return <GlassMenuItem key={button.title} className="tg-track-menu-item"
+          aria-label={button.getAttribute('aria-label') || button.title}
+          aria-haspopup={button.getAttribute('aria-haspopup') === 'dialog' ? 'dialog' : undefined}
+          data-liked={button.classList.contains('ms-liked') ? '' : undefined}
+          disabled={button.disabled} onSelect={() => button.click()}>
+          {icon && <span aria-hidden="true" className="tg-track-menu-icon"
+            ref={slot => { if (slot) slot.replaceChildren(icon.cloneNode(true)); }} />}
+          {button.title}
+        </GlassMenuItem>;
+      })}
     </GlassMenuContent>
   </GlassMenu>;
 }

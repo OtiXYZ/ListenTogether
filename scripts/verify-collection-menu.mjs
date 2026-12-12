@@ -28,6 +28,27 @@ try {
     assert.equal(await row.locator('.ms-track-index').textContent(), '45');
     const trigger = row.locator('tongpin-glass-menu button:visible, .tg-menu-fallback button[popovertarget]:visible').first();
     const menu = page.locator('.tg-menu-items[data-menu-open]:visible, .tg-track-menu-popup:visible');
+    const inspect = async stage => {
+      await page.waitForTimeout(300);
+      const state = await menu.evaluate(popup => {
+        const actions = Array.from(popup.querySelectorAll('button, [role="menuitem"]'));
+        return actions.map(item => {
+          const svg = item.querySelector('svg');
+          const box = svg?.getBoundingClientRect();
+          const paint = svg && getComputedStyle(svg);
+          const title = item.textContent.trim();
+          return {
+            title, glass: popup.classList.contains('tg-track-menu-popup'), label: item.getAttribute('aria-label'), opens: item.getAttribute('aria-haspopup'),
+            disabled: item.matches(':disabled, [aria-disabled="true"], [data-disabled]'),
+            icon: !!svg && box.width >= 12 && box.height >= 12 && (paint.stroke !== 'none' || paint.fill !== 'none'),
+            filled: !!paint && paint.fill !== 'none', width: box?.width, color: getComputedStyle(item).color,
+            clipped: item.scrollWidth > item.clientWidth + 1,
+          };
+        });
+      });
+      await page.screenshot({ path: join(output, theme + '-menu-' + stage + '.png') });
+      return state;
+    };
     const assertFocus = async () => {
       await menu.waitFor({ state: 'hidden' });
       await page.waitForFunction(() => document.activeElement?.closest('.tg-track-actions')
@@ -45,7 +66,7 @@ try {
     assert.ok(await trigger.evaluate(el => el === document.activeElement));
     await page.keyboard.press('Enter');
     await menu.waitFor();
-    await page.waitForTimeout(300);
+    const initial = await inspect('initial');
     const heights = await menu.evaluate(el => Array.from(el.querySelectorAll('button,[role=menuitem]'),
       item => item.getBoundingClientRect().height).filter(Boolean));
     assert.ok(heights.length >= 4 && heights.every(h => h >= 43.9), JSON.stringify(heights));
@@ -58,6 +79,7 @@ try {
     await assertFocus();
     await trigger.tap();
     await menu.getByText('取消收藏', { exact: true }).waitFor();
+    const favorite = await inspect('favorite');
     await menu.getByText('存到歌单', { exact: true }).tap();
     const form = page.locator('#solo-save-form');
     await form.waitFor();
@@ -69,6 +91,7 @@ try {
     await row.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
     await page.waitForTimeout(300);
     await page.screenshot({ path: join(output, theme + '-rotated.png') });
+    if (theme === 'glass') await row.locator('tongpin-glass-menu button:visible').first().waitFor();
     const point = await trigger.evaluate(el => {
       const b = el.getBoundingClientRect();
       const x = b.x + b.width / 2, y = b.y + b.height / 2;
@@ -78,6 +101,7 @@ try {
     await page.touchscreen.tap(point.x, point.y);
     await menu.waitFor();
     await page.waitForTimeout(300);
+    const landscape = await inspect('landscape');
     const box = await menu.boundingBox();
     assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= 641 && box.y + box.height <= 321, JSON.stringify(box));
     const add = menu.getByText('加入个人待播列表', { exact: true });
@@ -86,9 +110,42 @@ try {
     await add.tap();
     await menu.waitFor({ state: 'hidden' });
     await page.waitForFunction(() => window.listeningQA().store.getState().queue.some(id => id.endsWith('0044')));
-    results.push({ theme, heights, focusAfterEscapeLikeAndCancel: true, landscape: box, queuedLast: true });
+    await assertFocus();
+    await page.setViewportSize({ width: 320, height: 620 });
+    await page.waitForTimeout(200);
+    await row.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    if (theme === 'glass') {
+      // After the action the browser may focus the native fallback. Blur
+      // deliberately to also exercise the hydrated menu in its disabled state.
+      await row.evaluate(el => { if (el.contains(document.activeElement)) document.activeElement.blur(); });
+      await row.locator('tongpin-glass-menu button:visible').first().tap();
+    } else {
+      await trigger.tap();
+    }
+    await menu.waitFor();
+    const disabled = await inspect('queued');
+    const blocked = await menu.getByText('已是下一首', { exact: true }).boundingBox();
+    assert.ok(blocked);
+    const order = () => page.evaluate(() => window.listeningQA().store.getState().queue);
+    const currentOrder = await order();
+    await page.touchscreen.tap(blocked.x + blocked.width / 2, blocked.y + blocked.height / 2);
+    await page.waitForTimeout(180);
+    assert.deepEqual(await order(), currentOrder);
+    assert.ok(await menu.isVisible());
+    await page.keyboard.press('Escape');
+    await assertFocus();
+    const items = [...initial, ...favorite, ...landscape, ...disabled];
+    const consistent = (theme === 'classic' || [...landscape, ...disabled].every(x => x.glass))
+      && items.every(x => x.icon && !x.clipped && x.label === x.title + '：连续播放 45')
+      && items.filter(x => x.title === '存到歌单').every(x => x.opens === 'dialog')
+      && initial.some(x => x.title === '收藏' && !x.filled)
+      && favorite.some(x => x.title === '取消收藏' && x.filled)
+      && ['已在播放列表', '已是下一首'].every(title => disabled.some(x => x.title === title && x.disabled));
+    results.push({ theme, heights, focusAfterEscapeLikeAndCancel: true, landscape: box, queuedLast: true,
+      initial, favorite, landscapeItems: landscape, disabled, consistent });
     await page.context().close();
   }
+  assert.ok(results.every(r => r.consistent), JSON.stringify(results));
 } finally {
   await browser.close();
   await site.app.close();
