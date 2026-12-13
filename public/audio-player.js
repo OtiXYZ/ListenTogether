@@ -1157,6 +1157,7 @@ export class AudioPlayer {
       const target = this.client.getExpectedPosition();
       this._drift.hold(this.currentTime, target, {
         now: this._monotonicNow(), trusted: state.clockTrusted !== false,
+        clockSampleExpired: state.clockSampleExpired,
         targetBuffered: bufferedAhead(this.audio, target) >= .25,
       });
       this._discardAlternate();
@@ -1487,7 +1488,8 @@ export class AudioPlayer {
     const now = this._monotonicNow();
     const correction = this._drift.observe(this.currentTime, target, {
       now, completedSeek, force: this._needsAlignment, playing: state.playing, paused: this.audio.paused,
-      trusted: state.clockTrusted !== false, hidden: Boolean(this._visibilityTarget?.hidden),
+      trusted: state.clockTrusted !== false, clockSampleExpired: state.clockSampleExpired,
+      hidden: Boolean(this._visibilityTarget?.hidden),
       targetBuffered: bufferedAhead(this.audio, target) >= .25,
     });
     if (correction.seek !== null || correction.playbackRate !== this.audio.playbackRate) {

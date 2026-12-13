@@ -4,6 +4,7 @@
  * Mixed uses a Chromium host and solo listener with a WebKit guest.
  * TONGPIN_QA_AUDIO=aac encodes four distinct 44.1 kHz tones locally on macOS.
  * TONGPIN_QA_SIGNAL=1 measures decoded test tones in silent 100 ms windows.
+ * TONGPIN_QA_EXPIRE_CLOCK=1 delays only guest room reads. Use 74 220 webkit.
  * Playwright must be installed or TONGPIN_PLAYWRIGHT must point to playwright/index.mjs.
  */
 import assert from 'node:assert/strict';
@@ -26,10 +27,13 @@ const browser = await browserFor(engine === 'mixed' ? 'chromium' : engine);
 const guestBrowser = engine === 'mixed' ? await browserFor('webkit') : browser;
 const lab = await fixture({ source, duration: Number(duration), encoding });
 const meter = process.env.TONGPIN_QA_SIGNAL === '1';
+const expiry = process.env.TONGPIN_QA_EXPIRE_CLOCK === '1'
+  ? { reads: 0, delayMs: 58, staleAt: null, trustedAgainAt: null, corrections: [] } : null;
 const tones = new Map(lab.tracks.map(({ id }, i) => [id, [220, 262, 330, 392][i % 4]]));
 const roles = ['host', 'guest', 'solo'];
 const materials = process.env.TONGPIN_REVERSE_THEMES ? ['glass', 'classic', 'classic'] : ['classic', 'glass', 'glass'];
 const report = { requestedSeconds: Number(seconds), trackSeconds: Number(duration), engine, browser: browser.version(),
+  expiry,
   guestBrowser: guestBrowser.version(), format: encoding?.format || 'WAV', sampleRate: encoding ? 44100 : 8000,
   startedAt: null, elapsedSeconds: 0, sessions: {}, exceptions: [], sampleGaps: [] };
 const pages = [];
@@ -43,6 +47,7 @@ const snapshot = () => {
   const mini = document.querySelector('.ms-mini');
   return { at: performance.timeOrigin + performance.now(), track: live.currentId,
     version: live.playbackVersion, room: !!live.joinedRoomId, connected: live.connected, wanted: live.playing,
+    clockTrusted: live.clockTrusted, clockSampleExpired: live.clockSampleExpired,
     aligning: !!(live.startInMs || live.transition), status: audioStatus.state,
     time: a.currentTime, target: store.getExpectedPosition(), rate: a.playbackRate,
     ready: a.readyState, paused: a.paused, seeking: a.seeking, ended: a.ended,
@@ -155,6 +160,17 @@ try {
   await Promise.all(pages.map(page => playing(page)));
   if (meter) await Promise.all(pages.map(p => p.evaluate(() => { window.qaTone.rows.length = 0; })));
   const begin = performance.now();
+  if (expiry) {
+    // Keep SSE, all media requests and the other two players untouched.
+    await guest.route(url => url.pathname === '/api/room', async route => {
+      const t = (performance.now() - begin) / 1000;
+      if (t >= 4 && t < 49 && route.request().method() === 'GET') {
+        expiry.reads++;
+        await wait(expiry.delayMs);
+      }
+      return route.continue();
+    });
+  }
   report.startedAt = new Date().toISOString();
   await writeFile(samplesPath, '');
   let nextSave = 0;
@@ -166,6 +182,11 @@ try {
     if (now - report.elapsedSeconds > 2) report.sampleGaps.push({ from: report.elapsedSeconds, to: now });
     const active = samples.map((sample, i) => observe(roles[i], sample, now));
     const [a,b] = samples;
+    if (expiry) {
+      if (now > 4 && b.clockTrusted === false) expiry.staleAt ??= now;
+      if (expiry.staleAt && b.clockTrusted) expiry.trustedAgainAt ??= now;
+      expiry.corrections.push(...b.events.filter(event => event.type === 'drift-correction'));
+    }
     if (active[0] && active[1] && a.track === b.track && a.version === b.version &&
         a.time > .5 && b.time > .5 && a.connected && b.connected) {
       drift.push(Math.abs((a.time - b.time) * 1000 + b.at - a.at));
@@ -185,6 +206,11 @@ try {
     session.gapsMs.every(ms => ms <= 2000) && session.transitions.every(t => t.ms <= 2000) &&
     !session.outOfOrder.length && !session.wrongTitle && !session.wrongTheme && session.lastDecodedAt > Number(seconds) - 2 &&
     session.tracks.length > Math.floor(Number(seconds) / (Number(duration) + 2)));
+  if (expiry) {
+    expiry.passed = expiry.reads >= 2 && expiry.staleAt !== null && expiry.trustedAgainAt !== null &&
+      report.elapsedSeconds - expiry.trustedAgainAt > 4 && !expiry.corrections.length;
+    report.passed &&= expiry.passed;
+  }
   await save('report.json', report);
   if (!report.passed) process.exitCode = 1;
 } finally {

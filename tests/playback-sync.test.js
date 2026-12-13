@@ -693,3 +693,65 @@ test('a near-threshold alignment never suppresses new drift, an uncertain clock 
     else assert.equal(result.playbackRate, 1.02, cause);
   }
 });
+
+test('clock sample expiry differs from startup, high latency and an unconfirmed offset change', () => {
+  let mono = 0;
+  const clock = new ServerClock({ wallNow: () => 100_000, monotonicNow: () => mono });
+  const measure = (delay, step = 0) => {
+    const sent = clock.begin();
+    const t = sent.localTime + delay / 2 + step;
+    mono += delay;
+    return clock.observe(sent, { serverReceivedAt: t, serverTime: t }, mono);
+  };
+  assert.equal(clock.sampleExpired, false);
+  assert.equal(measure(2), true);
+  mono = 44_980;
+  assert.equal(measure(60), false);
+  assert.equal(clock.trusted, false);
+  assert.equal(clock.sampleExpired, true);
+  assert.equal(measure(4), true);
+  assert.equal(clock.trusted, true);
+  assert.equal(clock.sampleExpired, false);
+  for (const problem of ['delay', 'step']) {
+    mono += 46_000;
+    assert.equal(clock.sampleExpired, true);
+    assert.equal(problem === 'step' ? measure(2, 500) : measure(400), false);
+    assert.equal(clock.trusted, false);
+    assert.equal(clock.sampleExpired, false);
+    assert.equal(measure(2), true);
+  }
+  clock.reset();
+  assert.equal(clock.sampleExpired, false);
+});
+
+test('only a measured, unchanged decoder offset survives expiry of the last precise room sample', () => {
+  const steady = { playbackRate: 1, seek: null };
+  for (const cause of ['same', 'hold', 'late', 'fresh', 'stalled', 'jump', 'gap', 'missing', 'uncertain']) {
+    const drift = new PlaybackDrift();
+    const start = cause === 'late' ? 44_000 : 0;
+    const observe = now => {
+      const trusted = now < 45_000 || now >= 65_000;
+      const lag = .504 + (cause === 'stalled' && now >= 48_000 ? .32 : 0);
+      const target = now / 1000 + (cause === 'jump' && trusted && now >= 65_000 ? .07 : 0);
+      const input = { now, trusted, playing: true, targetBuffered: !(cause === 'missing' && now === 52_000),
+        clockSampleExpired: !trusted && !(cause === 'uncertain' && now === 52_000) };
+      if (cause === 'hold' && now >= 49_000 && now < 51_000) {
+        drift.hold(now / 1000 - lag, target, input);
+        return steady;
+      }
+      return drift.observe(now / 1000 - lag, target, input);
+    };
+    if (cause !== 'fresh') drift.aligned(start, start / 1000);
+    for (let now = cause === 'fresh' ? 45_000 : start + 250; now < 65_000; now += 250) {
+      if (cause === 'gap' && now > 50_000 && now < 51_500) continue;
+      assert.deepEqual(observe(now), steady, cause);
+    }
+    assert.deepEqual(observe(65_000), steady);
+    const result = observe(66_000);
+    if (cause === 'same' || cause === 'hold') {
+      assert.deepEqual(result, steady, cause);
+      assert.equal(drift.observe(65.6, 93, { now: 66_100, trusted: true, force: true, playing: true, targetBuffered: true }).seek, 93);
+    } else if (cause === 'stalled' || cause === 'jump') assert.notEqual(result.seek, null, cause);
+    else assert.equal(result.playbackRate, 1.02, cause);
+  }
+});
