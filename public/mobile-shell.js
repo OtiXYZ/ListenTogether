@@ -199,6 +199,84 @@ function renderCollectionPage(page, fragment, samePage, next) {
 const MAX_GLASS_TRACK_ROWS = 100;
 const TITLE_SCROLL_PIXELS_PER_SECOND = 30;
 const COLLECTION_SEARCH = '.ms-collection-filter input';
+// A peer can add a song while another listener is pressing Remove, Close
+// or Pause. Only patch the list when everything outside the count, recent
+// activity and songs is still the same, including permissions and controls.
+const queueMarkup = new WeakMap();
+const roomHeaders = new WeakMap();
+function keepRoomHeader(page, fragment, samePage) {
+  const incoming = fragment.querySelector('.ms-room-header');
+  if (!incoming) return false;
+  const header = samePage && page.querySelector('.ms-room-header');
+  const markup = incoming.outerHTML;
+  if (header && roomHeaders.get(header) === markup) return true;
+  roomHeaders.set(incoming, markup);
+  return false;
+}
+function updateRoomQueue(target, template, sameView, scrollPositions) {
+  const listSelector = '.ms-room-queue > .ms-tracks, .ms-sheet-queue > .ms-sheet-list';
+  const next = template.content.querySelector(listSelector);
+  if (!next) {
+    queueMarkup.delete(target);
+    return false;
+  }
+  const countSelector = next.closest('.ms-room-queue') ? '#ms-room-queue-title > span' : 'header h2 > span';
+  const counter = template.content.querySelector(countSelector);
+  const count = counter.textContent;
+  const activity = template.content.querySelector('.ms-room-activity-list');
+  const entries = activity && Array.from(activity.children);
+  const rows = Array.from(next.children);
+  // Compare the template before the glass components decorate the live DOM.
+  next.replaceChildren();
+  counter.textContent = '';
+  activity?.replaceChildren();
+  const frame = template.innerHTML;
+  const previous = sameView && queueMarkup.get(target);
+  const markup = rows.map(row => row.outerHTML);
+  queueMarkup.set(target, { frame, rows: markup });
+  const list = previous?.frame === frame && target.querySelector(listSelector);
+  if (!list || list.childElementCount !== previous.rows.length) {
+    next.append(...rows);
+    counter.textContent = count;
+    if (activity) activity.append(...entries);
+    return false;
+  }
+  target.querySelector(countSelector).textContent = count;
+  if (activity) {
+    // In the single-column view, new activity above the queue can move
+    // the song under a held pointer by a full row. Anchor a visible queue;
+    // never scroll down from the top when the user is reading the room.
+    const live = target.querySelector('.ms-room-activity-list');
+    const anchor = scrollPositions?.[0] > 0 && list.getBoundingClientRect().top < target.getBoundingClientRect().bottom;
+    const previousHeight = anchor && live.offsetHeight;
+    live.replaceChildren(...entries);
+    if (anchor) scrollPositions[0] += live.offsetHeight - previousHeight;
+  }
+  rows.forEach((row, index) => {
+    if (markup[index] === previous.rows[index]) return;
+    // A retired or moved target must not be reused for the successor.
+    if (list.children[index]) list.children[index].replaceWith(row);
+    else list.append(row);
+  });
+  while (list.childElementCount > rows.length) list.lastElementChild.remove();
+  return true;
+}
+function renderSharedQueuePanel(target, markup, sameView) {
+  const template = document.createElement('template');
+  template.innerHTML = markup;
+  if (updateRoomQueue(target, template, sameView)) return;
+  // The first request can introduce a list or remove a suggestion panel.
+  // Keep Close attached even when the rest of the sheet changes shape.
+  const current = sameView && target.querySelector(':scope > header');
+  if (!current) {
+    target.replaceChildren(template.content);
+    return;
+  }
+  const header = template.content.querySelector('header');
+  current.firstElementChild.replaceWith(header.firstElementChild);
+  while (current.nextSibling) current.nextSibling.remove();
+  while (header.nextSibling) target.append(header.nextSibling);
+}
 const REPEAT_LABELS = { off: '播完停止', all: '列表循环', one: '单曲循环' };
 const NEXT_REPEAT = { off: 'all', all: 'one', one: 'off' };
 const searchText = value => String(value ?? '').normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim();
@@ -437,7 +515,11 @@ export class MobileShell {
     this.sheet.className = 'ms-sheet';
     this.sheet.setAttribute('aria-labelledby', 'ms-queue-title');
     this.sheet.addEventListener('click', this.onClick);
+    this.onQueuePress = event => this.guardQueuePress(event);
+    this.root.addEventListener('pointerdown', this.onQueuePress, true);
+    this.sheet.addEventListener('pointerdown', this.onQueuePress, true);
     this.sheet.addEventListener('close', () => {
+      this.releaseQueuePress?.();
       this.sheet.removeAttribute('data-player-queue');
       this.updateQueueToggle();
     });
@@ -478,7 +560,10 @@ export class MobileShell {
     this.currentTitle = null;
     if (this.profileDialog?.open) this.profileDialog.close();
     this.root?.removeEventListener('click', this.onClick);
+    this.root?.removeEventListener('pointerdown', this.onQueuePress, true);
+    this.sheet?.removeEventListener('pointerdown', this.onQueuePress, true);
     this.root?.remove();
+    this.releaseQueuePress?.();
     if (this.sheet?.open) this.sheet.close();
     this.sheet?.remove();
   }
@@ -551,7 +636,7 @@ export class MobileShell {
     if (this.newRoomId !== state.joinedRoom?.id) this.newRoomId = null;
     const homeLayout = experimentEnabled('home-layout');
     const layoutSignature = JSON.stringify({
-      tab: this.tab, scope: state.playbackScope, roomTab: this.roomTab, mode: this.libraryMode, view: state.view, user: state.user.username,
+      tab: this.tab, scope: state.playbackScope, scopeVersion: state.scopeVersion, roomTab: this.roomTab, mode: this.libraryMode, view: state.view, user: state.user.username,
       ...(gateVisible ? { connected: state.connected } : this.tab === 'home' ? {
         homeLayout, recommendations: this.recommendations, discoveries: this.discoveries,
         continuation: [this.continuation?.track?.id, state.playing ? null : Math.floor(this.continuation?.elapsed || 0)],
@@ -574,7 +659,7 @@ export class MobileShell {
       layoutSignature, this.homeMusic?.version, this.activeHomeFeed, this.homeChartPlatform,
     ]) : layoutSignature;
     const page = this.root.querySelector('.ms-page');
-    const pageKey = JSON.stringify([this.tab, this.libraryMode, state.view, state.playbackScope, roomVisible ? this.roomTab : '', state.joinedRoom?.id, this.activeHomeFeed]);
+    const pageKey = JSON.stringify([this.tab, this.libraryMode, state.view, state.playbackScope, state.scopeVersion, roomVisible ? this.roomTab : '', state.joinedRoom?.id, this.activeHomeFeed]);
     const samePage = page.dataset.view === pageKey;
     const onlyHomeFeedChanged = samePage && this.tab === 'home' && !this.activeHomeFeed && this.homeLayoutSignature === layoutSignature;
     if (signature !== this.signature && (!this.collectionComposing || !samePage)) {
@@ -620,9 +705,11 @@ export class MobileShell {
       const nextResults = this.activeHomeFeed && content.content.querySelector('.listening-platform-results');
       if (nextResults) rememberHomeSection(nextResults);
       const chart = nextChartViewport && this.homeMusic?.feeds?.[`${this.homeChartPlatform}-chart`];
-      if (voteButton) content.content.querySelector('.ms-vote')?.replaceWith(voteButton);
+      const retainHeader = roomVisible && keepRoomHeader(page, content.content, samePage);
+      const queueUpdated = roomVisible && updateRoomQueue(page, content, samePage, scrollPositions);
+      if (voteButton && !queueUpdated) content.content.querySelector('.ms-vote')?.replaceWith(voteButton);
       if (importStatus) content.content.querySelector('.playlist-import-status')?.replaceWith(importStatus);
-      if (inviteBanner) content.content.querySelector('.ms-invite-banner')?.replaceWith(inviteBanner);
+      if (inviteBanner && !queueUpdated && !retainHeader) content.content.querySelector('.ms-invite-banner')?.replaceWith(inviteBanner);
       if (gateVisible && samePage) {
         for (const form of page.querySelectorAll('[data-listening-room-form]')) {
           form.querySelector('button[type="submit"]').disabled = state.connected === false;
@@ -649,13 +736,17 @@ export class MobileShell {
         renderHomeSections(page, content.content, samePage);
       } else if (typeof rendered !== 'string') {
         renderCollectionPage(page, content.content, samePage, rendered);
-      } else page.replaceChildren(content.content);
+      } else if (!queueUpdated) {
+        if (retainHeader) page.querySelector('main').replaceWith(content.content.querySelector('main'));
+        else page.replaceChildren(content.content);
+      }
       page.dataset.view = pageKey;
       this.applyCollectionFilter(page);
       this.observeCurrentTitle(page, titleScrollTime);
       const nextSharing = page.querySelector('.room-source-sharing');
-      if (nextSharing && sharing) nextSharing.replaceWith(sharing);
-      else if (nextSharing) this.callbacks.onSourceSharingRender?.(nextSharing);
+      if (nextSharing && sharing) {
+        if (nextSharing !== sharing) nextSharing.replaceWith(sharing);
+      } else if (nextSharing) this.callbacks.onSourceSharingRender?.(nextSharing);
       pageScrollAreas(page).forEach((area, index) => {
         const scrollTop = scrollPositions[index] ?? 0;
         if (area.scrollTop !== scrollTop) area.scrollTop = scrollTop;
@@ -1498,12 +1589,59 @@ export class MobileShell {
     this.root.querySelector('.ms-mini-art').classList.toggle('ms-mini-art-playing', playing);
   }
 
+  guardQueuePress(event) {
+    if (!event.isPrimary || event.button !== 0) return;
+    const sheet = event.currentTarget === this.sheet;
+    const touch = event.pointerType === 'touch';
+    if (!sheet && (!touch || !event.target.closest('.ms-room-page, .ms-room-header, .ms-queue-rail'))) return;
+    const pressed = event.target.closest('[data-ms-action]');
+    const freeze = sheet && this.inRoom && pressed;
+    if (!freeze && !touch) return;
+    this.releaseQueuePress?.();
+    // The short sheet grows upwards. On touch, Chromium hit-tests again
+    // *after* pointerup. Keep its height stable through that native click.
+    if (freeze) this.sheet.style.height = `${this.sheet.offsetHeight}px`;
+    const guard = new AbortController();
+    const options = { capture: true, signal: guard.signal };
+    let timer;
+    const release = () => {
+      guard.abort();
+      clearTimeout(timer);
+      if (freeze) this.sheet.style.removeProperty('height');
+      this.releaseQueuePress = null;
+    };
+    this.releaseQueuePress = release;
+    window.addEventListener('pointercancel', e => {
+      if (e.pointerId === event.pointerId) release();
+    }, options);
+    window.addEventListener('pointerup', e => {
+      if (e.pointerId !== event.pointerId) return;
+      if (!touch) return release();
+      // Some gestures (e.g. a drag) do not produce a click at all.
+      timer = setTimeout(release, 500);
+    }, options);
+    if (touch) window.addEventListener('click', e => {
+      if (!e.detail || (e.pointerType && e.pointerId !== event.pointerId)) return;
+      // Never apply a tap to a different song that just moved under it.
+      if (e.target.closest('[data-ms-action]') !== pressed) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }
+      release();
+    }, options);
+    window.addEventListener('pointerdown', release, options);
+    // Focus can move to a replacement row during a touch. Only the
+    // window itself losing focus cancels the guard.
+    window.addEventListener('blur', release, { signal: guard.signal });
+  }
+
   renderQueue(target) {
     const { current, queueVip, playbackScope, connected, roomPlayback } = this.state;
     const random = isRandomRoom(this.state);
     const queue = roomRequestIds(this.state);
     const groupControls = experimentEnabled('queue-layout');
-    const key = JSON.stringify([playbackScope, current, queue, queueVip, connected, roomPlayback, groupControls, random ? this.state.queue[0] : null, this.roomSuggestions?.result]);
+    const scope = JSON.stringify([playbackScope, this.state.scopeVersion, this.state.joinedRoom?.id]);
+    const key = JSON.stringify([scope, current, queue, queueVip, connected, roomPlayback, groupControls, random ? this.state.queue[0] : null, this.roomSuggestions?.result]);
     if (key === target.dataset.signature) {
       this.updateQueueOrder(target);
       return;
@@ -1513,7 +1651,8 @@ export class MobileShell {
     const previousList = target.querySelector('.ms-sheet-list');
     const scrollTop = previousList?.scrollTop || 0;
     const focused = target.contains(document.activeElement) ? document.activeElement.dataset : null;
-    const canAnimate = target.dataset.scope === playbackScope && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const sameView = target.dataset.scope === scope;
+    const canAnimate = sameView && !matchMedia('(prefers-reduced-motion: reduce)').matches;
     const before = new Map(canAnimate
       ? visibleQueueRows(previousList).map(row => [row.dataset.msQueuedId, row.getBoundingClientRect().top])
       : []);
@@ -1521,7 +1660,7 @@ export class MobileShell {
     const reorder = !modal && !this.inRoom && queue.length > 1;
     const catalog = queue.length ? this.catalogById() : null;
     const rows = queue.map((id, index) => this.trackRow(id, index, { track: catalog.get(id), queued: true, reorder })).join('');
-    target.innerHTML = `
+    const markup = `
       ${modal ? '<div class="ms-sheet-handle" aria-hidden="true"></div>' : ''}
       <header>
         <div><h2${modal ? ' id="ms-queue-title"' : ''}>${random ? '点歌池' : this.inRoom ? '正在一起听' : '个人待播列表'} <span>${count}</span></h2>
@@ -1544,6 +1683,8 @@ export class MobileShell {
         : `<div class="ms-sheet-list ms-sheet-empty">${this.inRoom
           ? this.empty(random ? '点歌池还是空的' : '下一首，等你来点', random ? '添加歌曲，和大家随机听。' : '把喜欢的歌，放给同频的人听。', 'search', '点一首歌')
           : this.empty('个人待播列表为空', '', 'search', '搜索歌曲')}</div>`}`;
+    if (this.inRoom) renderSharedQueuePanel(target, markup, sameView);
+    else target.innerHTML = markup;
     this.updateQueueOrder(target);
     const list = target.querySelector('.ms-sheet-list');
     if (list) list.scrollTop = scrollTop;
@@ -1565,7 +1706,7 @@ export class MobileShell {
         ?.focus({ preventScroll: focused.msAction !== 'queue-reorder' });
     }
     target.dataset.signature = key;
-    target.dataset.scope = playbackScope;
+    target.dataset.scope = scope;
   }
 
   renderQueueOrder(groupControls) {
