@@ -56,6 +56,7 @@ const listeningSeconds = value => Number.isFinite(value) && value >= 0 ? value :
 const DEFAULT_VOLUME = .65;
 const PLAYLIST_OPEN_TIMEOUT = 14_000;
 const ROOM_SYNC_GRACE_MS = 5_000;
+const ROOM_ENTRY_RETRY_MS = 200;
 const transientSyncFailure = error => !error.status || error.status >= 500 || error.status === 429 || error.code === 'INVALID_RESPONSE';
 const ROOM_NETWORK_SAMPLE_MAX_AGE = 45_000;
 // Two recent round trips well below the solo-only 200 ms start lead.
@@ -809,7 +810,7 @@ export class RoomClient {
   createRoom({ name, code } = {}) { return this._changeSpace({ action: 'create', name, code }); }
   joinRoom(code, expectedRoomId) { return this._changeSpace({ action: 'join', code, ...(expectedRoomId ? { expectedRoomId } : {}) }); }
   resumeRoom() {
-    if (this._joinedRoom && !this._scopeSuspended) return Promise.resolve(this.getState());
+    if (this._joinedRoom && !this._scopeSuspended && this._room.revision >= 0) return Promise.resolve(this.getState());
     return this._changeSpace();
   }
   leaveRoom() { return this._changeSpace({ action: 'leave' }); }
@@ -882,17 +883,34 @@ export class RoomClient {
     const generation = this._generation;
     const scopeGeneration = this._scopeGeneration;
     const username = this._user?.username;
+    const current = () => generation === this._generation && scopeGeneration === this._scopeGeneration;
+    const began = this._monotonicClock();
     try { return await this._request(path, options); }
     catch (error) {
+      // Joining already succeeded. A connection reset can lose just the
+      // opening snapshot. Spend only what remains of the first request's
+      // budget on one passive read, never taking over another active tab.
+      let repeated = false;
+      const remaining = () => this._requestTimeout - (this._monotonicClock() - began);
+      if (path === '/api/room' && !options?.method && this._joinedRoom && error.code === 'NETWORK_ERROR'
+        && current() && (this._requestTimeout <= 0 || remaining() > ROOM_ENTRY_RETRY_MS)) {
+        await new Promise(resolve => setTimeout(resolve, ROOM_ENTRY_RETRY_MS));
+        if (!current()) throw new ApiError('播放环境已更新，请重试。', { code: 'SESSION_CHANGED' });
+        const budget = remaining();
+        if (this._requestTimeout > 0 && budget <= 0) throw error;
+        repeated = true;
+        try { return await this._request(path, { observe: true }, budget); }
+        catch (retryError) { error = retryError; }
+      }
       if (error.status !== 401) throw error;
       // A room request can fail before the browser's session read sees the
       // same state. Confirm the account before treating the failure as logout.
       const session = await this._request('/api/session?space=solo').catch(() => null);
-      if (generation !== this._generation || scopeGeneration !== this._scopeGeneration) {
+      if (!current()) {
         throw new ApiError('登录或播放环境已更新，请重试。', { code: 'SESSION_CHANGED' });
       }
       if (session?.user === null || (session?.user?.username && session.user.username !== username)) throw error;
-      if (path === '/api/room' && session?.user?.username === username) {
+      if (!repeated && path === '/api/room' && session?.user?.username === username) {
         // Only retry the read. Creating or joining a room is never replayed.
         try { return await this._request(path, options); }
         catch (retryError) { if (retryError.status !== 401) throw retryError; }
@@ -927,7 +945,9 @@ export class RoomClient {
   }
 
   async _loadPlaybackSpace(room, { restoreLocalPause = false } = {}) {
-    if (this._joinedRoom?.id === room?.id && !this._scopeSuspended) return this.getState();
+    // Membership alone is not a snapshot. A failed first read can leave
+    // the right room ID with the empty startup state until the next poll.
+    if (this._joinedRoom?.id === room?.id && !this._scopeSuspended && this._room.revision >= 0) return this.getState();
     const generation = this._generation;
     const scopeGeneration = ++this._scopeGeneration;
     const current = () => generation === this._generation && scopeGeneration === this._scopeGeneration;
