@@ -20,14 +20,17 @@ const shelfButton = '.tg-album-shelf .listening-track-play';
 const candidates = [actions, fields, docks, panels, segments, menus].join(', ');
 const managed = 'tongpin-glass-pane, tongpin-glass-widget, tongpin-glass-menu, .tg-track-menu-popup';
 
+// These tinted layers sit inside an overflow-clipped pane. Their hosts
+// provide elevation. A second shadow would reserve a large invisible strip
+// under the canvas, especially on a full-height search dialog.
 const fieldOptics: GlassOptics = {
   bendMode: 'radial', bendDepth: 0.7, bendCurve: 12, dispersion: 0,
-  light: 0.35, rim: 0.8, reflection: 0.1, shadow: 0.12,
+  light: 0.35, rim: 0.8, reflection: 0.1, shadow: 0,
   cursorLight: false, frostMix: 0.7, saturation: 1.12,
 };
 const actionOptics: GlassOptics = {
   light: 0.76, rim: 0.76, rimWidth: 0.7, fresnel: 0.42, bevel: 0.6,
-  reflection: 0.24, inner: 0.2, caustic: 0.18, shadow: 0.14,
+  reflection: 0.24, inner: 0.2, caustic: 0.18, shadow: 0,
 };
 const artworkOptics: GlassOptics = {
   bendMode: 'bezel', bendDepth: 0.62, refraction: 1.8, dispersion: 0.2,
@@ -225,7 +228,7 @@ function attachPane(record: Control) {
   return pane;
 }
 
-function renderSegments(group: HTMLElement) {
+function renderSegments(group: HTMLElement, graphics: boolean) {
   const selected = group.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
   group.querySelectorAll<HTMLElement>('[role="tab"]').forEach(option => {
     const existing = option.querySelector(':scope > .tongpin-glass-highlight');
@@ -237,7 +240,7 @@ function renderSegments(group: HTMLElement) {
       option.prepend(highlight);
     } else if (option !== selected) existing?.remove();
   });
-  return <GlassLens value={selected?.id ?? null} />;
+  return graphics ? <GlassLens value={selected?.id ?? null} /> : null;
 }
 
 function TrackMenu({ owner }: { owner: HTMLElement }) {
@@ -322,8 +325,11 @@ export function mountTongpinGlass() {
     const dark = theme.colorScheme === 'dark';
     const content = Array.from(visible, record => {
       if (record.kind === 'segments') {
-        return createPortal(renderSegments(record.owner), record.owner, record.id);
+        return createPortal(renderSegments(record.owner, graphics), record.owner, record.id);
       }
+      // The selection lens belongs to the group. The three individual
+      // panes are hidden in CSS and would never be presented.
+      if (record.owner.matches('.search-scope-tabs > button')) return null;
       if (record.kind === 'menu') {
         return createPortal(<TrackMenu owner={record.owner} />, attachPane(record), record.id);
       }
