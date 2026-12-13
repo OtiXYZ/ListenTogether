@@ -755,3 +755,107 @@ test('only a measured, unchanged decoder offset survives expiry of the last prec
     else assert.equal(result.playbackRate, 1.02, cause);
   }
 });
+
+test('a room first loaded beyond zero can verify its startup seek after metadata arrives before the buffer', async t => {
+  for (const scenario of ['early', 'canplay-first', 'longer-delay', 'late', 'wrong-landing', 'untrusted', 'solo', 'missing-range']) {
+    await t.test(scenario, async t => {
+      const client = new Client();
+      const audio = new Audio();
+      const target = 1.44;
+      Object.assign(client.state, { expectedPosition: target, joinedRoomId: scenario === 'solo' ? null : 'room',
+        clockTrusted: true });
+      const changes = [];
+      client.reportDiagnostic = (event, details) => {
+        if (event === 'drift-correction') changes.push(details);
+      };
+      let now = 0;
+      const ranges = audio.buffered;
+      audio.readyState = 0;
+      audio.buffered = { length: 0 };
+      const player = new AudioPlayer(client, { audio, syncInterval: 0, monotonicNow: () => now });
+      t.after(() => player.destroy());
+      await flush();
+      audio.readyState = 1;
+      audio.dispatchEvent(new Event('loadedmetadata'));
+      assert.equal(audio.currentTime, target);
+      assert.equal(changes.pop()?.action, 'seek');
+      now = scenario === 'late' ? 710 : 26;
+      audio.readyState = 4;
+      if (scenario !== 'missing-range') audio.buffered = ranges;
+      if (scenario === 'wrong-landing') audio.currentTime += .25;
+      client.state.expectedPosition = target + now / 1000;
+      if (scenario === 'untrusted') client.state.clockTrusted = false;
+      if (scenario === 'canplay-first') audio.dispatchEvent(new Event('canplay'));
+      audio.dispatchEvent(new Event('seeked'));
+      audio.buffered = ranges;
+      audio.dispatchEvent(new Event('playing'));
+      await flush();
+      assert.equal(audio.paused, false);
+      const startup = scenario === 'longer-delay' ? .942 : .41;
+      for (let step = 4; step <= 24; step++) {
+        now = step * 250;
+        const expectedPosition = target + step / 4;
+        audio.currentTime = expectedPosition - startup;
+        client.emit({ expectedPosition, clockTrusted: true });
+      }
+      if (['early', 'canplay-first', 'longer-delay'].includes(scenario)) {
+        assert.deepEqual(changes, []);
+        assert.equal(audio.playbackRate, 1);
+        // A later real stall and an explicit intent still override this observation.
+        for (let step = 25; step <= 32; step++) {
+          now = step * 250;
+          client.emit({ expectedPosition: target + step / 4 });
+        }
+        assert.ok(changes.some(c => c.action === 'seek'));
+        client.emit({ playbackVersion: 2, expectedPosition: 42 });
+        assert.equal(audio.currentTime, 42);
+      } else {
+        assert.ok(changes.some(c => c.action === 'rate'), 'unconfirmed landings must not conceal drift');
+      }
+      assert.equal(client.calls.filter(([kind]) => kind === 'resolve').length, 1);
+    });
+  }
+});
+
+test('a late first seek cannot undo the most recent room decision', async t => {
+  const actions = {
+    local: { localRoomPaused: true },
+    pause: { playing: false, playbackVersion: 2 },
+    disconnected: { connected: false },
+    leave: { currentId: null, current: null, joinedRoomId: null, scopeVersion: 2, playing: false },
+    move: { expectedPosition: 42, playbackVersion: 2 },
+  };
+  for (const [action, change] of Object.entries(actions)) await t.test(action, async t => {
+    const client = new Client();
+    Object.assign(client.state, { expectedPosition: 1.44, joinedRoomId: 'room', scopeVersion: 1, clockTrusted: true });
+    const audio = new Audio();
+    const ranges = audio.buffered;
+    audio.buffered = { length: 0 };
+    audio.readyState = 0;
+    let now = 0;
+    const player = new AudioPlayer(client, { audio, syncInterval: 0, monotonicNow: () => now });
+    t.after(() => player.destroy());
+    await flush();
+    audio.readyState = 1;
+    audio.dispatchEvent(new Event('loadedmetadata'));
+    assert.equal(audio.currentTime, 1.44);
+    audio.seeking = true;
+    client.emit(change);
+    const prior = audio.plays;
+    now = 150;
+    audio.buffered = ranges;
+    audio.readyState = 4;
+    audio.seeking = false;
+    audio.dispatchEvent(new Event('seeked'));
+    audio.dispatchEvent(new Event('canplay'));
+    await flush();
+    if (action === 'move') {
+      assert.equal(audio.currentTime, 42);
+      assert.equal(audio.paused, false);
+    } else {
+      assert.equal(audio.paused, true);
+      assert.equal(audio.plays, prior);
+    }
+    assert.equal(client.calls.filter(([kind]) => kind === 'resolve').length, 1);
+  });
+});
