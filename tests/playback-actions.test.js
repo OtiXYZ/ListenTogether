@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { playbackControl, playbackNotice, protectLocalPause, roomPreparationLabel, toggleRoomPlayback } from '../public/playback-actions.js';
+import { playbackControl, playbackNotice, protectPlaybackToggle, roomPreparationLabel, toggleRoomPlayback } from '../public/playback-actions.js';
 
 test('interrupted device output offers a local retry, never a room pause', () => {
   const state = { playing: true, playbackScope: 'room', currentId: 'a' };
@@ -62,7 +62,7 @@ test('a local press cannot become a shared command on reconnect or act on a repl
       button.dispatchEvent(event);
       return consumed;
     };
-    protectLocalPause(button, () => ({ client, state, status: f.player.getStatus() }));
+    protectPlaybackToggle(button, () => ({ client, state, status: f.player.getStatus() }));
     if (mode === 'ordinary') state.connected = true;
     if (mode === 'keyboard') fire('keydown', { key: ' ' });
     else fire('pointerdown', { button: 0 });
@@ -78,6 +78,45 @@ test('a local press cannot become a shared command on reconnect or act on a repl
     assert.deepEqual(f.calls, ['pointer', 'keyboard'].includes(mode) ? ['local'] : [], mode);
     assert.equal(fire('click', { detail: 1 }), false, 'one activation only');
   }
+});
+
+test('a simultaneous peer toggle cannot reverse a pause or start a second playback', () => {
+  for (const playing of [true, false]) for (const key of [false, true]) {
+    const state = { currentId: 'n', playing, playbackScope: 'room', scopeVersion: 1 };
+    const client = {};
+    const button = new EventTarget();
+    const status = { currentId: 'n', state: playing ? 'playing' : 'paused' };
+    protectPlaybackToggle(button, () => ({ client, state, status }));
+    const down = () => button.dispatchEvent(key
+      ? Object.assign(new Event('keydown'), { key: ' ' })
+      : Object.assign(new Event('pointerdown'), { button: 0, isPrimary: true }));
+    const click = () => {
+      const event = Object.assign(new Event('click'), { detail: key ? 0 : 1 });
+      let ignored = false;
+      event.stopPropagation = () => { ignored = true; };
+      button.dispatchEvent(event);
+      return ignored;
+    };
+    down();
+    state.playing = !playing;
+    status.state = state.playing ? 'playing' : 'paused';
+    assert.ok(click());
+    down();
+    assert.equal(click(), false);
+  }
+});
+
+test('losing the room during a shared pause press only silences this device', () => {
+  const f = fixture({ playing: true, playbackScope: 'room', connected: true }, { state: 'playing' });
+  const client = { pauseLocalOutput: () => f.calls.push('local') };
+  const button = new EventTarget();
+  protectPlaybackToggle(button, () => ({ client, state: f.state, status: f.player.getStatus() }));
+  button.dispatchEvent(Object.assign(new Event('pointerdown'), { button: 0 }));
+  Object.assign(f.state, { connected: false, recoveringSync: true });
+  let consumed = false;
+  button.dispatchEvent(Object.assign(new Event('click'), { detail: 1, stopPropagation() { consumed = true; } }));
+  assert.ok(consumed);
+  assert.deepEqual(f.calls, ['local']);
 });
 
 test('a failed native start leaves the shared room paused', async () => {

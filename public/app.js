@@ -13,7 +13,7 @@ import { mountPlaylistOrganizer, playlistOrganizerMarkup } from './playlist-orga
 import { LyricsPage } from './lyrics-page.js';
 import { createPlaybackSettingsScreen } from './playback-effects.js';
 import { PlatformAuth } from './platform-auth.js';
-import { hasPlaybackFailure, protectLocalPause, roomPreparationLabel, toggleRoomPlayback } from './playback-actions.js';
+import { hasPlaybackFailure, protectPlaybackToggle, roomPreparationLabel, toggleRoomPlayback } from './playback-actions.js';
 import { androidTransportStatus, WebMediaSession } from './media-session.js';
 import { SleepTimer, SLEEP_TIMER_MINUTES } from './sleep-timer.js';
 import { neteaseArtworkPath as trackArtworkPath } from './track-artwork.js';
@@ -145,7 +145,7 @@ const lyricsPage=new LyricsPage({
 });
 
 const playbackPress = () => ({ client: store, state, status: audioStatus });
-protectLocalPause(lyricsPage.dialog.querySelector('.lp-play'), () => !lyricsPage.preview && playbackPress());
+protectPlaybackToggle(lyricsPage.dialog.querySelector('.lp-play'), () => !lyricsPage.preview && playbackPress());
 const inSharedRoom=()=>state?.playbackScope==='room';
 const roomRecapsPanel = new RoomRecapsPanel({ escape: esc, closeIcon: icon('close') });
 const roomPlaylistsPanel = new RoomPlaylistsPanel({ escape: esc,
@@ -1426,7 +1426,7 @@ function mountMobileShell() {
     onError:report,
   });
   mobileShell.mount($('#app'));
-  protectLocalPause(mobileShell.root.querySelector('.ms-mini-play'), playbackPress);
+  protectPlaybackToggle(mobileShell.root.querySelector('.ms-mini-play'), playbackPress);
 }
 async function changePlaylistRefresh(id) {
   const playlist = state.playlists.find(item => item.id === id);
