@@ -2,16 +2,15 @@ const attempts = new WeakMap();
 const versionOf = state => Number.isFinite(state.playbackVersion) ? state.playbackVersion : state.revision;
 const none = (reason, message) => ({ action: 'none', ready: false, reason, ...(message ? { message } : {}) });
 
-// A button can remain mounted while its song ends or a peer changes
-// Play into Pause. Let only the command that the user pressed through.
+// Next, Previous and Vote can remain mounted while the song ends.
+// A release on the successor must not advance the player a second time.
 export function guardTransportPress(root, readState) {
-  const selector = '[data-ms-action="vote"], [data-ms-action="play"], [data-lp="next"], [data-lp="previous"], [data-lp="play"]';
+  const selector = '[data-ms-action="vote"], [data-lp="next"], [data-lp="previous"]';
   let press, space;
   const intent = button => {
     const state = readState();
-    const toggle = button.matches('[data-ms-action="play"], [data-lp="play"]');
     return JSON.stringify([state?.scopeVersion, state?.currentId ?? state?.track?.id,
-      button.dataset.msAction ?? button.dataset.lp, toggle && button.getAttribute('aria-label')]);
+      button.dataset.msAction ?? button.dataset.lp]);
   };
   root.addEventListener('pointerdown', event => {
     if (!event.isPrimary || event.button !== 0) return;
@@ -131,16 +130,18 @@ export function roomPreparationLabel(state) {
   return state.startInMs > 0 ? '即将同步播放' : '';
 }
 
-// A reconnect or canplay can change "pause here" into a shared command
-// between press and release. Preserve that local intent for the resulting
-// click only. Cancellation, a new song or a different room cannot inherit it.
-export function protectLocalPause(button, read) {
+// Both surfaces use this single decision for a Play/Pause gesture. A peer
+// pausing first must not turn Pause into Play. When reconnecting, a local
+// pause must still take effect even if the button now says shared pause.
+export function protectPlaybackToggle(button, read) {
   let press;
   const cancel = () => { press = null; };
   const remember = keyboard => {
     const { client, state, status } = read() || {};
-    press = client && state && !button.disabled && needsLocalPause(state, status)
-      ? { keyboard, client, id: state.currentId, scope: state.scopeVersion, version: state.playbackVersion } : null;
+    if (!client || !state || button.disabled) return cancel();
+    const { label, showPause } = playbackControl(state, status);
+    press = { keyboard, client, id: state.currentId, scope: state.scopeVersion, version: state.playbackVersion,
+      label, showPause, local: needsLocalPause(state, status) };
   };
   button.addEventListener('pointerdown', event => {
     if (event.button === 0 && event.isPrimary !== false) remember(false);
@@ -154,10 +155,12 @@ export function protectLocalPause(button, read) {
     const held = press;
     cancel();
     if (!held || (!held.keyboard && event.detail === 0)) return;
+    const { client, state, status } = read() || {};
+    const same = client === held.client && state && state.currentId === held.id && state.scopeVersion === held.scope;
+    if (same && !held.local && playbackControl(state, status).label === held.label) return;
     event.stopPropagation();
-    const { client, state } = read() || {};
-    if (client === held.client && state && state.currentId === held.id && state.scopeVersion === held.scope
-      && state.playbackVersion === held.version && !state.soloNeedsTakeover) client.pauseLocalOutput();
+    if (same && state.playbackVersion === held.version && !state.soloNeedsTakeover &&
+      (held.local || (held.showPause && needsLocalPause(state, status)))) client.pauseLocalOutput();
   });
 }
 
