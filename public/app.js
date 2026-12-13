@@ -1670,12 +1670,17 @@ function renderSearchResults(){
   const rows = groups.flatMap(group => new Set(group.map(track => track.platform)).size > 1 ? [group] : group.map(track => [track]));
   session.versions = new Map(rows.filter(group => group.length > 1).map(group => [group[0].id, group.map(track => track.id)]));
   resultList.setAttribute('aria-busy',String(loading));
-  $('#search-results-label').textContent=global?`${session.platform==='all'?'全平台':platformName(session.platform)} · ${results.length} 首结果`:`${searchScopeName(session)} · ${localTotal} 首${localTotal>80?'，显示前 80 首':''}`;
+  const countLabel = rows.length < results.length
+    ? `${rows.length} 首（合并前 ${results.length} 条）`
+    : `${rows.length} 首结果`;
+  $('#search-results-label').textContent = global
+    ? `${session.platform === 'all' ? '全平台' : platformName(session.platform)} · ${countLabel}`
+    : `${searchScopeName(session)} · ${localTotal} 首${localTotal > 80 ? '，显示前 80 首' : ''}`;
   const failures=session.platforms.filter(p=>p.state==='error');
   const feedback = session.queueError || session.playlistFeedback || session.error;
   const searchFeedback = loading ? '正在搜索歌曲…'
     : global && failures.length ? `${failures.map(p => platformName(p.platform)).join('、')}暂时无法搜索${results.length ? '，以下显示已返回的结果。' : '，请稍后重试。'}`
-    : global && session.phase === 'ready' && !session.roomSheet ? `已找到 ${results.length} 首歌曲${session.addToPlaylist ? '。' : '，完整播放与音质以平台权限为准。'}` : '';
+    : global && rows.length && session.phase === 'ready' && !session.roomSheet ? `已找到 ${rows.length} 首歌曲${session.addToPlaylist ? '。' : '，完整播放与音质以平台权限为准。'}` : '';
   $('#search-feedback').textContent = feedback || searchFeedback;
   let empty='';
   if(loading)empty='<div class="empty-state search-loading">正在查询平台曲库…</div>';
