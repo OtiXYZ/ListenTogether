@@ -20,17 +20,19 @@ const shelfButton = '.tg-album-shelf .listening-track-play';
 const candidates = [actions, fields, docks, panels, segments, menus].join(', ');
 const managed = 'tongpin-glass-pane, tongpin-glass-widget, tongpin-glass-menu, .tg-track-menu-popup';
 
-// These tinted layers sit inside an overflow-clipped pane. Their hosts
-// provide elevation. A second shadow would reserve a large invisible strip
-// under the canvas, especially on a full-height search dialog.
+// The pane clips the shadow. Avoid reserving a large invisible strip for
+// tall surfaces such as the full-height search dialog.
 const fieldOptics: GlassOptics = {
   bendMode: 'radial', bendDepth: 0.7, bendCurve: 12, dispersion: 0,
   light: 0.35, rim: 0.8, reflection: 0.1, shadow: 0,
   cursorLight: false, frostMix: 0.7, saturation: 1.12,
 };
+// Keep the original shadow extent on small controls. In Android WebView
+// the smaller canvases caused synchronous pixel readbacks during paint
+// when song actions appeared together, even with the same visible bounds.
 const actionOptics: GlassOptics = {
   light: 0.76, rim: 0.76, rimWidth: 0.7, fresnel: 0.42, bevel: 0.6,
-  reflection: 0.24, inner: 0.2, caustic: 0.18, shadow: 0,
+  reflection: 0.24, inner: 0.2, caustic: 0.18, shadow: 0.14,
 };
 const artworkOptics: GlassOptics = {
   bendMode: 'bezel', bendDepth: 0.62, refraction: 1.8, dispersion: 0.2,
