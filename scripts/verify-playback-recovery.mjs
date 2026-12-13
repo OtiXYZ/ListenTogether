@@ -139,7 +139,7 @@ const pageCode = String.raw`(async (user, login = true) => {
     record(type, entry) {
       if (['room-state', 'media-pause', 'media-playing', 'source-recovery', 'room-sync', 'media-error'].includes(type)) {
         const { code, action, bufferedAhead, currentTime, revision, playbackVersion, resolveStage } = entry;
-        events.push({ atMs: Math.round(performance.now()), type, code, action, bufferedAhead, currentTime, revision, playbackVersion, resolveStage });
+        events.push({ at: Date.now(), atMs: Math.round(performance.now()), type, code, action, bufferedAhead, currentTime, revision, playbackVersion, resolveStage });
       }
     },
   }, fetchImpl: async (url, options) => {
@@ -320,6 +320,17 @@ if (servePort) {
       freshSnapshotMs: Math.round(freshAt - reconnectAt),
       resumedWithinMs, advanceMs, resumedGapMs: Math.round(Math.abs(aligned[0].position - aligned[1].position) * 1000),
       revision: aligned[0].revision, playbackVersion: aligned[0].version });
+    // On failure the final receipt is never printed. Keep the shared and
+    // local state plus both timelines before throwing. These snapshots use
+    // fixture track numbers, never a room code, URL or authentication data.
+    if (peerAfter.counters.pauses !== peerBefore.counters.pauses) {
+      const recent = page => page('fixture.events.slice(-60)').catch(() => []);
+      const [affectedEvents, peerEvents] = await Promise.all([recent(a), recent(b)]);
+      console.error(JSON.stringify({
+        failure: 'unexpected-peer-pause', at: Date.now(), fault: receipt.faults.at(-1),
+        before, after: aligned[0], peerBefore, peerAfter, affectedEvents, peerEvents,
+      }));
+    }
     assert.equal(peerAfter.counters.pauses, peerBefore.counters.pauses);
   }
   const other = await snapshot(c);
