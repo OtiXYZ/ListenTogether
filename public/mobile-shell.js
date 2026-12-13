@@ -112,16 +112,48 @@ const PAGE_SCROLL_AREA = [
 ].join(', ');
 const pageScrollAreas = page => [page, ...page.querySelectorAll(PAGE_SCROLL_AREA)];
 // Keep the scrolling element and unchanged controls attached when a remote
-// queue update arrives between pointerdown and click. Compare the original
-// sections before glass decorates them. A change to a label, permission or
-// track must still replace the affected section.
+// queue update arrives between pointerdown and click. Snapshot markup while
+// it is still in the template, before glass and popovers decorate it.
 const homeMarkup = new WeakMap();
+const homeTracks = section => section.querySelector(':scope > .listening-tracks');
+function rememberHomeSection(section) {
+  const list = homeTracks(section);
+  if (!list) {
+    homeMarkup.set(section, section.outerHTML);
+    return;
+  }
+  // A changed heading, layout or undo action still replaces the shelf.
+  // Compare the songs separately so adding one cannot close another menu.
+  const frame = section.cloneNode(false);
+  for (const child of section.childNodes) frame.append(child.cloneNode(child !== list));
+  homeMarkup.set(section, frame.outerHTML);
+  for (const row of list.children) homeMarkup.set(row, row.outerHTML);
+}
+function reuseHomeSection(current, next) {
+  if (homeMarkup.get(current) !== homeMarkup.get(next)) return false;
+  const list = homeTracks(next);
+  if (!list) return true;
+  const prior = homeTracks(current);
+  if (!prior || prior.childElementCount !== list.childElementCount) return false;
+  Array.from(list.children).forEach((row, index) => {
+    const previous = prior.children[index];
+    // A different song or changed action must invalidate its old trigger.
+    if (homeMarkup.get(previous) !== homeMarkup.get(row)) previous.replaceWith(row);
+  });
+  return true;
+}
+function renderFeedResults(current, next) {
+  if (reuseHomeSection(current, next)) return;
+  // Keep the incoming slide, even when it is transitioning from a spinner.
+  current.replaceChildren(...next.childNodes);
+  homeMarkup.set(current, homeMarkup.get(next));
+}
 function renderHomeSections(page, fragment, samePage) {
   const selector = '.ms-home-page > .listening-home';
   const next = fragment.querySelector(selector);
   const home = samePage && page.querySelector(selector);
   const sections = Array.from(next.children);
-  for (const section of sections) homeMarkup.set(section, section.outerHTML);
+  for (const section of sections) rememberHomeSection(section);
   // The cover layout also moves Search into the header.
   if (!home || home.className !== next.className) {
     page.replaceChildren(fragment);
@@ -129,7 +161,7 @@ function renderHomeSections(page, fragment, samePage) {
   }
   const unused = new Set(home.children);
   const order = sections.map(section => {
-    const existing = [...unused].find(item => homeMarkup.get(item) === homeMarkup.get(section));
+    const existing = [...unused].find(item => reuseHomeSection(item, section));
     if (!existing) return section;
     unused.delete(existing);
     return existing;
@@ -585,6 +617,8 @@ export class MobileShell {
       if (samePage && roomHistory) roomHistory.open = page.querySelector('.ms-room-history')?.open === true;
       const chartViewport = samePage && page.querySelector('.listening-chart-viewport');
       const nextChartViewport = content.content.querySelector('.listening-chart-viewport');
+      const nextResults = this.activeHomeFeed && content.content.querySelector('.listening-platform-results');
+      if (nextResults) rememberHomeSection(nextResults);
       const chart = nextChartViewport && this.homeMusic?.feeds?.[`${this.homeChartPlatform}-chart`];
       if (voteButton) content.content.querySelector('.ms-vote')?.replaceWith(voteButton);
       if (importStatus) content.content.querySelector('.playlist-import-status')?.replaceWith(importStatus);
@@ -607,10 +641,10 @@ export class MobileShell {
         } else if (chart !== this.renderedChart || layoutSignature !== this.homeLayoutSignature) {
           // Preserve the active slide and ignore a late response from a
           // different platform that has no effect on the selected results.
-          chartViewport.querySelector('.listening-platform-results').replaceChildren(
-            ...nextChartViewport.querySelector('.listening-platform-results').childNodes,
-          );
+          renderFeedResults(chartViewport.querySelector('.listening-platform-results'), nextResults);
         }
+      } else if (samePage && nextResults) {
+        renderFeedResults(page.querySelector('.listening-platform-results'), nextResults);
       } else if (this.tab === 'home' && !this.activeHomeFeed) {
         renderHomeSections(page, content.content, samePage);
       } else if (typeof rendered !== 'string') {

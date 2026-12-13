@@ -55,7 +55,7 @@ export async function testAudio(seconds, mode) {
 }
 
 export async function fixture({ source, duration = 220, count = 20, dbPath = ':memory:', port = 0, platform = 'bilibili', encoding,
-  resolveFault, streamFault, requestHook, onDiagnostics, loadBilibiliLink } = {}) {
+  resolveFault, streamFault, requestHook, onDiagnostics, loadBilibiliLink, homeCharts = async () => [] } = {}) {
   const root = resolve(source || '.');
   const load = file => import(pathToFileURL(join(root, file)));
   const { createHandler } = await load('server/api.js');
@@ -80,7 +80,7 @@ export async function fixture({ source, duration = 220, count = 20, dbPath = ':m
   const handler = createHandler({
     requireAccountPassword: true, fetchArtwork: artwork,
     loadBilibiliLink,
-    homeCharts: async () => [], homeDaily: async () => ({ status: 'ready', tracks: [] }),
+    homeCharts, homeDaily: async () => ({ status: 'ready', tracks: [] }),
     similarTracks: async () => [], fetchLyrics: async () => ({ lrc: '[00:00]连续播放验证' }),
     searchTracks: async () => ({ tracks, platforms: [{ platform, state: 'ok', total: tracks.length }] }),
     importPlaylist: async () => ({
