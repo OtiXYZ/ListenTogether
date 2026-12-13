@@ -68,9 +68,12 @@ async function watch(page, key) {
   page.on('pageerror', e => result.errors.push([key, e.name]));
   page.on('request', r => {
     if (new URL(r.url()).pathname !== '/music/api/room' || r.method() !== 'POST') return;
-    const kind = r.postDataJSON()?.action;
+    const { action: kind, currentId, playbackVersion } = r.postDataJSON() || {};
     if (/^(play|pause|vote|seek|select|next|ended|enqueue|remove|clear)$/.test(kind)) {
-      result.writes.push({ key, label, kind, at: Date.now() });
+      result.writes.push({ key, label, kind, at: Date.now(), ...(kind === 'ended' && endurance ? {
+        track: Number(currentId?.match(/^netease:481(\d\d)$/)?.[1]) || null,
+        version: playbackVersion,
+      } : {}) });
     }
   });
   await page.evaluate(async theme => {

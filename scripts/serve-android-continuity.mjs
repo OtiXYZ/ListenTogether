@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createLocalServer } from '../server/local-server.js';
 import { createHandler } from '../server/api.js';
+import { observeTransitions } from './qa/android-transitions.mjs';
 
 const [directory, seconds = '90'] = process.argv.slice(2);
 assert.ok(directory);
@@ -92,6 +93,7 @@ const app = createLocalServer({
   dbPath: ':memory:', handler,
   env: { PUBLIC_ORIGIN: fixture, HOMEPAGE: 'music.html', CLIENT_DIAGNOSTICS: { write() {} } },
 });
+const transitions = process.env.TONGPIN_QA_CONTINUOUS === '1' && await observeTransitions(app.db);
 const [handleRequest] = app.server.listeners('request');
 app.server.removeListener('request', handleRequest);
 let offline = false;
@@ -99,6 +101,11 @@ let deviceOnly = false;
 const deviceStreams = new Set();
 app.server.on('request', (incoming, response) => {
   const url = new URL(incoming.url, fixture);
+  if (transitions && incoming.method === 'GET' && url.pathname === '/audit-advances') {
+    return transitions().then(rows => response.writeHead(200, {
+      'content-type': 'application/json', 'cache-control': 'no-store',
+    }).end(JSON.stringify(rows)), () => response.writeHead(500).end());
+  }
   if (incoming.method === 'POST' && url.pathname === '/audit-offline-server') {
     offline = url.searchParams.get('unavailable') === '1';
     deviceOnly = url.searchParams.get('target') === 'device';
