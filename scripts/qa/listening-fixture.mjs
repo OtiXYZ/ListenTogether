@@ -60,6 +60,17 @@ export async function fixture({ source, duration = 220, count = 20, dbPath = ':m
   const load = file => import(pathToFileURL(join(root, file)));
   const { createHandler } = await load('server/api.js');
   const { createLocalServer } = await load('server/local-server.js');
+  const { fetchArtwork } = await load('server/music-providers.js');
+  // A fresh account receives editorial recommendations even with charts
+  // disabled. Their cover proxy runs in Node, outside Playwright routing.
+  // Keep URL validation and scoped access, and serve only local test images.
+  const previews = ['classic', 'folia-cadenza', 'folia-cappella', 'folia-claddagh', 'folia-diorama', 'folia-fume'];
+  const artwork = (track, options) => fetchArtwork(track, { ...options, fetchImpl: async () => {
+    if (!track.cover) return Response.json({ code: 200, songs: [] });
+    const pos = Number(track.sourceId?.slice(-5)) % previews.length || 0;
+    const image = await readFile(join(root, 'public/playback-previews', previews[pos] + '.webp'));
+    return new Response(image, { headers: { 'content-type': 'image/webp' } });
+  } });
   const tracks = Array.from({ length: count }, (_, i) => {
     const sourceId = (platform === 'bilibili' ? 'BV19test' : '9854') + String(i).padStart(4, '0');
     return { id: platform + ':' + sourceId, platform, sourceId, title: '连续播放 ' + (i + 1), artist: '测试音轨', duration };
@@ -67,7 +78,7 @@ export async function fixture({ source, duration = 220, count = 20, dbPath = ':m
   const media = new Map();
   const attempts = Array(count).fill(0);
   const handler = createHandler({
-    requireAccountPassword: true,
+    requireAccountPassword: true, fetchArtwork: artwork,
     loadBilibiliLink,
     homeCharts: async () => [], homeDaily: async () => ({ status: 'ready', tracks: [] }),
     similarTracks: async () => [], fetchLyrics: async () => ({ lrc: '[00:00]连续播放验证' }),
