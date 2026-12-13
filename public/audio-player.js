@@ -1293,6 +1293,17 @@ export class AudioPlayer {
       this._correctDrift(true);
     } else if (!['blocked', 'error'].includes(this._status.state)) {
       if (this._buffering && (this.audio.readyState < 3 || this.audio.seeking)) {
+        // A disconnected decoder can pause at the end of a byte range.
+        // Waiting for canplay at that stale position may never request the
+        // now-current range. Only resume on a new, valid playback intent.
+        if (this._needsAlignment && this.audio.paused && this._url && this._kind === 'full'
+          && !state.scopeChanging && !this._holdForRoomStart(state)) {
+          this._setStatus('loading');
+          // Leave an unfinished seek or missing metadata to the same
+          // bounded stall monitor as any other pending playback.
+          this._correctDrift();
+          if (!this._needsAlignment) this._tryPlay();
+        }
         this._syncAlternate(state);
         return;
       }

@@ -627,6 +627,81 @@ test('returning to a buffered background restart does not seek for the restart c
   });
 });
 
+test('a paused, empty decoder cannot wait for the old position to fill after reconnect', async t => {
+  for (const scenario of ['solo', 'room', 'local-pause', 'remote-pause', 'pending-seek', 'no-metadata', 'blocked']) {
+    await t.test(scenario, async t => {
+      const client = new FakeClient({ playing: true, connected: true, playbackVersion: 2, clockTrusted: true,
+        expectedPosition: 34, joinedRoomId: scenario === 'solo' ? null : 'room' });
+      const audio = new FakeAudio();
+      let now = 0, through = 38.68;
+      audio.readyState = 4;
+      audio.buffered = { length: 1, start: () => 0, end: () => through };
+      const player = new AudioPlayer(client, { audio, syncInterval: 0, storage: null, monotonicNow: () => now });
+      t.after(() => player.destroy());
+      await flush();
+      const plays = audio.plays;
+      // The first reconnect succeeded with less than five seconds left.
+      client.emit({ connected: false, recoveringSync: true });
+      assert.equal(audio.paused, false);
+      audio.currentTime = 38.62;
+      audio.readyState = 2;
+      audio.dispatchEvent(new Event('waiting'));
+      client.emit({ recoveringSync: false });
+      assert.ok(audio.paused);
+      assert.equal(player.getStatus().state, 'disconnected');
+      now = 30000;
+      player._checkStall();
+      assert.equal(audio.plays, plays);
+      if (scenario === 'no-metadata') audio.readyState = 0;
+      if (scenario === 'pending-seek') audio.seeking = true;
+      if (scenario === 'blocked') audio.rejectPlay = Object.assign(new Error(), { name: 'NotAllowedError' });
+      const local = scenario === 'local-pause', remote = scenario === 'remote-pause';
+      client.emit({ connected: true, expectedPosition: 65.4, localRoomPaused: local, playing: !remote });
+      await flush();
+      if (local || remote) {
+        now += 8000;
+        player._checkStall();
+        client.emit({});
+        assert.ok(audio.paused);
+        assert.equal(audio.plays, plays);
+        assert.equal(client.calls.filter(([k]) => k === 'resolve').length, 1);
+        client.emit({ localRoomPaused: false, playing: true, playbackVersion: 3, expectedPosition: 66 });
+      }
+      if (scenario === 'no-metadata' || scenario === 'pending-seek') {
+        assert.equal(player.getStatus().state, 'loading');
+        assert.equal(audio.plays, plays);
+        player._checkStall();
+        now += 5001;
+        player._checkStall();
+        await flush();
+        assert.equal(client.calls.filter(([k]) => k === 'resolve').length, 2);
+        return;
+      }
+      // No canplay event, no data beyond the old position. The new
+      // position must initiate a range read without reloading the source.
+      client.emit({});
+      assert.equal(audio.currentTime, local || remote ? 66 : 65.4);
+      assert.equal(audio.plays, plays + 1);
+      if (scenario === 'blocked') {
+        assert.ok(audio.paused);
+        assert.equal(player.getStatus().state, 'blocked');
+        return;
+      }
+      assert.equal(audio.paused, false);
+      assert.equal(player.getStatus().state, 'loading');
+      through = 90;
+      audio.currentTime += .3;
+      audio.readyState = 4;
+      audio.dispatchEvent(new Event('playing'));
+      await flush();
+      assert.equal(audio.volume, .4);
+      assert.equal(player.getStatus().state, 'playing');
+      assert.equal(client.calls.filter(([k]) => k === 'resolve').length, 1);
+      assert.equal(client.calls.some(([k]) => k === 'ended'), false);
+    });
+  }
+});
+
 test('a silent stream with no media error recovers locally once, including a stalled initial load', async t => {
   for (const kind of ['waiting', 'initial', 'frozen', 'seek', 'paused-seek']) await t.test(kind, async t => {
     let now = 0;

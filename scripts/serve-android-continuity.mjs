@@ -2,6 +2,9 @@
 // node scripts/serve-android-continuity.mjs <QA-directory> [song-seconds]
 // Run verify-android-session.mjs to sign in, then verify-android-background.mjs.
 // Optional TONGPIN_QA_AUDIO=wav44 or aac selects 44.1 kHz WAV or AAC (macOS afconvert).
+// TONGPIN_QA_DRAIN=open|hung with wav44 and one double outage per server:
+// stop the original stream near 38.7 s. After the second reconnect, the
+// original connection either resumes or remains silent. Fresh reads work.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -99,6 +102,11 @@ app.server.removeListener('request', handleRequest);
 let offline = false;
 let deviceOnly = false;
 const deviceStreams = new Set();
+const drain = process.env.TONGPIN_QA_DRAIN;
+if (drain) assert.ok(['open', 'hung'].includes(drain) && !aac && rate === 44100 && duration >= 120);
+const edge = 44 + Math.round(38.68 * rate) * 2;
+const waiting = new Set();
+let reconnected = 0;
 app.server.on('request', (incoming, response) => {
   const url = new URL(incoming.url, fixture);
   if (transitions && incoming.method === 'GET' && url.pathname === '/audit-advances') {
@@ -107,6 +115,10 @@ app.server.on('request', (incoming, response) => {
     }).end(JSON.stringify(rows)), () => response.writeHead(500).end());
   }
   if (incoming.method === 'POST' && url.pathname === '/audit-offline-server') {
+    if (drain && offline && url.searchParams.get('unavailable') === '0' && ++reconnected === 2) {
+      console.log('Available', Date.now(), drain, waiting.size);
+      if (drain === 'open') for (const finish of waiting) finish();
+    }
     offline = url.searchParams.get('unavailable') === '1';
     deviceOnly = url.searchParams.get('target') === 'device';
     if (offline && deviceOnly) for (const stream of deviceStreams) stream.destroy();
@@ -129,6 +141,21 @@ app.server.on('request', (incoming, response) => {
   if (start > end) return response.writeHead(416, { 'Content-Range': 'bytes */' + wave.length }).end();
   const headers = { 'Content-Type': aac ? 'audio/mp4' : 'audio/wav', 'Accept-Ranges': 'bytes', 'Content-Length': end - start + 1 };
   if (range) headers['Content-Range'] = `bytes ${start}-${end}/${wave.length}`;
+  if (drain && incoming.method === 'GET') {
+    const hold = reconnected < 2 && end >= edge;
+    console.log('Audio', Date.now(), index, start, end, hold ? 'partial' : 'full');
+    if (hold) {
+      response.writeHead(range ? 206 : 200, headers);
+      if (start < edge) response.write(wave.subarray(start, edge));
+      else response.flushHeaders();
+      const finish = () => {
+        if (!response.destroyed) response.end(wave.subarray(Math.max(start, edge), end + 1));
+      };
+      waiting.add(finish);
+      response.once('close', () => waiting.delete(finish));
+      return;
+    }
+  }
   response.writeHead(range ? 206 : 200, headers).end(incoming.method === 'HEAD' ? undefined : wave.subarray(start, end + 1));
 });
 
@@ -153,10 +180,18 @@ const tls = createServer({ key, cert }, (incoming, outgoing) => {
   outgoing.on('close', () => exchange.destroy());
   incoming.pipe(exchange);
 });
+// A backgrounded WebView can keep a half-open TLS handshake alive after
+// disconnecting the last response. Close only this fixture's sockets.
+const sockets = new Set();
+tls.on('connection', socket => {
+  sockets.add(socket);
+  socket.once('close', () => sockets.delete(socket));
+});
 await app.listen(45201, '127.0.0.1');
 tls.listen(4197, '127.0.0.1', () => console.log('Isolated Android playback fixture ready'));
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => {
   tls.close();
   tls.closeAllConnections();
+  for (const socket of sockets) socket.destroy();
   void app.close();
 });
