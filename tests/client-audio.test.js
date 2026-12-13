@@ -57,6 +57,94 @@ test('a room join 401 does not sign out a session that still belongs to the same
   }
 });
 
+test('opening a room may repeat a dropped snapshot once, never a membership change', async t => {
+  for (const scenario of ['join', 'create', 'resume', 'manual', 'cancel', 'budget', 'slow', 'revoked', 'taken', 'auth', 'post']) {
+    await t.test(scenario, async t => {
+      const entry = { id: '5661d25c-6159-4e97-bf0c-7cba4068358c', name: '测试房间' };
+      const operations = [], snapshots = [];
+      let now = 0;
+      const client = new RoomClient({
+        soloFirst: true, storage: null, sessionStorage: null, diagnostics: null, pollInterval: 0,
+        requestTimeout: 1000, monotonicClock: () => now,
+        fetchImpl: async (path, { method, signal, body }) => {
+          const u = new URL(path, 'https://listen.test');
+          if (u.pathname === '/api/bootstrap' || u.searchParams.get('space') === 'solo') return json(scopedSnapshot(bootstrap()));
+          if (u.pathname === '/api/session') return json({ user: bootstrap().user });
+          if (u.pathname === '/api/spaces') {
+            operations.push(method === 'POST' ? JSON.parse(body).action : 'resume');
+            if (scenario === 'post') throw new TypeError('lost membership response');
+            return json({ room: entry });
+          }
+          assert.equal(u.pathname, '/api/room');
+          assert.equal(u.searchParams.get('roomId'), entry.id);
+          assert.equal(method, 'GET');
+          snapshots.push(u.searchParams.get('observe'));
+          if (snapshots.length === 1) {
+            if (scenario === 'budget') now = 900;
+            throw new TypeError('connection reset');
+          }
+          if (snapshots.length === 2) {
+            if (scenario === 'manual') throw new TypeError('still offline');
+            if (scenario === 'taken') return json({ error: { code: 'space-active-elsewhere' } }, 409);
+            if (scenario === 'revoked') return json({ error: { code: 'space-room-unavailable' } }, 409);
+            if (scenario === 'auth') return json({ error: { code: 'unauthorized' } }, 401);
+            if (scenario === 'slow') return new Promise((_, reject) => signal.addEventListener('abort',
+              () => reject(new DOMException('expired', 'AbortError')), { once: true }));
+          }
+          return json(scopedSnapshot(bootstrap({ room: room({ current: track2 }) }), entry.id));
+        },
+      });
+      t.after(() => client.disconnect());
+      await client.connect();
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const pending = scenario === 'create' ? client.createRoom({ code: 'demo', name: entry.name })
+        : scenario === 'resume' ? client.resumeRoom() : client.joinRoom('demo');
+      const result = pending.then(state => ({ state }), error => ({ error }));
+      await flush();
+      assert.deepEqual(snapshots, scenario === 'post' ? [] : [null], 'no immediate replay');
+      if (scenario === 'cancel') client.disconnect();
+      now += 200;
+      t.mock.timers.tick(200);
+      await flush();
+      if (scenario === 'slow') {
+        now += 800;
+        t.mock.timers.tick(800);
+      }
+      const { state, error } = await result;
+      assert.deepEqual(operations, [scenario === 'create' || scenario === 'resume' ? scenario : 'join']);
+      if (scenario === 'post' || scenario === 'cancel' || scenario === 'budget') {
+        assert.equal(error.code, scenario === 'cancel' ? 'SESSION_CHANGED' : 'NETWORK_ERROR');
+        assert.deepEqual(snapshots, scenario === 'post' ? [] : [null]);
+        return;
+      }
+      assert.deepEqual(snapshots, [null, '1']);
+      if (scenario === 'manual') {
+        assert.equal(error.code, 'NETWORK_ERROR');
+        assert.equal(client.getState().connected, false);
+        const restored = await client.resumeRoom();
+        assert.ok(restored.connected && restored.roomJoined);
+        assert.equal(restored.currentId, track2.id);
+        assert.deepEqual(operations, ['join', 'resume']);
+        assert.deepEqual(snapshots, [null, '1', null]);
+        return;
+      }
+      if (scenario === 'taken' || scenario === 'slow') {
+        assert.equal(error.code, scenario === 'taken' ? 'space-active-elsewhere' : 'NETWORK_ERROR');
+        assert.equal(client.getState().connected, false);
+        return;
+      }
+      if (scenario === 'auth' || scenario === 'revoked') {
+        assert.equal(error.code, scenario === 'auth' ? 'SPACE_AUTH_RETRY' : 'space-room-unavailable');
+        assert.ok(client.getState().user);
+        assert.equal(client.getState().roomJoined, false);
+        return;
+      }
+      assert.ok(state.connected && state.roomJoined && !state.scopeChanging);
+      assert.equal(state.currentId, track2.id);
+    });
+  }
+});
+
 test('an empty room is readable before connect and after an empty bootstrap', async () => {
   const client = new RoomClient({
     fetchImpl: async () => json(bootstrap({ room: room({ current: null, queue: [], position: 0 }), playlists: [] })),
