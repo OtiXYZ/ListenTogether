@@ -5,6 +5,8 @@
 // TONGPIN_QA_TRACE=1 also records bounded, sanitized diagnostics including drift corrections.
 // Optional TONGPIN_QA_FOREGROUND_SECONDS=35 observes later heartbeat clock samples. Use 180 s songs.
 // TONGPIN_QA_STRICT=1 rejects extra seeks and source reloads during fully buffered recovery.
+// TONGPIN_QA_REPEAT_START=1 with trace + natural re-emits the same room snapshot
+// on the next element play event, before its playing event confirms output.
 // Only for a baseline predating automatic search dismissal, TONGPIN_QA_MANUAL_CLOSE=1
 // permits a manual close *after* confirming playback. Record it separately from network recovery.
 import assert from 'node:assert/strict';
@@ -16,6 +18,8 @@ import { pathToFileURL } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 
 const [file, serial, mode = 'cycle', material = 'glass'] = process.argv.slice(2);
+const repeatStart = process.env.TONGPIN_QA_REPEAT_START === '1';
+if (repeatStart) assert.ok(mode === 'natural' && process.env.TONGPIN_QA_TRACE === '1');
 const observeSeconds = Number(process.env.TONGPIN_QA_FOREGROUND_SECONDS || 7);
 assert.ok(Number.isInteger(observeSeconds) && observeSeconds >= 7 && observeSeconds <= 60);
 const modes = { cycle: [2100, 7300, 2100, 7300, 2100, 7300], double: [29800, 29800],
@@ -58,7 +62,7 @@ page.on('pageerror', e => result.errors.push(e.name));
 // Optional parallel copy of existing client diagnostics for a single QA
 // run. Preserve the original handler. Never copy account or request data.
 async function trace() {
-  await page.evaluate(async () => {
+  await page.evaluate(async repeatStart => {
     const { RoomClient } = await import('./room-client.js');
     const previous = RoomClient.prototype.reportDiagnostic;
     const rows = [];
@@ -91,12 +95,14 @@ async function trace() {
       return previous.call(this, type, data);
     };
     window.qaClock = () => client && ({ trusted: client.getPlaybackState().clockTrusted, expected: client.getExpectedPosition() });
+    if (repeatStart) window.qaRepeatStart = () => client._emit();
     window.finishQaTrace = () => {
       RoomClient.prototype.reportDiagnostic = previous;
       delete window.qaClock;
+      delete window.qaRepeatStart;
       return rows;
     };
-  });
+  }, repeatStart);
 }
 
 async function tap(locator) {
@@ -199,6 +205,12 @@ try {
     const a = document.querySelector('#client-audio');
     const qa = window.qaRecovery = { element: a, source: a.currentSrc, controller: new AbortController(),
       original: window.TongpinMediaCommand, events: [] };
+    if (window.qaRepeatStart) a.addEventListener('play', () => {
+      if (qa.repeated || a.currentSrc === qa.source) return;
+      qa.repeated = true;
+      qa.events.push(['repeat-state', Date.now(), Math.round(a.currentTime * 1000)]);
+      window.qaRepeatStart();
+    }, { signal: qa.controller.signal });
     document.addEventListener('visibilitychange', () => {
       qa.events.push([document.hidden ? 'hidden' : 'visible', Date.now(), Math.round(a.currentTime * 1000)]);
     }, { signal: qa.controller.signal });
@@ -282,6 +294,11 @@ try {
     }, result.nextTitle, { polling: 150, timeout: 26000 });
     result.next = await sample();
     result.nextService = service();
+    if (repeatStart) {
+      const events = await page.evaluate(() => window.qaRecovery.events.map(e => e[0]));
+      const index = events.indexOf('repeat-state');
+      assert.ok(events.includes('ended') && index > events.indexOf('ended') && events.indexOf('playing', index) > index);
+    }
     assert.ok(!awake() && result.next.hidden && !result.next.same && result.nextService.active);
     assert.equal(result.next.t < result.asleep.t, true);
     assert.deepEqual(result.writes, ['ended']);

@@ -22,6 +22,27 @@ test('Android keeps a bounded buffering notification during recovery without inv
   assert.equal(read({ playing: false, connected: true }, 'ready', true, { preparing: true }), 'buffering');
 });
 
+test('Android does not drop its media service between play and playing on the next song', () => {
+  const state = { connected: true, playing: true };
+  const read = (status, media, changes = {}, options = {}) =>
+    androidTransportStatus({ ...state, ...changes }, status, media, { sameTrack: true, ...options });
+  const ready = { paused: true, ended: false };
+  const starting = { paused: false, ended: false };
+  assert.equal(read('paused', { paused: true, ended: true }), 'buffering');
+  assert.equal(read('paused', ready, { playing: false }, { preparing: true }), 'buffering');
+  assert.equal(read('paused', starting), 'buffering');
+  assert.equal(read('playing', starting), 'playing');
+  // Re-emitting the store during a pending play() cannot override a stop.
+  assert.equal(read('paused', ready), 'paused');
+  assert.equal(read('paused', starting, {}, { expired: true }), 'paused');
+  assert.equal(read('paused', starting, {}, { sameTrack: false }), 'paused');
+  assert.equal(read('paused', starting, { connected: false, awaitingSync: true }), 'paused');
+  assert.equal(read('paused', starting, { playing: false }), 'paused');
+  for (const key of ['localSoloPaused', 'localRoomPaused', 'pausePending', 'scopeChanging', 'soloNeedsTakeover']) {
+    assert.equal(read('paused', starting, { [key]: true }), 'paused');
+  }
+});
+
 class FakeSession {
   constructor() { this.metadata = null; this.playbackState = 'none'; this.handlers = {}; this.positions = []; }
   setActionHandler(name, handler) { this.handlers[name] = handler; }

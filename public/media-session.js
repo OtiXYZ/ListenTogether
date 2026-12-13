@@ -29,6 +29,10 @@ export function androidTransportStatus(state, status, media, { sameTrack, prepar
   if (!sameTrack || !(state.playing || state.playPending) || ['error', 'blocked'].includes(status)) return 'paused';
   if (status === 'playing' && !media.paused && (state.connected || state.recoveringSync)) return 'playing';
   if (expired || !(state.connected || state.awaitingSync)) return 'paused';
+  // play() clears paused before the playing event. A room update in
+  // between still sees the previous decoder status. Dropping the existing
+  // service here can make its next foreground start fail on the lock screen.
+  if (status === 'paused' && state.connected && state.playing && media.paused === false) return 'buffering';
   return ['loading', 'ready', 'playing', 'recovering-source', 'disconnected'].includes(status)
     || (status === 'paused' && media.ended) ? 'buffering' : 'paused';
 }
