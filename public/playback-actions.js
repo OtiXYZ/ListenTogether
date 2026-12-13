@@ -2,6 +2,51 @@ const attempts = new WeakMap();
 const versionOf = state => Number.isFinite(state.playbackVersion) ? state.playbackVersion : state.revision;
 const none = (reason, message) => ({ action: 'none', ready: false, reason, ...(message ? { message } : {}) });
 
+// A button can remain mounted while its song ends or a peer changes
+// Play into Pause. Let only the command that the user pressed through.
+export function guardTransportPress(root, readState) {
+  const selector = '[data-ms-action="vote"], [data-ms-action="play"], [data-lp="next"], [data-lp="previous"], [data-lp="play"]';
+  let press, space;
+  const intent = button => {
+    const state = readState();
+    const toggle = button.matches('[data-ms-action="play"], [data-lp="play"]');
+    return JSON.stringify([state?.scopeVersion, state?.currentId ?? state?.track?.id,
+      button.dataset.msAction ?? button.dataset.lp, toggle && button.getAttribute('aria-label')]);
+  };
+  root.addEventListener('pointerdown', event => {
+    if (!event.isPrimary || event.button !== 0) return;
+    const button = event.target.closest(selector);
+    press = button && { id: event.pointerId, intent: intent(button) };
+  }, true);
+  root.addEventListener('pointercancel', event => {
+    if (press?.id === event.pointerId) press = null;
+  }, true);
+  // Native buttons activate on Space release. Check there so a stale
+  // keystroke cannot be confused with a screen reader or scripted click.
+  root.addEventListener('keydown', event => {
+    if (event.key !== ' ' || event.repeat || event.isComposing) return;
+    const button = event.target.closest(selector);
+    space = button && intent(button);
+  }, true);
+  root.addEventListener('keyup', event => {
+    if (event.key !== ' ' || !space) return;
+    const button = event.target.closest(selector);
+    if (button && space !== intent(button)) event.preventDefault();
+    space = null;
+  }, true);
+  root.addEventListener('click', event => {
+    // Keyboard, assistive and programmatic actions have no pointer gesture.
+    if (!press || !event.detail || (event.pointerType && event.pointerId !== press.id)) return;
+    const original = press;
+    press = null;
+    const button = event.target.closest(selector);
+    if (button && original.intent !== intent(button)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  }, true);
+}
+
 export function hasPlaybackFailure(trackId, status) {
   return Boolean(trackId && status?.state === 'error' && status.currentId === trackId);
 }

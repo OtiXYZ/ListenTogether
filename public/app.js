@@ -848,6 +848,7 @@ function refreshCompanionViews() {
 function refreshLyricsPage() {
   lyricsPage.update({
     track:state.current,
+    scopeVersion:state.scopeVersion,
     user:state.user,
     userColor:state.members.find(member=>member.id===state.user.username)?.color,
     elapsed:state.elapsed,
