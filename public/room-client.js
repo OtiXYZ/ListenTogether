@@ -409,6 +409,7 @@ export class RoomClient {
       connected: this._connected,
       recoveringSync: this._recoveringSync(),
       clockTrusted: this._serverClock.trusted,
+      clockSampleExpired: this._serverClock.sampleExpired,
       // Mute this output as soon as Pause is requested, even behind a seek.
       // The hold is temporary and never changes the saved local-room setting.
       localRoomPaused: this._localRoomPaused || this._localSoloPaused || Boolean(this._transportBatch()?.pause),

@@ -36,6 +36,7 @@ export class ServerClock {
   now() { return this.localNow() + this.offset; }
   begin() { return { localTime: this.localNow(), monotonicTime: this.monotonicNow() }; }
   get trusted() { return !this._clockUncertain && this.monotonicNow() - this._trustedAt <= 45_000; }
+  get sampleExpired() { return !this._clockUncertain && !this.trusted; }
 
   observe(sent, data, sequence) {
     if (!sent || !Number.isFinite(data?.serverTime) || sequence < this._lastSequence) return false;
@@ -133,11 +134,11 @@ export class PlaybackDrift {
   // A short control outage can leave the same buffered decoder playing.
   // Continue measuring only the alignment already in progress. A pending
   // correction must not survive a loss of control, or start during it.
-  hold(actual, target, { now, trusted, targetBuffered }) {
-    if (!this._trackAlignment(actual, target, now, trusted, targetBuffered)) this.reset();
+  hold(actual, target, { now, trusted, targetBuffered, clockSampleExpired }) {
+    if (!this._trackAlignment(actual, target, now, trusted, targetBuffered, clockSampleExpired)) this.reset();
   }
 
-  _trackAlignment(actual, target, now, trusted, targetBuffered) {
+  _trackAlignment(actual, target, now, trusted, targetBuffered, clockSampleExpired) {
     // A heartbeat may renew clock trust long after a buffered restart. A
     // change of target, a sample gap or growing lag ends this observation.
     const start = this.alignment;
@@ -149,12 +150,25 @@ export class PlaybackDrift {
       if (now - start.now >= SETTLE_AFTER_SEEK_MS) return false;
       if (trusted) start.awaitingClock = false;
     }
-    if (!(trusted || start.restart || start.awaitingClock) || !this._followsAlignment(actual, target, now)) return false;
+    // Several slower heartbeats can age out the precise clock sample while
+    // both timelines are still advancing normally. Do not learn any new lag
+    // or apply a correction during expiry. Compare every observation, even
+    // the first trusted one, to the original measured offset and room time.
+    if (!trusted && !start.restart && !start.awaitingClock) {
+      if (!clockSampleExpired || start.lag == null) return false;
+      start.checkRefresh = true;
+    }
+    if (start.checkRefresh) {
+      if (Math.abs(target - actual - start.lag) > ALIGNMENT_JITTER_SECONDS ||
+          Math.abs(target - start.target - (now - start.now) / 1000) > ALIGNMENT_JITTER_SECONDS) return false;
+      if (trusted) start.checkRefresh = false;
+    }
+    if (!this._followsAlignment(actual, target, now)) return false;
     this.lastSampleAt = now;
     return true;
   }
 
-  observe(actual, target, { now, force, playing, paused = false, trusted, targetBuffered, hidden = false, completedSeek }) {
+  observe(actual, target, { now, force, playing, paused = false, trusted, clockSampleExpired, targetBuffered, hidden = false, completedSeek }) {
     const steady = { playbackRate: 1, seek: null };
     if (!Number.isFinite(actual) || !Number.isFinite(target)) return steady;
     const error = target - actual;
@@ -197,7 +211,7 @@ export class PlaybackDrift {
       } else this.reset();
       return distance < .1 ? steady : { ...steady, seek: Math.max(0, target), reason: 'playback-intent' };
     }
-    if (this._trackAlignment(actual, target, now, trusted, targetBuffered)) return steady;
+    if (this._trackAlignment(actual, target, now, trusted, targetBuffered, clockSampleExpired)) return steady;
     this.alignment = null;
     const interrupted = now - this.lastSampleAt > MAX_OBSERVATION_GAP_MS;
     this.lastSampleAt = now;
