@@ -1471,7 +1471,10 @@ export class AudioPlayer {
       || state.transition || this._sourceRecovery || this._destroyed) return;
     if (this._seekWait === seek && bufferedAhead(this.audio, this.client.getExpectedPosition()) < .25) return;
     this._intentSeek = null;
-    if (this._buffering || this._seekWait === seek) this._correctDrift(false, seek);
+    // On a fresh room source, metadata can arrive before any buffered
+    // ranges. Use the completed seek to check the actual landing and the
+    // moving, trusted room clock before learning the decoder startup cost.
+    if (this._buffering || this._seekWait === seek || seek.metadataStart) this._correctDrift(false, seek);
   }
 
   _resumingRoomOutput(state, target) {
@@ -1506,11 +1509,12 @@ export class AudioPlayer {
     const duration = Number(this.audio.duration);
     const target = Number.isFinite(duration) ? Math.min(expected, Math.max(0, duration)) : expected;
     const now = this._monotonicNow();
+    const targetBuffered = bufferedAhead(this.audio, target) >= .25;
     const correction = this._drift.observe(this.currentTime, target, {
       now, completedSeek, force: this._needsAlignment, playing: state.playing, paused: this.audio.paused,
       trusted: state.clockTrusted !== false, clockSampleExpired: state.clockSampleExpired,
       hidden: Boolean(this._visibilityTarget?.hidden),
-      targetBuffered: bufferedAhead(this.audio, target) >= .25,
+      targetBuffered,
     });
     if (correction.seek !== null || correction.playbackRate !== this.audio.playbackRate) {
       this._reportDiagnostic('drift-correction', {
@@ -1525,6 +1529,8 @@ export class AudioPlayer {
       const seek = { now, target: correction.seek, media: this.audio, key: this._timelineKey(state), generation: this._generation };
       this._intentSeek = correction.reason === 'playback-intent' && state.playing
         && state.clockTrusted !== false ? seek : null;
+      if (this._intentSeek && !targetBuffered && state.joinedRoomId && !this._renderedOutput
+        && this.audio.readyState === 1 && this.currentTime < .1) seek.metadataStart = true;
       // An empty or inaccessible TimeRanges does not establish a gap.
       const missing = this.audio.readyState >= 2 && bufferedAhead(this.audio, seek.target, null) === 0;
       const awayFromEnd = !Number.isFinite(duration) || duration - seek.target > .25;
