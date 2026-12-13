@@ -5,6 +5,8 @@
 // TONGPIN_QA_TRACE=1 also records bounded, sanitized diagnostics including drift corrections.
 // Optional TONGPIN_QA_FOREGROUND_SECONDS=35 observes later heartbeat clock samples. Use 180 s songs.
 // TONGPIN_QA_STRICT=1 rejects extra seeks and source reloads during fully buffered recovery.
+// TONGPIN_QA_DRAIN=open|hung requires a matching server, double and wav44.
+// Check that the *second* reconnect actually follows a buffer underrun.
 // TONGPIN_QA_REPEAT_START=1 with trace + natural re-emits the same room snapshot
 // on the next element play event, before its playing event confirms output.
 // Only for a baseline predating automatic search dismissal, TONGPIN_QA_MANUAL_CLOSE=1
@@ -18,6 +20,8 @@ import { pathToFileURL } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 
 const [file, serial, mode = 'cycle', material = 'glass'] = process.argv.slice(2);
+const drain = process.env.TONGPIN_QA_DRAIN;
+if (drain) assert.ok(mode === 'double' && ['open', 'hung'].includes(drain) && process.env.TONGPIN_QA_TRACE === '1');
 const repeatStart = process.env.TONGPIN_QA_REPEAT_START === '1';
 if (repeatStart) assert.ok(mode === 'natural' && process.env.TONGPIN_QA_TRACE === '1');
 const observeSeconds = Number(process.env.TONGPIN_QA_FOREGROUND_SECONDS || 7);
@@ -184,9 +188,11 @@ const sample = () => page.evaluate(() => {
 });
 async function advancing(row) {
   let previous = await sample(), count = 0;
+  if (drain) row.samples = [previous];
   for (let i = 0; i < 55; ++i) {
     await wait(130);
     const next = await sample();
+    if (drain) row.samples.push(next);
     if (next.pauses > row.during.pauses + 5) break;
     count = !next.paused && !previous.paused && !next.seeking && next.ready >= 3
       && next.t > previous.t + .02 && next.t - previous.t < .8 ? count + 1 : 0;
@@ -260,6 +266,21 @@ try {
     await setOffline(false);
     row.up = await probe();
     assert.equal(row.up, healthy);
+    if (drain && result.outages.length === 2) {
+      result.drain = drain;
+      // A separate, uncached range request must succeed at the new target.
+      // It must not fill the original decoder's cache or change its position.
+      row.range = await page.evaluate(async () => {
+        const name = new URL(window.qaRecovery.source).pathname.split('/').pop();
+        if (!/^tone-[01]\.wav$/.test(name)) return null;
+        const start = 44 + 65 * 44100 * 2;
+        const r = await fetch('./' + name + '?range-probe', {
+          cache: 'no-store', headers: { Range: `bytes=${start}-${start + 1023}` }, signal: AbortSignal.timeout(2000)
+        });
+        return { status: r.status, length: (await r.arrayBuffer()).byteLength, at: Date.now() };
+      });
+      assert.ok(row.range?.status === 206 && row.range.length === 1024);
+    }
     if (explicit) {
       row.held = [];
       for (let j = 0; j < 15; ++j) { await wait(500); row.held.push(await sample()); }
@@ -286,6 +307,12 @@ try {
   }
   assert.ok(result.outages.length === modes[mode].length && result.outages.every(r => r.pass),
     'Unexpected output, paused clock, loss of active service or stale restart');
+  if (drain) {
+    const row = result.outages[1];
+    assert.ok(row.before.buffered > .25 && row.before.buffered < 5 && row.during.ready < 3
+      && row.during.buffered <= .3 && row.during.t > row.before.t + .2);
+    assert.ok(Math.abs(row.after.t - row.after.expected) < 1 && row.after.t > 60);
+  }
   if (mode === 'natural') {
     await page.waitForFunction(title => {
       const a = document.querySelector('#client-audio');
