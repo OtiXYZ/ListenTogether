@@ -1653,6 +1653,24 @@ function renderSearchControls(){
     : global?'搜索网易云音乐和 QQ 音乐的歌曲。':session.playlistId?`仅搜索${searchScopeName(session)}，不会查询平台曲库。`:'仅搜索已导入歌单、收藏和最近播放。';
   $('#search-panel').setAttribute('aria-labelledby',global?'search-scope-global':'search-scope-local');
 }
+// While another song is queued, an unreleased pointer or Space key still
+// belongs to its original button. Compare before glass decorates the DOM.
+function updateSearchRows(session, list, empty, rows) {
+  const previous = session.renderedRows;
+  session.renderedRows = empty ? null : { list, version: session.version, rows };
+  if (empty || previous?.list !== list || previous.version !== session.version
+    || list.childElementCount !== previous.rows.length) {
+    list.innerHTML = empty || rows.join('');
+    return;
+  }
+  rows.forEach((markup, index) => {
+    if (markup === previous.rows[index]) return;
+    const row = list.children[index];
+    if (row) row.outerHTML = markup;
+    else list.insertAdjacentHTML('beforeend', markup);
+  });
+  while (list.childElementCount > rows.length) list.lastElementChild.remove();
+}
 function renderSearchResults(){
   const session=searchSession;if(!session||!activeSearch(session))return;
   if(session.scope==='bilibili'){session.bilibili?.refreshPlaylist();return;}
@@ -1687,7 +1705,7 @@ function renderSearchResults(){
   else if(global&&session.error)empty='<div class="empty-state">这次搜索没有完成。<button class="button outline" data-action="search-retry">重新搜索</button></div>';
   else if(global&&session.phase==='idle')empty='<div class="empty-state">输入歌名或歌手，搜索网易云和 QQ 音乐。<br>也可以按 Enter 立即搜索。</div>';
   else if(!results.length)empty=`<div class="empty-state">${global?'没有找到匹配的歌曲，试试歌名或歌手。':session.query?'没有匹配的歌曲。':'这里还没有歌曲。'}${!global?'<button class="button outline" data-action="search-scope" data-scope="global">去全平台搜索</button>':''}</div>`;
-  resultList.innerHTML=empty||rows.map(([t, ...versions])=>{
+  const markup = empty ? [] : rows.map(([t, ...versions]) => {
     const current=state.currentId===t.id,queued=roomRequestIds(state).includes(t.id);
     const random=isRandomRoom(state);
     const added = session.addToPlaylist ? alreadyAdded.has(t.id) : roomTrackAdded(state,t.id);
@@ -1701,8 +1719,9 @@ function renderSearchResults(){
       title="存到歌单" aria-label="存到歌单：${esc(t.title)}" ${state.connected?'':'disabled'}>${icon('saveTrack')}</button>` : '';
     const sources = versions.length ? `<button type="button" class="button outline version-source-link" data-action="search-versions" data-id="${esc(t.id)}">${new Set([t, ...versions].map(track => track.platform)).size} 个来源</button>` : '';
     return `<div class="search-result"><div class="queue-track"><img class="queue-cover" data-artwork-track="${esc(t.id)}" src="${safeImage(t.cover || neteaseArtworkPath(t.id))}" alt="" width="40" height="40" loading="lazy" referrerpolicy="no-referrer"/><div class="queue-track-info"><strong><span class="song-name">${esc(t.title)}</span>${badge(t.platform)}${trackVipBadge(global ? t : trackById(t.id) || t)}</strong><small>${esc(t.artist)} · ${formatTime(t.duration)}</small>${t.album?`<span class="search-result-album">${esc(t.album)}</span>`:''}${sources}</div></div><div class="solo-search-actions"${solo?' data-solo-search':''}>${solo?`<button class="button outline" type="button" data-action="solo-play" data-id="${esc(t.id)}" aria-label="播放：${esc(t.title)}" ${state.connected?'':'disabled'}>${icon('play')}</button>`:''}${playNext}${saveToPlaylist}<button class="button outline" data-action="${session.addToPlaylist?'playlist-add-track':'add'}" data-id="${esc(t.id)}" aria-label="将${esc(t.title)}（${platformName(t.platform)}）加入${destination}" title="${label}" ${disabled?'disabled':''}>${icon(added?'check':'plus')}<span>${label}</span></button></div></div>`;
-  }).join('');
-  if(focusedResult) {
+  });
+  updateSearchRows(session, resultList, empty, markup);
+  if (focusedResult && !focusedResult.isConnected) {
     const { id, action }=focusedResult.dataset;
     const replacement=[...resultList.querySelectorAll('button')].find(button=>button.dataset.id===id && button.dataset.action===action && !button.disabled);
     (replacement||(session.roomSheet ? $('#search-dialog [data-action="close-dialog"]') : $('#song-search')))?.focus({preventScroll:true});
@@ -2214,7 +2233,7 @@ document.addEventListener('click',async event=>{
   try{
     if(action==='play')await playRoom();
     else if(action==='solo-play'){
-      // Playback redraws the results and detaches this button. Close only the
+      // Playback can replace the selected row. Close only the
       // search that originated the committed choice, never a newer query.
       const session = button.closest('#search-dialog') && searchSession;
       const queryVersion = session?.version;
@@ -2446,7 +2465,28 @@ document.querySelectorAll('dialog').forEach(dialog=>dialog.addEventListener('cli
   else void dismissDialog(dialog);
 }));
 const searchDialog = $('#search-dialog');
+// A touch can be hit-tested again after a different tab has reordered
+// local favorites. Never let a replacement row inherit that tap.
+let searchTouch;
+searchDialog?.addEventListener('pointerdown', event => {
+  if (!event.isPrimary) return;
+  searchTouch = event.pointerType === 'touch' && event.target.closest('#search-results')
+    ? { id: event.pointerId, button: event.target.closest('button[data-action]') } : null;
+}, true);
+searchDialog?.addEventListener('pointercancel', event => {
+  if (event.pointerId === searchTouch?.id) searchTouch = null;
+}, true);
+searchDialog?.addEventListener('click', event => {
+  if (!searchTouch || !event.detail || (event.pointerType && event.pointerId !== searchTouch.id)) return;
+  const { button } = searchTouch;
+  searchTouch = null;
+  if (event.target.closest('button[data-action]') !== button) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+}, true);
 searchDialog?.addEventListener('close', () => {
+  searchTouch = null;
   if (searchDialog.open) return;
   const session = searchSession;
   cancelSearch();
