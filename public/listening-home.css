@@ -390,10 +390,8 @@ html[data-tongpin-android] .ms-home-page > .listening-home
   inset: 0;
   pointer-events: none;
 }
-.ms-home-feed-page .listening-track {
-  content-visibility: auto;
-  contain-intrinsic-block-size: auto 75px;
-}
+/* These feeds are short. With content-visibility:auto WebKit could skip
+   a visible row (including its menu) after updating another song. */
 .ms-home-feed-page .listening-tracks {
   grid-template-columns: minmax(0, 1fr);
 }
