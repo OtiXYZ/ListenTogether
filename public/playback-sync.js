@@ -8,6 +8,7 @@ const CLOCK_AGREEMENT_MS = 85;
 const MAX_OBSERVATION_GAP_MS = 1250;
 const MAX_VERIFIED_GAP_MS = 5000;
 const SETTLE_AFTER_SEEK_MS = 3000;
+const MIN_VERIFIED_PLAYBACK_MS = 750;
 const MAX_STEP_SECONDS = .18;
 const RATE_THRESHOLD_SECONDS = .27;
 const ALIGNMENT_JITTER_SECONDS = .02;
@@ -122,6 +123,8 @@ export class PlaybackDrift {
     this.neutralUntil = -Infinity;
     this.alignment = null;
     this._lastDecoder = null;
+    this._settlingDecoder = null;
+    this._expiredDecoder = null;
   }
 
   aligned(now, target, restart = false) {
@@ -148,7 +151,7 @@ export class PlaybackDrift {
     if (Math.abs(target - start.target - elapsed) > MAX_STEP_SECONDS || lag < -.1 || lag > 2) return false;
     if (now - start.now < SETTLE_AFTER_SEEK_MS) return true;
     if (start.lag == null) {
-      if (actual - start.target < .75) return false;
+      if (actual - start.target < MIN_VERIFIED_PLAYBACK_MS / 1000) return false;
       start.lag = lag;
     }
     // A decoder with a stable 270 ms offset may read just below the rate
@@ -188,21 +191,48 @@ export class PlaybackDrift {
       if (now - start.now >= SETTLE_AFTER_SEEK_MS) return false;
       if (trusted) start.awaitingClock = false;
     }
+    // A seek may finish just before the last precise clock sample expires.
+    // Save an earlier trusted observation, without shortening the normal
+    // settling window. Only actual playback can validate this observation.
+    if (trusted && !start.restart && start.lag == null && now - start.now < SETTLE_AFTER_SEEK_MS) {
+      const anchor = this._settlingDecoder;
+      if (!output || actual - start.target < MIN_VERIFIED_PLAYBACK_MS / 1000) this._settlingDecoder = null;
+      else if (!sameDecoder(anchor, output) || Math.abs(target - actual - anchor.lag) > ALIGNMENT_JITTER_SECONDS) {
+        this._settlingDecoder = { ...output, now, lag: target - actual };
+      }
+    }
     // Several slower heartbeats can age out the precise clock sample while
     // both timelines are still advancing normally. Do not learn any new lag
     // or apply a correction during expiry. Compare every observation, even
     // the first trusted one, to the original measured offset and room time.
     if (!trusted && !start.restart && !start.awaitingClock) {
-      if (!clockSampleExpired || start.lag == null) return false;
+      if (!clockSampleExpired) return false;
+      if (start.lag == null) {
+        const anchor = this._settlingDecoder;
+        if (!anchor || this.lastSampleAt - anchor.now < MIN_VERIFIED_PLAYBACK_MS
+          || !playedThrough(anchor, output, now - anchor.now)) return false;
+        start.lag = anchor.lag;
+      }
       start.checkRefresh = true;
     }
     if (start.checkRefresh) {
-      if (Math.abs(target - actual - start.lag) > ALIGNMENT_JITTER_SECONDS ||
-          Math.abs(target - start.target - (now - start.now) / 1000) > ALIGNMENT_JITTER_SECONDS) return false;
+      if (this._settlingDecoder && !sameDecoder(this._settlingDecoder, output)) return false;
+      const lagChange = target - actual - start.lag;
+      const clockChange = target - start.target - (now - start.now) / 1000;
+      const shift = Math.max(Math.abs(lagChange), Math.abs(clockChange));
+      // Old and renewed time estimates can straddle the jitter bound.
+      // Require a continuous native clock and account for both estimates
+      // only on that first refresh. Never accumulate a new baseline.
+      if (shift > ALIGNMENT_JITTER_SECONDS && (!trusted || Math.abs(clockChange) <= ALIGNMENT_JITTER_SECONDS
+        || shift > 2 * ALIGNMENT_JITTER_SECONDS
+        || Math.abs(lagChange - clockChange) > ALIGNMENT_JITTER_SECONDS
+        || !playedThrough(this._expiredDecoder, output, gap))) return false;
       if (trusted) start.checkRefresh = false;
     }
     if (!this._followsAlignment(actual, target, now)) return false;
+    if (trusted && start.lag != null) this._settlingDecoder = null;
     this._lastDecoder = trusted && start.lag != null ? output : null;
+    this._expiredDecoder = !trusted && start.checkRefresh ? output : null;
     this.lastSampleAt = now;
     return true;
   }
@@ -256,6 +286,8 @@ export class PlaybackDrift {
     if (this._trackAlignment(actual, target, options)) return steady;
     this.alignment = null;
     this._lastDecoder = null;
+    this._settlingDecoder = null;
+    this._expiredDecoder = null;
     const interrupted = now - this.lastSampleAt > MAX_OBSERVATION_GAP_MS;
     this.lastSampleAt = now;
     if (interrupted) this.pending = null;
