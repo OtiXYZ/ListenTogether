@@ -256,3 +256,15 @@ test('queue-only updates do not discard a valid native start', async () => {
   assert.equal((await pending).action, 'play');
   assert.deepEqual(f.calls, ['unlock', 'play']);
 });
+
+test('resuming the same decoder explains how to cancel locally in both players', async () => {
+  const f = fixture({ playbackScope: 'room', playing: true }, { state: 'loading', kind: 'full', resumingRoom: true });
+  const status = f.player.getStatus();
+  assert.equal(playbackNotice(f.state, status, true), '正在跟回房间');
+  assert.equal(playbackNotice(f.state, status), '正在跟回房间，点暂停只影响这台设备');
+  assert.equal(playbackControl(f.state, status).label, '仅暂停本机');
+  assert.doesNotMatch(playbackNotice({ ...f.state, playbackScope: 'solo' }, status), /房间/);
+  f.client.pauseLocalRoom = () => { f.calls.push('local'); return true; };
+  assert.equal((await toggleRoomPlayback(f.client, f.player)).action, 'local-pause');
+  assert.deepEqual(f.calls, ['local']);
+});

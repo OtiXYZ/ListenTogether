@@ -2038,3 +2038,94 @@ test('history writes keep completion order, recover from a rejected predecessor 
     }
   });
 });
+
+test('following a room after a real pause must not replay the queued excerpt', async t => {
+  for (const scenario of ['network', 'manual', 'seeked-first', 'repause', 'mute', 'replace', 'cancel', 'scope',
+    'same-position', 'solo', 'missing-event', 'throw']) {
+    await t.test(scenario, async t => {
+      const client = new FakeClient({ playing: true, connected: true, playbackVersion: 7, clockTrusted: true,
+        scopeVersion: 4, joinedRoomId: scenario === 'solo' ? null : 'room' });
+      const audio = new FakeAudio();
+      audio.readyState = 4;
+      audio.buffered = { length: 1, start: () => 0, end: () => 90 };
+      let now = 0;
+      const player = new AudioPlayer(client, { audio, syncInterval: 0, monotonicNow: () => now });
+      t.after(() => player.destroy());
+      await flush();
+      now = 5000;
+      audio.currentTime = 15;
+      client.emit({ expectedPosition: 15 });
+      audio.dispatchEvent(new Event('timeupdate'));
+      assert.equal(player.getStatus().state, 'playing');
+      const starts = audio.plays;
+      const manual = scenario === 'manual' || scenario === 'repause';
+      client.emit(manual ? { localRoomPaused: true } : { connected: false });
+      assert.ok(audio.paused);
+      if (scenario === 'throw') Object.defineProperty(audio, 'currentTime', {
+        get: () => 15, set: () => { throw new Error('not seekable yet'); },
+      });
+      now += 4000;
+      client.emit({ localRoomPaused: false, connected: true, scopeVersion: scenario === 'scope' ? 5 : 4,
+        expectedPosition: scenario === 'same-position' ? 15.23 : 19 });
+      if (['scope', 'same-position', 'solo', 'throw'].includes(scenario)) {
+        await flush();
+        assert.equal(audio.volume, .4);
+        assert.ok(!player.getStatus().resumingRoom);
+        return;
+      }
+      assert.equal(audio.currentTime, 19);
+      assert.equal(audio.volume, 0, 'volume must be held before the first native event');
+      assert.equal(client.state.volume, .4);
+      assert.equal(player.getStatus().state, 'loading');
+      assert.equal(player.getStatus().resumingRoom, true);
+      assert.equal(audio.plays, starts + 1);
+      if (scenario === 'seeked-first') {
+        audio.dispatchEvent(new Event('seeked'));
+        assert.equal(audio.volume, .4, 'no drain for a decoder that first finishes its seek');
+        audio.dispatchEvent(new Event('playing'));
+        return;
+      }
+      audio.seeking = true;
+      audio.dispatchEvent(new Event('playing'));
+      audio.dispatchEvent(new Event('seeking'));
+      await flush();
+      audio.seeking = false;
+      now += 40;
+      if (scenario !== 'missing-event') audio.dispatchEvent(new Event('seeked'));
+      client.emit({ volume: .6, muted: scenario === 'mute' });
+      assert.equal(audio.volume, 0);
+      if (scenario === 'replace' || scenario === 'cancel') {
+        client.emit(scenario === 'cancel' ? { playing: false, playbackVersion: 8 } : {
+          currentId: track2.id, current: track2, playbackVersion: 8, expectedPosition: 0,
+        });
+        await flush();
+        assert.equal(audio.volume, .6);
+        assert.ok(!player.getStatus().resumingRoom);
+        if (scenario === 'cancel') assert.ok(audio.paused);
+        return;
+      }
+      now += 1540;
+      audio.currentTime = 20.1;
+      client.emit({ expectedPosition: 20.58 });
+      assert.equal(audio.volume, 0, 'WebKit may still be delivering pre-pause samples');
+      assert.equal(player.getStatus().state, 'loading');
+      assert.equal(client.sample.active, false);
+      if (scenario === 'repause') client.emit({ localRoomPaused: true });
+      now += 240;
+      audio.currentTime = 20.34;
+      audio.dispatchEvent(new Event('timeupdate'));
+      client.emit({ expectedPosition: 20.82 });
+      if (scenario === 'repause') {
+        assert.ok(audio.paused);
+        assert.equal(player.getStatus().state, 'local-paused');
+      } else {
+        assert.equal(audio.volume, .6);
+        assert.equal(audio.muted, scenario === 'mute');
+        assert.equal(player.getStatus().state, 'playing');
+        assert.ok(!player.getStatus().resumingRoom);
+      }
+      assert.equal(audio.plays, starts + 1);
+      assert.equal(client.calls.filter(([k]) => k === 'resolve').length, 1);
+    });
+  }
+});
