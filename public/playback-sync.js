@@ -6,6 +6,7 @@ const MAX_CLOCK_DELAY_MS = 350;
 const CLOCK_STEP_MS = 130;
 const CLOCK_AGREEMENT_MS = 85;
 const MAX_OBSERVATION_GAP_MS = 1250;
+const MAX_VERIFIED_GAP_MS = 5000;
 const SETTLE_AFTER_SEEK_MS = 3000;
 const MAX_STEP_SECONDS = .18;
 const RATE_THRESHOLD_SECONDS = .27;
@@ -93,6 +94,24 @@ export class ServerClock {
   }
 }
 
+// A native dialog or a long main-thread task can block JS while the decoder
+// keeps playing. A buffered range alone is not evidence of playback.
+function sameDecoder(previous, current) {
+  return previous && current && previous.media === current.media && previous.generation === current.generation;
+}
+
+function playedThrough(previous, current, elapsed) {
+  if (!sameDecoder(previous, current) || elapsed < 0 || elapsed > MAX_VERIFIED_GAP_MS
+    || Math.abs(current.position - previous.position - elapsed / 1000) > ALIGNMENT_JITTER_SECONDS) return false;
+  try {
+    const ranges = current.media.played;
+    for (let i = 0; i < ranges?.length; i++) {
+      if (ranges.start(i) <= previous.position && ranges.end(i) >= current.position - ALIGNMENT_JITTER_SECONDS) return true;
+    }
+  } catch { /* An invalidated range cannot confirm continuous playback. */ }
+  return false;
+}
+
 export class PlaybackDrift {
   constructor() { this.reset(); }
 
@@ -102,12 +121,20 @@ export class PlaybackDrift {
     this.lastSampleAt = -Infinity;
     this.neutralUntil = -Infinity;
     this.alignment = null;
+    this._lastDecoder = null;
   }
 
   aligned(now, target, restart = false) {
     this.reset();
     this.alignment = { now, target, restart };
     this.lastSampleAt = now;
+  }
+
+  background() {
+    // Discard pending corrections. Only a measured, running decoder can
+    // keep its offset, and it must prove continuous playback on return.
+    if (!this.alignment || !this._lastDecoder) this.reset();
+    else this.alignment.verifyReturn = true;
   }
 
   // On some decoders each seek or rate change itself stops the clock briefly,
@@ -134,15 +161,26 @@ export class PlaybackDrift {
   // A short control outage can leave the same buffered decoder playing.
   // Continue measuring only the alignment already in progress. A pending
   // correction must not survive a loss of control, or start during it.
-  hold(actual, target, { now, trusted, targetBuffered, clockSampleExpired }) {
-    if (!this._trackAlignment(actual, target, now, trusted, targetBuffered, clockSampleExpired)) this.reset();
+  hold(actual, target, options) {
+    if (!this._trackAlignment(actual, target, options)) this.reset();
   }
 
-  _trackAlignment(actual, target, now, trusted, targetBuffered, clockSampleExpired) {
+  _trackAlignment(actual, target, { now, trusted, targetBuffered, clockSampleExpired, paused, hidden, decoder }) {
     // A heartbeat may renew clock trust long after a buffered restart. A
     // change of target, a sample gap or growing lag ends this observation.
     const start = this.alignment;
-    if (!start || !targetBuffered || now - this.lastSampleAt > MAX_OBSERVATION_GAP_MS) return false;
+    if (!start || !targetBuffered) return false;
+    const gap = now - this.lastSampleAt;
+    const output = !paused && (!hidden || start.verifyReturn) ? decoder : null;
+    if (start.verifyReturn && (!trusted || !sameDecoder(this._lastDecoder, output))) return false;
+    const returning = start.verifyReturn && !hidden;
+    if (gap > MAX_OBSERVATION_GAP_MS || returning) {
+      // Do not learn an offset across a gap. Verify elapsed playback and
+      // recheck both clocks against the original, trusted alignment.
+      if (!trusted || start.lag == null || !playedThrough(this._lastDecoder, output, gap)) return false;
+      if (returning) start.verifyReturn = false;
+      start.checkRefresh = true;
+    }
     // When a new track starts at zero, a transiently uncertain server clock
     // can become usable just after metadata. Only bridge that first settle
     // window. The offset must not be learned until trust is actually back.
@@ -164,11 +202,13 @@ export class PlaybackDrift {
       if (trusted) start.checkRefresh = false;
     }
     if (!this._followsAlignment(actual, target, now)) return false;
+    this._lastDecoder = trusted && start.lag != null ? output : null;
     this.lastSampleAt = now;
     return true;
   }
 
-  observe(actual, target, { now, force, playing, paused = false, trusted, clockSampleExpired, targetBuffered, hidden = false, completedSeek }) {
+  observe(actual, target, options) {
+    const { now, force, playing, paused = false, trusted, targetBuffered, hidden = false, completedSeek } = options;
     const steady = { playbackRate: 1, seek: null };
     if (!Number.isFinite(actual) || !Number.isFinite(target)) return steady;
     const error = target - actual;
@@ -185,7 +225,9 @@ export class PlaybackDrift {
         && now - completedSeek.landedAt <= MAX_SEEK_RANGE_WAIT_MS;
       const landed = reported ? completedSeek.landed : actual;
       const age = reported ? (now - completedSeek.landedAt) / 1000 : 0;
-      if (force || !playing || paused || !trusted || hidden || !targetBuffered
+      // A new room song may finish its first seek before the tab returns.
+      // Only verify that landing. Never trigger a catch-up while hidden.
+      if (force || !playing || paused || !trusted || (hidden && !completedSeek.metadataStart) || !targetBuffered
         || Math.abs(landed - completedSeek.target) > MAX_STEP_SECONDS
         || age < 0 || actual < landed - MAX_STEP_SECONDS || actual - landed > age + MAX_STEP_SECONDS
         || Math.abs(target - completedSeek.target - elapsed) > MAX_STEP_SECONDS) return steady;
@@ -193,7 +235,7 @@ export class PlaybackDrift {
         // The initial request lacked buffered data, but arrived in time to
         // observe this alignment with the usual decoder-start safeguards.
         this.aligned(completedSeek.now, completedSeek.target);
-      } else if (error > 2) {
+      } else if (!hidden && error > 2) {
         this.aligned(now, target);
         this.neutralUntil = now + SETTLE_AFTER_SEEK_MS;
         return { ...steady, seek: target, reason: 'delayed-seek' };
@@ -211,8 +253,9 @@ export class PlaybackDrift {
       } else this.reset();
       return distance < .1 ? steady : { ...steady, seek: Math.max(0, target), reason: 'playback-intent' };
     }
-    if (this._trackAlignment(actual, target, now, trusted, targetBuffered, clockSampleExpired)) return steady;
+    if (this._trackAlignment(actual, target, options)) return steady;
     this.alignment = null;
+    this._lastDecoder = null;
     const interrupted = now - this.lastSampleAt > MAX_OBSERVATION_GAP_MS;
     this.lastSampleAt = now;
     if (interrupted) this.pending = null;

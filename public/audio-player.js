@@ -255,7 +255,7 @@ export class AudioPlayer {
       if (this._destroyed) return;
       if (this._visibilityTarget?.hidden) {
         this._discardAlternate();
-        this._drift.reset();
+        this._drift.background();
         this._setRate(1);
         return;
       }
@@ -1164,11 +1164,8 @@ export class AudioPlayer {
     if (this._sourceRecovery && this._sourceRecovery.scope !== state.scopeVersion) this._finishSourceRecovery();
     if (!connected && this._canHoldRoomAudio(state)) {
       const target = this.client.getExpectedPosition();
-      this._drift.hold(this.currentTime, target, {
-        now: this._monotonicNow(), trusted: state.clockTrusted !== false,
-        clockSampleExpired: state.clockSampleExpired,
-        targetBuffered: bufferedAhead(this.audio, target) >= .25,
-      });
+      const position = this.currentTime;
+      this._drift.hold(position, target, this._driftSample(state, position, target));
       this._discardAlternate();
       this._setRate(1);
       this._observeTime();
@@ -1488,6 +1485,19 @@ export class AudioPlayer {
       && Math.abs(this.currentTime - target) > .55;
   }
 
+  _driftSample(state, position, target) {
+    const media = this.audio;
+    const running = media.readyState >= 3 && media.playbackRate === 1 && !media.paused && !media.ended && !media.error
+      && !this._buffering && !this._seekWait && !this._sourceRecovery && !state.transition && !state.scopeChanging
+      && this._timelineKey(state) === this._playbackKey;
+    return {
+      now: this._monotonicNow(), paused: media.paused, hidden: Boolean(this._visibilityTarget?.hidden),
+      trusted: state.clockTrusted !== false, clockSampleExpired: state.clockSampleExpired,
+      targetBuffered: bufferedAhead(media, target) >= .25,
+      decoder: running ? { media, generation: this._generation, position } : null,
+    };
+  }
+
   _correctDrift(force = false, completedSeek = null) {
     if (this.isRoomStartPending(this._roomStart)) return;
     if (force) this._needsAlignment = true;
@@ -1508,13 +1518,11 @@ export class AudioPlayer {
     }
     const duration = Number(this.audio.duration);
     const target = Number.isFinite(duration) ? Math.min(expected, Math.max(0, duration)) : expected;
-    const now = this._monotonicNow();
-    const targetBuffered = bufferedAhead(this.audio, target) >= .25;
-    const correction = this._drift.observe(this.currentTime, target, {
-      now, completedSeek, force: this._needsAlignment, playing: state.playing, paused: this.audio.paused,
-      trusted: state.clockTrusted !== false, clockSampleExpired: state.clockSampleExpired,
-      hidden: Boolean(this._visibilityTarget?.hidden),
-      targetBuffered,
+    const position = this.currentTime;
+    const sample = this._driftSample(state, position, target);
+    const { now, targetBuffered } = sample;
+    const correction = this._drift.observe(position, target, {
+      ...sample, completedSeek, force: this._needsAlignment, playing: state.playing,
     });
     if (correction.seek !== null || correction.playbackRate !== this.audio.playbackRate) {
       this._reportDiagnostic('drift-correction', {
