@@ -1013,3 +1013,58 @@ test('a hidden seek cannot correct late playback or arm an observation for an or
     }
   }
 });
+
+test('clock sample expiring as a buffered seek settles preserves only verified playback on that decoder', async t => {
+  const steady = { playbackRate: 1, seek: null };
+  for (const cause of ['steady', 'no-proof', 'no-range', 'wrong-source', 'new-decoder', 'missing-target', 'delay',
+    'paused', 'hidden', 'stall', 'growing', 'new-clock', 'uncertain', 'late-start', 'new-command',
+    'small clock adjustment', 'negative adjustment', 'decoder fell behind', 'both changed', 'range evicted']) {
+    await t.test(cause, () => {
+      const drift = new PlaybackDrift();
+      // The host seeks at 42.4s. The guest's most recent precise sample
+      // expires 2.6s later, before the usual three-second settling window.
+      const base = 70;
+      const ranges = { length: 1, start: () => base, end: () => cause === 'no-range' ? base + 1 : base + 50 };
+      const media = { played: ranges };
+      const second = { played: ranges };
+      const tick = ms => {
+        const trusted = ms < 2600 || ms >= 23000;
+        const lag = Math.min(ms / 1000, .524) + (cause === 'stall' && ms >= 2300 ? .4 : 0)
+          + (cause === 'growing' && ms >= 11000 ? .15 : 0)
+          + (['decoder fell behind', 'both changed'].includes(cause) && ms >= 23000 ? .024 : 0);
+        const target = base + ms / 1000;
+        const position = target - lag;
+        const decoder = {
+          media: cause === 'wrong-source' && ms >= 2600 ? second : media,
+          position, generation: cause === 'new-decoder' && ms >= 9000 ? 2 : 1,
+        };
+        const adjust = { 'new-clock': .1, 'small clock adjustment': .024, 'negative adjustment': -.024,
+          'both changed': .024, 'range evicted': .024 };
+        if (cause === 'range evicted' && ms === 23000) ranges.length = 0;
+        return drift.observe(position, target + (ms >= 23000 ? adjust[cause] || 0 : 0), {
+          now: ms, trusted, clockSampleExpired: !trusted && cause !== 'uncertain',
+          playing: true, paused: cause === 'paused' && ms === 2700,
+          hidden: cause === 'hidden' && ms === 7000,
+          targetBuffered: !(cause === 'missing-target' && ms === 5200),
+          decoder: cause === 'no-proof' || (cause === 'late-start' && ms < 2100) ? null : decoder,
+        });
+      };
+      assert.equal(drift.observe(40, base, { now: 0, playing: true, trusted: true, targetBuffered: true, force: true }).seek, base);
+      for (let ms = 100; ms <= 23000; ms += 100) {
+        if (cause === 'delay' && ms > 2200 && ms < 3800) continue;
+        assert.deepEqual(tick(ms), steady);
+      }
+      if (cause === 'new-command') {
+        const result = drift.observe(92.5, 18, { now: 23100, playing: true, trusted: true, targetBuffered: true, force: true });
+        assert.equal(result.seek, 18);
+      } else if (['steady', 'small clock adjustment', 'negative adjustment'].includes(cause)) {
+        assert.deepEqual(tick(24000), steady);
+        assert.deepEqual(tick(24100), steady);
+      } else if (['stall', 'growing', 'new-clock', 'both changed'].includes(cause)) {
+        assert.notEqual(tick(24000).seek, null);
+      } else {
+        assert.equal(tick(24000).playbackRate, 1.02);
+      }
+    });
+  }
+});
