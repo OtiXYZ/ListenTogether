@@ -125,6 +125,9 @@ const LOSSLESS_RESERVE = 8;
 const RECOVERY_RESERVE = 3;
 const SOURCE_RECOVERY_TIMEOUT = 9_000;
 const MEDIA_STALL_MS = 5_000;
+// Buffered room resumes on WebKit can emit up to 1.6 s of the old segment
+// after reporting a new time. Only drain when playback starts before seeked.
+const ROOM_RESUME_DRAIN_MS = 1_650;
 const METADATA_PROGRESS_LIMIT_MS = 15_000;
 const RESOLVE_RETRY_DELAY = 2_100;
 const ALTERNATE_TIMEOUT = 20_000;
@@ -316,6 +319,10 @@ export class AudioPlayer {
       playing: () => {
         if (this._kind !== 'full' || ['error', 'blocked'].includes(this._status.state)) { this._pause('playback-guard'); return; }
         if (this.audio.paused) return;
+        const seek = this._seekWait;
+        if (seek?.roomResume && seek.suppressUntil === 'seeked' && seek.media === this.audio) {
+          seek.suppressUntil = 'drain';
+        }
         this._buffering = false;
         this._bufferingSince = null;
         // Let the requested stream start before opening another decoder.
@@ -629,6 +636,7 @@ export class AudioPlayer {
     // A native decoder can still drain audio queued before this seek.
     // Let the old block drain, then reapply the user's latest volume.
     const since = this._monotonicNow() - (seek.landedAt ?? seek.now);
+    if (seek.roomResume) return since < ROOM_RESUME_DRAIN_MS;
     return (this._intentSeek === seek && since < MAX_SEEK_RANGE_WAIT_MS) || (moved < .42 && since < 520);
   }
 
@@ -658,6 +666,7 @@ export class AudioPlayer {
       ? '弱网优化正在播放标准音质。' : '';
     const next = {
       state, kind: this._kind, source: this._source, currentId: this._currentId,
+      ...(state === 'loading' && this._seekWait?.roomResume && this._seekWait.suppressUntil ? { resumingRoom: true } : {}),
       ...(this._shared ? { shared: true } : {}),
       quality: this._quality ? { ...this._quality } : null,
       requestedQuality: this._requestedQuality, qualityLimited: this._qualityLimited || Boolean(this._browserFallbackReason()),
@@ -1465,6 +1474,17 @@ export class AudioPlayer {
     if (this._buffering || this._seekWait === seek) this._correctDrift(false, seek);
   }
 
+  _resumingRoomOutput(state, target) {
+    const previous = this._renderedOutput;
+    // Guard only a jump on the same paused decoder. A new source, a live
+    // seek or a brief control loss with uninterrupted media needs no delay.
+    return state.joinedRoomId && !state.scopeChanging && !state.transition && !state.startInMs
+      && (this._status.state === 'disconnected' || this._status.state === 'local-paused')
+      && previous && previous.id === state.currentId && previous.scope === state.scopeVersion
+      && previous.generation === this._generation && this.audio.paused && this.currentTime > .15
+      && Math.abs(this.currentTime - target) > .55;
+  }
+
   _correctDrift(force = false, completedSeek = null) {
     if (this.isRoomStartPending(this._roomStart)) return;
     if (force) this._needsAlignment = true;
@@ -1508,9 +1528,18 @@ export class AudioPlayer {
       // An empty or inaccessible TimeRanges does not establish a gap.
       const missing = this.audio.readyState >= 2 && bufferedAhead(this.audio, seek.target, null) === 0;
       const awayFromEnd = !Number.isFinite(duration) || duration - seek.target > .25;
-      if (state.playing && awayFromEnd && (missing || this._seekWait || completedSeek)) {
+      const resume = state.playing && awayFromEnd && this._resumingRoomOutput(state, seek.target);
+      if (resume || (state.playing && awayFromEnd && (missing || this._seekWait || completedSeek))) {
         seek.suppressUntil = this._seekWait?.suppressUntil;
         this._seekWait = seek;
+        if (resume) {
+          // A decoder may replay its old buffer before even firing seeking.
+          // If seeked comes first the normal handler restores volume immediately.
+          this._finishAudioFade();
+          seek.roomResume = true;
+          seek.suppressUntil = 'seeked';
+          this.audio.volume = 0;
+        }
       } else this._endSeekWait();
       try { this.audio.currentTime = correction.seek; }
       catch {
@@ -1518,7 +1547,7 @@ export class AudioPlayer {
         this._endSeekWait();
         return; // Keep pending alignment if the browser defers seeking.
       }
-      if (this._seekWait && this._status.state === 'playing') this._setStatus('loading');
+      if (this._seekWait && (resume || this._status.state === 'playing')) this._setStatus('loading');
     }
     this._needsAlignment = false;
   }

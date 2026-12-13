@@ -118,6 +118,9 @@ export function playbackNotice(state, status, compact = false) {
     return room && state.playing ? '本机正在重试音源，点暂停只影响这台设备' : '正在重试这首歌的音源…';
   }
   if (status.state === 'loading' && status.kind === 'full') {
+    if (room && state.playing && status.resumingRoom) {
+      return compact ? '正在跟回房间' : '正在跟回房间，点暂停只影响这台设备';
+    }
     if (compact) return '本机缓冲中';
     return room && state.playing ? '本机缓冲中，点暂停只影响这台设备' : '本机未播放，歌词跟随已暂停。正在缓冲…';
   }
