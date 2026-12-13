@@ -8,6 +8,8 @@ const CLOCK_AGREEMENT_MS = 85;
 const MAX_OBSERVATION_GAP_MS = 1250;
 const SETTLE_AFTER_SEEK_MS = 3000;
 const MAX_STEP_SECONDS = .18;
+const RATE_THRESHOLD_SECONDS = .27;
+const ALIGNMENT_JITTER_SECONDS = .02;
 
 /** NTP-style samples on a monotonic local timeline, immune to wall-clock changes. */
 export class ServerClock {
@@ -118,12 +120,14 @@ export class PlaybackDrift {
     if (Math.abs(target - start.target - elapsed) > MAX_STEP_SECONDS || lag < -.1 || lag > 2) return false;
     if (now - start.now < SETTLE_AFTER_SEEK_MS) return true;
     if (start.lag == null) {
-      if (lag < .27 || actual - start.target < .75) return false;
+      if (actual - start.target < .75) return false;
       start.lag = lag;
     }
-    // Keep measuring the original error. A later stall must not move the
-    // reference forward, even if drift accumulates in tiny increments.
-    return lag >= .1 && lag <= start.lag + MAX_STEP_SECONDS;
+    // A decoder with a stable 270 ms offset may read just below the rate
+    // threshold on the first sample. Retain only a small jitter allowance
+    // in that case, measured from the original sample so real drift wins.
+    const tolerance = start.lag < RATE_THRESHOLD_SECONDS ? ALIGNMENT_JITTER_SECONDS : MAX_STEP_SECONDS;
+    return lag >= .1 && lag <= start.lag + tolerance;
   }
 
   // A short control outage can leave the same buffered decoder playing.
@@ -205,7 +209,7 @@ export class PlaybackDrift {
       this.rate = null;
       return steady;
     }
-    if (now < this.neutralUntil || (distance < .27 && !this.rate)) {
+    if (now < this.neutralUntil || (distance < RATE_THRESHOLD_SECONDS && !this.rate)) {
       this.pending = null;
       return steady;
     }

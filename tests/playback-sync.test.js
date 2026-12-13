@@ -652,3 +652,44 @@ test('a provisional zero start cannot conceal a late, lost, shifted or unsupport
     assert.equal(seen, true, cause);
   }
 });
+
+test('fixed decoder delay straddling the rate boundary does not start a rate cycle after reconnect', () => {
+  const drift = new PlaybackDrift();
+  const input = { playing: true, trusted: true, targetBuffered: true };
+  const read = (now, lag) => drift.observe(31 + now / 1000 - lag, 31 + now / 1000, { ...input, now });
+  drift.aligned(0, 31);
+  const steady = { playbackRate: 1, seek: null };
+  for (let now = 250; now <= 11500; now += 250) {
+    const lag = now < 3000 ? Math.min(.27, now / 1000)
+      : now < 6500 ? (now % 500 === 0 ? .2698 : .2704) : .271;
+    if (now > 4250 && now < 6500) {
+      drift.hold(31 + now / 1000 - lag, 31 + now / 1000, { ...input, now });
+    } else assert.deepEqual(read(now, lag), steady, String(now));
+  }
+  // Do not move the learned boundary along with a later slowdown.
+  assert.deepEqual(read(11750, .281), steady);
+  assert.deepEqual(read(12000, .3), steady);
+  assert.equal(read(13000, .301).playbackRate, 1.02);
+  assert.equal(drift.observe(43.7, 48, { ...input, now: 13100, force: true }).seek, 48);
+});
+
+test('a near-threshold alignment never suppresses new drift, an uncertain clock or a different target', () => {
+  for (const cause of ['stall', 'clock', 'gap', 'target', 'network']) {
+    const drift = new PlaybackDrift();
+    const input = { playing: true, trusted: true, targetBuffered: true };
+    drift.aligned(0, 10);
+    for (let now = 250; now <= 3500; now += 250) {
+      drift.observe(10 + now / 1000 - .269, 10 + now / 1000, { ...input, now });
+    }
+    const at = cause === 'gap' ? 5000 : 3750;
+    if (cause === 'clock') drift.observe(13.4, 13.6, { ...input, now: 3600, trusted: false });
+    if (cause === 'network') drift.hold(13.4, 13.6, { ...input, now: 3600, targetBuffered: false });
+    const shift = cause === 'target' ? .4 : 0;
+    const lag = cause === 'stall' ? .81 : .275;
+    const read = now => drift.observe(10 + now / 1000 - lag, 10 + now / 1000 + shift, { ...input, now });
+    assert.equal(read(at).seek, null);
+    const result = read(at + 1000);
+    if (lag + shift > .55) assert.notEqual(result.seek, null, cause);
+    else assert.equal(result.playbackRate, 1.02, cause);
+  }
+});
