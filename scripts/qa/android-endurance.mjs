@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { appendFile, writeFile } from 'node:fs/promises';
 import { setTimeout as wait } from 'node:timers/promises';
 import { joinPair, queue, start } from './listening-fixture.mjs';
+import { matchTransitions } from './android-transitions.mjs';
 
 export async function verifyScreenOff({ seconds, scope, file, result, save, device, host, sample,
   events, awake, service, foreground, lock, wake, check, setPhase }) {
@@ -98,7 +99,17 @@ export async function verifyScreenOff({ seconds, scope, file, result, save, devi
       await save();
       nextSave = elapsed + 10000;
     }
-    if (elapsed >= seconds * 1000) break;
+    if (elapsed >= seconds * 1000) {
+      // A deadline can land after the committed change but before the new
+      // decoder has advanced. Keep sampling the same locked session for up
+      // to five seconds. Count the full measured time, including any stall.
+      const settled = sides.every(s => active(s) && s.t >= 250 && s.t < trackSeconds * 1000 - 1000 &&
+        s.current === a.current && s.version === a.version);
+      if (settled || elapsed >= seconds * 1000 + 5000) {
+        check('finished on a progressing track', settled);
+        break;
+      }
+    }
     await wait(450);
   }
   if (room) {
@@ -130,10 +141,15 @@ export async function verifyScreenOff({ seconds, scope, file, result, save, devi
       && side.tracks.every((t, i) => t === i + 1)
       && side.transitions.every((s, i, list) => !i || s.version === list[i - 1].version + 1));
   }
-  // The room listener can receive the new version just before its own ended
-  // event. Check the shared progression once, not one ended event per device.
+  // The server can reconcile a shared song at its deadline before either
+  // decoder sends ended. Count every committed change against both clients.
   const ends = result.writes.filter(w => w.label === 'screen-off' && w.kind === 'ended');
-  check('automatic updates observed', ends.length >= expected);
+  report.endedRequests = { count: ends.length, expected, met: ends.length >= expected };
+  const proof = await fetch('http://127.0.0.1:45201/audit-advances', { signal: AbortSignal.timeout(5000) });
+  assert.equal(proof.status, 200);
+  report.advances = matchTransitions(await proof.json(), report, ends);
+  check('each automatic update has a matching committed transition', report.advances.ok &&
+    report.advances.commits.length >= expected && (room || report.endedRequests.met));
   check('no manual playback writes', !result.writes.some(w => w.label !== 'setup' && w.kind !== 'ended'));
   setPhase('return');
   wake();
