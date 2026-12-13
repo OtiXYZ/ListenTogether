@@ -904,6 +904,87 @@ test('a native seek that keeps decoding old data is quiet until its timeline adv
   }
 });
 
+test('a seek across missing bytes can drain output from an already playing decoder', async t => {
+  for (const kind of ['short', 'follow', 'cancel', 'level', 'native-wait', 'buffered', 'other-range', 'detached', 'lost-event']) {
+    await t.test(kind, async t => {
+      const client = new FakeClient({ playing: true, connected: true, playbackVersion: 2 });
+      const audio = new FakeAudio();
+      audio.readyState = 4;
+      let now = 0, through = kind === 'buffered' ? 90 : 28;
+      audio.buffered = { length: 1, start: () => 0, end: () => through };
+      const player = new AudioPlayer(client, { audio, syncInterval: 0, monotonicNow: () => now });
+      t.after(() => player.destroy());
+      await flush();
+      const plays = audio.plays;
+      audio.currentTime = 12;
+      client.state.expectedPosition = 12;
+      audio.dispatchEvent(new Event('timeupdate'));
+      let sourceEnd = 12;
+      audio.played = { length: 2, start: i => i ? 10 : 0, end: i => {
+        if (kind === 'detached') throw new Error('range invalidated');
+        return i && kind !== 'other-range' ? sourceEnd : i ? 11 : 4;
+      } };
+      client.emit({ playbackVersion: 3, expectedPosition: 53 });
+      // As soon as seeking starts, played may already include the new time.
+      sourceEnd = 11;
+      audio.seeking = true;
+      if (kind === 'native-wait') audio.readyState = 1;
+      audio.dispatchEvent(new Event('seeking'));
+      if (kind === 'buffered') {
+        assert.equal(audio.volume, .4, 'buffered scrubbing stays responsive');
+        return;
+      }
+      assert.equal(audio.volume, 0);
+      now = kind === 'follow' ? 2560 : 250;
+      client.state.expectedPosition = 53 + now / 1000;
+      audio.readyState = 4;
+      through = 90;
+      audio.seeking = false;
+      if (kind !== 'lost-event') audio.dispatchEvent(new Event('seeked'));
+      if (kind === 'native-wait') {
+        assert.equal(audio.volume, .4);
+        return;
+      }
+      if (kind === 'follow') {
+        assert.equal(audio.currentTime, 55.56);
+        audio.dispatchEvent(new Event('seeked'));
+      }
+      const at = now;
+      const landing = audio.currentTime;
+      const advance = ms => {
+        now = at + ms;
+        audio.currentTime = landing + ms / 1000;
+        client.state.expectedPosition = 53 + now / 1000;
+        audio.dispatchEvent(new Event('timeupdate'));
+      };
+      advance(600);
+      if (kind === 'other-range' || kind === 'detached') {
+        assert.equal(audio.volume, .4);
+        return;
+      }
+      assert.equal(player.getStatus().state, 'loading');
+      assert.equal(audio.volume, 0);
+      if (kind === 'cancel') {
+        client.emit({ playing: false, playbackVersion: 4 });
+        assert.ok(audio.paused);
+        assert.equal(audio.volume, .4);
+        return;
+      }
+      if (kind === 'level') client.emit({ volume: .62, muted: true });
+      if (kind !== 'lost-event') {
+        advance(1580);
+        assert.equal(audio.volume, 0, 'the clock advances before the old segment leaves the output');
+      }
+      advance(1680);
+      assert.equal(audio.volume, kind === 'level' ? .62 : .4);
+      assert.equal(audio.muted, kind === 'level');
+      assert.equal(audio.plays, plays);
+      assert.equal(audio.paused, false);
+      assert.equal(client.calls.filter(([k]) => k === 'resolve').length, 1);
+    });
+  }
+});
+
 test('late buffered ranges must match both the original seek and the new position', async t => {
   for (const scenario of ['match', 'jump', 'mismatch', 'expired', 'hidden', 'clock', 'unsupported', 'short']) {
     await t.test(scenario, async t => {

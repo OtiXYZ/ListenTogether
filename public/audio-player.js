@@ -125,9 +125,9 @@ const LOSSLESS_RESERVE = 8;
 const RECOVERY_RESERVE = 3;
 const SOURCE_RECOVERY_TIMEOUT = 9_000;
 const MEDIA_STALL_MS = 5_000;
-// Buffered room resumes on WebKit can emit up to 1.6 s of the old segment
-// after reporting a new time. Only drain when playback starts before seeked.
-const ROOM_RESUME_DRAIN_MS = 1_650;
+// A running decoder on WebKit can still output the old segment after
+// reporting a new time. Only drain a confirmed overlap with earlier output.
+const ACTIVE_SEEK_DRAIN_MS = 1_650;
 const METADATA_PROGRESS_LIMIT_MS = 15_000;
 const RESOLVE_RETRY_DELAY = 2_100;
 const ALTERNATE_TIMEOUT = 20_000;
@@ -159,13 +159,25 @@ function bufferedAhead(media, position = media.currentTime, unknown = 0) {
   } catch { return unknown; } // Detached media can invalidate a buffered range.
 }
 
-/** Keep one active media element for the shared timeline and its playback events. */
+// A prior seek can expose a nonzero currentTime even on a silent decoder.
+// Check for actual playback at the position we are leaving.
+function playedAt(media, position) {
+  try {
+    const ranges = media.played;
+    for (let i = 0; i < ranges?.length; i++) {
+      if (ranges.start(i) < position && ranges.end(i) >= position - .05) return true;
+    }
+  } catch { /* No proof of prior output on a detached decoder. */ }
+  return false;
+}
+
 function temporaryResolveFailure(error) {
   return !['rejected', 'missing', 'incomplete'].includes(error?.playback?.platformLogin)
     && (['NETWORK_ERROR', 'INVALID_RESPONSE', 'RESOLVE_AUTH_CHANGED'].includes(error?.code)
       || [429, 500, 502, 503, 504].includes(error?.status));
 }
 
+/** Keep one active media element for the shared timeline and its playback events. */
 export class AudioPlayer {
   constructor(client, {
     onStatus, onError, onBlocked, onTrackEnded, audio = null, syncInterval = 250,
@@ -636,7 +648,7 @@ export class AudioPlayer {
     // A native decoder can still drain audio queued before this seek.
     // Let the old block drain, then reapply the user's latest volume.
     const since = this._monotonicNow() - (seek.landedAt ?? seek.now);
-    if (seek.roomResume) return since < ROOM_RESUME_DRAIN_MS;
+    if (seek.roomResume || seek.queuedOutput) return since < ACTIVE_SEEK_DRAIN_MS;
     return (this._intentSeek === seek && since < MAX_SEEK_RANGE_WAIT_MS) || (moved < .42 && since < 520);
   }
 
@@ -1545,6 +1557,11 @@ export class AudioPlayer {
       const resume = state.playing && awayFromEnd && this._resumingRoomOutput(state, seek.target);
       if (resume || (state.playing && awayFromEnd && (missing || this._seekWait || completedSeek))) {
         seek.suppressUntil = this._seekWait?.suppressUntil;
+        // Carry the risk through the follow-up seek to the moving target.
+        // A normal buffered jump or native waiting decoder never enters
+        // the 'drain' branch, even if it played before the seek.
+        seek.queuedOutput = !!completedSeek?.queuedOutput
+          || (missing && !this.audio.paused && playedAt(this.audio, position));
         this._seekWait = seek;
         if (resume) {
           // A decoder may replay its old buffer before even firing seeking.
