@@ -4,7 +4,7 @@ import { FoliaLyrics } from './folia-lyrics.js';
 import { KineticLyrics } from './kinetic-lyrics.js';
 import { LyricBeat } from './lyric-beat.js';
 import { desktopEffectsMedia, readPlaybackEffects, watchPlaybackEffects } from './playback-effects.js';
-import { hasPlaybackFailure, playbackControl, playbackNotice } from './playback-actions.js';
+import { guardTransportPress, hasPlaybackFailure, playbackControl, playbackNotice } from './playback-actions.js';
 import { dismissDialog, openSlidingDialog } from './dialog-slide.js';
 
 const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -207,6 +207,7 @@ export class LyricsPage {
     this.narrow.addEventListener('change', updateLayout);
     this.wideWeb?.addEventListener('change', updateLayout);
     document.addEventListener('visibilitychange', updateMotion);
+    guardTransportPress(this.dialog, () => this.state);
     this.dialog.addEventListener('click', event => {
       this.beat.resume();
       this.handleClick(event);

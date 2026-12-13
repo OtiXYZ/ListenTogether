@@ -4,7 +4,7 @@ import { appPath, appURL } from './app-path.js';
 import { formatAudioQuality, isPlayingSharedAudio } from './audio-player.js';
 import { neteaseArtworkPath } from './track-artwork.js';
 import { memberVipBadges, renderTrackVip, trackVipBadge } from './vip-badges.js';
-import { hasPlaybackFailure, playbackControl, playbackNotice, roomPreparationLabel } from './playback-actions.js';
+import { guardTransportPress, hasPlaybackFailure, playbackControl, playbackNotice, roomPreparationLabel } from './playback-actions.js';
 import { formatRoomActivity, libraryPlaylists, canRefreshPlaylist, PLAYLIST_REFRESH_FALLBACK } from './room-client.js';
 import { dismissDialog, openSlidingDialog } from './dialog-slide.js';
 import { VoteProgress, voteProgressMarkup } from './vote-progress.js';
@@ -415,6 +415,7 @@ export class MobileShell {
     this.queueRail.addEventListener('dragend', () => this.clearQueueDrag());
     this.queueRail.addEventListener('keydown', event => this.onQueueKey(event));
     document.fonts?.addEventListener('loadingdone', this.onTitleResize);
+    guardTransportPress(this.root, () => this.state);
     this.onClick = event => this.handleClick(event);
     this.root.addEventListener('click', this.onClick);
     this.root.addEventListener('mousedown', event => {
