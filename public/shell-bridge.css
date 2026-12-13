@@ -209,6 +209,10 @@ body.session-active.compact-music-ui .dialog-body .queue-cover { width: 46px; he
   border-radius: 3px;
   background: var(--theme-border);
 }
+.room-search-grip:focus-visible {
+  border-radius: 999px;
+  outline-offset: -4px;
+}
 .room-search-grip:active { cursor: grabbing; }
 #search-dialog.room-search-sheet .dialog-body { padding: 0 16px 5px; overflow: hidden; }
 .room-search-sheet:not(.room-search-expanded) .song-search-body { touch-action: none; }

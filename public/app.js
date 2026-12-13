@@ -1758,7 +1758,7 @@ function openSearch(context){
   const openerView = openerPage?.dataset.view;
   const roomSheet = context?.roomSheet === true && document.body.classList.contains('compact-music-ui');
   const header = roomSheet ? `<div class="dialog-header"><h2 id="search-title">点歌</h2>
-    <button type="button" class="room-search-grip" aria-expanded="false" aria-label="展开搜索面板"></button>
+    <button type="button" class="room-search-grip" data-tp-glass-ignore aria-expanded="false" aria-label="展开搜索面板"></button>
     <button type="button" class="icon-button" data-action="close-dialog" aria-label="关闭" autofocus>${icon('close')}</button></div>`
     : dialogHeader('search', addToPlaylist ? '添加歌曲' : '搜索歌曲');
   let cleanupSheet;
