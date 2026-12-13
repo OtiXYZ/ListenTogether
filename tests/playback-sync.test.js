@@ -757,7 +757,8 @@ test('only a measured, unchanged decoder offset survives expiry of the last prec
 });
 
 test('a room first loaded beyond zero can verify its startup seek after metadata arrives before the buffer', async t => {
-  for (const scenario of ['early', 'canplay-first', 'longer-delay', 'late', 'wrong-landing', 'untrusted', 'solo', 'missing-range']) {
+  for (const scenario of ['early', 'canplay-first', 'longer-delay', 'late', 'wrong-landing', 'untrusted', 'solo', 'missing-range',
+    'hidden-start', 'hidden-late', 'hidden-untrusted', 'hidden-wrong-landing']) {
     await t.test(scenario, async t => {
       const client = new Client();
       const audio = new Audio();
@@ -772,19 +773,21 @@ test('a room first loaded beyond zero can verify its startup seek after metadata
       const ranges = audio.buffered;
       audio.readyState = 0;
       audio.buffered = { length: 0 };
-      const player = new AudioPlayer(client, { audio, syncInterval: 0, monotonicNow: () => now });
+      const visibilityTarget = new EventTarget();
+      visibilityTarget.hidden = scenario.startsWith('hidden-');
+      const player = new AudioPlayer(client, { audio, syncInterval: 0, monotonicNow: () => now, visibilityTarget });
       t.after(() => player.destroy());
       await flush();
       audio.readyState = 1;
       audio.dispatchEvent(new Event('loadedmetadata'));
       assert.equal(audio.currentTime, target);
       assert.equal(changes.pop()?.action, 'seek');
-      now = scenario === 'late' ? 710 : 26;
+      now = scenario.endsWith('late') ? 710 : 26;
       audio.readyState = 4;
       if (scenario !== 'missing-range') audio.buffered = ranges;
-      if (scenario === 'wrong-landing') audio.currentTime += .25;
+      if (scenario.endsWith('wrong-landing')) audio.currentTime += .25;
       client.state.expectedPosition = target + now / 1000;
-      if (scenario === 'untrusted') client.state.clockTrusted = false;
+      if (scenario.endsWith('untrusted')) client.state.clockTrusted = false;
       if (scenario === 'canplay-first') audio.dispatchEvent(new Event('canplay'));
       audio.dispatchEvent(new Event('seeked'));
       audio.buffered = ranges;
@@ -797,8 +800,12 @@ test('a room first loaded beyond zero can verify its startup seek after metadata
         const expectedPosition = target + step / 4;
         audio.currentTime = expectedPosition - startup;
         client.emit({ expectedPosition, clockTrusted: true });
+        if (step === 5 && visibilityTarget.hidden) {
+          visibilityTarget.hidden = false;
+          visibilityTarget.dispatchEvent(new Event('visibilitychange'));
+        }
       }
-      if (['early', 'canplay-first', 'longer-delay'].includes(scenario)) {
+      if (['early', 'canplay-first', 'longer-delay', 'hidden-start'].includes(scenario)) {
         assert.deepEqual(changes, []);
         assert.equal(audio.playbackRate, 1);
         // A later real stall and an explicit intent still override this observation.
@@ -858,4 +865,151 @@ test('a late first seek cannot undo the most recent room decision', async t => {
     }
     assert.equal(client.calls.filter(([kind]) => kind === 'resolve').length, 1);
   });
+});
+
+test('a busy foreground tab keeps its measured offset only when one played range spans the missing samples', async t => {
+  for (const issue of ['stable', 'short jitter', 'extra range', 'large lag', 'creep', 'jump', 'stall', 'new command',
+    'past grace', 'lost trust', 'buffer', 'playing slowly', 'hidden', 'no history', 'detached', 'hole', 'future only', 'unplayed tail']) {
+    await t.test(issue, async () => {
+      let now = 0, reads = 0;
+      const client = new Client();
+      const audio = new Audio();
+      const tab = new EventTarget();
+      tab.hidden = false;
+      audio.readyState = 4;
+      const lag = issue === 'large lag' ? .85 : .43;
+      const player = new AudioPlayer(client, { audio, syncInterval: 0, visibilityTarget: tab, monotonicNow: () => now });
+      try {
+        await flush();
+        audio.dispatchEvent(new Event('playing'));
+        const ranges = issue === 'hole' ? [[0, 15.2], [15.6, 100]] : issue === 'future only' ? [[16, 100]]
+          : issue === 'unplayed tail' ? [[0, 15.4]] : issue === 'extra range' ? [[0, 2], [10, 100]] : [[10, 100]];
+        if (issue !== 'no history') Object.defineProperty(audio, 'played', { get() {
+          reads++;
+          if (issue === 'detached') throw new Error('detached decoder');
+          return { length: ranges.length, start: i => ranges[i][0], end: i => Math.min(audio.currentTime, ranges[i][1]) };
+        } });
+        function tick(shift = 0, delayed = 0, changes = {}) {
+          const target = 10 + now / 1000;
+          const actual = Math.max(10, target - lag - delayed);
+          audio.currentTime = actual;
+          client.emit({ expectedPosition: target + shift, ...changes });
+          return actual;
+        }
+        for (now = 250; now <= 5000; now += 250) tick();
+        assert.equal(reads, 0);
+        now = issue === 'past grace' ? 11_000 : 6850;
+        const shift = issue === 'jump' ? .04 : 0;
+        const delayed = issue === 'creep' ? .032 : issue === 'stall' ? 1.1 : issue === 'short jitter' ? .009 : 0;
+        if (issue === 'buffer') audio.buffered = { length: 0 };
+        if (issue === 'hidden') tab.hidden = true;
+        if (issue === 'playing slowly') audio.playbackRate = .98;
+        tick(shift, delayed, { clockTrusted: issue !== 'lost trust', playbackVersion: issue === 'new command' ? 2 : 1 });
+        if (issue === 'new command') {
+          assert.equal(audio.currentTime, client.getExpectedPosition());
+          return;
+        }
+        audio.buffered = { length: 1, start: () => 0, end: () => 100 };
+        tab.hidden = false;
+        now += 250;
+        tick(shift, delayed, { clockTrusted: true });
+        now += 1000;
+        const actual = tick(shift, delayed);
+        if (['stable', 'short jitter', 'extra range', 'large lag'].includes(issue)) {
+          assert.equal(audio.playbackRate, 1);
+          assert.equal(audio.currentTime, actual);
+          assert.equal(reads, 1);
+          now += 100;
+          client.emit({ playbackVersion: 2, expectedPosition: 32 });
+          assert.equal(audio.currentTime, 32);
+        } else if (issue === 'stall') assert.equal(audio.currentTime, client.getExpectedPosition());
+        else assert.equal(audio.playbackRate, 1.02);
+      } finally { player.destroy(); }
+    });
+  }
+});
+
+test('visibility changes preserve verified playback but cannot hide a stall, seek or interrupted decoder', async t => {
+  for (const scenario of ['running', 'frozen page', 'continued', 'paused locally', 'media loss', 'missing range', 'generation', 'clock', 'new seek',
+    'offline then visible', 'visible while offline', 'offline seek', 'offline pause']) {
+    await t.test(scenario, async () => {
+      let now = 0;
+      const client = new Client();
+      const audio = new Audio();
+      const visibility = new EventTarget();
+      visibility.hidden = false;
+      audio.readyState = 4;
+      audio.played = { length: 1, start: () => 10, end: () => audio.currentTime };
+      const player = new AudioPlayer(client, { audio, syncInterval: 0, visibilityTarget: visibility, monotonicNow: () => now });
+      try {
+        await flush();
+        audio.dispatchEvent(new Event('playing'));
+        function advance(nowMs, delay = 0, extra = {}) {
+          now = nowMs;
+          const expectedPosition = 10 + now / 1000;
+          audio.currentTime = Math.max(10, expectedPosition - .38 - delay);
+          client.emit({ expectedPosition, ...extra });
+        }
+        function background(value) {
+          visibility.hidden = value;
+          visibility.dispatchEvent(new Event('visibilitychange'));
+        }
+        for (let at = 250; at <= 5000; at += 250) advance(at);
+        background(true);
+        const frozen = scenario === 'frozen page';
+        const last = scenario === 'continued' ? 18_500 : 6700;
+        const offline = scenario.includes('offline');
+        if (!frozen) for (let at = 5250; at < last; at += 250) {
+          const held = offline && (at < 6500 || scenario === 'visible while offline');
+          advance(at, 0, { connected: !held, recoveringSync: held });
+        }
+        if (scenario === 'offline pause') {
+          client.emit({ connected: true, recoveringSync: false, playing: false, playbackVersion: 2 });
+          background(false);
+          assert.equal(audio.paused, true);
+          return;
+        }
+        if (scenario === 'paused locally') {
+          client.emit({ localRoomPaused: true });
+          background(false);
+          assert.equal(audio.paused, true);
+          assert.equal(audio.playbackRate, 1);
+          return;
+        }
+        if (scenario === 'new seek' || scenario === 'offline seek') {
+          client.emit({ connected: true, recoveringSync: false, playbackVersion: 2, expectedPosition: 42 });
+          background(false);
+          assert.equal(audio.currentTime, 42);
+          return;
+        }
+        if (scenario === 'generation') player._generation++;
+        if (scenario === 'missing range') audio.played = { length: 0 };
+        const delay = scenario === 'media loss' ? .6 : 0;
+        now = last;
+        audio.currentTime = 10 + now / 1000 - .38 - delay;
+        Object.assign(client.state, { expectedPosition: 10 + now / 1000, clockTrusted: scenario !== 'clock' });
+        background(false);
+        advance(last + 100, delay, { clockTrusted: true, connected: true, recoveringSync: false });
+        advance(last + 1100, delay);
+        if (scenario === 'media loss') assert.equal(audio.currentTime, client.getExpectedPosition());
+        else if (['running', 'frozen page', 'continued', 'offline then visible', 'visible while offline'].includes(scenario)) {
+          assert.equal(audio.currentTime, client.getExpectedPosition() - .38);
+          assert.equal(audio.playbackRate, 1);
+        } else assert.equal(audio.playbackRate, 1.02);
+      } finally { player.destroy(); }
+    });
+  }
+});
+
+test('a hidden seek cannot correct late playback or arm an observation for an ordinary position change', () => {
+  for (const metadataStart of [true, false]) {
+    for (const now of [180, 3000]) {
+      const drift = new PlaybackDrift();
+      const completedSeek = { now: 0, target: .55, metadataStart };
+      const input = { playing: true, now, completedSeek, hidden: true, targetBuffered: true, trusted: true };
+      const correction = drift.observe(.55, .55 + now / 1000, input);
+      assert.deepEqual(correction, { seek: null, playbackRate: 1 });
+      assert.equal(!!drift.alignment, metadataStart && now === 180);
+    }
+  }
 });
