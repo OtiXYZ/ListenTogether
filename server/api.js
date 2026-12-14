@@ -495,6 +495,39 @@ function advanceFromVote({ state, revision }, now, threshold, random = Math.rand
   return true;
 }
 
+// Only defer a natural end for live room outputs with a buffered tail.
+// Keep the next track's entire startup lead for listeners still resolving it.
+// The optional notice is scoped to the live room, never in snapshots or SQL.
+const roomTails = new WeakMap();
+function roomTail(space, state, online, now, report) {
+  if (space.id === ROOM_ID || state.soloPlayback || !state.playing
+    || !(state.current?.duration > state.position)) return null;
+  const endAt = state.updatedAt + Math.round(1000 * (state.current.duration - state.position));
+  let tail = roomTails.get(space.key);
+  if (tail && (tail.version !== state.playbackVersion || tail.id !== state.current.id || tail.endAt !== endAt)) {
+    if (online) roomTails.delete(space.key);
+    tail = null;
+  }
+  if (report?.currentId === state.current.id && report.playbackVersion === state.playbackVersion
+    && Number.isInteger(report.tailMs) && report.tailMs >= 140 && report.tailMs <= 480
+    && endAt - now >= 300 && endAt - now <= 2500 && online.sessions.has(report.sidHash)) {
+    if (!tail) {
+      tail = { id: state.current.id, version: state.playbackVersion, endAt, deadlines: new Map() };
+      roomTails.set(space.key, tail);
+    }
+    if (!tail.deadlines.has(report.sidHash)) {
+      tail.deadlines.set(report.sidHash, endAt + Math.min(500, report.tailMs + 70));
+    }
+  }
+  if (!tail) return null;
+  if (online) {
+    for (const id of tail.deadlines.keys()) if (!online.sessions.has(id)) tail.deadlines.delete(id);
+  }
+  if (now < Math.max(...tail.deadlines.values())) return tail.deadlines;
+  if (online) roomTails.delete(space.key);
+  return null;
+}
+
 // Reconcile even when no browser reports ended. The next track gets its own
 // clock anchor rather than inheriting time lost to a delayed room update.
 function reconcilePlayback(state, now, random = Math.random) {
@@ -660,6 +693,8 @@ async function readRoom(db, online, clock, readiness, report, { id = ROOM_ID, ke
     const votes = row.state.votes.filter(name => active.has(name));
     let changed = previousNext !== row.state.queue[0]?.id || JSON.stringify(votes) !== JSON.stringify(row.state.votes);
     row.state.votes = votes;
+    const tail = roomTail(space, row.state, online, now, report);
+    if (report && Object.hasOwn(report, 'tailMs')) report = undefined;
     const transition = transitionStatus(space, row.state, online, readiness, report);
     changed = clearInactiveSleepTimer(row.state, online) || changed;
     changed = settleTransition(row.state, transition, now, report) || changed;
@@ -671,7 +706,7 @@ async function readRoom(db, online, clock, readiness, report, { id = ROOM_ID, ke
     const { playing, current, position, updatedAt, soloDevice, soloPlayback } = row.state;
     const letDecoderFinish = playing && soloPlayback && soloDevice?.decoderEnd === true && online.sessions.has(soloDevice.sidHash)
       && current?.duration > position && now < updatedAt + (current.duration - position) * 1000 + SOLO_DECODER_TAIL_MS;
-    if (!letDecoderFinish) changed = reconcilePlayback(row.state, now, random) || changed;
+    if (!letDecoderFinish && !tail) changed = reconcilePlayback(row.state, now, random) || changed;
     const threshold = majority(online.members.length);
     const qualified = row.state.queue.length && row.state.votes.length >= threshold;
     if (!changed && !qualified) return snapshot(row, online, now, transition, id);
@@ -1291,13 +1326,14 @@ function xenoNextTitle(state) {
   return state.queue.length ? xenoLabel(state.queue[0].title, '未命名歌曲') : null;
 }
 
-async function xenoPlayback(db, id, clock) {
+async function xenoPlayback(db, space, clock) {
+  const { id } = space;
   const { state } = await roomRow(db, clock(), { id, initialize: false });
   const now = clock();
   // Apply the normal end-of-track rules to this snapshot without writing
   // room state or advancing the browser's readiness barrier.
   const generation = state.playbackVersion;
-  reconcilePlayback(state, now);
+  if (!roomTail(space, state, null, now)) reconcilePlayback(state, now);
   // The first projected track was already drawn and committed. A further
   // random draw belongs to the next room mutation, so do not advertise it yet.
   const uncommittedRandomNext = randomRoom(state) && generation !== state.playbackVersion;
@@ -1385,7 +1421,8 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
       if (!track) bad('unknown-track', '搜索结果已过期，请重新点歌。', 403);
     }
     const sleepChanged = clearInactiveSleepTimer(state, online);
-    if (data.action !== 'ended' && reconcilePlayback(state, now, random)) {
+    const tail = roomTail(space, state, online, now);
+    if (data.action !== 'ended' && !tail && reconcilePlayback(state, now, random)) {
       await saveCAS(db, row, space.id, now);
       continue;
     }
@@ -1547,6 +1584,15 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
           { id: previousId, version: state.playbackVersion, at: now },
           ...prior.filter(end => now - end.at <= HISTORY_REQUEST_MS),
         ].slice(0, 8);
+      }
+      if (tail) {
+        // A session can only relinquish its own wait. Keep the original
+        // bound if another decoder is still playing the same ending.
+        tail.delete(sidHash);
+        const pending = Math.max(now, ...tail.values());
+        if (pending > now) {
+          return { room: snapshot(row, online, now, null, space.id), skipped: false, tailWaitMs: pending - now };
+        }
       }
       reconcilePlayback(state, now, random);
       skipped = state.current.id !== previousId;
@@ -1896,7 +1942,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         }
         const space = await spaces.bridgeRoom(env, roomId, time);
         if (path === '/api/xeno/events' && request.method === 'GET') return json(await xenoVoteEvents(env.DB, space.id, url.searchParams, time));
-        if (path === '/api/xeno/playing' && request.method === 'GET') return json(await xenoPlayback(env.DB, space.id, now));
+        if (path === '/api/xeno/playing' && request.method === 'GET') return json(await xenoPlayback(env.DB, space, now));
         if (path === '/api/xeno/search' && request.method === 'POST') {
           const data = await body(request, 1024, { checkOrigin: false });
           const query = typeof data.query === 'string' ? data.query.trim() : '';
@@ -2587,7 +2633,8 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
               assertSoloOutput(state, currentSession.sidHash, device);
             }
             const report = { currentId: data.currentId, playbackVersion: data.playbackVersion, sidHash: currentSession.sidHash,
-              fastSolo: space.kind === 'solo' && data.fastSolo === true, device };
+              fastSolo: space.kind === 'solo' && data.fastSolo === true, device,
+              ...(space.kind === 'room' && Object.hasOwn(data, 'tailMs') ? { tailMs: data.tailMs } : {}) };
             const room = await readRoom(env.DB, online, now, readinessByRoom, report, { ...space, random });
             result = { room, skipped: false };
           } else {

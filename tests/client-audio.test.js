@@ -2481,3 +2481,95 @@ test('following a room after a real pause must not replay the queued excerpt', a
     });
   }
 });
+
+test('room tail reports require a live, advancing buffered decoder on the current generation', async t => {
+  const scenarios = ['stable', 'bounded', 'solo', 'paused', 'offline', 'partial', 'clock', 'invalid', 'stalled', 'scope',
+    'missing', 'muted', 'hidden', 'close', 'far', 'noQueue', 'rate', 'jump', 'seeking', 'changed'];
+  for (const mode of scenarios) await t.test(mode, async t => {
+    const client = new FakeClient({ joinedRoomId: mode === 'solo' ? null : 'listening', playing: true, connected: true,
+      playbackVersion: 5, scopeVersion: 2, clockTrusted: true, current: track, queue: [track2.id] });
+    const calls = [];
+    client.reportRoomTail = (...args) => calls.push(args);
+    let now = 0;
+    const audio = new FakeAudio();
+    audio.readyState = 4;
+    audio.playbackRate = 1;
+    audio.buffered = { length: 1, start: () => 0, end: () => mode === 'partial' ? 99 : 100 };
+    const visibilityTarget = new EventTarget();
+    const player = new AudioPlayer(client, { audio, visibilityTarget, syncInterval: 0, monotonicNow: () => now });
+    t.after(() => player.destroy());
+    await flush();
+    assert.equal(audio.paused, false);
+    assert.equal(player.getStatus().state, 'playing');
+    if (mode === 'missing') audio.duration = NaN;
+    if (mode === 'muted') audio.muted = true;
+    if (mode === 'rate') audio.playbackRate = .98;
+    if (mode === 'seeking') audio.seeking = true;
+    if (mode === 'hidden') visibilityTarget.hidden = true;
+    if (mode === 'paused') audio.paused = true;
+    if (mode === 'offline') client.state.connected = false;
+    if (mode === 'clock') client.state.clockTrusted = false;
+    if (mode === 'scope') client.state.scopeChanging = true;
+    if (mode === 'noQueue') client.state.queue = [];
+    for (let n = 0; n < 6; n++) {
+      now = 1000 + n * 250;
+      if (mode === 'changed' && n === 1) client.state.playbackVersion++;
+      client.state.expectedPosition = mode === 'invalid' ? NaN : 97.8 + .25 * n;
+      const lag = mode === 'bounded' ? .55 : mode === 'close' ? .09 : mode === 'far' ? .75 : mode === 'jump' && n % 2 ? .24 : .4;
+      audio.currentTime = mode === 'stalled' ? 97.4 : client.state.expectedPosition - lag;
+      audio.dispatchEvent(new Event('timeupdate'));
+    }
+    assert.deepEqual(calls, mode === 'stable' || mode === 'noQueue' ? [[track.id, 5, 400]] : mode === 'bounded' ? [[track.id, 5, 480]] : []);
+  });
+});
+
+test('an early room snapshot while only metadata is available preserves a trusted zero start', async t => {
+  for (const testCase of ['same', 'growing', 'seek', 'pause', 'slow', 'untrusted']) await t.test(testCase, async t => {
+    const client = new FakeClient({ playing: false, connected: true, joinedRoomId: 'named-room', playbackVersion: 1,
+      expectedPosition: 0, position: 0, clockTrusted: true });
+    const audio = new FakeAudio();
+    audio.playbackRate = 1;
+    audio.buffered = { length: 0 };
+    const corrections = [];
+    client.reportDiagnostic = (type, data) => { if (type === 'drift-correction') corrections.push(data); };
+    let now = 0;
+    const player = new AudioPlayer(client, { audio, syncInterval: 0, monotonicNow: () => now });
+    t.after(() => player.destroy());
+    await flush();
+    client.emit({ playing: true, playbackVersion: 2, expectedPosition: .006 });
+    now = 2;
+    client.emit({ revision: 3, expectedPosition: .008, clockTrusted: testCase !== 'untrusted' });
+    now = 56;
+    client.emit({ expectedPosition: .062 });
+    if (testCase === 'seek') {
+      client.emit({ playbackVersion: 3, expectedPosition: 2.4 });
+      assert.equal(audio.currentTime, 2.4);
+      return;
+    }
+    if (testCase === 'pause') {
+      client.emit({ playing: false, playbackVersion: 3 });
+      await flush();
+      assert.ok(audio.paused);
+      return;
+    }
+    if (testCase === 'slow') {
+      now = 480;
+      client.emit({ expectedPosition: .486 });
+    }
+    await flush();
+    audio.readyState = 4;
+    audio.buffered = { length: 1, start: () => 0, end: () => 100 };
+    now = testCase === 'slow' ? 520 : 160;
+    client.state.expectedPosition = now / 1000 + .006;
+    client.state.clockTrusted = true;
+    audio.dispatchEvent(new Event('canplay'));
+    for (now += 240; now < 6000; now += 240) {
+      const target = now / 1000 + .006;
+      audio.currentTime = Math.max(0, target - (testCase === 'growing' && now >= 4000 ? 1.1 : .36));
+      client.emit({ expectedPosition: target });
+    }
+    if (testCase === 'same') assert.deepEqual(corrections, []);
+    else if (testCase === 'growing') assert.deepEqual(corrections.map(r => r.action), ['seek']);
+    else assert.ok(corrections.length > 0);
+  });
+});

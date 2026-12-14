@@ -706,6 +706,7 @@ export class AudioPlayer {
     if (active && this._status.state === 'playing' && !this.audio.paused && !this.audio.ended && !this.audio.seeking
       && state.playing && state.currentId === this._currentId && !state.localRoomPaused && !state.scopeChanging) {
       this._renderedOutput = { id: this._currentId, scope: state.scopeVersion, generation: this._generation };
+      this._observeRoomTail(state);
       const start = this._autoStart;
       if (start && this.currentTime - start.position >= .35 && this._monotonicNow() - start.at >= 300) this._autoStart = null;
     }
@@ -728,6 +729,37 @@ export class AudioPlayer {
         this.client.addListeningTime(Math.min(progress, elapsed), members);
       }
     }
+  }
+
+  // A running decoder may be consistently behind the room after startup.
+  // Only ask once, while the whole tail is buffered and both clocks advance.
+  _observeRoomTail(state) {
+    const media = this.audio;
+    if (!state.joinedRoomId || !this.client.reportRoomTail || state.connected !== true
+      || state.clockTrusted !== true || !Number.isSafeInteger(state.playbackVersion)
+      || state.transition || state.startInMs || this._visibilityTarget?.hidden
+      || media.readyState < 3 || media.playbackRate !== 1 || media.error || media.muted || !media.volume
+      || this._needsAlignment || this._buffering || this._seekWait || this._sourceRecovery || this._alternate) return;
+    const position = this.currentTime;
+    const left = Number(media.duration) - position;
+    if (!(left > .5 && left < 3.2 && Math.abs(media.duration - state.current?.duration) <= .5)) return;
+    const key = this._timelineKey(state);
+    if (key === this._reportedTail || key !== this._playbackKey || bufferedAhead(media, position) < left - .05) return;
+    const remaining = state.current.duration - this.client.getExpectedPosition();
+    const tailMs = Math.round((left - remaining) * 1000);
+    if (!Number.isFinite(remaining) || remaining < .6 || remaining > 2.4 || tailMs < 140 || tailMs > 650) return;
+    const now = this._monotonicNow();
+    const prior = this._tailSample;
+    if (!prior || prior.key !== key || prior.generation !== this._generation || prior.media !== media
+      || now - prior.now > 950 || Math.abs(tailMs - prior.tailMs) > 45
+      || Math.abs((position - prior.position) * 1000 - (now - prior.now)) > 65) {
+      this._tailSample = { key, now, media, generation: this._generation, position, tailMs };
+      return;
+    }
+    if (now - prior.now < 450 || position - prior.position < .4) return;
+    this._reportedTail = key;
+    this._tailSample = null;
+    this.client.reportRoomTail(state.currentId, state.playbackVersion, Math.min(480, tailMs));
   }
 
   _reportReady(state) {
@@ -1206,6 +1238,7 @@ export class AudioPlayer {
     this._playbackKey = key;
     if (playbackChanged || reconnected) this._needsAlignment = true;
     if (playbackChanged) {
+      this._tailSample = null;
       this._ending = false;
       this._endedKey = null;
       this._intentSeek = null;
@@ -1544,6 +1577,12 @@ export class AudioPlayer {
     const position = this.currentTime;
     const sample = this._driftSample(state, position, target);
     const { now, targetBuffered } = sample;
+    // An extra room snapshot can arrive between metadata and the first
+    // buffered byte. There is no new decoder position to compare yet.
+    // Keep the start anchor and let canplay apply the usual clock checks.
+    if (!this._needsAlignment && !completedSeek && !this._intentSeek && !this._renderedOutput
+      && state.joinedRoomId && state.playing && state.clockTrusted === true && !state.scopeChanging
+      && !sample.hidden && this.audio.readyState === 1 && !targetBuffered && position === 0 && target < .35) return;
     const correction = this._drift.observe(position, target, {
       ...sample, completedSeek, force: this._needsAlignment, playing: state.playing,
     });

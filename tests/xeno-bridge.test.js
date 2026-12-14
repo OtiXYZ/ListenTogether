@@ -346,3 +346,29 @@ test('legacy room random pools accept idempotent bridge requests and report only
   assert.deepEqual(settled.roomPlayback.pool.map(track => track.id), ['netease:2', 'netease:3']);
   assert.notEqual(settled.queue[0].id, settled.current.id);
 });
+
+test('a named room and the read-only bridge agree while a buffered tail finishes', async t => {
+  const f = await fixture(t);
+  const alice = await f.login('Alice');
+  const id = (await f.browser('/api/spaces', alice, {
+    action: 'create', name: 'Ending', code: 'Ending-room',
+  })).data.room.id;
+  await f.restart(id);
+  await f.bridge('search', { query: '歌曲' });
+  for (const n of [1, 2]) {
+    const res = await f.bridge('request', { trackId: 'netease:' + n, requestId: 'tail-track-' + n });
+    assert.equal(res.status, 200);
+  }
+  const room = async data => (await f.browser('/api/room?space=room&roomId=' + id, alice, data)).data.room;
+  const current = await room({ action: 'play' });
+  f.advanceTime(178_500);
+  await room({ action: 'ready', currentId: current.current.id, playbackVersion: current.playbackVersion, tailMs: 420 });
+  const before = await f.storedRoom(id);
+  f.advanceTime(1_800);
+  assert.equal((await room()).current.id, 'netease:1');
+  assert.equal((await f.bridge('playing')).data.current.title, '歌曲 1');
+  f.advanceTime(200);
+  assert.equal((await f.bridge('playing')).data.current.title, '歌曲 2');
+  assert.deepEqual(await f.storedRoom(id), before);
+  assert.equal((await room()).current.id, 'netease:2');
+});
