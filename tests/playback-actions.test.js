@@ -2,6 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { playbackControl, playbackNotice, protectPlaybackToggle, roomPreparationLabel, toggleRoomPlayback } from '../public/playback-actions.js';
 
+test('renderer recovery explains the local output failure without claiming the song is unavailable', () => {
+  const state = { playing: true, playbackScope: 'room', currentId: 'a' };
+  const status = { currentId: 'a', state: 'recovering-source', code: 'MEDIA_OUTPUT_FAILED' };
+  assert.equal(playbackControl(state, status).label, '仅暂停本机');
+  assert.equal(playbackNotice(state, status, true), '恢复本机输出');
+  assert.match(playbackNotice(state, status), /本机.*输出.*暂停/);
+  assert.match(playbackNotice({ ...state, playbackScope: 'solo' }, status), /本机.*输出/);
+  assert.equal(playbackNotice({ ...state, currentId: 'b' }, status), '');
+});
+
 test('interrupted device output offers a local retry, never a room pause', () => {
   const state = { playing: true, playbackScope: 'room', currentId: 'a' };
   const status = { currentId: 'a', state: 'blocked', code: 'OUTPUT_INTERRUPTED' };

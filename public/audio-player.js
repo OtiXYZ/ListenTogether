@@ -1829,7 +1829,10 @@ export class AudioPlayer {
     this.audio.load?.();
     this._kind = null;
     this._quality = null;
-    this._setStatus('recovering-source', { message: '正在恢复这首歌的音源…', retryPending: delay > 0 });
+    const output = stage === 'output';
+    this._setStatus('recovering-source', output
+      ? { code: error.code, message: '正在恢复本机音频输出…' }
+      : { message: '正在恢复这首歌的音源…', retryPending: delay > 0 });
     const recovery = { fresh, scope: state.scopeVersion };
     const current = () => this._sourceRecovery === recovery && generation === this._generation
       && this._readPlaybackState().currentId === trackId && this._readPlaybackState().scopeVersion === recovery.scope;
@@ -1839,8 +1842,9 @@ export class AudioPlayer {
       ++this._generation;
       this._abort?.abort();
       this._loading = null;
-      this._fail(Object.assign(new Error('恢复音源超时。可点重试，或到原平台确认这首歌能否播放。'), {
-        code: 'SOURCE_RECOVERY_TIMEOUT', playback: error.playback,
+      this._fail(Object.assign(new Error(output ? '恢复本机音频输出超时，请点播放重试。'
+        : '恢复音源超时。可点重试，或到原平台确认这首歌能否播放。'), {
+        code: output ? 'OUTPUT_RECOVERY_TIMEOUT' : 'SOURCE_RECOVERY_TIMEOUT', playback: error.playback,
       }));
     }, SOURCE_RECOVERY_TIMEOUT);
     recovery.deadline?.unref?.();
@@ -1869,6 +1873,18 @@ export class AudioPlayer {
     this.finishRoomStart(this._roomStart);
     const code = this.audio.error?.code || fallbackCode;
     const decode = code === 3;
+    // WebView reports output startup failures as MEDIA_ERR_DECODE too.
+    // Only this explicit renderer error warrants reopening the same quality.
+    // Share the single source retry and its deadline. Never log the native message.
+    if (decode && /^AUDIO_RENDERER_ERROR(?::|$)/.test(this.audio.error?.message ?? '')) {
+      const state = this._readPlaybackState();
+      const error = Object.assign(new Error('本机音频输出中断，请点播放重试。'), { code: 'MEDIA_OUTPUT_FAILED' });
+      if (this._kind === 'full' && !this._publicOuter && state.playing && !state.localRoomPaused
+        && state.connected !== false && !state.transition && !state.startInMs && this._status.state !== 'blocked'
+        && this._beginSourceRecovery(error, { stage: 'output', quality: this._sourceRequestQuality || undefined })) return;
+      this._fail(error);
+      return;
+    }
     const error = Object.assign(new Error(decode
       ? '设备未能解码音频。可切换本机播放音质后重试。'
       : this._publicOuter ? '网易云未向本机提供可验证的完整公开音源，可到原平台查看。'

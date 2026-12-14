@@ -1851,6 +1851,114 @@ test('an older quality request cannot overwrite a later source, preference or fa
   player.destroy();
 });
 
+// A real WebView reported code 3 at 99 ms on a fully buffered MP3.
+// Its renderer had stopped. Other code 3 failures can still be bad data.
+const outputStopped = (audio, message = 'AUDIO_RENDERER_ERROR: audio render error') => {
+  audio.error = { code: 3, message };
+  audio.dispatchEvent(new Event('error'));
+};
+
+test('an explicit renderer failure reopens the output once at the current position, preserving quality', async t => {
+  for (const quality of [lossyQuality, losslessQuality]) await t.test(quality.format, async t => {
+    const client = new FakeClient({ playing: true, connected: true, playbackVersion: 7, expectedPosition: 1 });
+    const events = [];
+    client.reportDiagnostic = (name, fields) => events.push({ name, ...fields });
+    const audio = new FakeAudio();
+    audio.readyState = 4;
+    audio.buffered = { length: 1, start: () => 0, end: () => 18 };
+    const source = { url: 'https://m10.music.126.net/song.' + quality.format, kind: 'full', quality };
+    client.resolve = async () => source;
+    const player = new AudioPlayer(client, { audio, storage: null, syncInterval: 0 });
+    t.after(() => player.destroy());
+    await flush();
+    audio.currentTime = .099;
+    assert.equal(audio.paused, false);
+    const before = audio.plays;
+    let finish;
+    client.resolve = () => new Promise(resolve => { finish = resolve; });
+    outputStopped(audio, 'AUDIO_RENDERER_ERROR: audio render error (private device details)');
+    assert.equal(player.getStatus().state, 'recovering-source');
+    assert.equal(player.getStatus().code, 'MEDIA_OUTPUT_FAILED');
+    assert.match(player.getStatus().message, /本机.*输出/);
+    assert.equal(audio.paused, true);
+    client.emit({ expectedPosition: 1.85 });
+    audio.error = null;
+    audio.currentTime = 0;
+    finish(source);
+    await flush();
+    assert.equal(audio.plays, before + 1);
+    assert.equal(audio.currentTime, 1.85);
+    assert.equal(audio.paused, false);
+    assert.equal(player.getStatus().quality.lossless, quality.lossless);
+    assert.deepEqual(client.calls, [['resolve', track.id, 'auto'], ['resolve', track.id, 'auto']]);
+    assert.deepEqual(events.filter(e => e.name === 'source-recovery').map(e => e.action), ['output', 'restored']);
+    assert.equal(JSON.stringify(events).includes('private device'), false);
+    outputStopped(audio);
+    client.emit({});
+    assert.equal(player.getStatus().state, 'error');
+    assert.equal(player.getStatus().code, 'MEDIA_OUTPUT_FAILED');
+    assert.match(player.getStatus().message, /本机.*重试/);
+    assert.equal(audio.paused, true);
+    assert.equal(client.calls.length, 2);
+  });
+});
+
+test('output recovery defers to the last intent and cannot move stale audio into another scope', async t => {
+  for (const end of ['pause', 'local', 'leave', 'destroy', 'unauthorized', 'timeout']) await t.test(end, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const client = new FakeClient({ playing: true, connected: true, scopeVersion: 2, playbackVersion: 7 });
+    const audio = new FakeAudio();
+    audio.readyState = 4;
+    const player = new AudioPlayer(client, { audio, storage: null, syncInterval: 0 });
+    t.after(() => player.destroy());
+    await flush();
+    const before = audio.plays;
+    let finish, reject, signal;
+    client.resolve = (id, options) => new Promise((resolve, fail) => {
+      finish = resolve; reject = fail; signal = options.signal;
+    });
+    outputStopped(audio);
+    assert.equal(player.getStatus().state, 'recovering-source');
+    if (end === 'pause') client.emit({ playing: false, playbackVersion: 8 });
+    if (end === 'local') client.emit({ localRoomPaused: true });
+    if (end === 'leave') client.emit({ scopeVersion: 3, scopeChanging: true, connected: false, current: null, currentId: null, playing: false });
+    if (end === 'destroy') player.destroy();
+    if (end === 'timeout') t.mock.timers.tick(9001);
+    if (end === 'unauthorized') reject(Object.assign(new Error('未授权'), { status: 403, code: 'ACCESS_DENIED' }));
+    else finish({ url: 'https://m10.music.126.net/late.mp3', kind: 'full' });
+    await flush();
+    assert.equal(audio.plays, before);
+    assert.equal(audio.paused, true);
+    assert.equal(client.calls.length, 2);
+    if (['destroy', 'leave', 'timeout'].includes(end)) {
+      assert.equal(signal.aborted, true);
+      assert.equal(audio.src, '');
+    }
+    if (end === 'unauthorized') assert.equal(player.getStatus().code, 'ACCESS_DENIED');
+    if (end === 'timeout') assert.equal(player.getStatus().code, 'OUTPUT_RECOVERY_TIMEOUT');
+  });
+});
+
+test('ordinary code 3 errors, inactive playback and stale media do not trigger output retries', async t => {
+  for (const reason of ['decode', 'similar', 'empty', 'paused', 'local', 'offline', 'stale']) await t.test(reason, async t => {
+    const client = new FakeClient({ playing: true, connected: true });
+    const audio = new FakeAudio();
+    const player = new AudioPlayer(client, { audio, storage: null, syncInterval: 0 });
+    t.after(() => player.destroy());
+    await flush();
+    if (reason === 'paused') client.emit({ playing: false });
+    if (reason === 'local') client.emit({ localRoomPaused: true });
+    if (reason === 'offline') client.emit({ connected: false });
+    if (reason === 'stale') audio.currentSrc = 'https://m10.music.126.net/other.mp3';
+    const cases = { decode: 'PIPELINE_ERROR_DECODE: audio decode error', similar: 'AUDIO_RENDERER_ERROR_OTHER', empty: '' };
+    outputStopped(audio, cases[reason]);
+    await flush();
+    assert.equal(client.calls.length, 1);
+    if (Object.hasOwn(cases, reason)) assert.equal(player.getStatus().code, 'MEDIA_DECODE_FAILED');
+    if (reason === 'stale') assert.notEqual(player.getStatus().state, 'error');
+  });
+});
+
 test('a real lossless decoding failure tries high once without advancing or mutating the room', async () => {
   const client = new FakeClient({ playing: true });
   client.resolve = async (_id, { quality }) => ({ url: `https://aqqmusic.tc.qq.com/song.${quality === 'high' ? 'mp3' : 'flac'}`, kind: 'full', quality: quality === 'high' ? lossyQuality : losslessQuality, requestedQuality: quality });
