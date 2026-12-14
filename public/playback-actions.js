@@ -110,6 +110,10 @@ export function playbackNotice(state, status, compact = false) {
     return compact ? '本机中断 · 点播放' : '本机播放反复中断，点播放重试';
   }
   if (status.state === 'recovering-source') {
+    if (status.code === 'MEDIA_OUTPUT_FAILED') {
+      if (compact) return '恢复本机输出';
+      return room && state.playing ? '正在恢复本机输出，暂停不影响同伴' : '正在恢复本机音频输出…';
+    }
     if (status.retryPending) {
       if (compact) return '稍后自动重试';
       return room && state.playing ? '即将重试音源，点暂停只影响这台设备' : '音源暂不可用，即将自动重试';
