@@ -2765,3 +2765,66 @@ test('a buffered clock needs real progress between automatic corrections', async
     });
   }
 });
+
+test('a buffered background recovery can play before WebView acknowledges its seek', async t => {
+  // WebView can defer a paused seek until the activity is visible again,
+  // even with the full track buffered. Reproduce the event order at 10.502s.
+  for (const mode of ['hidden', 'room', 'stall', 'remote-pause', 'local-pause', 'offline',
+    'stale', 'short', 'no-data', 'foreground', 'blocked']) {
+    await t.test(mode, async t => {
+      const client = new FakeClient({ playing: true, connected: true, playbackVersion: 7,
+        expectedPosition: 5.178, clockTrusted: true,
+        ...(mode === 'room' || mode === 'local-pause' ? { joinedRoomId: 'current' } : { soloOutput: 'local' }) });
+      const audio = new FakeAudio();
+      const visibilityTarget = new EventTarget();
+      let now = 0;
+      const player = new AudioPlayer(client, { audio, visibilityTarget, storage: null, syncInterval: 0, monotonicNow: () => now });
+      t.after(() => player.destroy());
+      await flush();
+      audio.readyState = 4;
+      audio.buffered = { length: 1, start: () => 0, end: () => 100 };
+      const start = audio.plays;
+      assert.ok(start && !audio.paused);
+      visibilityTarget.hidden = mode !== 'foreground';
+      audio.load = () => { audio.error = null; audio.readyState = 0; };
+      if (mode === 'stall') {
+        player._checkStall();
+        now += 5500;
+        player._checkStall();
+      } else outputStopped(audio);
+      await flush();
+      assert.equal(player.getStatus().state, 'recovering-source');
+      assert.equal(audio.paused, true);
+      client.emit({ expectedPosition: 10.502, ...(mode === 'remote-pause' ? { playing: false, playbackVersion: 8 }
+        : mode === 'local-pause' ? { localRoomPaused: true } : mode === 'offline' ? { connected: false } : {}) });
+      if (mode === 'blocked') audio.rejectPlay = Object.assign(new Error('user action required'), { name: 'NotAllowedError' });
+      audio.currentSrc = mode === 'stale' ? 'https://example.invalid/old.mp3' : audio.src;
+      if (mode === 'short') audio.duration = 40;
+      let position = 0;
+      Object.defineProperty(audio, 'currentTime', {
+        get: () => position,
+        set: value => { position = value; audio.readyState = 1; audio.seeking = true; },
+      });
+      audio.readyState = mode === 'no-data' ? 1 : 4;
+      audio.dispatchEvent(new Event('loadedmetadata'));
+      audio.dispatchEvent(new Event('canplay'));
+      await flush();
+      if (mode === 'short') assert.equal(player.getStatus().code, 'AUDIO_TIMELINE_MISMATCH');
+      if (mode === 'blocked') assert.equal(player.getStatus().state, 'blocked');
+      if (['hidden', 'room', 'stall'].includes(mode)) {
+        assert.equal(position, 10.502);
+        assert.equal(audio.paused, false);
+        audio.seeking = false;
+        audio.readyState = 4;
+        audio.dispatchEvent(new Event('seeked'));
+        audio.dispatchEvent(new Event('canplay'));
+        await flush();
+        assert.equal(audio.plays, start + 1);
+      } else {
+        assert.ok(audio.paused);
+        assert.equal(audio.plays, start + Number(mode === 'blocked'));
+      }
+      assert.equal(client.calls.length, 2);
+    });
+  }
+});
