@@ -124,6 +124,7 @@ const STANDARD_RESERVE = 6;
 const LOSSLESS_RESERVE = 8;
 const RECOVERY_RESERVE = 3;
 const SOURCE_RECOVERY_TIMEOUT = 9_000;
+const STALL_SAMPLE_MS = 1_000;
 const MEDIA_STALL_MS = 5_000;
 // A running decoder on WebKit can still output the old segment after
 // reporting a new time. Only drain a confirmed overlap with earlier output.
@@ -310,11 +311,16 @@ export class AudioPlayer {
           this.audio.volume = 0;
         }
         this._listeningSample = null;
-        this._stallSample = null;
+        if (!this._stallSample?.adjusting) this._stallSample = null;
         if (this._autoStart) this._autoStart.position = this.currentTime;
       },
       seeked: () => {
         const state = this._readPlaybackState();
+        const sample = this._stallSample;
+        if (sample?.adjusting && !this.audio.seeking) {
+          sample.time = this.currentTime;
+          sample.adjusting = false;
+        }
         if (this._seekWait && !this.audio.seeking) {
           this._seekWait.landed = this.currentTime;
           this._seekWait.landedAt = this._monotonicNow();
@@ -375,7 +381,7 @@ export class AudioPlayer {
     this._visibilityTarget?.addEventListener('visibilitychange', this._resume);
     this._syncTimer = syncInterval > 0 ? setInterval(() => this._sync(this._readPlaybackState()), syncInterval) : null;
     this._syncTimer?.unref?.();
-    this._stallTimer = setInterval(() => this._checkStall(), 1_000);
+    this._stallTimer = setInterval(() => this._checkStall(), STALL_SAMPLE_MS);
     this._stallTimer?.unref?.();
     this._sync(this._readPlaybackState());
   }
@@ -402,6 +408,7 @@ export class AudioPlayer {
     if (!this.audio.paused) this._reportDiagnostic('media-pause', { action: reason });
     this._autoStart = null;
     this._listeningSample = null;
+    this._stallSample = null;
     this.audio.pause();
   }
 
@@ -426,11 +433,15 @@ export class AudioPlayer {
     const now = this._monotonicNow();
     const time = this.currentTime;
     const ahead = bufferedAhead(this.audio);
-    if (!sample || sample.key !== key || sample.generation !== this._generation || sample.media !== this.audio
-      || Math.abs(time - sample.time) >= .1 || (this.audio.readyState < 3 && ahead > sample.ahead + .1)) {
+    // The timer can run between assigning currentTime and receiving
+    // seeking. A transient readyState drop is part of that same jump.
+    const same = sample?.key === key && sample.generation === this._generation && sample.media === this.audio;
+    if (same && sample.correctedAt != null && now - sample.correctedAt < STALL_SAMPLE_MS) return;
+    if (!same || Math.abs(time - sample.time) >= .1 || (this.audio.readyState < 3 && ahead > sample.ahead + .1)) {
       this._stallSample = { key, generation: this._generation, media: this.audio, time, ahead, since: now };
       return;
     }
+    if (sample.adjusting && !this.audio.seeking) sample.adjusting = false;
     if (now - sample.since < MEDIA_STALL_MS || this._alternate?.tier === 'standard') return;
     if (this.audio.readyState === 0 && now - sample.since < METADATA_PROGRESS_LIMIT_MS) {
       // Before metadata Chromium withholds progress on an opaque media load.
@@ -446,7 +457,8 @@ export class AudioPlayer {
     this._stallSample = null;
     this._reportDiagnostic('playback-stall', { duration: Math.round((now - sample.since) / 1000),
       code: this.audio.readyState < 3 ? 'WAITING_FOR_DATA' : 'CLOCK_STOPPED' });
-    const error = Object.assign(new Error('本机播放进度停滞，请检查网络后重试。'), { code: 'MEDIA_STALLED' });
+    const error = Object.assign(new Error(this.audio.readyState >= 3
+      ? '本机播放进度停滞，请点播放重试。' : '本机播放进度停滞，请检查网络后重试。'), { code: 'MEDIA_STALLED' });
     if (this._publicOuter || !this._beginSourceRecovery(error, {
       stage: 'stall', fresh: true, quality: this._sourceRequestQuality || undefined,
     })) this._fail(error);
@@ -1599,6 +1611,14 @@ export class AudioPlayer {
       && (state.joinedRoomId || state.soloOutput === 'local') && state.playing
       && state.clockTrusted === true && !state.scopeChanging
       && !sample.hidden && this.audio.readyState === 1 && !targetBuffered && position === 0 && target < .35) return;
+    // A buffered jump every four seconds can hide a stopped decoder
+    // from the five-second stall monitor. Allow one correction, then
+    // require actual progress. A new playback intent always wins.
+    const stall = this._stallSample;
+    const stationary = stall?.media === this.audio && stall.generation === this._generation
+      && stall.key === this._timelineKey(state) && Math.abs(position - stall.time) < .1
+      && this.audio.readyState >= 3 && !this.audio.paused;
+    if (stationary && stall.correctedAt != null && state.playing && !this._needsAlignment && !completedSeek) return;
     const correction = this._drift.observe(position, target, {
       ...sample, completedSeek, force: this._needsAlignment, playing: state.playing,
     });
@@ -1644,6 +1664,8 @@ export class AudioPlayer {
         this._endSeekWait();
         return; // Keep pending alignment if the browser defers seeking.
       }
+      this._stallSample = stationary && correction.reason === 'buffered-convergence'
+        ? { ...stall, time: this.currentTime, adjusting: true, correctedAt: now } : null;
       if (this._seekWait && (resume || this._status.state === 'playing')) this._setStatus('loading');
     }
     this._needsAlignment = false;

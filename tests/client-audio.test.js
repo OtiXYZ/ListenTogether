@@ -2666,3 +2666,102 @@ test('a short decoder lead over loadedmetadata preserves the start of a local so
     assert.ok(audio.paused);
   });
 });
+
+test('a buffered clock needs real progress between automatic corrections', async t => {
+  const blocked = ['frozen', 'rounded', 'events-missing', 'rejected', 'ignored', 'late-stuck', 'same-tick', 'timer-jitter'];
+  for (const mode of [...blocked, 'recovered', 'moving', 'late-moving', 'seek', 'pause', 'offline', 'changed']) {
+    await t.test(mode, async t => {
+      const client = new FakeClient({ playing: true, connected: true, clockTrusted: true,
+        playbackVersion: 4, joinedRoomId: 'room', scopeVersion: 1, queue: [] });
+      const audio = new FakeAudio();
+      audio.readyState = 4;
+      let bufferedTo = mode === 'same-tick' ? 20 : 95;
+      audio.buffered = { length: 1, start: () => 0, end: () => bufferedTo };
+      const corrections = [], stalls = [], loads = [];
+      let refuse = false;
+      let now = 0;
+      client.reportDiagnostic = (type, { code }) => {
+        if (type === 'drift-correction' && code === 'buffered-convergence') {
+          corrections.push(now);
+          refuse = true;
+        }
+        if (type === 'playback-stall') stalls.push([now, code]);
+        if (type === 'source-load') loads.push(now);
+      };
+      if (['ignored', 'rejected'].includes(mode)) {
+        let position = 0;
+        Object.defineProperty(audio, 'currentTime', {
+          get: () => position,
+          set: value => {
+            if (!refuse) position = value;
+            else if (mode === 'rejected') throw new Error('temporary seek failure');
+            refuse = false;
+          },
+        });
+      }
+      const player = new AudioPlayer(client, { audio, monotonicNow: () => now, storage: null, syncInterval: 0 });
+      t.after(() => player.destroy());
+      await flush();
+      const jitter = mode === 'timer-jitter';
+      if (!jitter) player._checkStall();
+      for (now = 250; now <= 25000; now += 250) {
+        refuse = false;
+        const action = now === 4750;
+        const changed = mode === 'changed' && now >= 4750;
+        const resumed = mode === 'moving' && corrections.length && (now < 9000 || corrections.length >= 2);
+        if (resumed || (mode === 'late-moving' && now > 5000) || (mode === 'recovered' && loads.length === 2)
+          || (['seek', 'changed'].includes(mode) && now > 4750)) {
+          audio.currentTime += .25;
+        }
+        const before = audio.currentTime;
+        client.emit({
+          // Late clock trust permits a first correction at 4.75 seconds.
+          clockTrusted: !mode.startsWith('late-') || now >= 3750,
+          expectedPosition: 10 + now / 1000 + (mode === 'seek' && now >= 4750 ? 35 : 0),
+          ...(action && mode === 'pause' ? { localRoomPaused: true } : {}),
+          ...(action && mode === 'offline' ? { connected: false, recoveringSync: true } : {}),
+          ...(action && mode === 'seek' ? { playbackVersion: 5 } : {}),
+          ...(changed ? { currentId: track2.id, current: track2, playbackVersion: 5 } : {}),
+        });
+        if (before !== audio.currentTime && mode !== 'events-missing') {
+          audio.seeking = true;
+          if (mode === 'same-tick') {
+            // A timer can run after the seek but before its queued events.
+            audio.readyState = 1;
+            bufferedTo = 95;
+            player._checkStall();
+          }
+          audio.dispatchEvent(new Event('seeking'));
+          audio.readyState = 4;
+          if (mode === 'rounded') audio.currentTime -= .18;
+          audio.seeking = false;
+          audio.dispatchEvent(new Event('seeked'));
+        }
+        if (action && mode === 'seek') assert.equal(audio.currentTime, 49.75);
+        if (jitter) {
+          // One late tick at 1251 makes 6250 just short of five seconds.
+          // A second automatic jump at 7250 must not buy another delay.
+          if (now === 1250) {
+            now++;
+            player._checkStall();
+            now--;
+          } else if (now > 1250 && now % 1000 === 250) player._checkStall();
+        } else if (now % 1000 === 0) player._checkStall();
+        await flush();
+      }
+      const frozen = blocked.includes(mode);
+      const shouldRetry = frozen || mode === 'recovered';
+      assert.equal(loads.length, shouldRetry || mode === 'changed' ? 2 : 1, JSON.stringify({ loads, stalls, corrections }));
+      assert.equal(corrections.length, frozen || mode === 'moving' ? 2 : 1);
+      assert.deepEqual(stalls.map(([, code]) => code), Array(frozen ? 2 : Number(shouldRetry)).fill('CLOCK_STOPPED'));
+      if (mode.startsWith('late-')) assert.equal(corrections[0], 4750);
+      if (shouldRetry) assert.equal(loads[1], jitter ? 7250 : mode === 'late-stuck' ? 6000 : 5000);
+      if (frozen) {
+        assert.equal(player.getStatus().code, 'MEDIA_STALLED');
+        assert.match(player.getStatus().message, /点播放重试/);
+      } else if (!['pause', 'offline'].includes(mode)) assert.equal(player.getStatus().state, 'playing');
+      assert.equal(audio.paused, frozen || mode === 'pause');
+      assert.ok(client.calls.every(([op]) => op === 'resolve'));
+    });
+  }
+});
