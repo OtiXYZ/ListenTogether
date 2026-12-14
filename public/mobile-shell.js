@@ -377,7 +377,7 @@ export class MobileShell {
             </span>
           </button>
           <div class="ms-mini-controls">
-            <div class="ms-mini-badges" hidden><span class="ms-mini-source"></span><button type="button" class="ms-mini-quality audio-quality-badge" data-ms-action="quality" aria-haspopup="dialog" hidden></button></div>
+            <div class="ms-mini-badges" hidden><span class="ms-mini-source"></span><button type="button" class="ms-mini-quality audio-quality-badge" data-ms-action="quality" aria-haspopup="dialog" hidden><span class="ms-mini-quality-label"></span></button></div>
             <button class="ms-mini-play ms-icon-button" data-ms-action="play" aria-label="播放">${icon('play')}</button>
             <button class="ms-mini-next ms-icon-button ms-wide-transport" data-ms-action="vote" aria-label="下一首" disabled>${icon('next')}</button>
             <button class="ms-mini-mute ms-icon-button ms-wide-transport" data-ms-action="mute" aria-label="静音" aria-pressed="false">${icon('volume')}</button>
@@ -1540,12 +1540,19 @@ export class MobileShell {
     const qualityStatus = this.status.currentId === state.currentId ? this.status : {};
     const qualityLabel = formatAudioQuality(qualityStatus, { compact: true });
     const qualityNode = mini.querySelector('.ms-mini-quality');
-    qualityNode.hidden = !qualityLabel;
-    qualityNode.textContent = qualityLabel;
-    qualityNode.title = formatAudioQuality(qualityStatus);
-    qualityNode.setAttribute('aria-label', qualityLabel ? `实际音质：${qualityNode.title}` : '');
-    qualityNode.dataset.lossless = String(qualityStatus.quality?.lossless === true);
-    qualityNode.dataset.limited = String(qualityStatus.qualityLimited === true);
+    // The glass layer is another child of the button. Keep it mounted across
+    // playback ticks, including when the decoder reports a new quality.
+    const qualityText = qualityNode.querySelector('.ms-mini-quality-label');
+    qualityNode.toggleAttribute('hidden', !qualityLabel);
+    if (qualityText.textContent !== qualityLabel) qualityText.textContent = qualityLabel;
+    const title = formatAudioQuality(qualityStatus);
+    const description = qualityLabel ? `实际音质：${title}` : '';
+    const lossless = String(qualityStatus.quality?.lossless === true);
+    const limited = String(qualityStatus.qualityLimited === true);
+    if (qualityNode.title !== title) qualityNode.title = title;
+    if (qualityNode.getAttribute('aria-label') !== description) qualityNode.setAttribute('aria-label', description);
+    if (qualityNode.dataset.lossless !== lossless) qualityNode.dataset.lossless = lossless;
+    if (qualityNode.dataset.limited !== limited) qualityNode.dataset.limited = limited;
     const remoteSolo = state.soloNeedsTakeover;
     const playing = !remoteSolo && !preparationLabel && !state.localRoomPaused && !state.localSoloPaused && (state.playing || state.playPending)
       && this.status.currentId === state.currentId && this.status.state === 'playing';

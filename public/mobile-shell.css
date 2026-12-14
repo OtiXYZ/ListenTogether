@@ -572,7 +572,7 @@
 }
 .mobile-shell .ms-mini-badges { display: flex; flex-direction: column; align-items: flex-end; justify-content: center; gap: 3px; width: 64px; }
 .mobile-shell .ms-mini-source { display: flex; }
-.mobile-shell .ms-mini .ms-mini-quality { display: block; max-width: 100%; font-size: 8px; }
+.mobile-shell .ms-mini .ms-mini-quality { display: block; min-width: 28px; min-height: 24px; max-width: 100%; padding-inline: 2px; font-size: 9px; }
 .mobile-shell .ms-mini-play { position: relative; }
 .mobile-shell .ms-mini-play::before { content: ''; position: absolute; inset: 5px; border: 1.5px solid var(--theme-muted); border-radius: 50%; pointer-events: none; }
 .mobile-shell .ms-mini-play .ms-icon { width: 16px; height: 16px; }
@@ -995,7 +995,8 @@
   .mobile-shell .ms-mini-song { gap: 8px; }
   .mobile-shell .ms-mini-art { width: 38px; height: 38px; }
   .mobile-shell .ms-mini-controls { gap: 4px; }
-  .mobile-shell .ms-mini-badges { width: 58px; }
+  .mobile-shell .ms-mini-badges { width: 60px; }
+  .mobile-shell .ms-mini .ms-mini-quality { font-size: 8.5px; }
   .mobile-shell .ms-mini-meta strong { font-size: 13px; }
   .mobile-shell .ms-collection-intro { gap: 13px; }
   .mobile-shell .ms-collection-art { width: 94px; height: 94px; }
