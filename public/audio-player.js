@@ -1481,14 +1481,21 @@ export class AudioPlayer {
       return;
     }
     const duration = Number(this.audio.duration);
-    const fullDuration = Number(this._readPlaybackState().current?.duration);
+    const state = this._readPlaybackState();
+    const fullDuration = Number(state.current?.duration);
     if (Number.isFinite(duration) && fullDuration > 0 && duration + 3 < fullDuration) {
       const error = new Error('音源时长与房间歌曲不一致，无法进行完整同步。');
       error.code = 'AUDIO_TIMELINE_MISMATCH';
       this._fail(error);
       return;
     }
-    this._correctDrift(true);
+    // A snapshot may already have aligned the first samples before the
+    // queued metadata event. It must not create a second playback intent.
+    const alignedSolo = fromMetadataEvent && !this._needsAlignment && state.playing
+      && state.soloOutput === 'local' && state.initialPosition === 0 && !this.audio.paused
+      && this._renderedOutput?.generation === this._generation
+      && this._timelineKey(state) === this._playbackKey && this.currentTime < .1;
+    this._correctDrift(!alignedSolo);
     this._observeTime();
   }
 
@@ -1566,14 +1573,16 @@ export class AudioPlayer {
       return;
     }
     const expected = this.client.getExpectedPosition();
-    // A fresh solo recording requested from zero should keep its opening
-    // notes during a short source lookup. An explicit position, a running
-    // decoder or a late start still needs the normal alignment.
+    const position = this.currentTime;
+    // Chromium can play the first few samples before loadedmetadata
+    // reaches a busy main thread. Keep the opening for a short local
+    // start from zero within the usual 100 ms seek tolerance.
     const freshSolo = this._needsAlignment && state.soloOutput === 'local' && state.initialPosition === 0
       && !state.transition && !state.startInMs && !state.scopeChanging && state.clockTrusted === true
       && !this._visibilityTarget?.hidden && !this._renderedOutput && !this._intentSeek && !this._seekWait
-      && !this._sourceRecovery && this.currentTime === 0;
-    if (state.playing && expected <= .35 && (freshSolo || (state.startAt && this.audio.paused && this.currentTime < .1))) {
+      && !this._sourceRecovery && (position === 0
+        || (!this.audio.paused && this.audio.readyState >= 3 && position > 0 && position < .1));
+    if (state.playing && expected <= .35 && (freshSolo || (state.startAt && this.audio.paused && position < .1))) {
       this._drift.aligned(this._monotonicNow(), expected);
       this._setRate(1);
       this._needsAlignment = false;
@@ -1581,7 +1590,6 @@ export class AudioPlayer {
     }
     const duration = Number(this.audio.duration);
     const target = Number.isFinite(duration) ? Math.min(expected, Math.max(0, duration)) : expected;
-    const position = this.currentTime;
     const sample = this._driftSample(state, position, target);
     const { now, targetBuffered } = sample;
     // An extra state update can arrive between metadata and the first
