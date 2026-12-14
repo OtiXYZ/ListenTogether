@@ -1566,7 +1566,14 @@ export class AudioPlayer {
       return;
     }
     const expected = this.client.getExpectedPosition();
-    if (state.startAt && state.playing && expected <= .35 && this.audio.paused && this.currentTime < .1) {
+    // A fresh solo recording requested from zero should keep its opening
+    // notes during a short source lookup. An explicit position, a running
+    // decoder or a late start still needs the normal alignment.
+    const freshSolo = this._needsAlignment && state.soloOutput === 'local' && state.initialPosition === 0
+      && !state.transition && !state.startInMs && !state.scopeChanging && state.clockTrusted === true
+      && !this._visibilityTarget?.hidden && !this._renderedOutput && !this._intentSeek && !this._seekWait
+      && !this._sourceRecovery && this.currentTime === 0;
+    if (state.playing && expected <= .35 && (freshSolo || (state.startAt && this.audio.paused && this.currentTime < .1))) {
       this._drift.aligned(this._monotonicNow(), expected);
       this._setRate(1);
       this._needsAlignment = false;
@@ -1577,11 +1584,12 @@ export class AudioPlayer {
     const position = this.currentTime;
     const sample = this._driftSample(state, position, target);
     const { now, targetBuffered } = sample;
-    // An extra room snapshot can arrive between metadata and the first
+    // An extra state update can arrive between metadata and the first
     // buffered byte. There is no new decoder position to compare yet.
     // Keep the start anchor and let canplay apply the usual clock checks.
     if (!this._needsAlignment && !completedSeek && !this._intentSeek && !this._renderedOutput
-      && state.joinedRoomId && state.playing && state.clockTrusted === true && !state.scopeChanging
+      && (state.joinedRoomId || state.soloOutput === 'local') && state.playing
+      && state.clockTrusted === true && !state.scopeChanging
       && !sample.hidden && this.audio.readyState === 1 && !targetBuffered && position === 0 && target < .35) return;
     const correction = this._drift.observe(position, target, {
       ...sample, completedSeek, force: this._needsAlignment, playing: state.playing,

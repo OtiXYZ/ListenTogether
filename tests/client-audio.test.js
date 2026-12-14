@@ -2523,9 +2523,11 @@ test('room tail reports require a live, advancing buffered decoder on the curren
   });
 });
 
-test('an early room snapshot while only metadata is available preserves a trusted zero start', async t => {
-  for (const testCase of ['same', 'growing', 'seek', 'pause', 'slow', 'untrusted']) await t.test(testCase, async t => {
-    const client = new FakeClient({ playing: false, connected: true, joinedRoomId: 'named-room', playbackVersion: 1,
+test('a second snapshot with only metadata preserves a trusted zero start on the local output', async t => {
+  const cases = ['same', 'growing', 'seek', 'pause', 'slow', 'untrusted', 'other-device'];
+  for (const scope of ['room', 'solo']) for (const testCase of cases) await t.test(scope + ' ' + testCase, async t => {
+    const output = scope === 'room' ? { joinedRoomId: 'named-room' } : { joinedRoomId: null, soloOutput: 'local' };
+    const client = new FakeClient({ playing: false, connected: true, ...output, playbackVersion: 1,
       expectedPosition: 0, position: 0, clockTrusted: true });
     const audio = new FakeAudio();
     audio.playbackRate = 1;
@@ -2544,6 +2546,16 @@ test('an early room snapshot while only metadata is available preserves a truste
     if (testCase === 'seek') {
       client.emit({ playbackVersion: 3, expectedPosition: 2.4 });
       assert.equal(audio.currentTime, 2.4);
+      return;
+    }
+    if (testCase === 'other-device') {
+      client.emit({ currentId: null, current: null, playing: false, playbackVersion: 3, scopeVersion: 2,
+        joinedRoomId: null, soloOutput: 'remote' });
+      await flush();
+      audio.dispatchEvent(new Event('canplay'));
+      await flush();
+      assert.ok(audio.paused);
+      assert.deepEqual(corrections, []);
       return;
     }
     if (testCase === 'pause') {
@@ -2572,4 +2584,47 @@ test('an early room snapshot while only metadata is available preserves a truste
     else if (testCase === 'growing') assert.deepEqual(corrections.map(r => r.action), ['seek']);
     else assert.ok(corrections.length > 0);
   });
+});
+
+test('brief solo startup latency does not cut off a recording requested from zero', async t => {
+  for (const mode of ['metadata', 'buffered', 'at-limit', 'intent', 'unknown', 'late', 'other', 'room', 'hidden', 'untrusted']) {
+    await t.test(mode, async t => {
+      const target = mode === 'late' ? .48 : mode === 'at-limit' ? .35 : .168;
+      const client = new FakeClient({ playing: true, connected: true, playbackVersion: 4,
+        joinedRoomId: mode === 'room' ? 'named-room' : null,
+        soloOutput: mode === 'room' || mode === 'other' ? undefined : 'local',
+        initialPosition: mode === 'intent' ? .15 : mode === 'unknown' ? null : 0,
+        expectedPosition: target, clockTrusted: mode !== 'untrusted' });
+      const audio = new FakeAudio();
+      audio.playbackRate = 1;
+      audio.readyState = mode === 'metadata' ? 1 : 4;
+      const full = { length: 1, start: () => 0, end: () => 100 };
+      audio.buffered = mode === 'metadata' ? { length: 0 } : full;
+      const visibilityTarget = new EventTarget();
+      visibilityTarget.hidden = mode === 'hidden';
+      const corrections = [];
+      client.reportDiagnostic = (type, data) => { if (type === 'drift-correction') corrections.push(data); };
+      let now = 0;
+      const player = new AudioPlayer(client, { audio, visibilityTarget, syncInterval: 0, monotonicNow: () => now });
+      t.after(() => player.destroy());
+      await flush();
+      const preserve = ['metadata', 'buffered', 'at-limit'].includes(mode);
+      assert.equal(audio.currentTime, preserve ? 0 : target);
+      if (!preserve) return;
+      audio.readyState = 4;
+      audio.buffered = full;
+      now = 65;
+      client.state.expectedPosition = target + .065;
+      audio.dispatchEvent(new Event('canplay'));
+      for (now = 250; now < 6000; now += 250) {
+        audio.currentTime = Math.max(0, now / 1000 - .27);
+        client.emit({ expectedPosition: now / 1000 + target });
+      }
+      assert.deepEqual(corrections, []);
+      client.emit({ playbackVersion: 5, initialPosition: .15, expectedPosition: .15 });
+      assert.equal(audio.currentTime, .15);
+      client.emit({ playbackVersion: 6, playing: false });
+      assert.ok(audio.paused);
+    });
+  }
 });
