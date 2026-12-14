@@ -2628,3 +2628,41 @@ test('brief solo startup latency does not cut off a recording requested from zer
     });
   }
 });
+
+test('a short decoder lead over loadedmetadata preserves the start of a local solo song', async t => {
+  // Chromium can decode before a busy main thread receives the first media events.
+  const cases = ['metadata', 'status', 'early', 'boundary', 'paused', 'explicit', 'takeover', 'untrusted', 'room', 'stale'];
+  for (const mode of cases) await t.test(mode, async t => {
+    const client = new FakeClient({ playing: true, connected: true, playbackVersion: 4, soloOutput: 'local',
+      joinedRoomId: null, initialPosition: 0, expectedPosition: .238, clockTrusted: true });
+    const audio = new FakeAudio();
+    audio.readyState = 0;
+    audio.playbackRate = 1;
+    const player = new AudioPlayer(client, { audio, syncInterval: 0 });
+    t.after(() => player.destroy());
+    await flush();
+    const position = mode === 'boundary' ? .1 : mode === 'early' ? .099 : .02322;
+    audio.currentTime = position;
+    audio.readyState = 4;
+    audio.buffered = { length: 1, start: () => 0, end: () => 100 };
+    if (mode === 'paused') audio.pause();
+    if (mode === 'untrusted') client.state.clockTrusted = false;
+    if (mode === 'explicit') client.state.initialPosition = .2;
+    if (mode === 'takeover') client.state.soloOutput = 'remote';
+    if (mode === 'room') Object.assign(client.state, { soloOutput: undefined, joinedRoomId: 'room' });
+    if (mode === 'stale') client.state.expectedPosition = .351;
+    if (mode === 'status') client.emit({});
+    audio.dispatchEvent(new Event('loadedmetadata'));
+    if (!['metadata', 'status', 'early'].includes(mode)) {
+      assert.equal(audio.currentTime, client.state.expectedPosition);
+      return;
+    }
+    assert.equal(audio.currentTime, position);
+    audio.dispatchEvent(new Event('canplay'));
+    assert.equal(audio.currentTime, position);
+    client.emit({ initialPosition: 18, expectedPosition: 18, playbackVersion: 5 });
+    assert.equal(audio.currentTime, 18);
+    client.emit({ playing: false, playbackVersion: 6 });
+    assert.ok(audio.paused);
+  });
+});
