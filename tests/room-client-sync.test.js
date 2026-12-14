@@ -559,3 +559,81 @@ test('solo ready needs recent low-latency responses and a local visible output t
     });
   }
 });
+
+test('a late room notice never rewinds the room and an optional failure leaves its transport alone', async t => {
+  const calls = [];
+  let complete;
+  const roomId = '5661d25c-6159-4e97-bf0c-7cba4068358c';
+  const reply = (n = 1) => json(envelope({ playbackScope: 'room', roomId, serverTime: 100_000 + n,
+    room: room({ revision: n, playbackVersion: n, playing: n === 1 }) }));
+  const client = new RoomClient({ ...clientOptions, soloFirst: true, fetchImpl: async (path, options) => {
+    if (path.startsWith('/api/bootstrap')) return json(envelope({ playbackScope: 'solo' }));
+    if (path === '/api/spaces') return json({ room: { id: roomId, name: '测试房间' } });
+    if (path.startsWith('/api/room?') && options.method === 'POST') {
+      const action = JSON.parse(options.body);
+      calls.push(action);
+      if (action.action === 'ready') {
+        if (calls.length === 1) throw new Error('offline');
+        return new Promise(done => { complete = () => done(reply()); });
+      }
+      return reply(2);
+    }
+    return reply();
+  } });
+  t.after(() => client.disconnect());
+  await client.connect();
+  client.reportRoomTail(track.id, 1, 420);
+  await client.joinRoom('valid-code');
+  client.reportRoomTail(track.id, 0, 420);
+  client.reportRoomTail('other-id', 1, 420);
+  client.reportRoomTail(track.id, 1, 420);
+  await flush();
+  assert.deepEqual(calls, [{ action: 'ready', currentId: track.id, playbackVersion: 1, tailMs: 420 }]);
+  assert.equal(client.getPlaybackState().connected, true);
+  assert.equal(client.getPlaybackState().recoveringSync, false);
+  client.reportRoomTail(track.id, 1, 400);
+  await client._roomAction({ action: 'pause' });
+  complete();
+  await flush();
+  assert.deepEqual(calls.map(x => x.action), ['ready', 'ready', 'pause']);
+  assert.equal(client.getPlaybackState().playbackVersion, 2);
+  assert.equal(client.getPlaybackState().playing, false);
+});
+
+test('a finishing decoder permits one bounded read and never a second ended write', async t => {
+  for (const mode of ['same', 'new-version', 'disconnected', 'invalid', 'leave']) await t.test(mode, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const roomId = '5661d25c-6159-4e97-bf0c-7cba4068358c';
+    let reads = 0, writes = 0;
+    const client = new RoomClient({ ...clientOptions, soloFirst: true, fetchImpl: async (path, options) => {
+      if (path.startsWith('/api/bootstrap')) return json(envelope({ playbackScope: 'solo' }));
+      if (path === '/api/spaces') return json({ room: JSON.parse(options.body).action === 'leave'
+        ? null : { id: roomId, name: '测试房间' } });
+      const route = new URL(path, 'http://localhost').searchParams;
+      if (route.get('space') === 'solo') return json(envelope({ playbackScope: 'solo' }));
+      const data = { playbackScope: 'room', roomId };
+      if (options.method === 'POST') {
+        assert.equal(JSON.parse(options.body).action, 'ended');
+        writes++;
+        return json(envelope({ ...data, tailWaitMs: mode === 'invalid' ? 501 : 240 }));
+      }
+      reads++;
+      return json(envelope(data));
+    } });
+    t.after(() => client.disconnect());
+    await client.connect();
+    await client.joinRoom('valid-code');
+    reads = 0;
+    await client.onEnded(track.id, 1, 1);
+    if (mode === 'new-version') client._applyRoom(room({ revision: 2, playbackVersion: 2 }), 100_002);
+    if (mode === 'disconnected') client.disconnect();
+    if (mode === 'leave') { await client.leaveRoom(); assert.equal(client.getState().roomJoined, false); }
+    t.mock.timers.tick(239);
+    await flush();
+    assert.equal(reads, 0);
+    t.mock.timers.tick(3000);
+    await flush();
+    assert.equal(reads, mode === 'same' ? 1 : 0);
+    assert.equal(writes, 1);
+  });
+});

@@ -1424,6 +1424,16 @@ export class RoomClient {
       throw error;
     }
   }
+  reportRoomTail(currentId, playbackVersion, tailMs) {
+    if (!this._active || !this._connected || !this._joinedRoom || !this._user || this._scopeChanging
+      || this._room.current?.id !== currentId || this._room.playbackVersion !== playbackVersion) return;
+    // This optional notice is not a transport command. A lost response cannot
+    // disconnect the room, confirm a reconnect, or overwrite a newer snapshot.
+    void this._request('/api/room', { method: 'POST',
+      body: { action: 'ready', currentId, playbackVersion, tailMs } }, 750).catch(error => {
+      if (error.status === 401 || error.status === 403 || inactivePlaybackSpace(error) || unavailableRoom(error)) this._handleFailure(error);
+    });
+  }
   reportReady(currentId, playbackVersion) {
     const fastSolo = this._soloFirst && !this._joinedRoom && this._deviceId && this._room.soloOutput === 'local'
       && this._room.transition && !this._visibilityTarget?.hidden && this._serverClock.trusted
@@ -1614,10 +1624,26 @@ export class RoomClient {
     }
     return this._roomAction({ action: 'room-playback-mode', mode });
   }
-  onEnded(currentId, revision, playbackVersion, decodedDurationMs) {
-    return this._roomAction({ action: 'ended', currentId, revision,
+  async onEnded(currentId, revision, playbackVersion, decodedDurationMs) {
+    const scope = this._scopeGeneration;
+    const session = this._generation;
+    const result = await this._roomAction({ action: 'ended', currentId, revision,
       ...(Number.isFinite(playbackVersion) ? { playbackVersion } : {}),
       ...(Number.isSafeInteger(decodedDurationMs) ? { decodedDurationMs } : {}) });
+    // If the last decoder disappears, issue one read at the agreed cutoff.
+    // Never resend an end, even after a failed read.
+    const wait = result.tailWaitMs;
+    if (this._joinedRoom && Number.isInteger(wait) && wait > 0 && wait <= 500) {
+      const timer = setTimeout(() => {
+        if (this._active && this._connected && this._joinedRoom && !this._scopeChanging
+          && session === this._generation && scope === this._scopeGeneration && this._room.playing
+          && this._room.current?.id === currentId && this._room.playbackVersion === playbackVersion) {
+          void this.refresh().catch(() => {});
+        }
+      }, wait + 10);
+      timer?.unref?.();
+    }
+    return result;
   }
 
   _watchFavorites() {
