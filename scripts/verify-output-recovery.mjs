@@ -13,7 +13,6 @@ const [source, out, engine = 'chromium', rounds = '3', pattern = '.'] = process.
 assert.ok(source && out && ['chromium', 'webkit'].includes(engine) && Number.isInteger(+rounds) && +rounds > 0);
 const filter = new RegExp(pattern);
 await mkdir(out);
-const browser = await browserFor(engine);
 const encoding = { bytes: createWave(40, 392, 44100), mime: 'audio/wav', format: 'WAV', bitrate: 705600 };
 
 function observe() {
@@ -44,7 +43,7 @@ const read = page => page.evaluate(() => window.outputProbe.snapshot());
 const signal = s => s.same && s.graph === 'running' && s.rms > .0001 && Math.abs(s.hz - 392) < 36;
 const live = s => s.connected && s.sameTrack && !s.paused && !s.seeking && s.ready >= 3 && signal(s);
 
-async function run(kind, theme, n) {
+async function run(browser, kind, theme, n) {
   const key = [kind, theme, n].join('-');
   if (!filter.test(key)) return;
   const room = kind !== 'solo';
@@ -134,17 +133,24 @@ async function run(kind, theme, n) {
     p.errors.push(e.name);
   } finally {
     release();
-    await Promise.all(pages.map(page => page.context().close()));
+    // A navigation can fail before lab.open returns the page.
+    await Promise.all(browser.contexts().map(context => context.close()));
     await lab.app.close();
   }
   await writeFile(join(out, key + '.json'), JSON.stringify(p) + '\n', { flag: 'wx' });
   console.log(key, p.passed, p.verifiedMs, p.errors, Object.keys(p.checks ?? {}).filter(k => !p.checks[k]));
   if (!p.passed) process.exitCode = 1;
 }
-try {
-  for (let n = 1; n <= +rounds; n++) for (const theme of ['classic', 'glass']) {
-    for (const kind of ['solo', 'room', 'pause', 'twice', 'denied', 'decode']) await run(kind, theme, n);
+// A single WebKit process can stop navigating after many fresh contexts,
+// even on an empty loopback page. Keep both listeners together and give
+// each complete round its own browser. Never retry a failed scenario.
+for (let n = 1; n <= +rounds; n++) {
+  const browser = await browserFor(engine);
+  try {
+    for (const theme of ['classic', 'glass']) {
+      for (const kind of ['solo', 'room', 'pause', 'twice', 'denied', 'decode']) await run(browser, kind, theme, n);
+    }
+  } finally {
+    await browser.close();
   }
-} finally {
-  await browser.close();
 }
