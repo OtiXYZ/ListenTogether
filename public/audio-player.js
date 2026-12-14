@@ -328,7 +328,11 @@ export class AudioPlayer {
         if (this._needsAlignment) this._sync(state);
         else this._settleSeek();
         if (!this.audio.seeking && this._seekWait?.suppressUntil === 'seeked' && !state.localRoomPaused) {
-          this._restoreSeekVolume(this._seekWait);
+          const seek = this._seekWait;
+          // WebKit can signal seeked with only a timestamp at the target.
+          // A paused room decoder may still output its previous range.
+          if (seek.fromWaiting && bufferedAhead(this.audio, this.currentTime, Infinity) < .03) seek.suppressUntil = 'drain';
+          else this._restoreSeekVolume(seek);
         }
         // Chromium can fire only seeked if the final solo snapshot pauses
         // the element before the seek reaches its end. Require BOTH clocks.
@@ -339,7 +343,9 @@ export class AudioPlayer {
         if (this.audio.paused) return;
         const seek = this._seekWait;
         if (seek?.roomResume && seek.suppressUntil === 'seeked' && seek.media === this.audio) {
-          seek.suppressUntil = 'drain';
+          if (!seek.fromWaiting || this.audio.seeking || bufferedAhead(this.audio, this.currentTime, Infinity) < .03) {
+            seek.suppressUntil = 'drain';
+          }
         }
         this._buffering = false;
         this._bufferingSince = null;
@@ -1370,10 +1376,10 @@ export class AudioPlayer {
         // now-current range. Only resume on a new, valid playback intent.
         if (this._needsAlignment && this.audio.paused && this._url && this._kind === 'full'
           && !state.scopeChanging && !this._holdForRoomStart(state)) {
-          this._setStatus('loading');
-          // Leave an unfinished seek or missing metadata to the same
-          // bounded stall monitor as any other pending playback.
+          // Keep the disconnect visible to the same-decoder resume check.
+          // An unfinished seek still needs the bounded stall monitor.
           this._correctDrift();
+          this._setStatus('loading');
           if (!this._needsAlignment) this._tryPlay();
         }
         this._syncAlternate(state);
@@ -1692,6 +1698,7 @@ export class AudioPlayer {
           // If seeked comes first the normal handler restores volume immediately.
           this._finishAudioFade();
           seek.roomResume = true;
+          seek.fromWaiting = this._buffering && this.audio.readyState < 3;
           seek.suppressUntil = 'seeked';
           this.audio.volume = 0;
         }

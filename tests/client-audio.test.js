@@ -627,6 +627,84 @@ test('returning to a buffered background restart does not seek for the restart c
   });
 });
 
+test('an exhausted room decoder can report seeked before receiving the new range', async t => {
+  for (const scenario of ['empty', 'timestamp', 'filled', 'unknown', 'volume', 'mute', 'pause', 'skip', 'solo']) {
+    await t.test(scenario, async t => {
+      const client = new FakeClient({ playing: true, connected: true, playbackVersion: 2, clockTrusted: true,
+        joinedRoomId: scenario === 'solo' ? null : 'room', expectedPosition: 10 });
+      const audio = new FakeAudio();
+      let now = 0;
+      const ranges = (start, end) => ({ length: 1, start: () => start, end: () => end });
+      audio.buffered = ranges(0, 12);
+      audio.readyState = 4;
+      const player = new AudioPlayer(client, { audio, syncInterval: 0, storage: null, monotonicNow: () => now });
+      t.after(() => player.destroy());
+      await flush();
+      audio.currentTime = 11.91;
+      audio.dispatchEvent(new Event('timeupdate'));
+      audio.readyState = 2;
+      audio.dispatchEvent(new Event('waiting'));
+      client.emit({ connected: false, recoveringSync: false });
+      assert.equal(audio.paused, true);
+      now = 9000;
+      client.emit({ connected: true, expectedPosition: 38, playbackVersion: 3 });
+      await flush();
+      assert.equal(audio.currentTime, 38);
+      assert.equal(audio.paused, false);
+      audio.seeking = true;
+      audio.dispatchEvent(new Event('seeking'));
+      audio.seeking = false;
+      if (scenario === 'timestamp') {
+        audio.readyState = 3;
+        audio.buffered = ranges(38, 38.000012);
+      } else if (scenario === 'filled') {
+        audio.readyState = 4;
+        audio.buffered = ranges(38, 90);
+      } else if (scenario === 'unknown') audio.buffered = { length: 0 };
+      audio.dispatchEvent(new Event('seeked'));
+      if (['filled', 'unknown', 'solo'].includes(scenario)) {
+        assert.equal(audio.volume, .4);
+        return;
+      }
+      assert.equal(audio.volume, 0);
+      assert.equal(player.getStatus().resumingRoom, true);
+      if (scenario === 'pause') {
+        client.emit({ localRoomPaused: true });
+        assert.equal(audio.paused, true);
+        audio.dispatchEvent(new Event('seeked'));
+        assert.equal(audio.volume, 0);
+        client.emit({ playing: false, playbackVersion: 4 });
+        assert.equal(audio.volume, .4);
+        return;
+      }
+      if (scenario === 'skip') {
+        audio.readyState = 4;
+        client.emit({ current: track2, currentId: track2.id, expectedPosition: 0, playbackVersion: 4 });
+        await flush();
+        assert.equal(audio.volume, .4);
+        return;
+      }
+      audio.readyState = 4;
+      audio.buffered = ranges(38, 90);
+      audio.dispatchEvent(new Event('canplay'));
+      audio.dispatchEvent(new Event('playing'));
+      now += 370;
+      audio.currentTime = 38.36;
+      client.emit({ volume: scenario === 'volume' ? .75 : .4, muted: scenario === 'mute', expectedPosition: 38.37 });
+      assert.equal(audio.volume, 0);
+      assert.equal(player.getStatus().state, 'loading');
+      now += 1500;
+      audio.currentTime += 1.5;
+      client.emit({ expectedPosition: 39.87 });
+      assert.equal(audio.volume, client.state.volume);
+      assert.equal(audio.muted, scenario === 'mute');
+      assert.equal(audio.paused, false);
+      assert.equal(player.getStatus().state, 'playing');
+      assert.equal(client.calls.filter(([k]) => k === 'resolve').length, 1);
+    });
+  }
+});
+
 test('a paused, empty decoder cannot wait for the old position to fill after reconnect', async t => {
   for (const scenario of ['solo', 'room', 'local-pause', 'remote-pause', 'pending-seek', 'no-metadata', 'blocked']) {
     await t.test(scenario, async t => {
