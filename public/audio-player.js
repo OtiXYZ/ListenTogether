@@ -1501,6 +1501,17 @@ export class AudioPlayer {
       this._fail(error);
       return;
     }
+    // A hidden WebView can defer a paused seek until the next foreground
+    // event. A cached recovery may already be playable at loadedmetadata.
+    // Start it through the normal canplay path before the seek drops it
+    // back to HAVE_METADATA. Never infer readiness from buffered bytes.
+    if (this._sourceRecovery && this._visibilityTarget?.hidden && this.audio.paused
+      && this.audio.readyState >= 3 && this.audio.currentSrc === this._url
+      && state.playing && state.connected !== false && !state.scopeChanging && !state.localRoomPaused
+      && !state.transition && !state.startInMs && state.currentId === this._currentId) {
+      this._canPlay();
+      return;
+    }
     // A snapshot may already have aligned the first samples before the
     // queued metadata event. It must not create a second playback intent.
     const alignedSolo = fromMetadataEvent && !this._needsAlignment && state.playing
