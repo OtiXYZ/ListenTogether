@@ -278,3 +278,24 @@ test('resuming the same decoder explains how to cancel locally in both players',
   assert.equal((await toggleRoomPlayback(f.client, f.player)).action, 'local-pause');
   assert.deepEqual(f.calls, ['local']);
 });
+
+test('stationary audio offers a local pause on both players without changing room playback', async () => {
+  const state = { connected: true, playing: true, currentId: 'a', playbackScope: 'room', user: { username: 'A' } };
+  const status = { currentId: 'a', state: 'loading', kind: 'full', code: 'CLOCK_STOPPED' };
+  assert.equal(playbackControl(state, status).label, '仅暂停本机');
+  assert.equal(playbackNotice(state, status, true), '本机播放停滞');
+  assert.match(playbackNotice(state, status), /停滞.*暂停.*这台/);
+  assert.match(playbackNotice({ ...state, playbackScope: 'solo' }, status), /停滞.*检查/);
+  assert.equal(playbackNotice({ ...state, currentId: 'b' }, status), '');
+  const commands = [];
+  const client = {
+    getState: () => state, pauseLocalRoom: () => { commands.push('local'); return true; },
+    togglePlay: () => commands.push('shared'),
+  };
+  const player = { getStatus: () => status };
+  await toggleRoomPlayback(client, player);
+  status.state = 'playing';
+  delete status.code;
+  await toggleRoomPlayback(client, player);
+  assert.deepEqual(commands, ['local', 'shared']);
+});

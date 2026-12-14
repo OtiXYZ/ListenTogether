@@ -2828,3 +2828,72 @@ test('a buffered background recovery can play before WebView acknowledges its se
     });
   }
 });
+
+test('a full sample without progress protects the room before the recovery deadline', async t => {
+  for (const action of ['advance', 'jump', 'seek', 'pause', 'resume', 'scope', 'changed', 'slow', 'offline']) {
+    await t.test(action, async t => {
+      const client = new FakeClient({ playing: true, connected: true, clockTrusted: true, playbackVersion: 7,
+        scopeVersion: 2, joinedRoomId: 'room', queue: [] });
+      const audio = new FakeAudio();
+      audio.readyState = 4;
+      audio.buffered = { length: 1, start: () => 0, end: () => 95 };
+      const statuses = [];
+      let now = 0;
+      const player = new AudioPlayer(client, { audio, monotonicNow: () => now, storage: null, syncInterval: 0,
+        onStatus: status => statuses.push([now, status.state, status.code]) });
+      t.after(() => player.destroy());
+      await flush();
+      player._checkStall();
+      for (now = 250; now <= 4000; now += 250) {
+        if (action === 'slow') audio.currentTime += .08;
+        if (action === 'resume' && now > 1500) audio.currentTime += .25;
+        if (now === 1250 && action === 'advance') audio.currentTime += .05;
+        const change = now === 1250;
+        client.emit({
+          expectedPosition: action === 'seek' && now >= 1250 ? 52 : 10 + now / 1000,
+          ...(change && action === 'seek' ? { playbackVersion: 8 } : {}),
+          ...(change && ['pause', 'resume'].includes(action) ? { localRoomPaused: true } : {}),
+          ...(now === 1500 && action === 'resume' ? { localRoomPaused: false } : {}),
+          ...(change && action === 'changed' ? { currentId: track2.id, current: track2, playbackVersion: 8 } : {}),
+          ...(change && action === 'scope' ? { scopeVersion: 3 } : {}),
+          ...(change && action === 'offline' ? { connected: false, recoveringSync: true } : {}),
+          ...(now === 1750 && action === 'offline' ? { recoveringSync: false } : {}),
+        });
+        if (!(now % 1000)) player._checkStall();
+        await flush();
+        const status = player.getStatus();
+        if (now < 1000 || action === 'slow') assert.equal(status.state, 'playing');
+        if (action === 'slow') continue;
+        if (now === 1000 || action === 'jump' && now > 1000) {
+          assert.equal(status.state, 'loading');
+          assert.equal(status.code, 'CLOCK_STOPPED');
+          assert.equal(audio.paused, false);
+        }
+        if (change && ['advance', 'scope', 'seek', 'changed'].includes(action)
+          || now >= 1750 && action === 'resume') {
+          assert.equal(status.state, 'playing');
+          assert.equal(status.code, undefined);
+        }
+        if (now >= 1250 && action === 'pause') assert.equal(status.state, 'local-paused');
+        if (now === 1500 && action === 'resume') {
+          assert.equal(status.resumingRoom, true);
+          assert.equal(status.code, undefined);
+          audio.dispatchEvent(new Event('seeked'));
+        }
+        if (now >= 1250 && action === 'offline') {
+          assert.equal(status.state, now < 1750 ? 'loading' : 'disconnected');
+          assert.equal(audio.paused, now >= 1750);
+        }
+      }
+      if (action === 'jump') {
+        assert.ok(audio.currentTime > 11);
+        assert.equal(statuses.filter(([, , code]) => code === 'CLOCK_STOPPED').length, 1);
+        audio.currentTime += .12;
+        client.emit({});
+        assert.equal(player.getStatus().state, 'playing');
+      }
+      assert.equal(client.calls.length, action === 'changed' ? 2 : 1);
+      assert.ok(client.calls.every(([name]) => name === 'resolve'));
+    });
+  }
+});

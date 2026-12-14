@@ -122,6 +122,10 @@ export function playbackNotice(state, status, compact = false) {
     return room && state.playing ? '本机正在重试音源，点暂停只影响这台设备' : '正在重试这首歌的音源…';
   }
   if (status.state === 'loading' && status.kind === 'full') {
+    if (status.code === 'CLOCK_STOPPED') {
+      if (compact) return '本机播放停滞';
+      return room && state.playing ? '本机播放停滞，点暂停只影响这台设备' : '本机播放停滞，正在检查…';
+    }
     if (room && state.playing && status.resumingRoom) {
       return compact ? '正在跟回房间' : '正在跟回房间，点暂停只影响这台设备';
     }

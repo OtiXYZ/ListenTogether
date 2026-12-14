@@ -409,6 +409,7 @@ export class AudioPlayer {
     this._autoStart = null;
     this._listeningSample = null;
     this._stallSample = null;
+    if (this._renderedOutput) this._renderedOutput.position = null;
     this.audio.pause();
   }
 
@@ -676,6 +677,19 @@ export class AudioPlayer {
     this.audio.volume = normalizedVolume(deviceVolume(this._readPlaybackState()), this._loudnessDb, this._normalizeLoudness);
   }
 
+  _clockStopped() {
+    const output = this._renderedOutput;
+    if (!output || output.generation !== this._generation || output.key !== this._playbackKey
+      || output.media !== this.audio || output.position == null || this.audio.paused || this.audio.ended) return false;
+    // A seek can advance the reported position without rendering anything.
+    // Keep a stationary clock local across that single automatic correction.
+    const sample = this._stallSample;
+    const correcting = sample?.correctedAt != null && sample.media === this.audio
+      && sample.key === output.key && sample.generation === output.generation;
+    const position = correcting ? sample.time : output.position;
+    return this.currentTime === position && this._monotonicNow() - output.since >= STALL_SAMPLE_MS;
+  }
+
   _setStatus(state, extra = {}) {
     // WebKit can report seeked and HAVE_FUTURE_DATA with the clock frozen
     // outside every buffered range. Until this output actually advances,
@@ -685,6 +699,13 @@ export class AudioPlayer {
       else this._endSeekWait();
     } else if (this._seekWait && (!['loading', 'local-paused'].includes(state) || this._seekWait.generation !== this._generation)) {
       this._endSeekWait();
+    }
+    // Keep the original recovery deadline. As soon as a complete sample
+    // interval has passed with no progress, pause must affect only this
+    // output, including system keys issued before recovery starts.
+    if (state === 'playing' && this._clockStopped()) {
+      state = 'loading';
+      extra = { ...extra, code: 'CLOCK_STOPPED' };
     }
     const weakNetworkReason = this._sourceRequestQuality === 'standard' && this.usesWeakNetwork()
       ? '弱网优化正在播放标准音质。' : '';
@@ -717,7 +738,13 @@ export class AudioPlayer {
     this.client.setAudioPosition?.(this.currentTime, { trackId: this._currentId, active });
     if (active && this._status.state === 'playing' && !this.audio.paused && !this.audio.ended && !this.audio.seeking
       && state.playing && state.currentId === this._currentId && !state.localRoomPaused && !state.scopeChanging) {
-      this._renderedOutput = { id: this._currentId, scope: state.scopeVersion, generation: this._generation };
+      const prior = this._renderedOutput;
+      const position = this.currentTime;
+      if (prior?.media !== this.audio || prior.generation !== this._generation
+        || prior.key !== this._playbackKey || prior.position !== position) {
+        this._renderedOutput = { id: this._currentId, scope: state.scopeVersion, generation: this._generation,
+          key: this._playbackKey, media: this.audio, position, since: this._monotonicNow() };
+      }
       this._observeRoomTail(state);
       const start = this._autoStart;
       if (start && this.currentTime - start.position >= .35 && this._monotonicNow() - start.at >= 300) this._autoStart = null;
