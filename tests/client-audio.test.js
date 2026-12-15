@@ -699,10 +699,13 @@ test('a second room seek keeps the original drain window after a stalled range r
 });
 
 test('an exhausted room decoder can report seeked before receiving the new range', async t => {
-  for (const scenario of ['empty', 'timestamp', 'filled', 'unknown', 'volume', 'mute', 'pause', 'skip', 'solo']) {
+  for (const scenario of ['empty', 'timestamp', 'filled', 'unknown', 'volume', 'mute', 'pause', 'skip', 'solo',
+    'no-wait', 'no-wait-stamp', 'no-wait-filled', 'no-wait-missing', 'no-wait-pause', 'no-wait-skip',
+    'no-wait-solo', 'no-wait-active']) {
     await t.test(scenario, async t => {
+      const nearEdge = scenario.startsWith('no-wait');
       const client = new FakeClient({ playing: true, connected: true, playbackVersion: 2, clockTrusted: true,
-        joinedRoomId: scenario === 'solo' ? null : 'room', expectedPosition: 10 });
+        joinedRoomId: scenario.endsWith('solo') ? null : 'room', expectedPosition: 10 });
       const audio = new FakeAudio();
       let now = 0;
       const ranges = (start, end) => ({ length: 1, start: () => start, end: () => end });
@@ -713,8 +716,16 @@ test('an exhausted room decoder can report seeked before receiving the new range
       await flush();
       audio.currentTime = 11.91;
       audio.dispatchEvent(new Event('timeupdate'));
-      audio.readyState = 2;
-      audio.dispatchEvent(new Event('waiting'));
+      if (nearEdge) {
+        // A disconnected listener can run out of safe headroom before the
+        // native waiting event. Only the last 90 ms are still buffered.
+        client.emit({ connected: false, recoveringSync: true });
+        assert.equal(audio.paused, true);
+        audio.readyState = scenario === 'no-wait-active' ? 4 : 2;
+      } else {
+        audio.readyState = 2;
+        audio.dispatchEvent(new Event('waiting'));
+      }
       client.emit({ connected: false, recoveringSync: false });
       assert.equal(audio.paused, true);
       now = 9000;
@@ -723,23 +734,28 @@ test('an exhausted room decoder can report seeked before receiving the new range
       assert.equal(audio.currentTime, 38);
       assert.equal(audio.paused, false);
       audio.seeking = true;
+      if (nearEdge) {
+        // The first waiting event now belongs to the jump, not the old position.
+        audio.readyState = 2;
+        audio.dispatchEvent(new Event('waiting'));
+      }
       audio.dispatchEvent(new Event('seeking'));
       audio.seeking = false;
-      if (scenario === 'timestamp') {
+      if (['timestamp', 'no-wait-stamp'].includes(scenario)) {
         audio.readyState = 3;
         audio.buffered = ranges(38, 38.000012);
-      } else if (scenario === 'filled') {
+      } else if (scenario.endsWith('filled')) {
         audio.readyState = 4;
         audio.buffered = ranges(38, 90);
-      } else if (scenario === 'unknown') audio.buffered = { length: 0 };
+      } else if (['unknown', 'no-wait-missing'].includes(scenario)) audio.buffered = { length: 0 };
       audio.dispatchEvent(new Event('seeked'));
-      if (['filled', 'unknown', 'solo'].includes(scenario)) {
+      if (['filled', 'unknown', 'solo', 'no-wait-filled', 'no-wait-missing', 'no-wait-solo'].includes(scenario)) {
         assert.equal(audio.volume, .4);
         return;
       }
       assert.equal(audio.volume, 0);
       assert.equal(player.getStatus().resumingRoom, true);
-      if (scenario === 'pause') {
+      if (scenario.endsWith('pause')) {
         client.emit({ localRoomPaused: true });
         assert.equal(audio.paused, true);
         audio.dispatchEvent(new Event('seeked'));
@@ -748,7 +764,7 @@ test('an exhausted room decoder can report seeked before receiving the new range
         assert.equal(audio.volume, .4);
         return;
       }
-      if (scenario === 'skip') {
+      if (scenario.endsWith('skip')) {
         audio.readyState = 4;
         client.emit({ current: track2, currentId: track2.id, expectedPosition: 0, playbackVersion: 4 });
         await flush();
@@ -761,7 +777,7 @@ test('an exhausted room decoder can report seeked before receiving the new range
       audio.dispatchEvent(new Event('playing'));
       now += 370;
       audio.currentTime = 38.36;
-      client.emit({ volume: scenario === 'volume' ? .75 : .4, muted: scenario === 'mute', expectedPosition: 38.37 });
+      client.emit({ volume: nearEdge || scenario === 'volume' ? .75 : .4, muted: scenario === 'mute', expectedPosition: 38.37 });
       assert.equal(audio.volume, 0);
       assert.equal(player.getStatus().state, 'loading');
       now += 1500;
