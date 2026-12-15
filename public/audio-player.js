@@ -329,9 +329,9 @@ export class AudioPlayer {
         else this._settleSeek();
         if (!this.audio.seeking && this._seekWait?.suppressUntil === 'seeked' && !state.localRoomPaused) {
           const seek = this._seekWait;
-          // WebKit can signal seeked with only a timestamp at the target.
-          // A paused room decoder may still output its previous range.
-          if (seek.fromWaiting && bufferedAhead(this.audio, this.currentTime, Infinity) < .03) seek.suppressUntil = 'drain';
+          // Near a range boundary we can pause before waiting. WebKit may
+          // then report seeked with no target bytes and play the old block.
+          if (seek.roomResume && bufferedAhead(this.audio, this.currentTime, Infinity) < .03) seek.suppressUntil = 'drain';
           else this._restoreSeekVolume(seek);
         }
         // Chromium can fire only seeked if the final solo snapshot pauses
@@ -1706,7 +1706,7 @@ export class AudioPlayer {
         this._seekWait = seek;
         if (resume) {
           // A decoder may replay its old buffer before even firing seeking.
-          // If seeked comes first the normal handler restores volume immediately.
+          // A seeked event with playable target data can restore volume immediately.
           this._finishAudioFade();
           seek.roomResume = true;
           seek.fromWaiting = this._buffering && this.audio.readyState < 3;
