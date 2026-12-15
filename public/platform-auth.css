@@ -25,6 +25,15 @@
 .pa-card-placeholder { min-height: 32px; margin: 18px 0 14px; font-size: 10px; color: var(--theme-muted, #9aa58d); line-height: 1.8; }
 .pa-account-name { margin: 20px 0 16px; font-size: 12px; color: var(--theme-ink, #5a714e); overflow-wrap: anywhere; }
 .pa-button { display: flex; width: 100%; min-height: 40px; align-items: center; justify-content: center; padding: 9px 12px; border-radius: 7px; background: var(--theme-accent, #566b49); color: var(--theme-on-accent, #f8f9f0); font-size: 11px; font-weight: 500; }
+.pa-card > .pa-button + .pa-button { margin-top: 8px; }
+.pa-verification-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 16px; }
+.pa-verification-panel .pa-card-placeholder,
+.pa-verification-panel .pa-card-error,
+.pa-verification-panel .pa-scan-hint { margin: 0; min-height: 0; font-size: 12px; line-height: 1.65; }
+.pa-verification-panel .pa-text-button { justify-self: start; min-height: 44px; font-size: 12px; }
+.pa-verification-panel .pa-button { min-height: 44px; }
+.pa-verification-panel .pa-captcha-host { width: 100%; max-width: 320px; margin: auto; }
+.pa-button[aria-busy="true"] { cursor: progress; }
 .pa-button:hover { background: var(--theme-accent-hover, #6d825e); }
 .pa-button:disabled { opacity: .6; cursor: default; }
 .pa-button-outline { background: transparent; color: var(--theme-muted, #8b987e); border: 1px solid var(--theme-border, #dde3d4); }

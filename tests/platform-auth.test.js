@@ -1045,7 +1045,7 @@ test('phone web NetEase keeps the original QR tab and offers only trusted verifi
   userAgent = 'Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 Mobile/15E148';
   state.flows.netease.state = 'verification_required';
   state.flows.netease.verificationUrl = 'https://evil.example/verify';
-  assert.match(card('netease'), /网易云限制了本次扫码授权.*没有可用的官方验证入口.*取消连接/);
+  assert.match(card('netease'), /网易云限制了本次扫码授权.*没有可用的官方验证入口.*取消连接/s);
   assert.doesNotMatch(card('netease'), /poll-qr|data-pa-action="continue"|href=|已连接/);
   state.flows.netease.verificationUrl = 'https://st.music.163.com/security/verify';
   assert.match(card('netease'), /href="https:\/\/st\.music\.163\.com\/security\/verify"/);
@@ -1280,4 +1280,55 @@ test('connector failures use fixed actionable messages without exposing external
   const f=browserFixture({browserConnect:async()=>({error:{code,message:'MUSIC_U=private-value; nonce=do-not-show'}})});
   await f.manager.open();await f.manager.connectBrowser();const s=f.manager.getState();assert.equal(s.accounts.netease.connected,false);assert.match(s.flows.netease.error,new RegExp(text));assert.doesNotMatch(JSON.stringify(s),/private-value|do-not-show/);assert.equal(f.calls.some(c=>c.path.endsWith('/browser-bridge/complete')),false);await f.manager.destroy();
  }
+});
+
+test('a manual NetEase status check explains the wait and cannot confirm a cancelled flow', async t => {
+  for (const outcome of ['pending', 'cancelled', 'retry', 'no-link']) {
+    await t.test(outcome, async () => {
+      const timers = fakeTimers();
+      let polls = 0;
+      const deferred = Promise.withResolvers();
+      const restricted = { state: 'verification_required', verificationUrl: 'https://st.music.163.com/security/verify' };
+      const manager = new PlatformAuthSession({ ...timers, clock: () => 1000, request: async path => {
+        if (path === '/api/music-accounts') return { ...accounts(), requiresBrowserContext: { netease: false } };
+        if (path.endsWith('/login')) return flow();
+        if (path.endsWith('/poll')) {
+          if (++polls === 1) return restricted;
+          return deferred.promise;
+        }
+        return { ok: true };
+      } });
+      const card = () => PlatformAuth.prototype.card('netease', manager.getState());
+      await manager.open();
+      await manager.start('netease');
+      await manager.poll('netease');
+      const checking = manager.poll('netease');
+      await new Promise(resolve => setImmediate(resolve));
+      assert.match(card(), /aria-disabled="true".*正在查询/);
+      assert.equal(await manager.poll('netease'), false);
+      assert.equal(polls, 2);
+      if (outcome === 'cancelled') {
+        await manager.cancel('netease');
+        deferred.resolve({ state: 'authorized' });
+      } else if (outcome === 'retry') {
+        deferred.reject(Object.assign(new Error('暂时无法查询'), { status: 503 }));
+      } else if (outcome === 'no-link') {
+        deferred.resolve({ state: 'verification_required' });
+      } else deferred.resolve(restricted);
+      await checking;
+      assert.doesNotMatch(card(), /正在查询|aria-disabled="true"/);
+      assert.equal(manager.getState().accounts.netease.connected, false);
+      if (outcome === 'pending') assert.match(card(), /尚未确认.*查询登录状态/s);
+      if (outcome === 'cancelled') assert.doesNotMatch(card(), /尚未确认|查询登录状态/);
+      if (outcome === 'no-link') assert.doesNotMatch(card(), /官方组件|尚未确认|查询登录状态|href=/);
+      if (outcome === 'retry') {
+        assert.match(card(), /暂时无法查询/);
+        await manager.poll('netease');
+        assert.match(card(), /手动继续查询/);
+        assert.doesNotMatch(card(), /正在查询|aria-disabled="true"/);
+      }
+      assert.equal(manager.runtime.netease.timer, null);
+      await manager.destroy();
+    });
+  }
 });
