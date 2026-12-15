@@ -18,13 +18,67 @@
   <link rel="stylesheet" href="./shell-bridge.css" />
   <link rel="stylesheet" href="./platform-auth.css" />
   <link rel="stylesheet" href="./usage-consent.css" />
-  <script type="module" src="./app.js"></script>
+  <script id="player-entry" type="module" src="./app.js"></script>
   <script type="module" src="./liquid-glass-ui.js"></script>
   <link rel="stylesheet" href="./bilibili-library.css" />
   <link rel="stylesheet" href="./offline-library.css" />
 </head>
 <body>
-  <div id="app"><div class="boot-screen">同频 · 正在连接房间…</div></div>
+  <div id="app">
+    <div class="boot-screen" id="entry-start"><span role="status">同频 · 正在加载播放器…</span></div>
+    <template id="entry-error">
+      <main aria-labelledby="entry-title" style="width:min(100%,24rem);padding:24px;text-align:center;letter-spacing:normal">
+        <strong style="color:var(--theme-accent);letter-spacing:.18em">同频</strong>
+        <h1 id="entry-title" style="font-size:22px;color:var(--theme-ink)">播放器未能加载</h1>
+        <p role="status" style="line-height:1.7;margin:0 0 22px">请检查网络连接，然后重试。</p>
+        <button type="button" data-entry-retry class="button primary" style="min-height:44px;min-width:136px;font-size:15px">重试加载</button>
+      </main>
+    </template>
+  </div>
+  <script id="entry-recovery">
+    // A failed entry module cannot reach the app's normal connection screen.
+    // Android's own loading panel also handles fallback to a previous bundle.
+    (() => {
+      if (document.documentElement.hasAttribute('data-tongpin-android')) return;
+      const entry = document.getElementById('player-entry');
+      const start = document.getElementById('entry-start');
+      const loading = start.firstElementChild;
+      const template = document.getElementById('entry-error');
+
+      function watch(script, retried) {
+        script.onload = () => { script.onerror = script.onload = null; };
+        script.onerror = () => {
+          script.onerror = script.onload = null;
+          if (!start.isConnected) return;
+          start.replaceChildren(template.content.cloneNode(true));
+          const button = start.querySelector('[data-entry-retry]');
+          if (retried) {
+            // WebKit can retain a failed dependency for this document. Only
+            // offer a fresh page before startup, and only on explicit request.
+            start.querySelector('p').textContent = '仍然无法加载，请重新打开本页。';
+            button.textContent = '重新打开页面';
+          }
+          button.focus({ preventScroll: true });
+          button.onclick = event => {
+            if (!button.isConnected || !start.isConnected || event.detail > 1) return;
+            if (retried) {
+              if (event.isTrusted) location.reload();
+              return;
+            }
+            start.replaceChildren(loading);
+            const next = document.createElement('script');
+            next.type = 'module';
+            const url = new URL(entry.src);
+            url.searchParams.set('retry', '1');
+            next.src = url.href;
+            watch(next, true);
+            document.head.append(next);
+          };
+        };
+      }
+      watch(entry, false);
+    })();
+  </script>
   <div id="toast" role="status" aria-live="polite"></div>
   <dialog id="search-dialog" aria-labelledby="search-title"></dialog>
   <dialog id="versions-dialog" aria-labelledby="versions-title"></dialog>

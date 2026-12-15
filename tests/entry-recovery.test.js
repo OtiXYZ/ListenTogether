@@ -1,0 +1,99 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { runInContext } from 'node:vm';
+import { JSDOM } from 'jsdom';
+
+const source = await readFile(new URL('../public/music.html', import.meta.url), 'utf8');
+
+function page(t, { android = false, entry = './app.js' } = {}) {
+  const dom = new JSDOM(source.replace('src="./app.js"', `src="${entry}"`), {
+    url: 'https://example.test/music/#section', runScripts: 'outside-only',
+  });
+  t.after(() => dom.window.close());
+  const { document } = dom.window;
+  if (android) document.documentElement.setAttribute('data-tongpin-android', '');
+  const recovery = document.getElementById('entry-recovery');
+  if (recovery) runInContext(recovery.textContent, dom.getInternalVMContext());
+  const [player, glass] = document.querySelectorAll('script[type="module"]');
+  const dispatch = (node, type = 'error') => node.dispatchEvent(new dom.window.Event(type));
+  const retry = () => document.querySelector('[data-entry-retry]');
+  const scripts = () => [...document.querySelectorAll('script[type="module"]')];
+  return { document, player, glass, dispatch, retry, scripts };
+}
+
+test('a failed player entry offers a focused retry and never starts another module by itself', t => {
+  const { document, player, retry, dispatch, scripts } = page(t);
+  assert.equal(retry(), null);
+  dispatch(player);
+  assert.equal(retry()?.textContent, '重试加载');
+  assert.equal(document.activeElement, retry());
+  assert.equal(scripts().length, 2);
+  assert.equal(document.querySelectorAll('main').length, 1);
+  assert.equal(player.onerror, null);
+});
+
+test('a retry keeps the packaged filename, mount and revision and cannot be replayed', t => {
+  const { document, player, retry, dispatch, scripts } = page(t, { entry: './app.a9c8.js?v=2' });
+  dispatch(player);
+  const action = retry();
+  assert.ok(action);
+  action.click();
+  action.click();
+  dispatch(player);
+  assert.equal(scripts().length, 3);
+  const replacement = scripts()[2];
+  assert.equal(replacement.src, 'https://example.test/music/app.a9c8.js?v=2&retry=1');
+  assert.equal(retry(), null);
+  dispatch(replacement, 'load');
+  dispatch(replacement);
+  assert.equal(retry(), null);
+  assert.equal(replacement.onerror, null);
+  assert.equal(document.location.hash, '#section');
+});
+
+test('a cached dependency failure stops at an explicit reopen choice', t => {
+  const { document, player, retry, dispatch, scripts } = page(t);
+  dispatch(player);
+  assert.ok(retry());
+  retry().click();
+  dispatch(scripts()[2]);
+  assert.equal(retry().textContent, '重新打开页面');
+  assert.equal(scripts().length, 3);
+  assert.equal(document.activeElement, retry());
+  assert.equal(document.location.hash, '#section');
+});
+
+test('optional glass, a running application and a replaced start screen cannot trigger a retry', t => {
+  const { player, glass, retry, dispatch, scripts } = page(t);
+  dispatch(glass);
+  assert.equal(retry(), null);
+  dispatch(player, 'load');
+  dispatch(player);
+  assert.equal(retry(), null);
+  assert.equal(scripts().length, 2);
+  const late = page(t);
+  late.document.querySelector('#app').textContent = 'active';
+  late.dispatch(late.player);
+  assert.equal(late.document.querySelector('#app').textContent, 'active');
+  assert.equal(late.retry(), null);
+});
+
+test('a pending retry cannot replace a later session, including after a second failure', t => {
+  const { document, player, retry, dispatch, scripts } = page(t);
+  dispatch(player);
+  assert.ok(retry());
+  retry().click();
+  document.querySelector('#app').textContent = 'session';
+  dispatch(scripts()[2]);
+  assert.equal(document.querySelector('#app').textContent, 'session');
+  assert.equal(retry(), null);
+});
+
+test('Android retains its native startup error and bundle rollback path', t => {
+  const { player, dispatch, retry, scripts } = page(t, { android: true });
+  dispatch(player);
+  assert.equal(player.onerror, null);
+  assert.equal(retry(), null);
+  assert.equal(scripts().length, 2);
+});
