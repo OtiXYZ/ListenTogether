@@ -1,7 +1,9 @@
 // Requires an already signed-in *isolated* debug fixture from
 // build-android-playback-fixture.sh with a remote-output card on its homepage,
 // or the same fixture after taking over playback on this WebView and pausing it.
-// Usage: node scripts/verify-android-home-scroll.mjs <output> <emulator-NNNN> <forwarded-cdp-port> [runs] [card|resumed]
+// Usage: node scripts/verify-android-home-scroll.mjs <output> <emulator-NNNN> <forwarded-cdp-port> [runs] [card|resumed] [standard|wrapped]
+// The optional wrapped run uses the 412 × 915 Android fixture. Use three
+// repetitions for short titles, a wrapped first title and a wrapped third title.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -9,9 +11,12 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const [directory, serial, port, repetitions = '1', stateName = 'card'] = process.argv.slice(2);
+const [directory, serial, port, repetitions = '1', stateName = 'card', titles = 'standard'] = process.argv.slice(2);
 assert.ok(Number.isSafeInteger(+repetitions) && +repetitions > 0);
 assert.ok(['card', 'resumed'].includes(stateName));
+assert.ok(['standard', 'wrapped'].includes(titles));
+const wrapped = titles === 'wrapped';
+if (wrapped) assert.ok(+repetitions >= 3 && +repetitions % 3 === 0);
 assert.match(serial, /^emulator-\d+$/);
 assert.match(port, /^\d+$/);
 const adb = (...args) => execFileSync('adb', ['-s', serial, ...args], { maxBuffer: 16_000_000 });
@@ -30,12 +35,14 @@ page.on('pageerror', error => results.errors.push(error.name));
 page.setDefaultTimeout(20000);
 const native = async file => {
   active();
-  await writeFile(join(output, file + '.png'), adb('exec-out', 'screencap', '-p'));
+  const png = adb('exec-out', 'screencap', '-p');
+  await writeFile(join(output, file + '.png'), png);
+  return png;
 };
 const snapshot = async tag => {
-  await native(tag + '-native');
-  await page.screenshot({ path: join(output, tag + '-cdp.png') });
-  await native(tag + '-native-after-cdp');
+  const first = await native(tag + '-native');
+  const web = await page.screenshot({ path: join(output, tag + '-cdp.png') });
+  return [first, web, await native(tag + '-native-after-cdp')];
 };
 const save = () => writeFile(join(output, 'checks.json'), JSON.stringify(results, null, 2));
 const home = page.locator('.ms-home-page');
@@ -43,6 +50,69 @@ const checkCard = () => home.locator('.listening-continue').waitFor({ state: sta
 const frames = count => page.evaluate(async n => {
   for (let i = 0; i < n; i++) await new Promise(requestAnimationFrame);
 }, count);
+// The Android and WebView captures may differ at the screen edges and under
+// the glass navigation. Compare only the visible recommendations at 1:1 scale.
+// A stale strip of text changes thousands of high-contrast pixels in this
+// fixture. Keep the images for review even on failure.
+async function compareRecommendations(screens, scope) {
+  return page.evaluate(async ({ screens, scope }) => {
+    const planes = await Promise.all(screens.map(async data => {
+      const img = new Image();
+      img.src = 'data:image/png;base64,' + data;
+      await img.decode();
+      const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+      ctx.canvas.width = img.width;
+      ctx.canvas.height = img.height;
+      ctx.drawImage(img, 0, 0);
+      return ctx.getImageData(0, 0, img.width, img.height);
+    }));
+    const [system, web, after] = planes;
+    if (planes.some(p => Math.abs(p.width - system.width) > 3 || Math.abs(p.height - system.height) > 3)) {
+      throw Error('Android and WebView captures must use matching pixel scales');
+    }
+    const width = Math.min(...planes.map(p => p.width));
+    const y1 = Math.ceil(scope.start * scope.scale);
+    const y2 = Math.floor(Math.min(scope.stop * scope.scale, system.height * .777));
+    let changed = 0;
+    let drift = 0;
+    for (let y = y1; y < y2; y++) {
+      for (let x = 0; x < width; x++) {
+        const i = (y * system.width + x) * 4;
+        const j = (y * web.width + x) * 4;
+        const k = (y * after.width + x) * 4;
+        let d = 0, delta = 0;
+        for (let c = 0; c < 3; c++) {
+          d = Math.max(d, Math.abs(system.data[i + c] - web.data[j + c]));
+          delta = Math.max(delta, Math.abs(system.data[i + c] - after.data[k + c]));
+        }
+        if (d > 65) changed++;
+        if (delta > 65) drift++;
+      }
+    }
+    const pixels = (y2 - y1) * width;
+    return { y1, y2, pixels, changed, drift,
+      pass: pixels > 0 && changed / pixels < .001 && drift / pixels < .001 };
+  }, { screens: screens.map(png => png.toString('base64')), scope });
+}
+async function setTestTitles(line) {
+  await home.evaluate((node, line) => {
+    const titles = node.querySelectorAll('[data-home-shelf="for-you"] .listening-track-play strong');
+    if (titles.length < 4) throw Error('The QA feed must include at least four songs');
+    titles.forEach((el, i) => {
+      el.dataset.qaHomeTitle ??= el.textContent;
+      el.textContent = i + 1 === line ? '隔离长标题测试 · 漫长的音乐之夜 2026 年特别版' : '测试歌曲 ' + (i + 1);
+    });
+  }, line);
+  await frames(6);
+}
+async function restoreTitles() {
+  await page.evaluate(() => {
+    for (const el of document.querySelectorAll('[data-qa-home-title]')) {
+      el.textContent = el.dataset.qaHomeTitle;
+      delete el.dataset.qaHomeTitle;
+    }
+  });
+}
 try {
   await page.locator('body.session-active').waitFor();
   await page.locator('.ms-tabs [data-ms-tab=home]').click();
@@ -70,6 +140,8 @@ try {
     await frames(12);
     for (let trial = 0; trial < Number(repetitions); trial++) {
       const mode = material + (trial ? '-' + (trial + 1) : '');
+      const line = [0, 1, 3][trial % 3];
+      if (wrapped) await setTestTitles(line);
       const state = await home.evaluate(async (node, color) => {
         document.querySelector('#scroll-check-mark')?.remove();
         const stamps = [];
@@ -91,7 +163,26 @@ try {
           liveMenus: node.querySelectorAll('tongpin-glass-menu > button').length,
           scrollFrameMs: { p50: diffs[17], p95: diffs[32], max: diffs.at(-1) } };
       }, { classic: '#e93355', glass: '#3ac756', 'no-webgl': '#144ad4' }[material]);
-      await snapshot(mode);
+      const screens = await snapshot(mode);
+      if (wrapped) {
+        const scope = await home.evaluate(node => {
+          const shelf = node.querySelector('[data-home-shelf="for-you"]');
+          const rows = [...shelf.querySelectorAll('.listening-track')];
+          const stop = innerHeight * .777;
+          const covers = rows.map(row => {
+            const el = row.querySelector('.listening-art');
+            const r = el.getBoundingClientRect();
+            const x = r.x + r.width / 2, y = r.y + r.height / 2;
+            return { visible: y < stop, hit: el.closest('button').contains(document.elementFromPoint(x, y)) };
+          }).filter(art => art.visible);
+          return { start: shelf.getBoundingClientRect().top, stop, scale: devicePixelRatio, covers,
+            heights: rows.slice(0, 4).map(el => el.getBoundingClientRect().height) };
+        });
+        const samples = await compareRecommendations(screens, scope);
+        const tall = line === 0 || scope.heights[line - 1] > scope.heights[1] + 10;
+        const hit = scope.covers.length > 0 && scope.covers.every(v => v.hit);
+        state.recommendations = { ...scope, line, samples, tall, hit };
+      }
       results.variants.push({ mode, ...state });
       await save();
       console.log(mode, state.canvases, state.scrollFrameMs);
@@ -99,6 +190,7 @@ try {
       assert.ok(state.scroll === 0 && state.maxTop > 270);
       assert.equal(state.canvases > 0, material === 'glass');
     }
+    if (wrapped) await restoreTitles();
     await page.evaluate(() => document.querySelector('#scroll-check-mark')?.remove());
     active();
     adb('shell', 'input', 'swipe', '468', '1580', '468', '790', '345');
@@ -135,12 +227,17 @@ try {
     assert.ok(restored, 'Back must restore focus to the item that opened the menu');
     assert.ok(await home.isVisible());
   }
+  if (wrapped) {
+    const failed = results.variants.filter(({ recommendations: r }) => !r.tall || !r.hit || !r.samples.pass);
+    assert.deepEqual(failed.map(r => r.mode), [], 'Check wrapped song titles and cover hit targets');
+  }
   assert.deepEqual(results.errors, []);
   results.ok = true;
 } catch (error) {
   await native('failure').catch(() => {});
   throw error;
 } finally {
+  if (wrapped) await restoreTitles().catch(() => {});
   await page.evaluate(() => {
     document.querySelector('#scroll-check-mark')?.remove();
     if (window.scrollCheckGL) HTMLCanvasElement.prototype.getContext = window.scrollCheckGL;

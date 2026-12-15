@@ -152,6 +152,13 @@ html[data-tongpin-android] .ms-home-page > .listening-home
   > :is(.listening-platform-music, [data-home-shelf="for-you"]) {
   will-change: transform;
 }
+/* Wrapped titles change the row height. In Android WebView the old tile can
+   then overlap the next title on reverse scroll. Isolate only the 52px
+   covers in this bounded feed (up to 12), never the full rows or playlists. */
+html[data-tongpin-android] .ms-home-page > .listening-home:not(.tg-home)
+  > [data-home-shelf="for-you"] .listening-track .listening-art {
+  will-change: transform;
+}
 .listening-continue .listening-copy { flex: 1; }
 .listening-continue-icon {
   display: grid;
