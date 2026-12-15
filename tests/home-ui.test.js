@@ -80,3 +80,17 @@ for (const inRoom of [false, true]) {
     if (inRoom) assert.doesNotMatch(html, /data-ms-action="solo-play"|data-ms-action="play-next"/);
   });
 }
+
+test('both homepage layouts distinguish a completed remote track from a live handoff', () => {
+  for (const coverLayout of [false, true]) {
+    for (const soloFinishedNaturally of [false, true]) {
+      const html = renderListeningHome({ tracks: [track], takeover: true, remoteTrack: track,
+        image, icon, badge, currentId: track.id, queue: [], connected: true,
+        scope: 'mobile', inRoom: false, coverLayout, soloFinishedNaturally });
+      assert.match(html, /data-ms-action="play"/);
+      assert.match(html, soloFinishedNaturally ? /在这台重播/ : /在这台继续听/);
+      assert.doesNotMatch(html, soloFinishedNaturally ? /在这台继续听/ : /在这台重播/);
+      if (soloFinishedNaturally) assert.match(html, /已播完/);
+    }
+  }
+});

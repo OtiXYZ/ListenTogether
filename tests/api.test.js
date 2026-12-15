@@ -876,3 +876,69 @@ test('favorite intent is idempotent per account and the legacy request still tog
   assert.deepEqual(ids(await write(a, { trackId: second.trackId })), []);
   assert.deepEqual(ids(await write(a, { trackId: second.trackId })), [second.trackId]);
 });
+
+test('a finished solo output replays only on an explicit transfer of the same ending', async t => {
+  for (const mode of ['replay', 'legacy', 'unversioned', 'changed', 'sleep', 'paused', 'near-end']) {
+    await t.test(mode, async () => {
+      const f = fixture();
+      const first = await f.login('柠檬');
+      const second = await f.login('柠檬');
+      const a = '/api/room?space=solo&device=' + 'a'.repeat(32);
+      const b = '/api/room?space=solo&device=' + 'b'.repeat(32);
+      const act = (data, old = true) => f.request(old ? a : b, { method: 'POST', cookie: old ? first : second, data });
+      const peek = async () => (await f.request(b, { cookie: second })).data.room;
+      const intent = s => ({ currentId: s.current.id, playbackVersion: s.playbackVersion });
+      await f.importOwn(first);
+      assert.equal((await act({ action: 'select', trackId: 'netease:1' })).status, 200);
+      assert.equal((await act({ action: 'play' })).status, 200);
+      if (mode === 'sleep') {
+        assert.equal((await act({ action: 'seek', position: 119 })).status, 200);
+        const timer = await act({ action: 'sleep-after-track', ...intent(await peek()), enabled: true });
+        assert.equal(timer.data.room.sleepAfterTrack, true);
+      }
+      if (mode === 'paused') {
+        f.advance(30000);
+        assert.equal((await act({ action: 'pause' })).status, 200);
+      }
+      f.advance(mode === 'near-end' ? 119800 : mode === 'sleep' ? 1100 : 120100);
+      const seen = await peek();
+      assert.equal(seen.soloOutput, 'remote');
+      assert.equal(seen.soloFinishedNaturally, !['sleep', 'paused', 'near-end'].includes(mode));
+      if (mode === 'replay') {
+        const sameDevice = await act({ action: 'takeover', replayFinished: true, ...intent(seen) });
+        assert.equal(sameDevice.data.error.code, 'stale-playback');
+        const add = await act({ action: 'enqueue', trackId: 'netease:2' }, false);
+        assert.equal(add.data.error.code, 'solo-output-remote');
+        assert.match(add.data.error.message, /已播完.*在这台重播/);
+      }
+      if (mode === 'changed') assert.equal((await act({ action: 'play' })).status, 200);
+      if (mode === 'near-end') f.advance(300);
+      const result = await act({ action: 'takeover', ...(mode === 'unversioned' ? {} : intent(seen)),
+        ...(mode === 'legacy' ? {} : { replayFinished: true }) }, false);
+      const next = await peek();
+      if (mode !== 'replay' && mode !== 'legacy') {
+        assert.equal(result.status, mode === 'unversioned' ? 400 : 409);
+        assert.equal(result.data.error.code, mode === 'unversioned' ? 'missing-playback-intent' : 'stale-playback');
+        assert.equal(next.soloOutput, 'remote');
+        if (mode === 'changed') assert.equal(next.playing, true);
+        else assert.equal(next.playing, false);
+        return;
+      }
+      assert.equal(result.status, 200);
+      assert.equal(next.soloOutput, 'local');
+      assert.equal(next.current.id, seen.current.id);
+      assert.equal(next.playbackVersion, seen.playbackVersion + 1);
+      assert.deepEqual(next.queue, []);
+      assert.equal(next.playing, mode === 'replay');
+      assert.equal(next.soloFinishedNaturally, mode === 'legacy');
+      assert.equal(next.position, mode === 'replay' ? 0 : 120);
+      if (mode === 'replay') {
+        assert.ok(next.startAt > result.data.serverTime);
+        f.advance(next.startAt - result.data.serverTime + 750);
+        assert.equal((await peek()).playing, true);
+        assert.equal((await act({ action: 'takeover', replayFinished: true, ...intent(seen) })).status, 409);
+        assert.equal((await act({ action: 'pause', ...intent(next) })).data.error.code, 'solo-output-remote');
+      }
+    });
+  }
+});

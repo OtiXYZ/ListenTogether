@@ -1,3 +1,5 @@
+import { soloTransferLabel } from './playback-actions.js';
+
 const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 }[char]));
@@ -179,11 +181,14 @@ export function renderHomeMusicPage({ activeFeed, chartPlatform, feeds = {}, ...
 }
 
 export function renderListeningHome({
-  tracks, continuation, takeover, remoteTrack, discoveries = {}, feeds = {}, image, icon, badge, currentId, queue,
+  tracks, continuation, takeover, remoteTrack, soloFinishedNaturally, discoveries = {}, feeds = {}, image, icon, badge, currentId, queue,
   connected = true, scope = 'desktop', saveTrack = false, inRoom = false, coverLayout = false, headerSearch = false,
 }) {
   const attr = scope === 'mobile' ? 'data-ms' : 'data';
   const rows = trackRows({ attr, image, icon, badge, currentId, queue, connected, saveTrack, inRoom });
+  const transferLabel = soloTransferLabel(soloFinishedNaturally);
+  const remoteNote = soloFinishedNaturally ? '已播完' : '另一台设备';
+  const remoteTitle = remoteTrack ? escape(remoteTrack.title) : '';
   const continuedTrack = continuation?.track;
   const continuedSeconds = Number.isFinite(continuation?.elapsed) && continuation.elapsed > 0 ? Math.floor(continuation.elapsed) : 0;
   const continuedTime = `${Math.floor(continuedSeconds / 60)}:${String(continuedSeconds % 60).padStart(2, '0')}`;
@@ -195,9 +200,9 @@ export function renderListeningHome({
     const current = featured?.id === currentId;
     const queued = Boolean(featured && (current || queue?.includes(featured.id)));
     const action = takeover ? 'play' : continuedTrack ? 'continue' : inRoom ? 'add' : 'solo-play';
-    const label = takeover ? '在这台继续听' : continuedTrack ? '继续播放' : inRoom ? queued ? '已加入房间' : '点歌' : '播放';
+    const label = takeover ? transferLabel : continuedTrack ? '继续播放' : inRoom ? queued ? '已加入房间' : '点歌' : '播放';
     const title = escape(featured?.title || '继续听');
-    const playbackNote = takeover ? '另一台设备' : continuedSeconds ? continuedTime : '';
+    const playbackNote = takeover ? remoteNote : continuedSeconds ? continuedTime : '';
     const feature = featured || takeover ? `
       <section class="tg-home-feature" aria-label="${takeover || continuedTrack ? '继续听' : '推荐歌曲'}">
         <div class="tg-feature-backdrop" aria-hidden="true">${featured ? image(featured) : ''}</div>
@@ -237,7 +242,7 @@ export function renderListeningHome({
       </button>
       ${takeover ? `<button type="button" class="listening-continue" ${attr}-action="play" ${connected ? '' : 'disabled'}>
         <span class="listening-art">${remoteTrack ? image(remoteTrack) : icon('music')}</span>
-        <span class="listening-copy"><strong>在这台继续听</strong><small>${remoteTrack ? `${escape(remoteTrack.title)} · ` : ''}另一台设备</small></span>
+        <span class="listening-copy"><strong>${transferLabel}</strong><small>${remoteNote}${remoteTitle ? ` · ${remoteTitle}` : ''}</small></span>
         <span class="listening-continue-icon">${icon('play')}</span>
       </button>` : continuedTrack ? `<section class="listening-recommendations" aria-labelledby="${scope}-continue-listening">
         <h2 id="${scope}-continue-listening">继续听</h2>

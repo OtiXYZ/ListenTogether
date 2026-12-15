@@ -583,9 +583,14 @@ function ownsSoloOutput(output, sidHash, device) {
   return Boolean(device && output?.sidHash === sidHash && output.device === device);
 }
 
+function finishedSolo(state) {
+  return state.queueFinished === true && state.soloPlayback?.finishedNaturally === true;
+}
+
 function assertSoloOutput(state, sidHash, device) {
   if (state.soloDevice && !ownsSoloOutput(state.soloDevice, sidHash, device)) {
-    bad('solo-output-remote', '正在另一台设备收听，请先选择「在这台继续听」。', 409);
+    bad('solo-output-remote', finishedSolo(state) ? '另一台设备已播完，请先选择「在这台重播」。'
+      : '正在另一台设备收听，请先选择「在这台继续听」。', 409);
   }
 }
 
@@ -653,7 +658,7 @@ function snapshot(row, online, now, transition, roomId) {
     transition,
     startAt: row.state.playing && row.state.updatedAt > now ? row.state.updatedAt : null,
     ...(soloPlayback ? { playbackOrder: playbackOrder(row.state), sleepAfterTrack: Boolean(soloPlayback.sleepAfter),
-      soloFinishedNaturally: queueFinished === true && soloPlayback.finishedNaturally === true }
+      soloFinishedNaturally: finishedSolo(row.state) }
       : { roomPlayback: clone(roomPlayback(row.state)) }),
     ...(!soloPlayback && roomId !== ROOM_ID ? {
       roomPlaylists: roomPlaylists(row.state).map(playlistSummary),
@@ -1466,12 +1471,22 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
       prepareRoomDraw(state, random);
     } else if (data.action === 'takeover') {
       if (!device) bad('solo-transfer-unavailable', '此设备暂时无法接续播放。', 409);
+      // The receiving device must explicitly request replay of this exact
+      // natural ending. Never infer it from a paused clock at the duration.
+      const replay = data.replayFinished === true;
+      if (replay && (!state.current || !state.soloDevice || !finishedSolo(state) || ownsSoloOutput(state.soloDevice, sidHash, device))) {
+        bad('stale-playback', '播放状态已更新，正在重新同步。', 409);
+      }
       if (!ownsSoloOutput(state.soloDevice, sidHash, device)) {
         delete state.soloPlayback.sleepAfter;
         delete state.soloPlayback.decoderEnds;
       }
       state.soloDevice = { sidHash, device };
-      state.position = elapsed(state, now);
+      if (replay) {
+        state.queueFinished = false;
+        delete state.soloPlayback.finishedNaturally;
+      }
+      state.position = replay ? 0 : elapsed(state, now);
       state.playing = Boolean(state.current && !state.queueFinished);
       state.updatedAt = state.playing ? now + SOLO_TRANSFER_LEAD_MS : now;
       state.playbackVersion++;
