@@ -731,6 +731,7 @@ export class LyricsPage {
     const notice = playbackNotice(this.state, status);
     note.toggleAttribute('data-interrupted', Boolean(notice));
     const message = this.preview ? '原创歌词 · 仅演示视觉与滚动，无音频'
+      : takeover && this.state.soloFinishedNaturally ? '另一台设备已播完，点播放可在这台重播。'
       : takeover ? '另一台设备 · 点播放可在这台继续听。'
       : notice ? notice
       : preparationLabel ? ''

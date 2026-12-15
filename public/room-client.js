@@ -1441,7 +1441,10 @@ export class RoomClient {
       && this._fastSoloReads.length === 2 && this._monotonicClock() - this._fastSoloReads[0] <= SOLO_READY_SAMPLE_AGE_MS;
     return this._roomAction({ action: 'ready', currentId, playbackVersion, ...(fastSolo ? { fastSolo: true } : {}) });
   }
-  takeOverSoloOutput() { return this._roomAction({ action: 'takeover' }); }
+  takeOverSoloOutput() {
+    const replay = this._needsSoloTakeover() && this._room.soloFinishedNaturally === true;
+    return this._roomAction(replay ? { action: 'takeover', replayFinished: true } : { action: 'takeover' });
+  }
   replaceSoloSource(trackId, quality) { return this._roomAction({ action: 'replace-source', trackId, quality }); }
   async songVersions(trackId, { quality = 'auto', signal, candidates = [] } = {}) {
     const query = new URLSearchParams({ trackId, quality });

@@ -13,7 +13,7 @@ import { mountPlaylistOrganizer, playlistOrganizerMarkup } from './playlist-orga
 import { LyricsPage } from './lyrics-page.js';
 import { createPlaybackSettingsScreen } from './playback-effects.js';
 import { PlatformAuth } from './platform-auth.js';
-import { hasPlaybackFailure, protectPlaybackToggle, roomPreparationLabel, toggleRoomPlayback } from './playback-actions.js';
+import { hasPlaybackFailure, protectPlaybackToggle, roomPreparationLabel, soloTransferLabel, toggleRoomPlayback } from './playback-actions.js';
 import { androidTransportStatus, WebMediaSession } from './media-session.js';
 import { SleepTimer, SLEEP_TIMER_MINUTES } from './sleep-timer.js';
 import { neteaseArtworkPath as trackArtworkPath } from './track-artwork.js';
@@ -856,6 +856,7 @@ function refreshLyricsPage() {
     playPending:state.playPending,
     pausePending:state.pausePending,
     soloNeedsTakeover:state.soloNeedsTakeover,
+    soloFinishedNaturally:state.soloFinishedNaturally,
     preparationLabel:roomPreparationLabel(state),
     volume:state.muted?0:state.volume,
     showVolumeSlider:state.showVolumeSlider,
@@ -1044,7 +1045,7 @@ function maybeStartSoloTrack() {
 
 async function playSoloTrack(id, playlistId=null, pageId=null) {
   if(inSharedRoom() || state?.scopeChanging || !state?.connected) return false;
-  if(state.soloNeedsTakeover) { notify('当前由另一台设备播放，请先选择「在这台继续听」。'); return false; }
+  if(state.soloNeedsTakeover) { notify(`请先选择「${soloTransferLabel(state.soloFinishedNaturally)}」。`); return false; }
   const client=store;
   const intent={client,id,scopeVersion:state.scopeVersion,selected:false};
   // Selection changes server state, so don't race writes. Supersede pending
@@ -1488,7 +1489,7 @@ const dialogHeader=(id,title)=>`<div class="dialog-header"><h2 id="${id}-title">
 function openSongVersions(track, { replace = false, candidates = [] } = {}) {
   if (!track || !store || !state?.connected) return;
   if (replace && (inSharedRoom() || state.soloNeedsTakeover)) {
-    notify(state.soloNeedsTakeover ? '请先选择「在这台继续听」。' : '切换音源可在独听中使用。');
+    notify(state.soloNeedsTakeover ? `请先选择「${soloTransferLabel(state.soloFinishedNaturally)}」。` : '切换音源可在独听中使用。');
     return;
   }
   versionSession?.controller.abort();
@@ -1533,7 +1534,7 @@ async function chooseSongVersion(button) {
     message.textContent = '当前播放已更新，请返回后重新选择。';
     return;
   }
-  if (state.soloNeedsTakeover) { message.textContent = '请先选择「在这台继续听」。'; return; }
+  if (state.soloNeedsTakeover) { message.textContent = `请先选择「${soloTransferLabel(state.soloFinishedNaturally)}」。`; return; }
   const buttons = [...dialog.querySelectorAll('[data-action="version-choose"]:enabled')];
   buttons.forEach(option => { option.disabled = true; });
   try {
