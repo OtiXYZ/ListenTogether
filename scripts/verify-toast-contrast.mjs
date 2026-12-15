@@ -1,11 +1,12 @@
-// node scripts/verify-toast-contrast.mjs <checkout> <directory> [webkit|chromium]
+// node scripts/verify-toast-contrast.mjs <checkout> <directory> [webkit|chromium] [motion]
 // Use real feedback controls. All responses and credentials stay on loopback.
 // Test actual screenshot pixels, including the first capture after each update.
 import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { browserFor, fixture, queue, start, playing } from './qa/listening-fixture.mjs';
 
-const [source, directory, engine = 'webkit'] = process.argv.slice(2);
+const [source, directory, engine = 'webkit', motion] = process.argv.slice(2);
+const animate = motion === 'motion';
 const out = resolve(directory, engine);
 await mkdir(out, { recursive: true });
 const browser = await browserFor(engine);
@@ -19,6 +20,7 @@ async function measure(page, path) {
     const r = e.getBoundingClientRect();
     const pane = e.querySelector(':scope > tongpin-glass-pane');
     return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height),
+      centered: Math.abs(r.x + r.width / 2 - innerWidth / 2) < 1,
       inView: r.x >= 0 && r.y >= 0 && r.right <= innerWidth && r.bottom <= innerHeight,
       ready: pane?.hasAttribute('data-glass-ready') || false, alpha: Number(getComputedStyle(e).opacity),
       status: e.getAttribute('role'), letters: e.textContent.length };
@@ -46,7 +48,8 @@ async function measure(page, path) {
     return { fill: +middle.toFixed(3), contrast: +Math.max(ratio(quantile(.01)), ratio(quantile(.99))).toFixed(2),
       marked: light.filter(v => ratio(v) >= 3).length };
   }, { image: png.toString('base64'), rect: box });
-  return { ...box, ...pixels, pass: pixels.contrast >= 3 && pixels.marked >= 24 && box.inView && box.status === 'status' };
+  return { ...box, ...pixels, pass: pixels.contrast >= 3 && pixels.marked >= 24 && box.inView && box.status === 'status'
+    && (!animate || (box.centered && box.alpha === 1)) };
 }
 
 try {
@@ -60,7 +63,7 @@ try {
       try {
         const mode = material === 'classic' ? material : 'glass';
         page = await site.open(browser, '消息复验', 'classic', {
-          viewport: { width, height: width === 320 ? 620 : 720 }, hasTouch: width < 500, reducedMotion: 'reduce',
+          viewport: { width, height: width === 320 ? 620 : 720 }, hasTouch: width < 500, reducedMotion: animate ? 'no-preference' : 'reduce',
         });
         page.on('pageerror', e => test.errors.push(e.name));
         if (material === 'fallback') {
@@ -93,7 +96,14 @@ try {
         await page.evaluate(() => {
           const owner = document.querySelector('#toast');
           const media = document.querySelector('#client-audio');
-          const state = window.toastSample = { removals: 0, media, position: media.currentTime };
+          const state = window.toastSample = { removals: 0, media, position: media.currentTime, entries: [] };
+          new MutationObserver(() => {
+            if (owner.classList.contains('visible')) {
+              const box = owner.getBoundingClientRect();
+              state.entries.push({ alpha: +getComputedStyle(owner).opacity,
+                centerError: Math.abs(box.left + box.width / 2 - innerWidth / 2) });
+            }
+          }).observe(owner, { attributes: true, attributeFilter: ['class'] });
           new MutationObserver(records => {
             for (const record of records) for (const n of record.removedNodes) {
               if (n.localName === 'tongpin-glass-pane') state.removals++;
@@ -114,12 +124,13 @@ try {
           await shot('steady');
         }
         const end = await page.evaluate(() => {
-          const { media, position, removals } = window.toastSample;
-          return { removals, continuing: media === document.querySelector('#client-audio') && !media.paused
+          const { media, position, removals, entries } = window.toastSample;
+          return { removals, entries, continuing: media === document.querySelector('#client-audio') && !media.paused
             && media.currentTime > position + .4 };
         });
         Object.assign(test, end);
         test.pass = test.steps.every(s => s.pass) && !test.errors.length && !end.removals && end.continuing && test.submissions === 2
+          && (!animate || (end.entries.length > 0 && end.entries.every(sample => sample.alpha === 1 && sample.centerError < 1)))
           && (material === 'glass' ? test.steps.some(s => s.ready) : test.steps.every(s => !s.ready));
       } catch (error) {
         test.errors.push(error.message.split('\n')[0].slice(0, 130));

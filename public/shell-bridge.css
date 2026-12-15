@@ -76,11 +76,22 @@ button.vote-progress > .vote-progress-fill {
   --dialog-slide-duration: 320ms;
   --dialog-slide-easing: cubic-bezier(.22, .72, .24, 1);
 }
+/* Center by layout. The compositor can otherwise interpolate from the
+   previous width while the new message is already on screen. */
+body.session-active #toast {
+  left: 0;
+  right: 0;
+  margin-inline: auto;
+  width: max-content;
+  transform: translateY(12px);
+}
+body.session-active #toast.visible {
+  transform: translateY(0);
+  transition-property: transform;
+}
 body.session-active.compact-music-ui #toast {
-  left: 50%;
   bottom: calc(158px + env(safe-area-inset-bottom, 0px));
   max-width: calc(100vw - 32px);
-  width: max-content;
   font-size: 12px;
   line-height: 1.7;
   z-index: 120;
