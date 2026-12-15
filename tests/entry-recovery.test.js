@@ -97,3 +97,13 @@ test('Android retains its native startup error and bundle rollback path', t => {
   assert.equal(retry(), null);
   assert.equal(scripts().length, 2);
 });
+
+test('the initial error fits within the page even when the normal stylesheets are missing', t => {
+  const { document, player, dispatch, retry } = page(t);
+  const styles = node => document.defaultView.getComputedStyle(node);
+  dispatch(player);
+  assert.equal(styles(document.querySelector('#entry-start main')).boxSizing, 'border-box');
+  assert.equal(styles(retry()).minHeight, '44px');
+  retry().click();
+  assert.equal(document.querySelector('#entry-start style'), null, 'fallback styles end with the message');
+});
