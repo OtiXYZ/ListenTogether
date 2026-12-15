@@ -627,6 +627,77 @@ test('returning to a buffered background restart does not seek for the restart c
   });
 });
 
+test('a second room seek keeps the original drain window after a stalled range returns', async t => {
+  for (const scenario of ['follow', 'delayed', 'pause', 'cancel']) {
+    await t.test(scenario, async t => {
+      const client = new FakeClient({ playing: true, connected: true, playbackVersion: 2, clockTrusted: true,
+        joinedRoomId: 'room', expectedPosition: 10 });
+      const audio = new FakeAudio();
+      const ranges = end => ({ length: 1, start: () => 0, end: () => end });
+      audio.networkState = 2;
+      audio.readyState = 4;
+      audio.buffered = ranges(12);
+      let now = 0;
+      const player = new AudioPlayer(client, { audio, syncInterval: 0, storage: null, monotonicNow: () => now });
+      t.after(() => player.destroy());
+      await flush();
+      audio.dispatchEvent(new Event('stalled'));
+      // Control grace expires while the old position is still playable.
+      now = 5000;
+      audio.currentTime = 11.34;
+      audio.dispatchEvent(new Event('timeupdate'));
+      client.emit({ connected: false });
+      assert.equal(audio.paused, true);
+      now = 9000;
+      client.emit({ connected: true, expectedPosition: 38, playbackVersion: 3 });
+      await flush();
+      assert.equal(audio.currentTime, 38);
+      audio.seeking = true;
+      audio.dispatchEvent(new Event('playing'));
+      audio.dispatchEvent(new Event('seeking'));
+      now += 2700;
+      client.state.expectedPosition = 40.7;
+      audio.networkState = 1;
+      audio.buffered = ranges(54);
+      audio.dispatchEvent(new Event('progress'));
+      audio.seeking = false;
+      audio.dispatchEvent(new Event('seeked'));
+      assert.equal(audio.currentTime, 40.7, 'catch up to the moving target');
+      audio.seeking = true;
+      audio.dispatchEvent(new Event('seeking'));
+      const delay = scenario === 'delayed' ? 730 : 50;
+      now += delay;
+      audio.seeking = false;
+      audio.dispatchEvent(new Event('seeked'));
+      now += 850;
+      audio.currentTime = 41.35;
+      client.emit({ expectedPosition: 41.55 + delay / 1000, volume: .6 });
+      assert.equal(audio.volume, 0, 'a correction must not unmute the pre-disconnect samples');
+      assert.equal(player.getStatus().resumingRoom, true);
+      if (scenario === 'pause') {
+        client.emit({ localRoomPaused: true });
+        now += 2500;
+        player._checkStall();
+        assert.equal(audio.paused, true);
+        assert.equal(audio.volume, 0);
+      } else if (scenario === 'cancel') {
+        client.emit({ playing: false, playbackVersion: 4 });
+        assert.equal(audio.paused, true);
+        assert.equal(audio.volume, .6);
+      } else {
+        // More than 1.65 s from the first landing, even if the second was slow.
+        now += 950 - delay;
+        audio.currentTime += (950 - delay) / 1000;
+        client.emit({ expectedPosition: 42.5 });
+        assert.equal(player.getStatus().state, 'playing');
+        assert.equal(audio.volume, .6);
+        assert.equal(audio.paused, false);
+      }
+      assert.deepEqual(client.calls.map(([kind]) => kind), ['resolve']);
+    });
+  }
+});
+
 test('an exhausted room decoder can report seeked before receiving the new range', async t => {
   for (const scenario of ['empty', 'timestamp', 'filled', 'unknown', 'volume', 'mute', 'pause', 'skip', 'solo']) {
     await t.test(scenario, async t => {

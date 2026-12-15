@@ -666,8 +666,10 @@ export class AudioPlayer {
     if (seek.suppressUntil !== 'drain') return false;
     // A native decoder can still drain audio queued before this seek.
     // Let the old block drain, then reapply the user's latest volume.
-    const since = this._monotonicNow() - (seek.landedAt ?? seek.now);
-    if (seek.roomResume || seek.queuedOutput) return since < ACTIVE_SEEK_DRAIN_MS;
+    const now = this._monotonicNow();
+    const since = now - (seek.landedAt ?? seek.now);
+    if (seek.queuedOutput) return since < ACTIVE_SEEK_DRAIN_MS;
+    if (seek.roomResume && now - (seek.resumeLandedAt ?? seek.landedAt ?? seek.now) < ACTIVE_SEEK_DRAIN_MS) return true;
     return (this._intentSeek === seek && since < MAX_SEEK_RANGE_WAIT_MS) || (moved < .42 && since < 520);
   }
 
@@ -1686,7 +1688,16 @@ export class AudioPlayer {
       const awayFromEnd = !Number.isFinite(duration) || duration - seek.target > .25;
       const resume = state.playing && awayFromEnd && this._resumingRoomOutput(state, seek.target);
       if (resume || (state.playing && awayFromEnd && (missing || this._seekWait || completedSeek))) {
-        seek.suppressUntil = this._seekWait?.suppressUntil;
+        const pending = this._seekWait;
+        seek.suppressUntil = pending?.suppressUntil;
+        // A delayed range can land so far behind that we seek again immediately.
+        // Preserve the original drain window through that correction. Do not
+        // restart it on each tick or reuse it for a new playback command.
+        if (!resume && pending?.roomResume && pending.suppressUntil === 'drain'
+          && pending.media === this.audio && pending.generation === this._generation && pending.key === seek.key) {
+          seek.roomResume = true;
+          seek.resumeLandedAt = pending.resumeLandedAt ?? pending.landedAt;
+        }
         // Carry the risk through the follow-up seek to the moving target.
         // A normal buffered jump or native waiting decoder never enters
         // the 'drain' branch, even if it played before the seek.
