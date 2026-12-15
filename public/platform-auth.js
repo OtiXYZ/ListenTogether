@@ -136,6 +136,30 @@ const pngDataURL = value => typeof value === 'string' && value.length <= 1_500_0
   && /^data:image\/png;base64,[A-Za-z0-9+/=\r\n]+$/.test(value) ? value : null;
 const QR_POLL_TIMEOUT = 32_000;
 
+function netEaseVerificationPanel(flow, verificationUrl, mobile, connected) {
+  const canQuery = verificationUrl && !flow.captchaId;
+  const checking = canQuery && flow.checkingVerification;
+  const detail = flow.captchaId ? flow.verificationMessage || '请使用网易云官方组件完成人工安全验证。'
+    : !canQuery ? (mobile ? '网易云限制了本次扫码授权，目前没有可用的官方验证入口。' : '网易云没有提供可用的官方验证入口。')
+    : checking ? '正在向网易云查询登录状态…'
+    : flow.verificationPending && !flow.error ? '网易云尚未确认本次登录。'
+    : '网易云要求额外安全验证。';
+  const hint = flow.captchaId ? '请在官方组件中完成验证，最终登录结果以平台确认为准。'
+    : canQuery ? '在网易云官方页面完成验证后，回到当前同频标签页查询登录状态。'
+    : connected ? '原账号仍已连接。取消本次连接后，可稍后重新扫码。'
+    : '请取消本次连接，稍后再扫码。';
+  return `<div class="pa-verification-panel">
+    <p class="pa-card-placeholder" role="status">${escape(detail)}</p>
+    ${flow.captchaId ? `<div class="pa-captcha-host" data-pa-captcha="netease"></div>
+      <button class="pa-button" type="button" data-pa-action="challenge" data-pa-platform="netease" ${flow.challengeBusy ? 'disabled' : ''}>${flow.challengeBusy ? '正在等待你完成验证…' : '开始安全验证'}</button>` : ''}
+    ${verificationUrl ? `<a class="pa-button pa-button-outline" href="${escape(verificationUrl)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">打开网易云安全验证</a>` : ''}
+    <p class="pa-scan-hint">${hint}</p>
+    ${flow.error ? `<p class="pa-card-error" role="status">${escape(flow.error)}</p>` : ''}
+    ${canQuery ? `<button class="pa-button" type="button" data-pa-action="continue" data-pa-platform="netease"${checking ? ' aria-disabled="true" aria-busy="true"' : ''}>${checking ? '正在查询…' : '查询登录状态'}</button>` : ''}
+    <button class="pa-text-button" type="button" data-pa-action="cancel" data-pa-platform="netease">取消连接</button>
+  </div>`;
+}
+
 /** Login flow state is short-lived in memory and belongs to the current room session. */
 export class PlatformAuthSession {
   constructor({ request = apiRequest, onConnected, onDisconnected, onError, deviceToken = null, challenge = null, browserConnect = requestNetEaseBrowserBridge, clock = Date.now,
@@ -433,9 +457,18 @@ export class PlatformAuthSession {
     // and reopens. Cancellation and logout invalidate the attempt serial.
     const current = () => this.active && !this.destroyed && serial === runtime.serial && (platform === 'qq' || scope === this.scope);
     runtime.polling = serial;
+    // A manual check must stay distinguishable from a new scan and from
+    // confirmation. Preserve the original expiry and the single active poll.
+    const manual = flow.state === 'verification_required' && Boolean(flow.verificationUrl) && !flow.captchaId;
+    const checking = manual ? { ...flow, checkingVerification: true, error: '' } : null;
     let pollController;
     let pollDeadline;
     try {
+      if (checking) {
+        this.flows[platform] = checking;
+        this.emit();
+        if (!current()) return;
+      }
       if (platform === 'netease' && this.requiresBrowserContext[platform] === false && secureCaptcha !== undefined) throw Object.assign(new Error('本次登录不支持网页安全验证，请在平台提供的官方页面操作。'), { code: 'NETEASE_CAPTCHA_NOT_SUPPORTED', status: 422, localSdkError: true });
       if (secureCaptcha !== undefined && !isCaptchaValidate(secureCaptcha)) throw Object.assign(new Error('官方安全验证结果无效，请重新验证。'), { code: 'NETEASE_CAPTCHA_VALIDATE_INVALID', status: 422, localSdkError: true });
       const body = await this.requestBody(platform, { flowId: flow.flowId, ...(secureCaptcha === undefined ? {} : { secureCaptcha }) }, runtime.contextController?.signal);
@@ -470,6 +503,7 @@ export class PlatformAuthSession {
         this.flows[platform] = {
           ...flow, state: 'verification_required', error: '',
           verificationUrl: officialVerificationURL(platform, result.verificationUrl),
+          verificationPending: manual,
           verificationMessage: typeof result.message === 'string' ? result.message.slice(0, 400) : '网易云要求先完成人工安全验证，请在官方页面操作后再继续查询。',
           captchaId: this.requiresBrowserContext[platform] !== false && typeof result.captchaId === 'string' && /^[a-f0-9]{32}$/i.test(result.captchaId) ? result.captchaId : null,
           challengeBusy: false,
@@ -513,7 +547,7 @@ export class PlatformAuthSession {
       }
       const message = `${publicMessage}${manualVerification ? '（可稍后手动继续查询）' : '（稍后自动重试）'}`;
       this.flows[platform] = { ...flow, error: message };
-      if (flow.error !== message) this.emit();
+      if (checking || flow.error !== message) this.emit();
       if (!manualVerification) {
         const step = interrupted ? runtime.interruptions : rateLimited ? runtime.rateLimits : runtime.failures;
         this.schedule(platform, serial, Math.min(8000, this.pollInterval * 2 ** Math.min(Math.max(0, step - 1), 2)));
@@ -522,6 +556,10 @@ export class PlatformAuthSession {
       if (pollDeadline !== undefined) this.clearTimer(pollDeadline);
       if (runtime.pollController === pollController) runtime.pollController = null;
       if (runtime.polling === serial) runtime.polling = null;
+      if (checking && this.flows[platform] === checking) {
+        this.flows[platform] = flow;
+        if (current()) this.emit();
+      }
     }
   }
 
@@ -839,13 +877,8 @@ export class PlatformAuth {
       ? (mobileNetEase ? '已扫码，请在网易云音乐 App 确认后返回' : '已扫码，请在手机官方页面确认')
       : `打开${SCANNERS[platform]}扫一扫`;
     const qr = scanning ? `<div class="pa-qr-panel"><div class="pa-qr-frame" data-pa-qr="${platform}">${qrImage ? `<img src="${qrImage}" width="216" height="216" alt="${NAMES[platform]}登录二维码"/>` : '<span class="pa-qr-placeholder">正在绘制二维码…</span>'}</div><p class="pa-qr-state" role="status">${scanState}</p>${flow.error ? `<p class="pa-card-error" role="status">${escape(flow.error)}</p>` : ''}<p class="pa-scan-hint">${scanHint}</p>${mobileNetEase ? '<button class="pa-button pa-button-outline" type="button" data-pa-action="poll-qr" data-pa-platform="netease">查询扫码状态</button><p class="pa-scan-hint" role="status" data-pa-poll-feedback></p>' : ''}<button class="pa-text-button" type="button" data-pa-action="cancel" data-pa-platform="${platform}">取消扫码</button></div>` : '';
-    const verificationDetail = flow.captchaId || verificationUrl
-      ? flow.verificationMessage || '请使用网易云官方组件完成人工安全验证。'
-      : mobileNetEase ? '网易云限制了本次扫码授权。' : '网易云限制了本次登录，当前没有可用的官方验证入口。';
-    const verificationHint = !mobileNetEase || flow.captchaId
-      ? '验证由你本人在官方组件中完成，验证后平台仍可能拒绝登录。'
-      : verificationUrl ? '在网易云官方页面完成验证后，回到当前同频标签页查询登录状态。' : '';
-    const verificationPanel = verification ? `<div class="pa-verification-panel"><p class="pa-card-placeholder" role="status">${escape(verificationDetail)}</p>${flow.captchaId ? `<div class="pa-captcha-host" data-pa-captcha="${platform}" style="width:100%;max-width:320px;margin:auto"></div><button class="pa-button" type="button" data-pa-action="challenge" data-pa-platform="${platform}" ${flow.challengeBusy ? 'disabled' : ''}>${flow.challengeBusy ? '正在等待你完成验证…' : '开始安全验证'}</button>` : ''}${verificationUrl ? `<a class="pa-button pa-button-outline" style="margin-top:12px" href="${escape(verificationUrl)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">打开网易云安全验证</a>` : !flow.captchaId ? `<p class="pa-card-error">${mobileNetEase ? '这次没有可用的官方验证入口。可取消连接，稍后重新扫码，或先连接 QQ 音乐。' : '平台没有提供可用的官方验证入口，请稍后重试，或先连接 QQ 音乐。'}</p>` : ''}${verificationHint ? `<p class="pa-scan-hint" style="margin-top:10px">${verificationHint}</p>` : ''}${flow.error ? `<p class="pa-card-error" role="status">${escape(flow.error)}</p>` : ''}${!flow.captchaId && verificationUrl ? `<button class="pa-button" type="button" data-pa-action="continue" data-pa-platform="${platform}" style="margin-top:12px">查询登录状态</button>` : ''}<button class="pa-text-button" type="button" data-pa-action="cancel" data-pa-platform="${platform}">取消连接</button></div>` : '';
+    const verificationPanel = verification && platform === 'netease'
+      ? netEaseVerificationPanel(flow, verificationUrl, mobileNetEase, connected) : '';
     let action = '';
     if (state.loading) action = '<div class="pa-card-placeholder">正在读取连接状态…</div>';
     else if (connected) {
@@ -893,7 +926,7 @@ export class PlatformAuth {
       return;
     }
     event.stopPropagation();
-    if (button.disabled) return;
+    if (button.disabled || button.getAttribute?.('aria-disabled') === 'true') return;
     const { paAction: action, paPlatform: platform } = button.dataset;
     if (action === 'close') void dismissDialog(this.dialog);
     else if (action === 'refresh') this.manager.open();
