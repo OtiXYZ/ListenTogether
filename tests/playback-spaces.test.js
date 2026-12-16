@@ -1283,6 +1283,8 @@ test('a short solo listen is confirmed whichever end request completes first', a
     { name: 'rounded', duration: 5540, lead: 6 },
     { name: 'exact', duration: null, lead: 232 },
     { name: 'rounded to the same millisecond', duration: 6000, lead: 147 },
+    { name: 'too late for a gradual correction', duration: null, lead: 413 },
+    { name: 'rounded with a moving clock', duration: 5540, lead: 274 },
   ];
   for (const { name, duration, lead } of cases) for (const order of ['history', 'ended']) {
     await t.test(name + ' / ' + order, { timeout: 5000 }, async t => {
@@ -1353,7 +1355,7 @@ test('a solo decoder a few milliseconds ahead waits outside the writer and honor
       const event = { action: 'ended', ...intent(active), decoderEnd: true };
       const duration = first.duration * 1000;
       if (mode === 'rounded') event.decodedDurationMs = duration - 460;
-      const lead = mode === 'limit' ? 270 : 6;
+      const lead = mode === 'limit' ? 550 : 6;
       f.advance((event.decodedDurationMs ?? duration) - lead);
       const timer = Promise.withResolvers();
       const schedule = t.mock.method(globalThis, 'setTimeout', (resume, ms) => timer.resolve({ resume, ms }));
@@ -1421,9 +1423,9 @@ test('long leads, incomplete intents and other devices cannot park a solo end', 
   const active = (await send({ action: 'play', ...intent(staged), decoderEnd: true })).data.room;
   const end = { action: 'ended', ...intent(active), decoderEnd: true };
   const timer = t.mock.method(globalThis, 'setTimeout', resume => resume());
-  f.advance(first.duration * 1000 - 271);
+  f.advance(first.duration * 1000 - 551);
   assert.equal((await send(end)).data.error.code, 'not-ended');
-  f.advance(270);
+  f.advance(550);
   for (const change of [
     { currentId: undefined }, { playbackVersion: undefined, revision: active.revision },
     { decoderEnd: 'true' }, { decoderEnd: false }, { decodedDurationMs: 1 }, { decodedDurationMs: '123' },
