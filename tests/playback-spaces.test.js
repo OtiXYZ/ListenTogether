@@ -1239,7 +1239,7 @@ test('only an opted-in active solo decoder can finish its tail before a read adv
   });
 });
 
-async function roundedSoloEnd(t) {
+async function roundedSoloEnd(t, duration = 5540) {
   const first = { ...ownTrack, duration: 6 };
   const second = STARTER_TRACKS[0];
   const f = await fixture(t, { playlist: { platform: 'netease', id: '321', title: '取整', tracks: [first, second], total: 2 } });
@@ -1250,8 +1250,9 @@ async function roundedSoloEnd(t) {
   const staged = (await send({ action: 'select', trackId: first.id })).data.room;
   await send({ action: 'enqueue', trackId: second.id });
   const active = (await send({ action: 'play', ...intent(staged), decoderEnd: true })).data.room;
-  const event = { action: 'ended', ...intent(active), decoderEnd: true, decodedDurationMs: 5540 };
-  const history = { trackId: first.id, playbackVersion: active.playbackVersion, decodedDurationMs: 5540 };
+  const decodedDurationMs = duration ?? undefined;
+  const event = { action: 'ended', ...intent(active), decoderEnd: true, decodedDurationMs };
+  const history = { trackId: first.id, playbackVersion: active.playbackVersion, decodedDurationMs };
   const record = () => f.request('/api/history' + scope, owner, history);
   return { f, owner, second, scope, send, active, event, record };
 }
@@ -1277,35 +1278,42 @@ test('only the current solo output may finish within the exact rounded catalogue
   assert.equal((await record()).data.soloListenVersion, active.playbackVersion);
 });
 
-test('a short rounded solo listen is confirmed whichever end request completes first', async t => {
-  for (const order of ['history', 'ended']) await t.test(order, { timeout: 5000 }, async t => {
-    const { f, second, scope, owner, send, active, event, record } = await roundedSoloEnd(t);
-    const finish = () => send(event);
-    f.advance(5534);
-    const timers = [Promise.withResolvers(), Promise.withResolvers()];
-    let count = 0;
-    t.mock.method(globalThis, 'setTimeout', (resume, ms) => timers[count++].resolve({ resume, ms }));
-    const pending = {};
-    for (const [key, submit] of [['history', record], ['ended', finish]]) {
-      const timer = timers[count];
-      const job = submit();
-      const { resume, ms } = await Promise.race([timer.promise, job]);
-      assert.ok(ms >= 6 && ms <= 8);
-      pending[key] = { resume, job };
-    }
-    assert.equal((await f.request('/api/bootstrap' + scope, owner)).data.history.length, 0);
-    f.advance(8);
-    for (const key of order === 'history' ? ['history', 'ended'] : ['ended', 'history']) {
-      pending[key].resume();
-      const result = await pending[key].job;
-      assert.equal(result.status, 200);
-      if (key === 'history') assert.equal(result.data.soloListenVersion, active.playbackVersion);
-      else assert.equal(result.data.room.current.id, second.id);
-    }
-    assert.equal((await record()).data.soloListenVersion, active.playbackVersion);
-    assert.equal((await f.request('/api/bootstrap' + scope, owner)).data.history.length, 1);
-    assert.equal(count, 2);
-  });
+test('a short solo listen is confirmed whichever end request completes first', async t => {
+  const cases = [
+    { name: 'rounded', duration: 5540, lead: 6 },
+    { name: 'exact', duration: null, lead: 232 },
+    { name: 'rounded to the same millisecond', duration: 6000, lead: 147 },
+  ];
+  for (const { name, duration, lead } of cases) for (const order of ['history', 'ended']) {
+    await t.test(name + ' / ' + order, { timeout: 5000 }, async t => {
+      const { f, second, scope, owner, send, active, event, record } = await roundedSoloEnd(t, duration);
+      const finish = () => send(event);
+      f.advance((duration ?? 6000) - lead);
+      const timers = [Promise.withResolvers(), Promise.withResolvers()];
+      let count = 0;
+      t.mock.method(globalThis, 'setTimeout', (resume, ms) => timers[count++].resolve({ resume, ms }));
+      const pending = {};
+      for (const [key, submit] of [['history', record], ['ended', finish]]) {
+        const timer = timers[count];
+        const job = submit();
+        const { resume, ms } = await Promise.race([timer.promise, job]);
+        assert.ok(ms >= lead && ms <= lead + 2);
+        pending[key] = { resume, job };
+      }
+      assert.equal((await f.request('/api/bootstrap' + scope, owner)).data.history.length, 0);
+      f.advance(lead + 2);
+      for (const key of order === 'history' ? ['history', 'ended'] : ['ended', 'history']) {
+        pending[key].resume();
+        const result = await pending[key].job;
+        assert.equal(result.status, 200);
+        if (key === 'history') assert.equal(result.data.soloListenVersion, active.playbackVersion);
+        else assert.equal(result.data.room.current.id, second.id);
+      }
+      assert.equal((await record()).data.soloListenVersion, active.playbackVersion);
+      assert.equal((await f.request('/api/bootstrap' + scope, owner)).data.history.length, 1);
+      assert.equal(count, 2);
+    });
+  }
 });
 
 test('two simultaneous solo decoder ends only advance one generation', { timeout: 5000 }, async t => {
@@ -1318,7 +1326,8 @@ test('two simultaneous solo decoder ends only advance one generation', { timeout
     if (timers.length === 2) ready.resolve();
   });
   const pair = [send(event), send(event)];
-  await ready.promise;
+  await Promise.race([ready.promise, ...pair]);
+  assert.equal(timers.length, 2);
   f.advance(8);
   timers.forEach(resume => resume());
   const results = await Promise.all(pair);
@@ -1344,7 +1353,7 @@ test('a solo decoder a few milliseconds ahead waits outside the writer and honor
       const event = { action: 'ended', ...intent(active), decoderEnd: true };
       const duration = first.duration * 1000;
       if (mode === 'rounded') event.decodedDurationMs = duration - 460;
-      const lead = mode === 'limit' ? 100 : 6;
+      const lead = mode === 'limit' ? 270 : 6;
       f.advance((event.decodedDurationMs ?? duration) - lead);
       const timer = Promise.withResolvers();
       const schedule = t.mock.method(globalThis, 'setTimeout', (resume, ms) => timer.resolve({ resume, ms }));
@@ -1412,9 +1421,9 @@ test('long leads, incomplete intents and other devices cannot park a solo end', 
   const active = (await send({ action: 'play', ...intent(staged), decoderEnd: true })).data.room;
   const end = { action: 'ended', ...intent(active), decoderEnd: true };
   const timer = t.mock.method(globalThis, 'setTimeout', resume => resume());
-  f.advance(first.duration * 1000 - 101);
+  f.advance(first.duration * 1000 - 271);
   assert.equal((await send(end)).data.error.code, 'not-ended');
-  f.advance(100);
+  f.advance(270);
   for (const change of [
     { currentId: undefined }, { playbackVersion: undefined, revision: active.revision },
     { decoderEnd: 'true' }, { decoderEnd: false }, { decodedDurationMs: 1 }, { decodedDurationMs: '123' },

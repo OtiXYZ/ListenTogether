@@ -98,7 +98,9 @@ const TRANSITION_TIMEOUT_MS = 8_000;
 const TRANSITION_LEAD_MS = 750;
 const SOLO_READY_LEAD_MS = 200;
 const SOLO_DECODER_TAIL_MS = 1800;
-const SOLO_DECODER_LEAD_MS = 100;
+// Cover the normal steady-state range where PlaybackDrift leaves the
+// decoder running at 1x. Larger discrepancies still use clock reconciliation.
+const SOLO_DECODER_LEAD_MS = 270;
 const HISTORY_REQUEST_MS = 10_000;
 const ROOM_NETWORK_HEADER = 'X-Tongpin-Room-Network';
 
@@ -1268,7 +1270,9 @@ function soloDecoderDuration(state, data, sidHash, device) {
   if (!Object.hasOwn(data, 'decodedDurationMs')) return state.current.duration;
   if (!Number.isSafeInteger(data.decodedDurationMs)) return null;
   const seconds = data.decodedDurationMs / 1000;
-  return seconds > 0 && seconds < state.current.duration && Math.round(seconds) === state.current.duration ? seconds : null;
+  // Rounding a slightly shorter media duration to milliseconds can also
+  // produce the exact catalogue value. It must still wait for that value.
+  return seconds > 0 && seconds <= state.current.duration && Math.round(seconds) === state.current.duration ? seconds : null;
 }
 
 function reachedRoundedEnd(state, data, sidHash, device, now) {
@@ -1277,7 +1281,7 @@ function reachedRoundedEnd(state, data, sidHash, device, now) {
   return seconds !== null && elapsed(state, now) >= seconds;
 }
 
-// The media clock can finish a few milliseconds ahead of the server.
+// The media clock can finish slightly ahead of the server.
 // A rejected end is never resent. It would otherwise cost the decoder
 // tail plus the next room read. Wait once, outside the shared writer,
 // then run the original command with fresh session, output and intent checks.
@@ -2825,11 +2829,9 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         const data = await body(request);
         if (url.searchParams.get('space') === 'solo' && scope.kind === 'solo'
             && Number.isSafeInteger(data.playbackVersion) && data.playbackVersion >= 0) {
-          // A short rounded track may send its listen before its end command.
-          // Verify it at the same deadline without counting the clock alone.
-          if (device && Number.isSafeInteger(data.decodedDurationMs)) {
-            await waitForSoloEnd(env.DB, scope.id, data.trackId, data, session.sidHash, device, now);
-          }
+          // A short track may send its listen before its end command.
+          // Verify both at the same deadline without counting the clock alone.
+          if (device) await waitForSoloEnd(env.DB, scope.id, data.trackId, data, session.sidHash, device, now);
           const recorded = await serializeRoom(env.DB, async () => {
             const moment = now();
             const owner = await authenticate(request, env, moment, { touchPresence: false });
