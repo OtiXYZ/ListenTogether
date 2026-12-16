@@ -98,6 +98,7 @@ const TRANSITION_TIMEOUT_MS = 8_000;
 const TRANSITION_LEAD_MS = 750;
 const SOLO_READY_LEAD_MS = 200;
 const SOLO_DECODER_TAIL_MS = 1800;
+const SOLO_DECODER_LEAD_MS = 100;
 const HISTORY_REQUEST_MS = 10_000;
 const ROOM_NETWORK_HEADER = 'X-Tongpin-Room-Network';
 
@@ -1260,13 +1261,35 @@ async function mutateLibrary(db, username, key, transform) {
 // Providers round their duration to whole seconds. A genuine decoder end
 // may precede that value by up to half a second. Do not spend the tail
 // allowance waiting for data the active solo output has already rendered.
-function reachedRoundedEnd(state, data, sidHash, device, now) {
-  if (!Number.isSafeInteger(data.decodedDurationMs) || !state.current || !state.playing || !state.soloPlayback
+function soloDecoderDuration(state, data, sidHash, device) {
+  if (!state.current || !state.playing || !state.soloPlayback
       || state.soloDevice?.decoderEnd !== true || !ownsSoloOutput(state.soloDevice, sidHash, device)
-      || data.playbackVersion !== state.playbackVersion) return false;
+      || data.playbackVersion !== state.playbackVersion) return null;
+  if (!Object.hasOwn(data, 'decodedDurationMs')) return state.current.duration;
+  if (!Number.isSafeInteger(data.decodedDurationMs)) return null;
   const seconds = data.decodedDurationMs / 1000;
-  return seconds > 0 && seconds < state.current.duration && Math.round(seconds) === state.current.duration
-    && elapsed(state, now) >= seconds;
+  return seconds > 0 && seconds < state.current.duration && Math.round(seconds) === state.current.duration ? seconds : null;
+}
+
+function reachedRoundedEnd(state, data, sidHash, device, now) {
+  if (!Object.hasOwn(data, 'decodedDurationMs')) return false;
+  const seconds = soloDecoderDuration(state, data, sidHash, device);
+  return seconds !== null && elapsed(state, now) >= seconds;
+}
+
+// The media clock can finish a few milliseconds ahead of the server.
+// A rejected end is never resent. It would otherwise cost the decoder
+// tail plus the next room read. Wait once, outside the shared writer,
+// then run the original command with fresh session, output and intent checks.
+async function waitForSoloEnd(db, id, trackId, data, sidHash, device, clock) {
+  const { state } = await roomRow(db, clock(), { id, initialize: false });
+  if (state.current?.id !== trackId || state.transitionStartedAt != null) return;
+  const seconds = soloDecoderDuration(state, data, sidHash, device);
+  if (!(seconds > 0)) return;
+  const remaining = state.updatedAt + (seconds - state.position) * 1000 - clock();
+  if (remaining > 0 && remaining <= SOLO_DECODER_LEAD_MS) {
+    await new Promise(resolve => setTimeout(resolve, Math.ceil(remaining) + 1));
+  }
 }
 
 function confirmedSoloEnd(state, data, sidHash, device, now) {
@@ -2629,11 +2652,17 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
           const source = await versionAudio(env, session, verifiedReplacement, parseRequestedQuality(data.quality), request.signal, replacementCookie);
           if (source?.kind !== 'full') bad('song-version-unavailable', '这个来源暂时没有完整音源。', 422);
         }
+        const soloDecoderEnd = data.action === 'ended' && data.decoderEnd === true && device && url.searchParams.get('space') === 'solo';
+        if (soloDecoderEnd) {
+          const space = await resolveSpace(time, session, { touchPresence: false, passivePresence: true });
+          await waitForSoloEnd(env.DB, space.id, data.currentId, data, session.sidHash, device, now);
+        }
         // One writer per process avoids a burst of listeners exhausting CAS
         // retries. CAS still protects against an external writer. Recheck the
         // session and presence when this operation actually reaches the queue.
         const result = await serializeRoom(env.DB, async () => {
           const currentTime = now();
+          if (soloDecoderEnd && request.signal.aborted) bad('request-cancelled', '请求已取消。', 499);
           const currentSession = await authenticate(request, env, currentTime, { touchPresence });
           const space = await resolveSpace(currentTime, currentSession);
           if (verifiedReplacement && (request.signal.aborted || currentSession.sidHash !== session.sidHash ||
@@ -2796,6 +2825,11 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         const data = await body(request);
         if (url.searchParams.get('space') === 'solo' && scope.kind === 'solo'
             && Number.isSafeInteger(data.playbackVersion) && data.playbackVersion >= 0) {
+          // A short rounded track may send its listen before its end command.
+          // Verify it at the same deadline without counting the clock alone.
+          if (device && Number.isSafeInteger(data.decodedDurationMs)) {
+            await waitForSoloEnd(env.DB, scope.id, data.trackId, data, session.sidHash, device, now);
+          }
           const recorded = await serializeRoom(env.DB, async () => {
             const moment = now();
             const owner = await authenticate(request, env, moment, { touchPresence: false });
