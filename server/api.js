@@ -98,9 +98,10 @@ const TRANSITION_TIMEOUT_MS = 8_000;
 const TRANSITION_LEAD_MS = 750;
 const SOLO_READY_LEAD_MS = 200;
 const SOLO_DECODER_TAIL_MS = 1800;
-// Cover the normal steady-state range where PlaybackDrift leaves the
-// decoder running at 1x. Larger discrepancies still use clock reconciliation.
-const SOLO_DECODER_LEAD_MS = 270;
+// PlaybackDrift only seeks a buffered decoder above .55 s. Below that
+// threshold a 2% rate correction may not catch up before the last frame.
+// Bound how long to hold a valid end request, never how early to accept it.
+const SOLO_DECODER_LEAD_MS = 550;
 const HISTORY_REQUEST_MS = 10_000;
 const ROOM_NETWORK_HEADER = 'X-Tongpin-Room-Network';
 
