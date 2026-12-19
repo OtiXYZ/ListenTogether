@@ -181,6 +181,7 @@ export class PlatformAuthSession {
     this.accounts = Object.fromEntries(PLATFORMS.map(platform => [platform, { connected: false }]));
     this.support = { netease: false, qq: false, bilibili: false };
     this.requiresBrowserContext = defaultBrowserContext();
+    this.neteaseWebQR = false;
     this.flows = Object.fromEntries(PLATFORMS.map(platform => [platform, emptyFlow()]));
     this.runtime = Object.fromEntries(PLATFORMS.map(platform => [platform, { serial: 0, timer: null, expiryTimer: null, polling: null, pollController: null, failures: 0, interruptions: 0, rateLimits: 0, contextController: null, challengePending: false }]));
     this.pollingPaused = false;
@@ -191,7 +192,7 @@ export class PlatformAuthSession {
     this.scope = 0;
   }
 
-  getState() { return clone({ accounts: this.accounts, support: this.support, requiresBrowserContext: this.requiresBrowserContext, browserBridge: this.browserBridge, flows: this.flows, loading: this.loading, loadError: this.loadError }); }
+  getState() { return clone({ accounts: this.accounts, support: this.support, neteaseWebQR: this.neteaseWebQR, requiresBrowserContext: this.requiresBrowserContext, browserBridge: this.browserBridge, flows: this.flows, loading: this.loading, loadError: this.loadError }); }
   subscribe(listener) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
   emit() { if (!this.destroyed) for (const listener of this.listeners) listener(this.getState()); }
   valid(platform) { if (!PLATFORMS.includes(platform)) throw new Error('未知音乐平台。'); }
@@ -203,8 +204,12 @@ export class PlatformAuthSession {
     this.runtime[platform].challengePending = false;
   }
 
+  needsDeviceContext(platform) {
+    return platform === 'netease' && (this.flows.netease.webQR === true || this.requiresBrowserContext.netease !== false);
+  }
+
   async requestBody(platform, body, signal) {
-    if (platform !== 'netease' || this.requiresBrowserContext[platform] === false || !this.deviceToken) return body;
+    if (!this.needsDeviceContext(platform) || !this.deviceToken) return body;
     const token = await this.deviceToken({ signal });
     signal?.throwIfAborted();
     if (!isDeviceToken(token)) throw Object.assign(new Error('网易云官方设备组件未返回有效结果，无法继续登录。'), { code: 'NETEASE_DEVICE_TOKEN_INVALID', status: 422, localSdkError: true });
@@ -254,6 +259,7 @@ export class PlatformAuthSession {
     this.loadError = '';
     // Only this opening's server response may opt out of legacy SDK context.
     this.requiresBrowserContext = defaultBrowserContext();
+    this.neteaseWebQR = false;
     this.browserBridge = emptyBrowserBridge();
     if (this.flows.netease.state === 'browser_waiting') void this.cancel('netease');
     this.emit();
@@ -272,6 +278,8 @@ export class PlatformAuthSession {
         const required = data.requiresBrowserContext?.[platform];
         this.requiresBrowserContext[platform] = typeof required === 'boolean' ? required : platform === 'netease';
       }
+      this.neteaseWebQR = data.neteaseWebQR === true && this.support.netease
+        && typeof this.deviceToken === 'function' && !usesNativeMusicConnector();
       const bridge = data.browserBridge?.netease;
       if (bridge?.available === true && bridgeId(bridge.extensionId) && bridgeKey(bridge.keyId)) this.browserBridge = { netease: { available: true, extensionId: bridge.extensionId, keyId: bridge.keyId } };
     } catch (error) {
@@ -362,7 +370,7 @@ export class PlatformAuthSession {
     }
   }
 
-  async start(platform, { reconnect = false } = {}) {
+  async start(platform, { reconnect = false, standardScan = false } = {}) {
     this.valid(platform);
     const renewing = reconnect && (platform === 'netease' || platform === 'qq');
     if (!this.active || this.destroyed || this.loading || (this.accounts[platform].connected && !renewing)) return;
@@ -371,16 +379,19 @@ export class PlatformAuthSession {
       this.emit();
       return;
     }
-    await this.cancel(platform);
-    if (!this.active || this.destroyed) return;
     const runtime = this.runtime[platform];
-    const serial = ++runtime.serial;
     const scope = this.scope;
+    const canceling = this.cancel(platform);
+    const canceledSerial = runtime.serial;
+    await canceling;
+    if (!this.active || this.destroyed || scope !== this.scope || runtime.serial !== canceledSerial) return;
+    const webQR = platform === 'netease' && this.neteaseWebQR && !standardScan;
+    const serial = ++runtime.serial;
     runtime.contextController = new AbortController();
-    this.flows[platform] = { ...emptyFlow(), state: 'starting' };
+    this.flows[platform] = { ...emptyFlow(), state: 'starting', webQR };
     this.emit();
     try {
-      const body = await this.requestBody(platform, {}, runtime.contextController.signal);
+      const body = await this.requestBody(platform, webQR ? { webQR: true } : {}, runtime.contextController.signal);
       if (!this.active || this.destroyed || serial !== runtime.serial || scope !== this.scope) return;
       const result = await this.request(`/api/music-accounts/${platform}/login`, { method: 'POST', body });
       if (!this.active || this.destroyed || serial !== runtime.serial || scope !== this.scope) {
@@ -395,7 +406,7 @@ export class PlatformAuthSession {
         if (flowId) await this.cancelRemote(platform, flowId);
         throw new Error('平台暂时没有返回可用的登录二维码，请重试。');
       }
-      this.flows[platform] = { ...emptyFlow(), state: 'waiting', flowId, qrUrl, qrImage, expiresAt };
+      this.flows[platform] = { ...emptyFlow(), state: 'waiting', webQR, flowId, qrUrl, qrImage, expiresAt };
       if (expiresAt > this.clock()) { this.emit(); this.schedule(platform, serial); }
       else this.expireFlow(platform);
     } catch (error) {
@@ -469,7 +480,7 @@ export class PlatformAuthSession {
         this.emit();
         if (!current()) return;
       }
-      if (platform === 'netease' && this.requiresBrowserContext[platform] === false && secureCaptcha !== undefined) throw Object.assign(new Error('本次登录不支持网页安全验证，请在平台提供的官方页面操作。'), { code: 'NETEASE_CAPTCHA_NOT_SUPPORTED', status: 422, localSdkError: true });
+      if (platform === 'netease' && !this.needsDeviceContext(platform) && secureCaptcha !== undefined) throw Object.assign(new Error('本次登录不支持网页安全验证，请在平台提供的官方页面操作。'), { code: 'NETEASE_CAPTCHA_NOT_SUPPORTED', status: 422, localSdkError: true });
       if (secureCaptcha !== undefined && !isCaptchaValidate(secureCaptcha)) throw Object.assign(new Error('官方安全验证结果无效，请重新验证。'), { code: 'NETEASE_CAPTCHA_VALIDATE_INVALID', status: 422, localSdkError: true });
       const body = await this.requestBody(platform, { flowId: flow.flowId, ...(secureCaptcha === undefined ? {} : { secureCaptcha }) }, runtime.contextController?.signal);
       if (!current()) return;
@@ -505,7 +516,7 @@ export class PlatformAuthSession {
           verificationUrl: officialVerificationURL(platform, result.verificationUrl),
           verificationPending: manual,
           verificationMessage: typeof result.message === 'string' ? result.message.slice(0, 400) : '网易云要求先完成人工安全验证，请在官方页面操作后再继续查询。',
-          captchaId: this.requiresBrowserContext[platform] !== false && typeof result.captchaId === 'string' && /^[a-f0-9]{32}$/i.test(result.captchaId) ? result.captchaId : null,
+          captchaId: this.needsDeviceContext(platform) && typeof result.captchaId === 'string' && /^[a-f0-9]{32}$/i.test(result.captchaId) ? result.captchaId : null,
           challengeBusy: false,
         };
         this.emit();
@@ -569,7 +580,7 @@ export class PlatformAuthSession {
     const flow = this.flows[platform];
     if (!this.active || this.destroyed || runtime.challengePending || runtime.polling === runtime.serial || flow.state !== 'verification_required') return;
     if (this.clock() >= flow.expiresAt) { this.expireFlow(platform); return; }
-    if (this.requiresBrowserContext[platform] === false || !flow.captchaId || typeof this.challengeProvider !== 'function') {
+    if (!this.needsDeviceContext(platform) || !flow.captchaId || typeof this.challengeProvider !== 'function') {
       this.flows[platform] = { ...flow, error: '平台暂未提供可用的官方验证组件，请重新连接。' };
       this.emit();
       return;
@@ -629,6 +640,7 @@ export class PlatformAuthSession {
     this.active = keepQQ;
     this.loading = false;
     this.requiresBrowserContext = defaultBrowserContext();
+    this.neteaseWebQR = false;
     this.browserBridge = emptyBrowserBridge();
     ++this.scope;
     await Promise.allSettled(PLATFORMS.filter(platform => platform !== 'qq' || !keepQQ).map(platform => this.cancel(platform)));
@@ -661,12 +673,14 @@ export class PlatformAuth {
     this.dialog = document.createElement('dialog');
     this.dialog.className = 'platform-auth-dialog';
     this.dialog.setAttribute('aria-labelledby', 'platform-auth-title');
-    this.dialog.innerHTML = '<div class="pa-header"><div><span class="pa-eyebrow">在这里，连接你的音乐</span><h2 id="platform-auth-title">音乐账号</h2></div><button class="pa-icon-button" type="button" data-pa-action="close" aria-label="关闭音乐账号"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div><div class="pa-content"></div>';
+    this.dialog.innerHTML = '<div class="pa-header"><div><span class="pa-eyebrow">在这里，连接你的音乐</span><h2 id="platform-auth-title">音乐账号</h2></div><button class="pa-icon-button" type="button" data-pa-action="close" aria-label="关闭音乐账号"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div><div class="pa-scroll"><div class="pa-content"></div></div>';
+    // Keep the glass pane on the dialog. Only its contents should scroll.
+    this.scroll = this.dialog.querySelector('.pa-scroll');
     this.qqRecommendationPanel = document.createElement('section');
     this.qqRecommendationPanel.className = 'pa-qq-recommendation';
     this.qqRecommendationPanel.hidden = !this.onRecommendationAuthorization;
     this.qqRecommendationPanel.setAttribute('aria-labelledby', 'pa-qq-recommendation-title');
-    this.dialog.append(this.qqRecommendationPanel);
+    this.scroll.append(this.qqRecommendationPanel);
     document.body.append(this.dialog);
     this.onClick = event => this.handleClick(event);
     this.onRecommendationSubmit = event => {
@@ -714,6 +728,7 @@ export class PlatformAuth {
     if (!this.dialog.open) {
       const mobile = this.dialog.ownerDocument.body.classList.contains('compact-music-ui');
       openSlidingDialog(this.dialog, mobile ? 'bottom' : 'up');
+      this.scroll.scrollTop = 0;
     }
     if (this.onRecommendationAuthorization) void this.loadQQRecommendation();
     await this.manager.open();
@@ -836,6 +851,7 @@ export class PlatformAuth {
   render(state) {
     if (this.destroyed) return;
     const content = this.dialog.querySelector('.pa-content');
+    const previousCodes = new Set([...content.querySelectorAll('[data-pa-qr]')].map(node => node.dataset.paQr));
     const focus = content.contains(document.activeElement)
       ? document.activeElement.closest('[data-pa-action], [data-pa-focus-platform]')
       : null;
@@ -850,6 +866,18 @@ export class PlatformAuth {
       const heading = focusPlatform && content.querySelector(`[data-pa-focus-platform="${focusPlatform}"]`);
       (same || replacement || heading || this.dialog.querySelector('[data-pa-action="close"]'))?.focus({ preventScroll: true });
     }
+    // Only reveal a newly opened code. Polls must not drag a reader back
+    // after they have scrolled to the help text or another account.
+    if (this.dialog.open) {
+      const frame = [...content.querySelectorAll('[data-pa-qr]')].find(node => !previousCodes.has(node.dataset.paQr));
+      if (frame) {
+        const { top, bottom } = this.scroll.getBoundingClientRect();
+        const bounds = frame.getBoundingClientRect();
+        if (bounds.top < top || bounds.bottom > bottom) {
+          this.scroll.scrollTop += bounds.top - top - Math.max(0, (bottom - top - bounds.height) / 2);
+        }
+      }
+    }
     this.fillQRCodes(state);
   }
 
@@ -860,6 +888,7 @@ export class PlatformAuth {
     const scanning = ['waiting', 'scanned'].includes(flow.state);
     const verification = flow.state === 'verification_required';
     const browserWaiting = platform === 'netease' && flow.state === 'browser_waiting';
+    const webOption = platform === 'netease' && state.neteaseWebQR === true;
     const browserAvailable = platform === 'netease' && state.browserBridge?.netease?.available === true && canOfferNetEaseConnector();
     const active = scanning || verification || browserWaiting;
     const supported = state.support[platform];
@@ -871,7 +900,7 @@ export class PlatformAuth {
     const officialQRLink = !mobileNetEase && flow.qrUrl
       ? `<a href="${escape(flow.qrUrl)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">${officialQRLabel}</a>` : '';
     const scanHint = platform === 'netease'
-      ? `用另一台设备的网易云音乐 App 扫描此码并确认，再回到当前同频标签页。${officialQRLink ? `${officialQRLink}会显示同一次扫码请求。` : ''}`
+      ? `${flow.webQR ? '无需扩展。' : ''}用另一台设备的网易云音乐 App 扫描此码并确认，再回到当前同频标签页。${officialQRLink ? `${officialQRLink}会显示同一次扫码请求。` : ''}`
       : `可用另一台设备扫码${officialQRLink ? `，或${officialQRLink}` : ''}。${platform === 'qq' ? '在 QQ 确认后，同频会继续查询连接状态。' : ''}`;
     const scanState = flow.state === 'scanned'
       ? (mobileNetEase ? '已扫码，请在网易云音乐 App 确认后返回' : '已扫码，请在手机官方页面确认')
@@ -887,9 +916,18 @@ export class PlatformAuth {
       action = `<p class="pa-account-name">${escape(account.nickname || '已连接的音乐账号')}</p>${reconnect}<button type="button" class="pa-button pa-button-outline" data-pa-action="disconnect" data-pa-platform="${platform}" ${flow.state === 'disconnecting' ? 'disabled' : ''}>${flow.state === 'disconnecting' ? '正在断开…' : '断开连接'}</button>`;
     }
     else if (!supported) action = '<p class="pa-card-placeholder">当前环境暂不能发起此平台登录。</p>';
-    else if (!active) action = `<p class="pa-card-placeholder">${flow.state === 'expired' ? '重新生成二维码，再试一次。' : '扫码后，在手机官方页面确认。'}</p><button type="button" class="pa-button" data-pa-action="start" data-pa-platform="${platform}" ${flow.state === 'starting' ? 'disabled' : ''}>${flow.state === 'starting' ? '正在生成二维码…' : flow.state === 'expired' || flow.state === 'error' ? '重新获取二维码' : '扫码连接'}</button>`;
+    else if (!active) {
+      const hint = flow.state === 'expired' ? '二维码已过期，请重新获取。'
+        : webOption ? '用网易云音乐 App 扫码确认。如需验证，请按页面提示操作。' : '扫码后，在手机官方页面确认。';
+      const button = flow.state === 'starting' ? '正在生成二维码…'
+        : ['expired', 'error'].includes(flow.state) ? '重新获取二维码' : webOption ? '免插件扫码连接' : '扫码连接';
+      action = `<p class="pa-card-placeholder">${hint}</p><button type="button" class="pa-button" data-pa-action="start" data-pa-platform="${platform}" ${flow.state === 'starting' ? 'disabled' : ''}>${button}</button>`;
+    }
+    if (webOption && !state.loading && !active && !['starting', 'disconnecting'].includes(flow.state)) {
+      action += '<button class="pa-text-button pa-other-scan" type="button" data-pa-action="standard-scan" data-pa-platform="netease">改用普通扫码</button>';
+    }
     const browserPanel = browserWaiting ? `<div class="pa-qr-panel"><p class="pa-card-placeholder" role="status">请在连接器中确认，并在网易云官网完成登录。确认后将验证账号连接。</p><button class="pa-text-button" type="button" data-pa-action="cancel" data-pa-platform="netease">取消连接</button></div>` : '';
-    const browserAction = browserAvailable && !connected && !state.loading && !browserWaiting ? `<div class="pa-browser-connect"><button class="pa-button pa-button-outline" type="button" data-pa-action="browser-connect" data-pa-platform="netease">用浏览器扩展连接</button><p class="pa-scan-hint">在电脑 Edge 或 Chrome <a href="${escape(appPath('/netease-browser-bridge.zip'))}" download>下载网易云扩展</a>并安装，再到网易云官网登录。扩展只连接当前同频会话。</p></div>` : '';
+    const browserAction = browserAvailable && !connected && !state.loading && !browserWaiting && !(webOption && (active || flow.state === 'starting')) ? `<div class="pa-browser-connect"><button class="pa-button pa-button-outline" type="button" data-pa-action="browser-connect" data-pa-platform="netease">用浏览器扩展连接</button><p class="pa-scan-hint">在电脑 Edge 或 Chrome <a href="${escape(appPath('/netease-browser-bridge.zip'))}" download>下载网易云扩展</a>并安装，再到网易云官网登录。扩展只连接当前同频会话。</p></div>` : '';
     const isQQ = platform === 'qq';
     const recommendation = isQQ && this.onRecommendationAuthorization ? `<span class="pa-connection pa-qq-recommendation-status${this.qqRecommendation?.authorized && !this.qqRecommendationLoading ? ' pa-connected' : ''}" data-pa-qq-recommendation-status>每日 30 首 · ${this.qqRecommendationStatus()}</span>` : '';
     return `<section class="pa-card pa-card-${platform}"><div class="pa-card-header"><span class="pa-platform-mark" aria-hidden="true">${{ netease: '云', qq: 'Q', bilibili: 'B' }[platform]}</span><div><h3 tabindex="-1" data-pa-focus-platform="${platform}">${NAMES[platform]}</h3><span class="pa-connection${connected ? ' pa-connected' : ''}">${isQQ ? '播放 · ' : ''}${label}</span>${recommendation}</div></div>${action}${qr}${verificationPanel}${browserPanel}${browserAction}${!active && flow.error ? `<p class="pa-card-error" role="alert">${escape(flow.error)}</p>` : ''}</section>`;
@@ -897,13 +935,20 @@ export class PlatformAuth {
 
   async fillQRCodes(state) {
     const generation = ++this.qrGeneration;
-    for (const platform of PLATFORMS) {
+    const pending = PLATFORMS.filter(platform => {
       const flow = state.flows[platform];
-      if (!['waiting', 'scanned'].includes(flow.state) || flow.qrImage || !flow.qrUrl) continue;
+      return ['waiting', 'scanned'].includes(flow.state) && !flow.qrImage && flow.qrUrl;
+    });
+    for (const url of this.qrCache.keys()) {
+      if (!pending.some(platform => state.flows[platform].qrUrl === url)) this.qrCache.delete(url);
+    }
+    for (const platform of pending) {
+      const flow = state.flows[platform];
       try {
-        let encoded = this.qrCache.get(flow.qrUrl);
-        if (!encoded) { encoded = await this.encode(flow.qrUrl); if (!pngDataURL(encoded)) throw new Error('未能生成二维码，请重新获取。'); this.qrCache.set(flow.qrUrl, encoded); }
+        const encoded = this.qrCache.get(flow.qrUrl) || await this.encode(flow.qrUrl);
         if (this.destroyed || generation !== this.qrGeneration || !this.dialog.open) return;
+        if (!pngDataURL(encoded)) throw new Error('未能生成二维码，请重新获取。');
+        this.qrCache.set(flow.qrUrl, encoded);
         const frame = this.dialog.querySelector(`[data-pa-qr="${platform}"]`);
         if (frame) { const image = document.createElement('img'); image.src = encoded; image.width = 216; image.height = 216; image.alt = `${NAMES[platform]}登录二维码`; frame.replaceChildren(image); }
       } catch (error) {
@@ -933,6 +978,7 @@ export class PlatformAuth {
     else if (action === 'recommendation-refresh') this.loadQQRecommendation();
     else if (action === 'recommendation-disconnect') this.changeQQRecommendation('DELETE');
     else if (action === 'start') this.manager.start(platform);
+    else if (action === 'standard-scan' && platform === 'netease') this.manager.start(platform, { reconnect: true, standardScan: true });
     else if (action === 'reconnect') this.manager.start(platform, { reconnect: true });
     else if (action === 'browser-connect' && canOfferNetEaseConnector()) this.manager.connectBrowser(platform);
     else if (action === 'cancel') this.manager.cancel(platform);

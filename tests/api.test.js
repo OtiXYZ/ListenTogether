@@ -942,3 +942,46 @@ test('a finished solo output replays only on an explicit transfer of the same en
     });
   }
 });
+
+test('web QR is an explicit NetEase-only login choice and the server owns the device context and poll route', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'tongpin-webqr-api-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const now = () => 1_800_000_000_000;
+  const vault = new AccountVault({ directory, now });
+  const contexts = [];
+  const accounts = new MusicAccountService({ vault, now, providers: { netease: {
+    requiresBrowserContext: false,
+    create: async () => assert.fail('unexpected PC request'),
+    poll: async () => assert.fail('unexpected PC poll'),
+    webQR: {
+      requiresBrowserContext: true,
+      create: async ({ loginContext }) => {
+        contexts.push(loginContext);
+        return { public: { qrUrl: 'https://music.163.com/login?codekey=web-test' }, private: { state: 'test' } };
+      },
+      poll: async (state, { loginContext }) => {
+        contexts.push(loginContext);
+        assert.deepEqual(state, { state: 'test' });
+        return { state: 'authorized', cookie: 'MUSIC_U=only-server-fixture' };
+      },
+    },
+  } } });
+  const f = fixture({ MUSIC_ACCOUNTS: accounts });
+  const cookie = await f.login('柠檬');
+  const post = (route, data) => f.request('/api/music-accounts/' + route, {
+    method: 'POST', cookie, data, headers: { 'user-agent': 'BrowserFixture' },
+  });
+  assert.equal((await f.request('/api/music-accounts', { cookie })).data.neteaseWebQR, true);
+  assert.equal((await post('qq/login', { webQR: true })).status, 400);
+  assert.equal((await post('netease/login', { webQR: 'false' })).status, 400);
+  assert.equal((await post('netease/login', { webQR: true })).status, 422);
+  const ydDeviceToken = 'fixture-context-from-sdk';
+  const created = await post('netease/login', { webQR: true, ydDeviceToken, userAgent: 'ignore' });
+  assert.equal(created.status, 200);
+  const { flowId } = created.data;
+  assert.equal((await post('netease/poll', { flowId })).status, 422);
+  const authorized = await post('netease/poll', { flowId, webQR: false, ydDeviceToken });
+  assert.equal(authorized.data.state, 'authorized');
+  assert.deepEqual(contexts, Array(2).fill({ ydDeviceToken, userAgent: 'BrowserFixture' }));
+  assert.doesNotMatch(JSON.stringify([created.data, authorized.data]), /MUSIC_U|only-server-fixture|fixture-context-from-sdk/);
+});

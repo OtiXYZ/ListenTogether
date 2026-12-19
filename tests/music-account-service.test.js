@@ -276,3 +276,60 @@ test('login context requirement is advertised from the server-owned provider', a
     }
   }
 });
+
+test('a NetEase web QR pins its provider and context through a human check even when the default is PC', async t => {
+  const loginContext = { ydDeviceToken: 'fixture-device-context', userAgent: 'FixtureBrowser' };
+  let calls = 0;
+  const webQR = {
+    requiresBrowserContext: true,
+    create: async options => {
+      assert.deepEqual(options.loginContext, loginContext);
+      return { public: { qrUrl: 'https://music.163.com/login?codekey=web-qr' }, private: { kind: 'web' } };
+    },
+    poll: async (state, options) => {
+      assert.equal(state.kind, 'web');
+      assert.equal(options.loginContext.ydDeviceToken, loginContext.ydDeviceToken);
+      ++calls;
+      return options.loginContext.secureCaptcha === 'fixture-human-result'
+        ? { state: 'authorized', cookie: 'MUSIC_U=fixture-web' }
+        : { state: 'verification_required', captchaId: 'a'.repeat(32) };
+    },
+  };
+  const { service, advance } = await fixture(t, { requiresBrowserContext: false, webQR });
+  assert.equal(service.status(owner()).neteaseWebQR, true);
+  assert.equal(service.status(owner()).requiresBrowserContext.netease, false);
+  await assert.rejects(service.start(owner(), 'netease', { webQR: true }), { code: 'NETEASE_DEVICE_CONTEXT_REQUIRED' });
+  await assert.rejects(service.start(owner(), 'netease', { webQR: true, loginContext: { ...loginContext, secureCaptcha: 'too-early' } }),
+    { code: 'NETEASE_CAPTCHA_NOT_REQUESTED' });
+  const { flowId } = await service.start(owner(), 'netease', { webQR: true, loginContext });
+  await assert.rejects(service.poll(owner(), 'netease', flowId), { code: 'NETEASE_DEVICE_CONTEXT_REQUIRED' });
+  await assert.rejects(service.poll(owner('b'), 'netease', flowId, { loginContext }), { status: 404 });
+  const verify = await service.poll(owner(), 'netease', flowId, { loginContext });
+  assert.equal(verify.state, 'verification_required');
+  assert.equal(verify.captchaId, 'a'.repeat(32));
+  assert.equal(service.status(owner()).accounts.netease.connected, false);
+  advance();
+  assert.deepEqual(await service.poll(owner(), 'netease', flowId, { loginContext }), verify);
+  const auth = await service.poll(owner(), 'netease', flowId, {
+    loginContext: { ...loginContext, secureCaptcha: 'fixture-human-result' },
+  });
+  assert.deepEqual(auth, { state: 'authorized' });
+  assert.equal(calls, 2);
+  assert.equal(service.cookie(owner(), 'netease'), 'MUSIC_U=fixture-web');
+  assert.doesNotMatch(JSON.stringify([verify, auth, service.status(owner())]), /fixture-|MUSIC_U|ydDeviceToken|secureCaptcha/);
+  advance();
+  const other = await service.start(owner(), 'netease');
+  assert.match(other.qrUrl, /public-qr-key/);
+  assert.equal((await service.poll(owner(), 'netease', other.flowId)).state, 'authorized');
+  assert.equal(calls, 2);
+});
+
+test('an unsupported web QR never starts a different login or cancels an existing QR', async t => {
+  const { service } = await fixture(t);
+  const legacy = await service.start(owner(), 'netease');
+  assert.notEqual(service.status(owner()).neteaseWebQR, true);
+  for (const webQR of [true, 'true', 1]) {
+    await assert.rejects(service.start(owner(), 'netease', { webQR }), { code: 'MUSIC_LOGIN_UNSUPPORTED' });
+  }
+  assert.equal((await service.poll(owner(), 'netease', legacy.flowId)).state, 'authorized');
+});
