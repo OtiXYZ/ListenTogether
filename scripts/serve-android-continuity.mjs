@@ -1,6 +1,8 @@
 // Only for build-android-playback-fixture.sh. Usage:
 // node scripts/serve-android-continuity.mjs <QA-directory> [song-seconds]
 // Run verify-android-session.mjs to sign in, then verify-android-background.mjs.
+// TONGPIN_QA_STARTUP_OUTAGE=1 with verify-android-room.mjs holds media and
+// the second resolve on just the phone until room reads become available.
 // Optional TONGPIN_QA_AUDIO=wav44 or aac selects 44.1 kHz WAV or AAC (macOS afconvert).
 // TONGPIN_QA_DRAIN=open|hung with wav44 and one double outage per server:
 // stop the original stream near 38.7 s. After the second reconnect, the
@@ -103,12 +105,34 @@ let offline = false;
 let deviceOnly = false;
 const deviceStreams = new Set();
 const drain = process.env.TONGPIN_QA_DRAIN;
+const startup = process.env.TONGPIN_QA_STARTUP_OUTAGE === '1';
+if (startup) assert.ok(!drain && !transitions && duration >= 60);
+const blocked = new Set();
+const startupTrace = { resolves: [], media: [] };
+let blockSource = false;
+function untilRelease(response, finish) {
+  blocked.add(finish);
+  response.once('close', () => blocked.delete(finish));
+}
 if (drain) assert.ok(['open', 'hung'].includes(drain) && !aac && rate === 44100 && duration >= 120);
 const edge = 44 + Math.round(38.68 * rate) * 2;
 const waiting = new Set();
 let reconnected = 0;
 app.server.on('request', (incoming, response) => {
   const url = new URL(incoming.url, fixture);
+  if (startup && url.pathname === '/audit-startup') {
+    if (incoming.method === 'POST') {
+      blockSource = url.searchParams.get('hold') === '1';
+      if (!blockSource) {
+        offline = false;
+        startupTrace.released = Date.now();
+        for (const finish of blocked) finish();
+        blocked.clear();
+      }
+    }
+    return response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+      .end(JSON.stringify(startupTrace));
+  }
   if (transitions && incoming.method === 'GET' && url.pathname === '/audit-advances') {
     return transitions().then(rows => response.writeHead(200, {
       'content-type': 'application/json', 'cache-control': 'no-store',
@@ -126,6 +150,12 @@ app.server.on('request', (incoming, response) => {
   }
   // The optional desktop witness in verify-android-room.mjs stays online.
   const device = incoming.headers['x-tongpin-qa-peer'] !== 'desktop';
+  if (startup && device && url.pathname === '/api/resolve' && incoming.method === 'GET') {
+    startupTrace.resolves.push({ at: Date.now(), held: blockSource && startupTrace.resolves.length > 0 });
+    if (startupTrace.resolves.at(-1).held) {
+      return untilRelease(response, () => { if (!response.destroyed) handleRequest(incoming, response); });
+    }
+  }
   if (offline && (!deviceOnly || device)) return response.writeHead(503).end();
   if (device && url.pathname === '/api/room/events') {
     deviceStreams.add(response);
@@ -141,6 +171,16 @@ app.server.on('request', (incoming, response) => {
   if (start > end) return response.writeHead(416, { 'Content-Range': 'bytes */' + wave.length }).end();
   const headers = { 'Content-Type': aac ? 'audio/mp4' : 'audio/wav', 'Accept-Ranges': 'bytes', 'Content-Length': end - start + 1 };
   if (range) headers['Content-Range'] = `bytes ${start}-${end}/${wave.length}`;
+  if (startup && device && incoming.method === 'GET') {
+    startupTrace.media.push({ at: Date.now(), held: blockSource });
+    if (blockSource) {
+      response.writeHead(range ? 206 : 200, headers);
+      response.flushHeaders();
+      return untilRelease(response, () => {
+        if (!response.destroyed) response.end(wave.subarray(start, end + 1));
+      });
+    }
+  }
   if (drain && incoming.method === 'GET') {
     const hold = reconnected < 2 && end >= edge;
     console.log('Audio', Date.now(), index, start, end, hold ? 'partial' : 'full');

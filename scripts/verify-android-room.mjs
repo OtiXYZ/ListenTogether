@@ -1,6 +1,8 @@
 // Start a fresh serve-android-continuity.mjs with 180 s songs, then sign in
 // with verify-android-session.mjs. Only the disposable loopback QA emulator.
 // node scripts/verify-android-room.mjs <result.json> emulator-NNNN [glass|classic]
+// Set TONGPIN_QA_STARTUP_OUTAGE=1 on both scripts for one interrupted
+// source refresh before the regular room heartbeat. Use a fresh server per run.
 // Or use 325 s continuous AAC tones, with TONGPIN_QA_CONTINUOUS=1 and
 // TONGPIN_QA_AUDIO=aac on the fixture. Pass an additional solo|room and
 // 3660 here for the screen-off run. Only use the disposable debug emulator.
@@ -252,7 +254,12 @@ try {
   await cut(false);
   await signIn();
   await Promise.all([watch(host, 'host'), watch(device, 'device')]);
-  if (endurance) {
+  if (process.env.TONGPIN_QA_STARTUP_OUTAGE === '1') {
+    assert.ok(!endurance);
+    const { verifyStartupOutage } = await import('./qa/android-startup-outage.mjs');
+    await verifyStartupOutage({ host, device, result, fixture, both, active, check, save, events,
+      setPhase: phase => { label = phase; } });
+  } else if (endurance) {
     const { verifyScreenOff } = await import('./qa/android-endurance.mjs');
     await verifyScreenOff({ seconds: +seconds, scope: endurance, file, result, save, device, host,
       sample, events, awake, service, foreground, lock, wake, check, setPhase: phase => { label = phase; } });
