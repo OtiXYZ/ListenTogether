@@ -5,6 +5,10 @@
  * in its own Chrome process to avoid exceeding a single renderer's media budget.
  * TONGPIN_REPLAY_SPLIT_MEDIA=1 serves provider audio on a second loopback
  * origin. Leave unset to retain the original single-connection stress test.
+ * Set TONGPIN_REPLAY_STARTUP_OUTAGE=1 with media-on,media-off to block the
+ * first decoder and its reload while the room connection also drops.
+ * This shorter reproduction has no jitter phases. Inspect checks and cases
+ * directly, separately from the full network matrix.
  * For WebView, use an isolated package that trusts only the test loopback origin.
  * Set TONGPIN_REPLAY_PORT, TONGPIN_REPLAY_CERT and TONGPIN_REPLAY_KEY and reverse the port with ADB.
  */
@@ -20,6 +24,9 @@ import { pairedPlayback } from './qa/replay-motion.mjs';
 
 const [source, output, androidPort] = process.argv.slice(2);
 assert.ok(source && output, 'Usage: <checkout> <result.json> [<WebView CDP port>]');
+const startupOutage = process.env.TONGPIN_REPLAY_STARTUP_OUTAGE === '1';
+let resumeTraffic;
+const transportRestored = new Promise(resolve => { resumeTraffic = resolve; });
 const seconds = Number(process.env.TONGPIN_REPLAY_SECONDS || 181);
 assert.ok(Number.isFinite(seconds) && seconds >= 12 && seconds <= 200);
 const work = await mkdtemp(join(tmpdir(), 'tongpin-replay-'));
@@ -36,7 +43,7 @@ const track = (index) => ({ id: 'netease:' + (99613000 + index), sourceId: Strin
   title: 'Replay ' + index, artist: 'Local fixture', duration: audioTime });
 const roomIds = { A: '10000000-0000-0000-0000-000000000001', B: '10000000-0000-0000-0000-000000000002' };
 const allowedLanes = ['control-on','control-off','media-on','media-off','mixed-on','mixed-off'];
-const lanes = (process.env.TONGPIN_REPLAY_LANES || 'control-on,control-off').split(',');
+const lanes = (process.env.TONGPIN_REPLAY_LANES || (startupOutage ? 'media-on,media-off' : 'control-on,control-off')).split(',');
 assert.ok(lanes.every(lane => allowedLanes.includes(lane)));
 const state = new Map(lanes.flatMap(lane => ['A','B'].map(name =>
   [lane + name, { revision: 1, playbackVersion: 1, roomName: name, current: track(name === 'A' ? 0 : 2),
@@ -128,6 +135,13 @@ async function handle(request, response) {
     if (request.method === 'HEAD') return response.end();
     // One chunk every 100ms at 144 kb/s under media impairment, with a burst gap.
     const weakMedia = /^(media|mixed)-/.test(clientKey) && isTest;
+    if (startupOutage && isTest) {
+      // Starve the first decoder without failing the connection. Let a
+      // subsequent source request overlap the interruption of room reads.
+      response.flushHeaders();
+      await transportRestored;
+      if (response.destroyed) return;
+    }
     let offset = begin;
     while (!response.destroyed && offset <= end) {
       const constrained = weakMedia && !['media-restored','restored','explicit-shared-pause','explicit-new-track'].includes(step);
@@ -162,6 +176,10 @@ async function handle(request, response) {
   if (path === '/api/resolve') {
     const quality = url.searchParams.get('quality') === 'standard' ? 'standard' : 'lossless';
     count[quality === 'standard' ? 'standards' : quality]++;
+    if (startupOutage && isTest && count.standards + count.lossless > 1) {
+      await transportRestored;
+      if (response.destroyed) return;
+    }
     const durationIndex = Number(url.searchParams.get('trackId')?.slice(-1) || 0);
     const ext = quality === 'standard' ? 'wav' : 'flac';
     const bytes = media.get(durationIndex + ':' + quality);
@@ -304,7 +322,7 @@ async function setup(allLanes, isAndroid, rawClockOffsets) {
     const client = new RoomClient({ soloFirst: true, fetchImpl: taggedFetch, eventSourceFactory: stream,
       storage: null, sessionStorage: null, eventTarget: null, visibilityTarget: document,
       diagnostics: { start() {}, stop() {}, setFeedbackOwner() {}, record(event, details) {
-        if (!['clock-sample','drift-correction','room-state','http-result','room-sync','source-load','source-recovery','alternate-source-load'].includes(event)) return;
+        if (!['clock-sample','drift-correction','room-state','http-result','room-sync','source-load','source-recovery','playback-stall','media-error','alternate-source-load'].includes(event)) return;
         add(events.diagnostic, { t: Date.now(), event, action: details?.action, code: details?.code, drift: details?.drift, rtt: details?.rtt,
           rate: details?.playbackRate, status: details?.status, scope: details?.scope, requestedQuality: details?.requestedQuality,
           clockOffset:details?.clockOffset, clockTrusted:details?.clockTrusted, serverWorkMs:details?.serverWorkMs });
@@ -411,33 +429,40 @@ try {
   assert.equal(config.appActive, true);
   const started = Date.now();
   for (const room of state.values()) setRoom(room, { playing:true, position:0 });
-  await stage('normal', Math.min(8500, seconds * 300));
-  const shouldDecode = sample => sample.filter(row => /^(control|mixed)-.*:(test|peer)$/.test(row.key));
-  const playback = await until(async () => {
-    void evaluate('qaReplay.refresh()').catch(() => {});
-    const sample = await evaluate('qaReplay.snapshot()');
-    return (shouldDecode(sample).length === 0 || shouldDecode(sample).some(row => !row.paused && row.p > .2 && row.ready >= 3 && row.ahead > .2)) && sample;
-  }, 'same-song media decoded');
-  assert.ok(playback.some(row => row.ready >= 3 && row.ahead > .2));
-  await stage('wire-jitter', Math.min(16000, seconds * 550));
-  step = 'clock-replay';
-  await evaluate('qaReplay.phase("clock-replay")');
-  for (let index=0;index<12;index++) {
-    const offset = (index % 2 === 0 ? 1 : -1) * (index < 6 ? 240 : 950);
-    await evaluate(`qaReplay.inject(${index}, ${offset});`);
-    await wait(500);
+  if (startupOutage) {
+    await stage('normal', 10000);
+    await stage('long-disconnect', 20400);
+    resumeTraffic();
+    await stage('restored', 10000);
+  } else {
+    await stage('normal', Math.min(8500, seconds * 300));
+    const shouldDecode = sample => sample.filter(row => /^(control|mixed)-.*:(test|peer)$/.test(row.key));
+    const playback = await until(async () => {
+      void evaluate('qaReplay.refresh()').catch(() => {});
+      const sample = await evaluate('qaReplay.snapshot()');
+      return (shouldDecode(sample).length === 0 || shouldDecode(sample).some(row => !row.paused && row.p > .2 && row.ready >= 3 && row.ahead > .2)) && sample;
+    }, 'same-song media decoded');
+    assert.ok(playback.some(row => row.ready >= 3 && row.ahead > .2));
+    await stage('wire-jitter', Math.min(16000, seconds * 550));
+    step = 'clock-replay';
+    await evaluate('qaReplay.phase("clock-replay")');
+    for (let index=0;index<12;index++) {
+      const offset = (index % 2 === 0 ? 1 : -1) * (index < 6 ? 240 : 950);
+      await evaluate(`qaReplay.inject(${index}, ${offset});`);
+      await wait(500);
+    }
+    await evaluate('qaReplay.inject(12, 0)');
+    await stage('clock-recovery', 5500);
+    await stage('one-failure', 1400);
+    await stage('media-gap', 4200);
+    if (rawClockOffsets) await stage('normal', 1500);
+    else await stage('media-restored', 5500);
+    publish({lo:true, duplicate:true});
+    const remaining = started + seconds * 1000 - Date.now();
+    if (remaining > 9000) await stage('normal-steady', remaining - 9000);
+    await stage('long-disconnect', 6200);
+    await stage('restored', 5200);
   }
-  await evaluate('qaReplay.inject(12, 0)');
-  await stage('clock-recovery', 5500);
-  await stage('one-failure', 1400);
-  await stage('media-gap', 4200);
-  if (rawClockOffsets) await stage('normal', 1500);
-  else await stage('media-restored', 5500);
-  publish({lo:true, duplicate:true});
-  const remaining = started + seconds * 1000 - Date.now();
-  if (remaining > 9000) await stage('normal-steady', remaining - 9000);
-  await stage('long-disconnect', 6200);
-  await stage('restored', 5200);
   for (const room of state.values()) {
     if (room.roomName === 'A') setRoom(room, { playing:false });
   }
@@ -450,7 +475,7 @@ try {
   const result = await evaluate('qaReplay.data()');
   const checks = lanes.map(lane => pairedPlayback(result, lane));
   await writeFile(output, JSON.stringify({ sources: ['WAV 128 kb/s', 'FLAC'], seconds: (Date.now()-started)/1000,
-    android, sharedPauseObserved, checks, server: {counts:counters, wireSamples:Object.fromEntries(measure), splitMedia, windows}, ...result }, null, 2) + '\n');
+    android, ...(startupOutage ? { startupOutage: true } : {}), sharedPauseObserved, checks, server: {counts:counters, wireSamples:Object.fromEntries(measure), splitMedia, windows}, ...result }, null, 2) + '\n');
   assert.ok(checks.every(check => check.valid), 'No paired playback before explicit controls: ' + JSON.stringify(checks));
   console.error('Completed ' + (android ? 'WebView' : 'Chrome') + ' replay');
 } catch (error) {
@@ -462,6 +487,7 @@ try {
   }
   throw error;
 } finally {
+  resumeTraffic();
   clearInterval(sampling);
   socket?.close();
   processHandle?.kill();

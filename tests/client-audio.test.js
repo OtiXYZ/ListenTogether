@@ -3062,3 +3062,77 @@ test('a full sample without progress protects the room before the recovery deadl
     });
   }
 });
+
+test('a source request lost during a room outage can resume once on a confirmed, unchanged timeline', async t => {
+  for (const mode of ['restored', 'network', 'repeat', 'local-pause', 'pause', 'seek', 'leave', 'auth', 'online', 'manual', 'destroy']) {
+    await t.test(mode, async t => {
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const client = new FakeClient({ playing: true, connected: true, playbackVersion: 2, scopeVersion: 7, queue: [] });
+      const audio = new FakeAudio();
+      const requests = [];
+      let complete, reject, now = 0;
+      client.resolve = async (id, options) => {
+        requests.push({ id, ...options });
+        if (requests.length === 2) return new Promise((resolve, fail) => { complete = resolve; reject = fail; });
+        if (requests.length === 3 && mode === 'repeat') throw Object.assign(new Error('network'), { code: 'NETWORK_ERROR' });
+        return { url: 'https://m10.music.126.net/load-' + requests.length + '.mp3', kind: 'full' };
+      };
+      const player = new AudioPlayer(client, { audio, storage: null, syncInterval: 0, monotonicNow: () => now });
+      t.after(() => player.destroy());
+      await flush();
+      audio.readyState = 0;
+      audio.currentTime = 0;
+      audio.dispatchEvent(new Event('waiting'));
+      player._checkStall();
+      now += 5100;
+      player._checkStall();
+      await flush();
+      assert.equal(requests.length, 2);
+      assert.equal(player.getStatus().state, 'recovering-source');
+      if (mode !== 'online') client.emit({ connected: false, recoveringSync: true });
+      if (mode === 'local-pause') {
+        client.emit({ localRoomPaused: true });
+        client.emit({ localRoomPaused: false });
+      }
+      if (mode === 'auth') reject(Object.assign(new Error('denied'), { code: 'ACCESS_DENIED', status: 403 }));
+      else if (mode === 'network') reject(Object.assign(new Error('lost'), { code: 'NETWORK_ERROR' }));
+      else t.mock.timers.tick(9001);
+      await flush();
+      if (mode === 'online') client.emit({ connected: false });
+      if (mode === 'destroy') player.destroy();
+      client.emit({ recoveringSync: false });
+      assert.equal(requests.length, 2, 'no fresh attempt while offline');
+      const change = mode === 'pause' ? { playing: false, playbackVersion: 3 }
+        : mode === 'seek' ? { playbackVersion: 3 }
+        : mode === 'leave' ? { scopeVersion: 8, currentId: null, current: null, playing: false } : {};
+      audio.readyState = 4;
+      if (mode === 'manual') await player.reloadSource();
+      client.emit({ connected: true, expectedPosition: 35, ...change });
+      await flush();
+      complete({ url: 'https://m10.music.126.net/stale.mp3', kind: 'full' });
+      await flush();
+      assert.doesNotMatch(audio.src, /stale/);
+      const resume = ['restored', 'network', 'repeat'].includes(mode);
+      const count = resume || mode === 'manual' ? 3 : 2;
+      assert.equal(requests.length, count);
+      if (resume) {
+        assert.equal(requests[2].fresh, true);
+        if (mode === 'repeat') assert.equal(player.getStatus().state, 'error');
+        else {
+          assert.equal(audio.paused, false);
+          assert.match(audio.src, /load-3/);
+          assert.equal(audio.currentTime, 35);
+        }
+      }
+      if (!resume && mode !== 'manual') assert.equal(audio.paused, true);
+      for (let i = 0; i < 3; i++) {
+        client.emit({ connected: false });
+        client.emit({ connected: true });
+        t.mock.timers.tick(10000);
+        await flush();
+      }
+      assert.equal(requests.length, count);
+      assert.ok(client.calls.every(([name]) => name === 'resolve'));
+    });
+  }
+});
