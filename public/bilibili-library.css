@@ -41,3 +41,14 @@
   .bilibili-result { align-items: stretch; flex-direction: column; gap: 8px; }
   .bilibili-actions { justify-content: flex-end; }
 }
+@media (max-height: 430px) {
+  .bilibili-content.song-search-body {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+  }
+  .bilibili-content.song-search-body > .bilibili-results {
+    flex: none;
+    overflow: visible;
+  }
+}

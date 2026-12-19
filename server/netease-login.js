@@ -13,7 +13,8 @@ const PUBLIC_KEY = createPublicKey({
   key: { kty: 'RSA', n: Buffer.from(MODULUS.slice(2), 'hex').toString('base64url'), e: 'AQAB' }, format: 'jwk',
 });
 const DEVICE_PATH = '/weapi/middle/device-info/web/get';
-const PATHS = new Set(['/weapi/login/qrcode/unikey', '/weapi/login/qrcode/client/login', '/weapi/w/nuser/account/get', DEVICE_PATH]);
+const ACCOUNT_PATH = '/weapi/w/nuser/account/get';
+const PATHS = new Set(['/weapi/login/qrcode/unikey', '/weapi/login/qrcode/client/login', ACCOUNT_PATH, DEVICE_PATH]);
 // The music host can legally set cookies for itself or its registrable parent.
 // They are still sent only to the fixed music.163.com endpoints in PATHS.
 const COOKIE_DOMAINS = new Set(['music.163.com', '163.com']);
@@ -223,6 +224,8 @@ async function boundedJSON(response, signal) {
   catch { throw new NetEaseLoginError('NETEASE_LOGIN_INVALID_RESPONSE', '网易云登录响应无效，请稍后重试。'); }
 }
 
+const accountRejected = () => new NetEaseLoginError('NETEASE_LOGIN_ACCOUNT_REJECTED', '网易云未确认此登录凭据，请重新连接。', 422);
+
 async function request(path, data, cookies, options = {}, browser = {}) {
   const { fetchImpl = fetch, signal } = options;
   if (!PATHS.has(path)) throw new NetEaseLoginError('NETEASE_LOGIN_INVALID', '网易云登录请求无效。', 400);
@@ -246,6 +249,7 @@ async function request(path, data, cookies, options = {}, browser = {}) {
     if (!response.ok) {
       diagnostic('http-error', { path, ...responseMetadata(response) }, options);
       await response.body?.cancel().catch(() => {});
+      if (path === ACCOUNT_PATH && response.status === 401) throw accountRejected();
       const status = response.status === 429 ? 429 : response.status < 500 ? 422 : 502;
       const message = response.status === 429 ? '网易云登录请求过于频繁，请稍候重新扫码。'
         : response.status >= 300 && response.status < 400 ? '网易云登录返回了暂不支持的跳转，请重新扫码。'
@@ -343,10 +347,11 @@ export async function pollNetEaseLogin(session, options = {}) {
   if (!cookies.MUSIC_U) throw new NetEaseLoginError('NETEASE_LOGIN_COOKIE_MISSING', '平台已确认登录，但未返回可用登录凭据，请重新扫码。', 422);
   let profile;
   try {
-    const account = await request('/weapi/w/nuser/account/get', {}, cookies, options, context ? { userAgent: context.userAgent } : {});
+    const account = await request(ACCOUNT_PATH, {}, cookies, options, context ? { userAgent: context.userAgent } : {});
+    if ([301, 401].includes(account.code) || !cookies.MUSIC_U) throw accountRejected();
     if (account.code === 200 && typeof account.profile?.nickname === 'string') profile = { nickname: account.profile.nickname.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 80).trim() };
   } catch (error) {
-    if (options.signal?.aborted) throw error;
+    if (options.signal?.aborted || error.code === 'NETEASE_LOGIN_ACCOUNT_REJECTED') throw error;
     // The completed QR authorization remains valid if the optional display name
     // request is unavailable. It never determines the music quality itself.
   }

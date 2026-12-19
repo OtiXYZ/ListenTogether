@@ -1,6 +1,47 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { WebMediaSession, mediaArtworkURL } from '../public/media-session.js';
+import { androidTransportStatus, WebMediaSession, mediaArtworkURL } from '../public/media-session.js';
+
+test('Android keeps a bounded buffering notification during recovery without inventing progress', () => {
+  const pending = { playing: true, connected: false, awaitingSync: true };
+  const read = (state = {}, status = 'disconnected', paused = true, options = {}) =>
+    androidTransportStatus({ ...pending, ...state }, status, { paused }, { sameTrack: true, ...options });
+  assert.equal(read({ recoveringSync: true }, 'playing', false), 'playing');
+  assert.equal(read({ recoveringSync: true }, 'playing'), 'buffering');
+  assert.equal(read(), 'buffering');
+  assert.equal(read({ connected: true }, 'ready'), 'buffering');
+  assert.equal(read({}, 'disconnected', true, { expired: true }), 'paused');
+  assert.equal(read({ connected: true }, 'playing', false, { expired: true }), 'playing');
+  assert.equal(read({ awaitingSync: false }), 'paused');
+  assert.equal(read({}, 'disconnected', true, { sameTrack: false }), 'paused');
+  for (const key of ['localSoloPaused', 'localRoomPaused', 'pausePending', 'scopeChanging', 'soloNeedsTakeover']) {
+    assert.equal(read({ [key]: true }, 'playing', false, { preparing: true }), 'paused');
+  }
+  for (const status of ['error', 'blocked', 'paused', 'local-paused']) assert.equal(read({}, status), 'paused');
+  assert.equal(read({ playing: false, connected: true }), 'paused');
+  assert.equal(read({ playing: false, connected: true }, 'ready', true, { preparing: true }), 'buffering');
+});
+
+test('Android does not drop its media service between play and playing on the next song', () => {
+  const state = { connected: true, playing: true };
+  const read = (status, media, changes = {}, options = {}) =>
+    androidTransportStatus({ ...state, ...changes }, status, media, { sameTrack: true, ...options });
+  const ready = { paused: true, ended: false };
+  const starting = { paused: false, ended: false };
+  assert.equal(read('paused', { paused: true, ended: true }), 'buffering');
+  assert.equal(read('paused', ready, { playing: false }, { preparing: true }), 'buffering');
+  assert.equal(read('paused', starting), 'buffering');
+  assert.equal(read('playing', starting), 'playing');
+  // Re-emitting the store during a pending play() cannot override a stop.
+  assert.equal(read('paused', ready), 'paused');
+  assert.equal(read('paused', starting, {}, { expired: true }), 'paused');
+  assert.equal(read('paused', starting, {}, { sameTrack: false }), 'paused');
+  assert.equal(read('paused', starting, { connected: false, awaitingSync: true }), 'paused');
+  assert.equal(read('paused', starting, { playing: false }), 'paused');
+  for (const key of ['localSoloPaused', 'localRoomPaused', 'pausePending', 'scopeChanging', 'soloNeedsTakeover']) {
+    assert.equal(read('paused', starting, { [key]: true }), 'paused');
+  }
+});
 
 class FakeSession {
   constructor() { this.metadata = null; this.playbackState = 'none'; this.handlers = {}; this.positions = []; }
@@ -47,7 +88,7 @@ test('media session actions drive playback only through injected callbacks', () 
     Metadata: FakeMetadata,
     handlers: {
       onPlay: () => calls.push('play'),
-      onPause: () => calls.push('pause'),
+      onPause: action => calls.push(action),
       onSeek: seconds => calls.push(['seek', seconds]),
       onSeekRelative: delta => calls.push(['relative', delta]),
       onPrevious: () => calls.push('previous'),
@@ -61,7 +102,7 @@ test('media session actions drive playback only through injected callbacks', () 
   session.handlers.seekforward({ seekOffset: 15 });
   session.handlers.seekbackward({});
   session.handlers.previoustrack();
-  assert.deepEqual(calls, ['play', 'pause', 'pause', ['seek', 42.5], ['relative', 15], ['relative', -10], 'previous']);
+  assert.deepEqual(calls, ['play', 'pause', 'stop', ['seek', 42.5], ['relative', 15], ['relative', -10], 'previous']);
   media.update({ track, connected: true, playing: true, status: 'playing', canSeek: true, duration: 240, canNext: false });
   assert.equal(session.handlers.nexttrack, null);
   media.update({ track, connected: true, playing: true, status: 'playing', canSeek: true, duration: 240, canNext: true, canPrevious: false });

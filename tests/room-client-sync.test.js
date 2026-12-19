@@ -215,6 +215,96 @@ test('playback controls bind to current context while readiness preserves its ca
   } finally { client.disconnect(); }
 });
 
+test('slow seeks coalesce only unsent positions, carry the acknowledged version and preserve a pause', async t => {
+  const bodies = [];
+  let release;
+  const client = new RoomClient({ ...clientOptions, fetchImpl: async (_path, options) => {
+    if (options.method !== 'POST') return json(envelope());
+    const body = JSON.parse(options.body);
+    bodies.push(body);
+    if (bodies.length === 1) await new Promise(resolve => { release = resolve; });
+    const version = body.playbackVersion + 1;
+    return json(envelope({ room: room({ revision: version, playbackVersion: version,
+      position: body.position ?? 78, playing: body.action !== 'pause' }) }));
+  } });
+  t.after(() => client.disconnect());
+  await client.connect();
+  const first = client.seek(12);
+  const second = client.seek(42);
+  const last = client.seek(78);
+  const pause = client.togglePlay();
+  const repeated = client.togglePlay();
+  await flush();
+  assert.equal(client.getState().pausePending, true);
+  assert.equal(client.getPlaybackState().localRoomPaused, true);
+  assert.equal(bodies.length, 1);
+  release();
+  await Promise.all([first, second, last, pause, repeated]);
+  assert.deepEqual(bodies.map(b => [b.action, b.position, b.playbackVersion]),
+    [['seek', 12, 1], ['seek', 78, 2], ['pause', undefined, 3]]);
+  assert.equal(client.getState().playing, false);
+  assert.equal(client.getState().pausePending, false);
+  assert.equal(client.getPlaybackState().localRoomPaused, false);
+});
+
+test('a seek queued behind an old request never moves a new song or a newer remote timeline', async () => {
+  for (const song of [track, { ...track, id: 'qq:next' }]) {
+    let release;
+    const source = new Source();
+    const bodies = [];
+    const client = new RoomClient({ ...clientOptions, eventSourceFactory: () => source,
+      fetchImpl: async (_path, options) => {
+        if (options.method !== 'POST') return json(envelope());
+        bodies.push(JSON.parse(options.body));
+        await new Promise(resolve => { release = resolve; });
+        return json(envelope({ room: room({ revision: 2, playbackVersion: 2, position: 44 }) }));
+      } });
+    try {
+      await client.connect();
+      const first = client.seek(44);
+      const queued = client.seek(78);
+      await flush();
+      source.send('room', envelope({ room: room({ current: song, revision: 3, playbackVersion: 3, position: 5 }) }));
+      release();
+      await first;
+      await assert.rejects(queued, error => error.code === 'stale-playback');
+      assert.equal(bodies.length, 1);
+      assert.equal(client.getState().currentId, song.id);
+      assert.equal(client.getExpectedPosition(), 5);
+    } finally { client.disconnect(); }
+  }
+});
+
+test('a lost seek followed by pause holds only this listener through reconnection', async t => {
+  let release;
+  let time = 100_000;
+  const roomId = 'cba0b410-ca69-45bf-949d-2d46ae95b3c4';
+  const writes = [];
+  const client = new RoomClient({ ...clientOptions, soloFirst: true, fetchImpl: async (path, options) => {
+    const target = new URL(path, 'http://localhost');
+    if (target.pathname === '/api/spaces') return json({ room: { id: roomId, name: '房间' } });
+    const playbackScope = target.searchParams.get('space');
+    if (options.method !== 'POST') return json(envelope({ serverTime: ++time, playbackScope,
+      ...(playbackScope === 'room' ? { roomId } : {}) }));
+    writes.push(JSON.parse(options.body));
+    await new Promise(resolve => { release = resolve; });
+    return json({}, 503);
+  } });
+  t.after(() => client.disconnect());
+  await client.connect();
+  await client.joinRoom('fixture-room');
+  const seek = client.seek(20);
+  const pause = client.togglePlay();
+  await flush();
+  release();
+  await Promise.all([assert.rejects(seek), assert.rejects(pause)]);
+  await client.refresh();
+  assert.equal(writes.length, 1);
+  assert.equal(client.getState().connected, true);
+  assert.equal(client.getState().playing, true);
+  assert.equal(client.getState().localRoomPaused, true);
+});
+
 test('room preparation and scheduled start retain a zero timeline until the estimated server deadline', async () => {
   const source = new Source();
   let wallTime = 80_000;
@@ -432,4 +522,140 @@ test('SSE session errors tear down the session and cannot be revived by late mes
   assert.equal(client.getState().revision, 1);
   await assert.rejects(client.togglePlay(), error => error.code === 'ROOM_OFFLINE');
   client.disconnect();
+});
+
+test('solo ready needs recent low-latency responses and a local visible output to request a shorter lead', async t => {
+  for (const signal of ['fast', 'one', 'hidden', 'expired', 'slow', 'network-error', 'remote', 'no-device']) {
+    await t.test(signal, async t => {
+      let time = 100_000, delay = 35, sent, failed = false;
+      const visible = Object.assign(new EventTarget(), { hidden: false });
+      const client = new RoomClient({ ...clientOptions, clock: () => time, soloFirst: true,
+        deviceId: signal === 'no-device' ? null : 'a'.repeat(32), visibilityTarget: visible,
+        fetchImpl: async (path, options) => {
+          const body = options?.body && JSON.parse(options.body);
+          if (body?.action === 'ready') sent = body;
+          if (failed) return json({ error: { code: 'busy' } }, 503);
+          time += delay;
+          return json(envelope({ serverTime: time - delay / 2, playbackScope: 'solo',
+            room: room({ soloOutput: signal === 'remote' ? 'remote' : 'local', playing: false, position: 0,
+              transition: { deadlineAt: time + 8000, ready: 0, total: 1, quorum: 1 } }) }));
+        } });
+      t.after(() => client.disconnect());
+      await client.connect();
+      await client.refresh();
+      if (signal !== 'one') await client.refresh();
+      if (signal === 'slow') { delay = 240; await client.refresh(); }
+      if (signal === 'hidden') visible.hidden = true;
+      if (signal === 'expired') time += 12_001;
+      if (signal === 'network-error') {
+        failed = true;
+        await client.refresh();
+        failed = false;
+        await client.refresh();
+      }
+      await client.reportReady(track.id, 1);
+      assert.deepEqual(sent, { action: 'ready', currentId: track.id, playbackVersion: 1,
+        ...(signal === 'fast' ? { fastSolo: true } : {}) });
+    });
+  }
+});
+
+test('a late room notice never rewinds the room and an optional failure leaves its transport alone', async t => {
+  const calls = [];
+  let complete;
+  const roomId = '5661d25c-6159-4e97-bf0c-7cba4068358c';
+  const reply = (n = 1) => json(envelope({ playbackScope: 'room', roomId, serverTime: 100_000 + n,
+    room: room({ revision: n, playbackVersion: n, playing: n === 1 }) }));
+  const client = new RoomClient({ ...clientOptions, soloFirst: true, fetchImpl: async (path, options) => {
+    if (path.startsWith('/api/bootstrap')) return json(envelope({ playbackScope: 'solo' }));
+    if (path === '/api/spaces') return json({ room: { id: roomId, name: '测试房间' } });
+    if (path.startsWith('/api/room?') && options.method === 'POST') {
+      const action = JSON.parse(options.body);
+      calls.push(action);
+      if (action.action === 'ready') {
+        if (calls.length === 1) throw new Error('offline');
+        return new Promise(done => { complete = () => done(reply()); });
+      }
+      return reply(2);
+    }
+    return reply();
+  } });
+  t.after(() => client.disconnect());
+  await client.connect();
+  client.reportRoomTail(track.id, 1, 420);
+  await client.joinRoom('valid-code');
+  client.reportRoomTail(track.id, 0, 420);
+  client.reportRoomTail('other-id', 1, 420);
+  client.reportRoomTail(track.id, 1, 420);
+  await flush();
+  assert.deepEqual(calls, [{ action: 'ready', currentId: track.id, playbackVersion: 1, tailMs: 420 }]);
+  assert.equal(client.getPlaybackState().connected, true);
+  assert.equal(client.getPlaybackState().recoveringSync, false);
+  client.reportRoomTail(track.id, 1, 400);
+  await client._roomAction({ action: 'pause' });
+  complete();
+  await flush();
+  assert.deepEqual(calls.map(x => x.action), ['ready', 'ready', 'pause']);
+  assert.equal(client.getPlaybackState().playbackVersion, 2);
+  assert.equal(client.getPlaybackState().playing, false);
+});
+
+test('a finishing decoder permits one bounded read and never a second ended write', async t => {
+  for (const mode of ['same', 'new-version', 'disconnected', 'invalid', 'leave']) await t.test(mode, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const roomId = '5661d25c-6159-4e97-bf0c-7cba4068358c';
+    let reads = 0, writes = 0;
+    const client = new RoomClient({ ...clientOptions, soloFirst: true, fetchImpl: async (path, options) => {
+      if (path.startsWith('/api/bootstrap')) return json(envelope({ playbackScope: 'solo' }));
+      if (path === '/api/spaces') return json({ room: JSON.parse(options.body).action === 'leave'
+        ? null : { id: roomId, name: '测试房间' } });
+      const route = new URL(path, 'http://localhost').searchParams;
+      if (route.get('space') === 'solo') return json(envelope({ playbackScope: 'solo' }));
+      const data = { playbackScope: 'room', roomId };
+      if (options.method === 'POST') {
+        assert.equal(JSON.parse(options.body).action, 'ended');
+        writes++;
+        return json(envelope({ ...data, tailWaitMs: mode === 'invalid' ? 501 : 240 }));
+      }
+      reads++;
+      return json(envelope(data));
+    } });
+    t.after(() => client.disconnect());
+    await client.connect();
+    await client.joinRoom('valid-code');
+    reads = 0;
+    await client.onEnded(track.id, 1, 1);
+    if (mode === 'new-version') client._applyRoom(room({ revision: 2, playbackVersion: 2 }), 100_002);
+    if (mode === 'disconnected') client.disconnect();
+    if (mode === 'leave') { await client.leaveRoom(); assert.equal(client.getState().roomJoined, false); }
+    t.mock.timers.tick(239);
+    await flush();
+    assert.equal(reads, 0);
+    t.mock.timers.tick(3000);
+    await flush();
+    assert.equal(reads, mode === 'same' ? 1 : 0);
+    assert.equal(writes, 1);
+  });
+});
+
+test('the receiving device asks for replay only after seeing a natural ending', async t => {
+  for (const ended of [false, true]) {
+    let sent;
+    const client = new RoomClient({ ...clientOptions, soloFirst: true, deviceId: 'a'.repeat(32),
+      fetchImpl: async (path, options) => {
+        const body = options?.body && JSON.parse(options.body);
+        if (body?.action === 'takeover') sent = body;
+        return json(envelope({ playbackScope: 'solo', room: room({
+          playing: false, position: ended ? 200 : 34, soloOutput: 'remote', soloFinishedNaturally: ended,
+        }) }));
+      } });
+    t.after(() => client.disconnect());
+    await client.connect();
+    assert.equal(sent, undefined);
+    await client.takeOverSoloOutput();
+    assert.equal(sent.currentId, track.id);
+    assert.equal(sent.playbackVersion, 1);
+    assert.equal(sent.replayFinished, ended || undefined);
+    client.disconnect();
+  }
 });

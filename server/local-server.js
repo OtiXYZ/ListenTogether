@@ -205,6 +205,8 @@ export function createLocalServer({
   const pendingSpaces = new Set();
   let sequence = 0;
   let closing = false;
+  let activeHandlers = 0;
+  let handlersDrained;
   let refreshQueue = Promise.resolve();
   let refreshScheduled = false;
   let refreshEverything = false;
@@ -237,8 +239,17 @@ export function createLocalServer({
     else connection.response.end();
   }
 
-  async function snapshot(connection) {
-    return handler(new Request(connection.snapshotURL, { headers: connection.headers }), env, { passivePresence: true });
+  async function dispatch(request, options) {
+    activeHandlers++;
+    try {
+      return await handler(request, env, options);
+    } finally {
+      if (--activeHandlers === 0) handlersDrained?.();
+    }
+  }
+
+  function snapshot(connection) {
+    return dispatch(new Request(connection.snapshotURL, { headers: connection.headers }), { passivePresence: true });
   }
 
   function readyConnection(connection, time) {
@@ -382,7 +393,7 @@ export function createLocalServer({
           const payload = ['GET', 'HEAD'].includes(incoming.method) ? undefined : await readBody(incoming, bodyLimit);
           const request = new Request(url, { method: incoming.method, headers, signal: controller.signal, ...(payload === undefined ? {} : { body: payload }) });
           let changedSpace;
-          const result = await handler(request, env, { directXenoBridge: xenoBridge, onPlaybackChange: ({ id }) => { changedSpace = id; } });
+          const result = await dispatch(request, { directXenoBridge: xenoBridge, onPlaybackChange: ({ id }) => { changedSpace = id; } });
           const refreshNeeded = result.ok && ((['/api/room', '/api/spaces', '/api/xeno/request'].includes(pathname) && incoming.method === 'POST') || (pathname === '/api/profile/avatar' && incoming.method === 'PUT') || ['/api/login', '/api/logout'].includes(pathname));
           try {
             if (controller.signal.aborted || outgoing.destroyed) { await result.body?.cancel(); return; }
@@ -434,6 +445,9 @@ export function createLocalServer({
         if (server.listening) await new Promise((resolveClose, reject) => server.close(error => error ? reject(error) : resolveClose()));
         await refreshQueue;
         await maintenance;
+        // A disconnected client can release its socket before an accepted API
+        // call or initial SSE snapshot has finished using the database.
+        if (activeHandlers) await new Promise(resolve => { handlersDrained = resolve; });
         await handler.stopPlaylistImports?.(db);
         if (!extraEnv.CLIENT_DIAGNOSTICS) await diagnosticLog.close();
         sessionCache?.invalidate();

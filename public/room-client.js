@@ -56,7 +56,13 @@ const listeningSeconds = value => Number.isFinite(value) && value >= 0 ? value :
 const DEFAULT_VOLUME = .65;
 const PLAYLIST_OPEN_TIMEOUT = 14_000;
 const ROOM_SYNC_GRACE_MS = 5_000;
+const ROOM_ENTRY_RETRY_MS = 200;
+const transientSyncFailure = error => !error.status || error.status >= 500 || error.status === 429 || error.code === 'INVALID_RESPONSE';
 const ROOM_NETWORK_SAMPLE_MAX_AGE = 45_000;
+// Two recent round trips well below the solo-only 200 ms start lead.
+// Include server work and browser scheduling in the measured time.
+const SOLO_READY_RTT_MS = 120;
+const SOLO_READY_SAMPLE_AGE_MS = 12_000;
 const browserStorage = (name = 'localStorage') => { try { return globalThis[name] ?? null; } catch { return null; } };
 const browserSessionStorage = () => typeof window === 'undefined' ? null : browserStorage('sessionStorage');
 const storedVolume = value => Number.isFinite(value) ? clamp(value, 0, 1) : null;
@@ -211,10 +217,16 @@ export class RoomClient {
     this._resolvePublicQQ = resolvePublicQQ;
     this._soloFirst = soloFirst;
     this._soloListenVersion = 0;
+    this._historyWrite = null;
+    this._favoriteWrite = null;
+    this._favoriteRead = 0;
+    this._favoritesDirty = false;
+    this._favoriteChannel = null;
     this._deviceId = deviceId;
     this._syncListeningStats = syncListeningStats;
     this._joinedRoom = null;
     this._localRoomPaused = false;
+    this._localSoloPaused = false;
     this._scopeChanging = false;
     this._scopeSuspended = false;
     this._scopeGeneration = 0;
@@ -247,6 +259,7 @@ export class RoomClient {
     this._lastPollError = '';
     this._timer = null;
     this._polling = null;
+    this._transport = null;
     this._generation = 0;
     this._active = false;
     this._requests = new Set();
@@ -262,8 +275,18 @@ export class RoomClient {
     this._streamFailures = 0;
     this._lastPollAt = -Infinity;
     this._resetRoomNetwork();
-    this._resume = () => {
-      if (!this._active || this._visibilityTarget?.hidden) return;
+    this._resume = event => {
+      if (!this._active) return;
+      if (event?.type === 'online' && !this._connected) {
+        this._cancelPoll();
+        // A background player still needs a fresh room state, but must not
+        // reactivate a superseded device or scope.
+        if (this._visibilityTarget?.hidden && this._user && this._room.playing) {
+          this._poll(true);
+          return;
+        }
+      }
+      if (this._visibilityTarget?.hidden) return;
       this._poll(true, { reactivate: true });
       void this._pollPlaylistImports();
     };
@@ -276,6 +299,7 @@ export class RoomClient {
     };
     this._offline = () => {
       if (!this._active) return;
+      this._cancelPoll();
       this._closeStream();
       this._loseRoomSync('OFFLINE');
     };
@@ -301,7 +325,15 @@ export class RoomClient {
   }
 
   reportDiagnostic(type, data) {
-    try { this._diagnostics?.record(type, data); } catch { /* Diagnostics never interrupt playback. */ }
+    try {
+      const timeline = type === 'user-action' || type === 'room-sync' || type.startsWith('sse-');
+      this._diagnostics?.record(type, timeline ? { ...this._diagnosticPosition(), ...data } : data);
+    } catch { /* Diagnostics never interrupt playback. */ }
+  }
+
+  _diagnosticPosition() {
+    return { revision: this._room.revision, playbackVersion: this._room.playbackVersion,
+      hidden: Boolean(this._visibilityTarget?.hidden) };
   }
 
   async submitPlaybackFeedback(media = {}) {
@@ -360,6 +392,9 @@ export class RoomClient {
     const startAt = Number.isFinite(room.startAt) ? room.startAt : null;
     return clone({
       currentId: observing ? null : room.current?.id ?? null,
+      initialPosition: observing ? null : room.position,
+      soloOutput: this._soloFirst && !this._joinedRoom ? room.soloOutput : undefined,
+      soloFinishedNaturally: !observing && !this._joinedRoom && room.soloFinishedNaturally === true,
       current: observing ? null : room.current,
       queue: !observing && room.queue.length ? [room.queue[0].id] : [],
       playing: !observing && Boolean(room.playing),
@@ -375,8 +410,12 @@ export class RoomClient {
       sourceSharing: room.sourceSharing || null,
       connected: this._connected,
       recoveringSync: this._recoveringSync(),
+      awaitingSync: !this._connected && Number.isFinite(this._lastRoomConfirmation),
       clockTrusted: this._serverClock.trusted,
-      localRoomPaused: this._localRoomPaused,
+      clockSampleExpired: this._serverClock.sampleExpired,
+      // Mute this output as soon as Pause is requested, even behind a seek.
+      // The hold is temporary and never changes the saved local-room setting.
+      localRoomPaused: this._localRoomPaused || this._localSoloPaused || Boolean(this._transportBatch()?.pause),
       joinedRoomId: this._joinedRoom?.id ?? null,
       scopeChanging: this._scopeChanging,
       scopeVersion: this._scopeGeneration,
@@ -385,6 +424,7 @@ export class RoomClient {
 
   getState() {
     const room = this._room;
+    const transport = this._transportBatch();
     const serverNow = this._serverClock.now();
     const startAt = Number.isFinite(room.startAt) ? room.startAt : null;
     const startInMs = startAt === null ? 0 : Math.max(0, startAt - serverNow);
@@ -402,6 +442,10 @@ export class RoomClient {
       startAt,
       startInMs,
       elapsed,
+      // The shared clock remains authoritative for sync and future seeks.
+      // UI progress stays at the last sample actually observed on this output.
+      outputElapsed: this._needsSoloTakeover() ? expectedPosition
+        : room.transition || startInMs || sample?.trackId !== room.current?.id ? 0 : sample?.observed ?? 0,
       expectedPosition,
       volume: this._volume,
       muted: this._muted,
@@ -433,7 +477,11 @@ export class RoomClient {
       sourceSharing: room.sourceSharing || null,
       connected: this._connected,
       recoveringSync: this._recoveringSync(),
+      awaitingSync: !this._connected && Number.isFinite(this._lastRoomConfirmation),
       localRoomPaused: this._localRoomPaused,
+      localSoloPaused: this._localSoloPaused,
+      playPending: Boolean(!room.playing && transport?.play),
+      pausePending: Boolean(transport?.pause),
       playbackScope: this._soloFirst && !this._joinedRoom ? 'solo' : 'room',
       soloOutput: room.soloOutput || 'idle',
       soloNeedsTakeover: this._needsSoloTakeover(),
@@ -455,7 +503,9 @@ export class RoomClient {
   /** The controller supplies observed media time; this never advances the room. */
   setAudioPosition(seconds, { trackId, active = true } = {}) {
     if (trackId !== this._room.current?.id || !Number.isFinite(seconds)) return;
-    this._audioPosition = { trackId, seconds: Math.max(0, seconds), active };
+    const position = Math.max(0, seconds);
+    const previous = this._audioPosition?.trackId === trackId ? this._audioPosition.observed : 0;
+    this._audioPosition = { trackId, seconds: position, active, observed: active ? position : previous };
   }
 
   _setListeningUser(username) {
@@ -554,6 +604,7 @@ export class RoomClient {
     const trackChanged = room.current?.id !== this._room.current?.id || room.playbackVersion !== this._room.playbackVersion;
     if (room.revision !== this._room.revision || trackChanged || room.playing !== this._room.playing) this.reportDiagnostic('room-state', { trackId: room.current?.id, playing: Boolean(room.playing), revision: room.revision, playbackVersion: room.playbackVersion, startAt: room.startAt, expectedPosition: room.position });
     this._room = clone({ ...room, queue: room.queue || [], members: room.members || [], votes: room.votes || [] });
+    if (room.soloOutput !== 'local' || (!room.playing && !room.transition)) this._localSoloPaused = false;
     const ownMember = this._room.members.find(member => member.id === this._user?.username);
     if (ownMember) { this._avatar = ownMember.avatar || null; if (this._user) this._user.avatar = this._avatar; }
     if (Number.isFinite(serverTime)) this._roomServerTime = serverTime;
@@ -586,6 +637,7 @@ export class RoomClient {
   }
 
   _resetRoomNetwork() {
+    this._fastSoloReads = [];
     this._roomNetworkGeneration = (this._roomNetworkGeneration ?? 0) + 1;
     this._roomNetwork = null;
     this._roomNetworkReported = null;
@@ -634,6 +686,9 @@ export class RoomClient {
     } : send;
     const resolveQuery = path.startsWith('/api/resolve?') ? new URLSearchParams(path.slice('/api/resolve?'.length)) : null;
     const action = resolveQuery ? 'resolve' : path === '/api/bootstrap' ? 'bootstrap' : path === '/api/room' && !options?.method ? 'room-read' : 'request';
+    // Attribute a late result to the playback version that initiated it.
+    // Never record the request body, URL or credentials.
+    const playbackRequest = resolveQuery || path === '/api/room' ? this._diagnosticPosition() : {};
     const resolveFields = resolveQuery ? {
       trackId: resolveQuery.get('trackId'),
       requestedQuality: resolveQuery.get('quality'),
@@ -655,6 +710,13 @@ export class RoomClient {
       if (!current()) throw staleRequest();
       if (controller.signal.aborted) throw new DOMException('请求已取消。', 'AbortError');
       if (path === '/api/room' || path === '/api/bootstrap') this._validatePlaybackScope(data);
+      if (scoped && !this._joinedRoom && path === '/api/room' && roomNetworkGeneration === this._roomNetworkGeneration) {
+        const now = this._monotonicClock();
+        if (data.room?.soloOutput === 'local' && now >= sent.monotonicTime
+          && now - sent.monotonicTime <= SOLO_READY_RTT_MS && !this._visibilityTarget?.hidden) {
+          this._fastSoloReads = [...this._fastSoloReads.slice(-1), now];
+        } else this._fastSoloReads = [];
+      }
       if (measureRoomNetwork && roomNetworkGeneration === this._roomNetworkGeneration
         && !this._visibilityTarget?.hidden && Number.isFinite(data.room?.revision)) {
         if (roomNetwork) this._roomNetworkReported = roomNetwork;
@@ -677,15 +739,16 @@ export class RoomClient {
         }
       }
       if (!['request', 'room-read'].includes(action) || (path === '/api/room' && options?.method)) {
-        this.reportDiagnostic('http-result', { action, ...resolveFields, rtt: this._monotonicClock() - sent.monotonicTime, status: 200 });
+        this.reportDiagnostic('http-result', { action, ...playbackRequest, ...resolveFields, rtt: this._monotonicClock() - sent.monotonicTime, status: 200 });
       }
       return data;
     } catch (cause) {
       if (!current()) throw staleRequest(cause);
+      if (!this._joinedRoom && path === '/api/room') this._fastSoloReads = [];
       const error = timedOut ? new ApiError('连接超时，请稍后重试。', { code: 'NETWORK_ERROR', cause }) : cause;
       if (error?.name !== 'AbortError') {
         this.reportDiagnostic('http-result', {
-          action, ...resolveFields, status: error.status || 0, code: error.code,
+          action, ...playbackRequest, ...resolveFields, status: error.status || 0, code: error.code,
           resolveStage: error.playback?.resolveStage, platformLogin: error.playback?.platformLogin,
           rtt: this._monotonicClock() - sent.monotonicTime,
         });
@@ -749,7 +812,7 @@ export class RoomClient {
   createRoom({ name, code } = {}) { return this._changeSpace({ action: 'create', name, code }); }
   joinRoom(code, expectedRoomId) { return this._changeSpace({ action: 'join', code, ...(expectedRoomId ? { expectedRoomId } : {}) }); }
   resumeRoom() {
-    if (this._joinedRoom && !this._scopeSuspended) return Promise.resolve(this.getState());
+    if (this._joinedRoom && !this._scopeSuspended && this._room.revision >= 0) return Promise.resolve(this.getState());
     return this._changeSpace();
   }
   leaveRoom() { return this._changeSpace({ action: 'leave' }); }
@@ -778,6 +841,31 @@ export class RoomClient {
     return true;
   }
 
+  // No network write is safe while the latest playback version is unknown.
+  // Only stop this output, and never infer a resume from connectivity alone.
+  pauseDuringSync() {
+    return !this._connected && this.pauseLocalOutput();
+  }
+
+  pauseLocalOutput() {
+    if (!this._active || !this._user || this._scopeChanging || this._scopeSuspended
+      || !(this._room.playing || this._transportBatch()?.play)) return false;
+    if (this._joinedRoom) return this.pauseLocalRoom();
+    if (!this._soloFirst || this._room.soloOutput !== 'local' || this._localSoloPaused) return false;
+    this._localSoloPaused = true;
+    this.reportDiagnostic('user-action', { action: 'pause-local-solo', trackId: this._room.current?.id });
+    this._emit();
+    return true;
+  }
+
+  resumeLocalSolo() {
+    if (!this._localSoloPaused || !this._connected || this._scopeChanging || this._needsSoloTakeover()) return false;
+    this._localSoloPaused = false;
+    this.reportDiagnostic('user-action', { action: 'resume-local-solo', trackId: this._room.current?.id });
+    this._emit();
+    return true;
+  }
+
   async followRoom() {
     if (!this._active || !this._localRoomPaused || !this._joinedRoom || this._scopeChanging) return false;
     const scope = this._scopeGeneration;
@@ -797,17 +885,34 @@ export class RoomClient {
     const generation = this._generation;
     const scopeGeneration = this._scopeGeneration;
     const username = this._user?.username;
+    const current = () => generation === this._generation && scopeGeneration === this._scopeGeneration;
+    const began = this._monotonicClock();
     try { return await this._request(path, options); }
     catch (error) {
+      // Joining already succeeded. A connection reset can lose just the
+      // opening snapshot. Spend only what remains of the first request's
+      // budget on one passive read, never taking over another active tab.
+      let repeated = false;
+      const remaining = () => this._requestTimeout - (this._monotonicClock() - began);
+      if (path === '/api/room' && !options?.method && this._joinedRoom && error.code === 'NETWORK_ERROR'
+        && current() && (this._requestTimeout <= 0 || remaining() > ROOM_ENTRY_RETRY_MS)) {
+        await new Promise(resolve => setTimeout(resolve, ROOM_ENTRY_RETRY_MS));
+        if (!current()) throw new ApiError('播放环境已更新，请重试。', { code: 'SESSION_CHANGED' });
+        const budget = remaining();
+        if (this._requestTimeout > 0 && budget <= 0) throw error;
+        repeated = true;
+        try { return await this._request(path, { observe: true }, budget); }
+        catch (retryError) { error = retryError; }
+      }
       if (error.status !== 401) throw error;
       // A room request can fail before the browser's session read sees the
       // same state. Confirm the account before treating the failure as logout.
       const session = await this._request('/api/session?space=solo').catch(() => null);
-      if (generation !== this._generation || scopeGeneration !== this._scopeGeneration) {
+      if (!current()) {
         throw new ApiError('登录或播放环境已更新，请重试。', { code: 'SESSION_CHANGED' });
       }
       if (session?.user === null || (session?.user?.username && session.user.username !== username)) throw error;
-      if (path === '/api/room' && session?.user?.username === username) {
+      if (!repeated && path === '/api/room' && session?.user?.username === username) {
         // Only retry the read. Creating or joining a room is never replayed.
         try { return await this._request(path, options); }
         catch (retryError) { if (retryError.status !== 401) throw retryError; }
@@ -842,7 +947,9 @@ export class RoomClient {
   }
 
   async _loadPlaybackSpace(room, { restoreLocalPause = false } = {}) {
-    if (this._joinedRoom?.id === room?.id && !this._scopeSuspended) return this.getState();
+    // Membership alone is not a snapshot. A failed first read can leave
+    // the right room ID with the empty startup state until the next poll.
+    if (this._joinedRoom?.id === room?.id && !this._scopeSuspended && this._room.revision >= 0) return this.getState();
     const generation = this._generation;
     const scopeGeneration = ++this._scopeGeneration;
     const current = () => generation === this._generation && scopeGeneration === this._scopeGeneration;
@@ -851,6 +958,7 @@ export class RoomClient {
     for (const controller of this._scopeRequests) controller.abort();
     this._scopeRequests.clear();
     this._joinedRoom = room;
+    this._localSoloPaused = false;
     this._resetRoomNetwork();
     const savedPause = restoreLocalPause && readPlayerPreferences(this._sessionStorage, LOCAL_ROOM_PAUSE_KEY);
     this._localRoomPaused = Boolean(room && savedPause?.roomId === room.id && savedPause?.user === this._user?.username);
@@ -920,9 +1028,9 @@ export class RoomClient {
   _loseRoomSync(code, since = this._monotonicClock()) {
     const wasConnected = this._connected;
     this._connected = false;
-    // Only an established shared timeline may keep playing. AudioPlayer verifies
-    // that its currently decoded media still belongs to that timeline.
-    if (wasConnected && this._user && (!this._soloFirst || this._joinedRoom)
+    // Only keep an established output. A spectator cannot take over another
+    // device's solo session just because the network dropped.
+    if (wasConnected && this._user && (!this._soloFirst || this._joinedRoom || this._room.soloOutput === 'local')
       && this._room.current && this._room.playing && !this._room.transition
       && !(this._room.startAt > this._serverClock.now()) && !this._scopeChanging && !this._scopeSuspended) {
       this._syncDeadline = since + ROOM_SYNC_GRACE_MS;
@@ -977,11 +1085,14 @@ export class RoomClient {
 
   _applyBootstrap(data) {
     if (!data?.user?.username || !Number.isFinite(data?.room?.revision)) throw new ApiError('服务器没有返回可用的房间状态。', { code: 'INVALID_RESPONSE' });
+    // Older servers omit this flag. Only skip SSE on a declared polling-only host.
+    this._roomEventsSupported = data.roomEvents !== false;
     this._diagnostics?.setFeedbackOwner?.(data.user.username);
     this._setListeningUser(data.user.username);
     this._user = data.user;
     this._avatar = data.user.avatar || null;
     this._library = { playlists: data.playlists || [], favorites: data.favorites || [], history: data.history || [] };
+    this._watchFavorites();
     this._applyRoom(data.room, data.serverTime, { libraryChanged: true });
     this._confirmRoomSync();
     this._lastPollAt = this._monotonicClock();
@@ -993,10 +1104,17 @@ export class RoomClient {
     this._accountListening.setUser(null);
     try { this._diagnostics?.stop(); } catch { /* Session teardown still owns the room and media lifecycle. */ }
     ++this._generation;
+    ++this._favoriteRead;
+    this._favoriteWrite = null;
+    this._favoritesDirty = false;
+    try { this._favoriteChannel?.close(); } catch { /* Continue session cleanup. */ }
+    this._favoriteChannel = null;
     if (this._soloFirst) ++this._scopeGeneration;
     this._active = false;
+    this._transport = null;
     this._joinedRoom = null;
     this._resetRoomNetwork();
+    this._localSoloPaused = false;
     this._localRoomPaused = false;
     this._scopeChanging = false;
     this._scopeSuspended = false;
@@ -1049,7 +1167,8 @@ export class RoomClient {
   }
 
   _openStream() {
-    if (!this._active || !this._user || !this._eventSourceFactory || this._stream || this._monotonicClock() < this._nextStreamAttemptAt) return;
+    if (!this._active || !this._user || !this._roomEventsSupported || !this._eventSourceFactory
+      || this._stream || this._monotonicClock() < this._nextStreamAttemptAt) return;
     const generation = this._generation;
     let source;
     try {
@@ -1152,7 +1271,7 @@ export class RoomClient {
       this._resetRoomSync();
       this._connected = false;
       this._emit();
-    } else if (!error.status || error.status >= 500 || error.status === 429 || error.code === 'INVALID_RESPONSE') {
+    } else if (transientSyncFailure(error)) {
       if (this._loseRoomSync(error.code)) return;
     }
     const key = `${error.code}:${error.message}`;
@@ -1161,6 +1280,14 @@ export class RoomClient {
 
   /** A read-only refresh is safe to repeat; mutations are never retried automatically. */
   refresh() { return this._poll(true); }
+
+  _cancelPoll() {
+    // A response from the previous network can hang until the request timeout.
+    // Cancel only the read. Do not abort or replay in-flight user actions.
+    this._pollController?.abort();
+    this._pollController = null;
+    this._polling = null;
+  }
 
   _poll(force = false, { reactivate = false } = {}) {
     if (!this._active || this._scopeChanging || this._spaceOperation) return Promise.resolve(this.getState());
@@ -1179,24 +1306,33 @@ export class RoomClient {
       && this._monotonicClock() - this._lastPollAt < this._heartbeatInterval) return Promise.resolve(this.getState());
     const generation = this._generation;
     const scopeGeneration = this._scopeGeneration;
-    const current = () => generation === this._generation && scopeGeneration === this._scopeGeneration;
+    const controller = this._pollController = new AbortController();
+    const { signal } = controller;
+    const current = () => !signal.aborted && generation === this._generation && scopeGeneration === this._scopeGeneration;
+    const confirmationAtStart = this._lastRoomConfirmation;
     const operation = (async () => {
       try {
         const bootstrap = !this._user;
-        const data = bootstrap ? await this._request('/api/bootstrap')
-          : await this._request('/api/room', { observe: !reactivate });
+        const data = bootstrap ? await this._request('/api/bootstrap', { signal })
+          : await this._request('/api/room', { observe: !reactivate, signal });
         if (!current()) return this.getState();
         if (bootstrap) this._applyBootstrap(data);
         else this._acceptRoomSnapshot(data);
         this._openStream();
         this._emit();
       } catch (error) {
-        if (current()) this._handleFailure(error);
+        // A later SSE snapshot or acknowledged write can overtake this read.
+        // Never let an old transport error undo it. Access errors still apply.
+        if (current() && !(this._connected && this._lastRoomConfirmation > confirmationAtStart
+          && transientSyncFailure(error))) this._handleFailure(error);
       }
       return this.getState();
     })();
     this._polling = operation;
-    operation.finally(() => { if (this._polling === operation) this._polling = null; });
+    operation.finally(() => {
+      if (this._polling === operation) this._polling = null;
+      if (this._pollController === controller) this._pollController = null;
+    });
     return operation;
   }
 
@@ -1250,7 +1386,7 @@ export class RoomClient {
   }
 
   async _roomAction(action) {
-    if (action.action !== 'ready') this.reportDiagnostic('user-action', { action: action.action, trackId: this._room.current?.id, currentTime: this.getExpectedPosition() });
+    if (action.action !== 'ready') this.reportDiagnostic('user-action', { action: action.action, trackId: this._room.current?.id, expectedPosition: this.getExpectedPosition() });
     if (!this._active || !this._connected || !this._user) throw new ApiError('房间连接已中断，重新连接后再操作。', { code: 'ROOM_OFFLINE' });
     if (['play', 'seek'].includes(action.action) && (this._room.transition || this._room.startAt > this._serverClock.now())) {
       throw new ApiError('下一首正在准备，请稍候。', { code: 'ROOM_PREPARING' });
@@ -1263,11 +1399,15 @@ export class RoomClient {
     const scope = this._scopeGeneration;
     const session = this._generation;
     try {
-      const data = await this._request('/api/room', { method: 'POST', body: action });
+      const body = this._soloFirst && !this._joinedRoom && this._deviceId && action.action !== 'ready'
+        ? { ...action, decoderEnd: true } : action;
+      const data = await this._request('/api/room', { method: 'POST', body });
       if (scope !== this._scopeGeneration || session !== this._generation) {
         throw new ApiError('登录或播放环境已更新，请重试。', { code: 'SESSION_CHANGED' });
       }
       this._acceptRoomSnapshot(data);
+      if (this._localSoloPaused && ['select', 'next', 'previous', 'play-list', 'play-catalog'].includes(action.action)
+        && data.room?.playbackVersion === this._room.playbackVersion) this._localSoloPaused = false;
       this._emit();
       return { ok: true, ...data };
     } catch (error) {
@@ -1276,12 +1416,36 @@ export class RoomClient {
       if (action.action === 'replace-source') {
         if (error.status === 401 || inactivePlaybackSpace(error)) this._handleFailure(error);
       } else if (action.action !== 'ready' || error.status !== 409) this._handleFailure(error);
+      // A pause queued behind a failed play/seek must survive the next
+      // snapshot even though sending a shared write is no longer safe.
+      const pausing = action.action === 'pause' || (['play', 'seek'].includes(action.action) && this._transportBatch()?.pause);
+      if (pausing && transientSyncFailure(error) && scope === this._scopeGeneration
+        && session === this._generation && action.currentId === this._room.current?.id
+        && action.playbackVersion === this._room.playbackVersion) this.pauseDuringSync();
       if (error.status === 409) this.refresh();
       throw error;
     }
   }
-  reportReady(currentId, playbackVersion) { return this._roomAction({ action: 'ready', currentId, playbackVersion }); }
-  takeOverSoloOutput() { return this._roomAction({ action: 'takeover' }); }
+  reportRoomTail(currentId, playbackVersion, tailMs) {
+    if (!this._active || !this._connected || !this._joinedRoom || !this._user || this._scopeChanging
+      || this._room.current?.id !== currentId || this._room.playbackVersion !== playbackVersion) return;
+    // This optional notice is not a transport command. A lost response cannot
+    // disconnect the room, confirm a reconnect, or overwrite a newer snapshot.
+    void this._request('/api/room', { method: 'POST',
+      body: { action: 'ready', currentId, playbackVersion, tailMs } }, 750).catch(error => {
+      if (error.status === 401 || error.status === 403 || inactivePlaybackSpace(error) || unavailableRoom(error)) this._handleFailure(error);
+    });
+  }
+  reportReady(currentId, playbackVersion) {
+    const fastSolo = this._soloFirst && !this._joinedRoom && this._deviceId && this._room.soloOutput === 'local'
+      && this._room.transition && !this._visibilityTarget?.hidden && this._serverClock.trusted
+      && this._fastSoloReads.length === 2 && this._monotonicClock() - this._fastSoloReads[0] <= SOLO_READY_SAMPLE_AGE_MS;
+    return this._roomAction({ action: 'ready', currentId, playbackVersion, ...(fastSolo ? { fastSolo: true } : {}) });
+  }
+  takeOverSoloOutput() {
+    const replay = this._needsSoloTakeover() && this._room.soloFinishedNaturally === true;
+    return this._roomAction(replay ? { action: 'takeover', replayFinished: true } : { action: 'takeover' });
+  }
   replaceSoloSource(trackId, quality) { return this._roomAction({ action: 'replace-source', trackId, quality }); }
   async songVersions(trackId, { quality = 'auto', signal, candidates = [] } = {}) {
     const query = new URLSearchParams({ trackId, quality });
@@ -1290,10 +1454,66 @@ export class RoomClient {
     if (!Array.isArray(result?.tracks)) throw new ApiError('服务器没有返回歌曲来源，请重试。', { code: 'INVALID_RESPONSE' });
     return result.tracks;
   }
-  togglePlay() { return this._roomAction({ action: this._room.playing ? 'pause' : 'play' }); }
+  _transportBatch() {
+    const batch = this._transport;
+    if (!batch || !this._active || batch.scope !== this._scopeGeneration || batch.session !== this._generation
+      || batch.id !== this._room.current?.id || this._scopeChanging || this._needsSoloTakeover()) return null;
+    // An SSE snapshot can confirm this command just before its HTTP response.
+    const version = this._room.playbackVersion;
+    return version === batch.version || version === batch.version + 1 ? batch : null;
+  }
+
+  _transportAction(command) {
+    if (!this._connected || !this._room.current || this._scopeChanging || this._needsSoloTakeover()
+      || !Number.isSafeInteger(this._room.playbackVersion)) {
+      return this._roomAction(command);
+    }
+    // These three commands each advance playbackVersion. Never send another
+    // with the same version or replay it on a newer, unrelated timeline.
+    const batch = this._transportBatch() || {
+      scope: this._scopeGeneration, session: this._generation,
+      id: this._room.current.id, version: this._room.playbackVersion,
+    };
+    this._transport = batch;
+    const type = command.action;
+    if (batch[type]) {
+      // Only replace a seek that has not left this device yet.
+      if (type === 'seek') batch.seek.command.position = command.position;
+      return batch[type].promise;
+    }
+    const job = { command };
+    const send = previous => {
+      if (previous) {
+        const ack = previous.room;
+        if (this._transportBatch() !== batch || !this._connected || ack?.current?.id !== batch.id
+          || ack.playbackVersion !== batch.version + 1 || ack.playbackVersion !== this._room.playbackVersion
+          || this._localRoomPaused || this._localSoloPaused) {
+          throw new ApiError('播放状态已更新，请重新确认。', { code: 'stale-playback', status: 409 });
+        }
+        batch.version = ack.playbackVersion;
+      }
+      if (type === 'seek') delete batch.seek;
+      return this._roomAction(command);
+    };
+    batch[type] = job;
+    const request = batch.tail ? batch.tail.then(send) : send();
+    batch.tail = job.promise = request.finally(() => {
+      if (batch[type] === job) delete batch[type];
+      if (batch !== this._transport) return;
+      if (batch.tail === job.promise) this._transport = null;
+      if (type !== 'seek' && this._active && batch.session === this._generation && batch.scope === this._scopeGeneration) this._emit();
+    });
+    if (type !== 'seek') this._emit();
+    return job.promise;
+  }
+
+  togglePlay() {
+    const waiting = this._transportBatch();
+    return this._transportAction({ action: this._room.playing || waiting?.play || waiting?.pause ? 'pause' : 'play' });
+  }
   seek(position) {
     if (!Number.isFinite(position)) return Promise.reject(new ApiError('无效的播放进度。', { code: 'INVALID_POSITION' }));
-    return this._roomAction({ action: 'seek', position: Math.max(0, position) });
+    return this._transportAction({ action: 'seek', position: Math.max(0, position) });
   }
   addTrack(trackId, { pageId } = {}) { return this._roomAction({ action: 'enqueue', trackId, pageId }); }
   roomSuggestions(signal) { return this._request('/api/room-suggestions', { signal }, 10_000); }
@@ -1409,15 +1629,102 @@ export class RoomClient {
     }
     return this._roomAction({ action: 'room-playback-mode', mode });
   }
-  onEnded(currentId, revision, playbackVersion) { return this._roomAction({ action: 'ended', currentId, revision, ...(Number.isFinite(playbackVersion) ? { playbackVersion } : {}) }); }
+  async onEnded(currentId, revision, playbackVersion, decodedDurationMs) {
+    const scope = this._scopeGeneration;
+    const session = this._generation;
+    const result = await this._roomAction({ action: 'ended', currentId, revision,
+      ...(Number.isFinite(playbackVersion) ? { playbackVersion } : {}),
+      ...(Number.isSafeInteger(decodedDurationMs) ? { decodedDurationMs } : {}) });
+    // If the last decoder disappears, issue one read at the agreed cutoff.
+    // Never resend an end, even after a failed read.
+    const wait = result.tailWaitMs;
+    if (this._joinedRoom && Number.isInteger(wait) && wait > 0 && wait <= 500) {
+      const timer = setTimeout(() => {
+        if (this._active && this._connected && this._joinedRoom && !this._scopeChanging
+          && session === this._generation && scope === this._scopeGeneration && this._room.playing
+          && this._room.current?.id === currentId && this._room.playbackVersion === playbackVersion) {
+          void this.refresh().catch(() => {});
+        }
+      }, wait + 10);
+      timer?.unref?.();
+    }
+    return result;
+  }
 
-  async saveBilibiliVideo(input) {
-    const data = await this._request('/api/favorites/bilibili', { method: 'POST', body: input });
-    if (!data?.track || !Array.isArray(data.favorites)) throw new ApiError('没有收到 B 站收藏结果。', { code: 'INVALID_RESPONSE' });
-    this._library.favorites = data.favorites;
+  _watchFavorites() {
+    if (this._favoriteChannel) return;
+    try {
+      const Channel = this._eventTarget?.BroadcastChannel;
+      if (!Channel) return;
+      const channel = this._favoriteChannel = new Channel('tongpin.favorites.v1');
+      // Tabs may have switched accounts. Only signal invalidation and consult
+      // this session's server-side list. Send no ids or library contents.
+      channel.onmessage = event => {
+        if (event.data !== 'changed' || this._favoriteChannel !== channel) return;
+        if (this._favoriteWrite) this._favoritesDirty = true;
+        else void this._readFavorites().catch(() => {});
+      };
+    } catch { /* This browser can still use the local response. */ }
+  }
+
+  _applyFavorites(favorites) {
+    this._library.favorites = favorites;
     this._rebuildCatalog();
     this._emit();
-    return data.track;
+  }
+
+  async _readFavorites() {
+    const serial = ++this._favoriteRead;
+    const data = await this._request('/api/favorites', {}, 3000);
+    if (serial !== this._favoriteRead || !this._user || data?.username !== this._user.username
+        || !Array.isArray(data.favorites)) return null;
+    this._applyFavorites(data.favorites);
+    return data;
+  }
+
+  async _writeFavorites(path, body) {
+    const session = this._generation, scope = this._scopeGeneration, user = this._user?.username;
+    const current = () => session === this._generation && scope === this._scopeGeneration && user === this._user?.username;
+    const save = async () => {
+      if (!current()) throw new ApiError('播放环境已更新，请重新确认收藏。', { code: 'SESSION_CHANGED' });
+      ++this._favoriteRead;
+      let data;
+      try {
+        data = await this._request(path, { method: 'POST', body: { ...body, owner: user } });
+        if (!current()) throw new ApiError('登录或播放环境已更新，请重新确认收藏。', { code: 'SESSION_CHANGED' });
+        if (!Array.isArray(data?.favorites) || (path === '/api/favorites/bilibili' && !data.track)) {
+          throw new ApiError('没有收到收藏结果。', { code: 'INVALID_RESPONSE' });
+        }
+        this._applyFavorites(data.favorites);
+      } catch (error) {
+        // A reply can be lost after commit. Read once, never replay the POST.
+        if (!current() || path !== '/api/favorites' || !['NETWORK_ERROR', 'INVALID_RESPONSE'].includes(error.code)) throw error;
+        data = await this._readFavorites().catch(() => null);
+        if (!data || data.favorites.some(t => t.id === body.trackId) !== body.liked) throw error;
+      }
+      try { if (current()) this._favoriteChannel?.postMessage('changed'); }
+      catch { /* A confirmed save stays successful if another tab cannot be notified. */ }
+      return data;
+    };
+    // Both endpoints return a complete list. Serialize only these writes so
+    // a late snapshot cannot hide a newer item or block playback commands.
+    const prior = this._favoriteWrite;
+    const task = prior?.session === session && prior.scope === scope ? prior.task.then(save, save) : save();
+    this._favoriteWrite = { session, scope, task };
+    try { return await task; }
+    finally {
+      if (this._favoriteWrite?.task === task) {
+        this._favoriteWrite = null;
+        if (this._favoritesDirty) {
+          this._favoritesDirty = false;
+          if (current()) void this._readFavorites().catch(() => {});
+        }
+      }
+    }
+  }
+
+  async saveBilibiliVideo(input) {
+    return (await this._writeFavorites('/api/favorites/bilibili', input)).track;
   }
 
   async getBilibiliAudioQuality(trackId, { signal } = {}) {
@@ -1426,21 +1733,34 @@ export class RoomClient {
   }
 
   async toggleLike(trackId = this._room.current?.id) {
-    const data = await this._request('/api/favorites', { method: 'POST', body: { trackId } });
-    this._library.favorites = data.favorites || [];
-    this._rebuildCatalog();
-    this._emit();
+    const liked = !this._library.favorites.some(t => t.id === trackId);
+    const data = await this._writeFavorites('/api/favorites', { trackId, liked });
     return { ok: true, ...data };
   }
-  async recordHistory(trackId, playbackVersion) {
+  async recordHistory(trackId, playbackVersion, decodedDurationMs) {
+    const session = this._generation, scope = this._scopeGeneration;
     const soloEnd = this._soloFirst && !this._joinedRoom && Number.isSafeInteger(playbackVersion);
     const body = soloEnd ? { trackId, playbackVersion } : { trackId };
-    const data = await this._request('/api/history', { method: 'POST', body });
-    if (Number.isSafeInteger(data.soloListenVersion)) this._soloListenVersion = Math.max(this._soloListenVersion, data.soloListenVersion);
-    this._library.history = data.history || [];
-    this._rebuildCatalog();
-    this._emit();
-    return { ok: true, ...data };
+    if (soloEnd && Number.isSafeInteger(decodedDurationMs)) body.decodedDurationMs = decodedDurationMs;
+    // A request that *arrives* after the next one can reorder the saved
+    // list even if the UI rejects its stale reply. Order these writes only,
+    // without blocking playback or retrying a failed predecessor.
+    const save = async () => {
+      if (session !== this._generation || scope !== this._scopeGeneration) {
+        throw new ApiError('播放环境已更新，请重试。', { code: 'SESSION_CHANGED' });
+      }
+      const data = await this._request('/api/history', { method: 'POST', body });
+      if (Number.isSafeInteger(data.soloListenVersion)) this._soloListenVersion = Math.max(this._soloListenVersion, data.soloListenVersion);
+      this._library.history = data.history || [];
+      this._rebuildCatalog();
+      this._emit();
+      return { ok: true, ...data };
+    };
+    const prior = this._historyWrite;
+    const task = prior?.session === session && prior.scope === scope ? prior.task.then(save, save) : save();
+    this._historyWrite = { session, scope, task };
+    try { return await task; }
+    finally { if (this._historyWrite?.task === task) this._historyWrite = null; }
   }
   async refreshLibrary() {
     // Discard stale reads when background imports and playlist edits overlap.

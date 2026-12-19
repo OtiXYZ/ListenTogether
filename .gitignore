@@ -53,6 +53,8 @@ yarn-error.log*
 /public/netease-browser-bridge.zip
 /public/.netease-browser-bridge.zip.next
 /public/folia/
+/public/liquid-glass.bundle.js
+/public/liquid-glass.utilities.css
 /public/listentogether-source.tar.gz
 /public/listentogether-source.tar.gz.*.next
 

@@ -96,6 +96,13 @@ const UNKNOWN_RECHECK_MS = 60_000;
 const TRANSITION_GRACE_MS = 1_250;
 const TRANSITION_TIMEOUT_MS = 8_000;
 const TRANSITION_LEAD_MS = 750;
+const SOLO_READY_LEAD_MS = 200;
+const SOLO_DECODER_TAIL_MS = 1800;
+// PlaybackDrift only seeks a buffered decoder above .55 s. Below that
+// threshold a 2% rate correction may not catch up before the last frame.
+// Bound how long to hold a valid end request, never how early to accept it.
+const SOLO_DECODER_LEAD_MS = 550;
+const HISTORY_REQUEST_MS = 10_000;
 const ROOM_NETWORK_HEADER = 'X-Tongpin-Room-Network';
 
 function stopSharing(offers, sidHash, platform) {
@@ -492,6 +499,39 @@ function advanceFromVote({ state, revision }, now, threshold, random = Math.rand
   return true;
 }
 
+// Only defer a natural end for live room outputs with a buffered tail.
+// Keep the next track's entire startup lead for listeners still resolving it.
+// The optional notice is scoped to the live room, never in snapshots or SQL.
+const roomTails = new WeakMap();
+function roomTail(space, state, online, now, report) {
+  if (space.id === ROOM_ID || state.soloPlayback || !state.playing
+    || !(state.current?.duration > state.position)) return null;
+  const endAt = state.updatedAt + Math.round(1000 * (state.current.duration - state.position));
+  let tail = roomTails.get(space.key);
+  if (tail && (tail.version !== state.playbackVersion || tail.id !== state.current.id || tail.endAt !== endAt)) {
+    if (online) roomTails.delete(space.key);
+    tail = null;
+  }
+  if (report?.currentId === state.current.id && report.playbackVersion === state.playbackVersion
+    && Number.isInteger(report.tailMs) && report.tailMs >= 140 && report.tailMs <= 480
+    && endAt - now >= 300 && endAt - now <= 2500 && online.sessions.has(report.sidHash)) {
+    if (!tail) {
+      tail = { id: state.current.id, version: state.playbackVersion, endAt, deadlines: new Map() };
+      roomTails.set(space.key, tail);
+    }
+    if (!tail.deadlines.has(report.sidHash)) {
+      tail.deadlines.set(report.sidHash, endAt + Math.min(500, report.tailMs + 70));
+    }
+  }
+  if (!tail) return null;
+  if (online) {
+    for (const id of tail.deadlines.keys()) if (!online.sessions.has(id)) tail.deadlines.delete(id);
+  }
+  if (now < Math.max(...tail.deadlines.values())) return tail.deadlines;
+  if (online) roomTails.delete(space.key);
+  return null;
+}
+
 // Reconcile even when no browser reports ended. The next track gets its own
 // clock anchor rather than inheriting time lost to a delayed room update.
 function reconcilePlayback(state, now, random = Math.random) {
@@ -547,9 +587,14 @@ function ownsSoloOutput(output, sidHash, device) {
   return Boolean(device && output?.sidHash === sidHash && output.device === device);
 }
 
+function finishedSolo(state) {
+  return state.queueFinished === true && state.soloPlayback?.finishedNaturally === true;
+}
+
 function assertSoloOutput(state, sidHash, device) {
   if (state.soloDevice && !ownsSoloOutput(state.soloDevice, sidHash, device)) {
-    bad('solo-output-remote', '正在另一台设备收听，请先选择「在这台继续听」。', 409);
+    bad('solo-output-remote', finishedSolo(state) ? '另一台设备已播完，请先选择「在这台重播」。'
+      : '正在另一台设备收听，请先选择「在这台继续听」。', 409);
   }
 }
 
@@ -590,7 +635,7 @@ function transitionStatus({ id, key }, state, online, readiness, report) {
   return { deadlineAt: startedAt + TRANSITION_TIMEOUT_MS, ready: barrier.ready.size, total, quorum };
 }
 
-function settleTransition(state, transition, now) {
+function settleTransition(state, transition, now, report) {
   if (!transition) return false;
   const { deadlineAt, ready, total, quorum } = transition;
   const allReady = total > 0 && ready === total;
@@ -598,7 +643,12 @@ function settleTransition(state, transition, now) {
   if (!allReady && !quorumReady && now < deadlineAt) return false;
   delete state.transitionStartedAt;
   state.playing = true;
-  state.updatedAt = now + TRANSITION_LEAD_MS;
+  // Only the current output may shorten its own scheduled start after
+  // decoding. Keep room, timeout, takeover and older client timings intact.
+  const fastSolo = state.soloPlayback && total === 1 && ready === 1 && report?.fastSolo
+    && report.currentId === state.current?.id && report.playbackVersion === state.playbackVersion
+    && ownsSoloOutput(state.soloDevice, report.sidHash, report.device);
+  state.updatedAt = now + (fastSolo ? SOLO_READY_LEAD_MS : TRANSITION_LEAD_MS);
   // Publishing the start time keeps this track's playback intent intact so
   // clients still resolving its audio can use the same generation.
   return true;
@@ -612,7 +662,7 @@ function snapshot(row, online, now, transition, roomId) {
     transition,
     startAt: row.state.playing && row.state.updatedAt > now ? row.state.updatedAt : null,
     ...(soloPlayback ? { playbackOrder: playbackOrder(row.state), sleepAfterTrack: Boolean(soloPlayback.sleepAfter),
-      soloFinishedNaturally: queueFinished === true && soloPlayback.finishedNaturally === true }
+      soloFinishedNaturally: finishedSolo(row.state) }
       : { roomPlayback: clone(roomPlayback(row.state)) }),
     ...(!soloPlayback && roomId !== ROOM_ID ? {
       roomPlaylists: roomPlaylists(row.state).map(playlistSummary),
@@ -652,10 +702,20 @@ async function readRoom(db, online, clock, readiness, report, { id = ROOM_ID, ke
     const votes = row.state.votes.filter(name => active.has(name));
     let changed = previousNext !== row.state.queue[0]?.id || JSON.stringify(votes) !== JSON.stringify(row.state.votes);
     row.state.votes = votes;
+    const tail = roomTail(space, row.state, online, now, report);
+    if (report && Object.hasOwn(report, 'tailMs')) report = undefined;
     const transition = transitionStatus(space, row.state, online, readiness, report);
     changed = clearInactiveSleepTimer(row.state, online) || changed;
-    changed = settleTransition(row.state, transition, now) || changed;
-    changed = reconcilePlayback(row.state, now, random) || changed;
+    changed = settleTransition(row.state, transition, now, report) || changed;
+    // A read (including an SSE poll) can hit the catalogue duration before
+    // the decoder. Replacing the audio here truncates its tail and cancels
+    // the real ended event. Only an online, device-owned solo output gets
+    // this bounded window. Its ended command advances immediately. A missing
+    // report still falls back to the room clock, without counting a listen.
+    const { playing, current, position, updatedAt, soloDevice, soloPlayback } = row.state;
+    const letDecoderFinish = playing && soloPlayback && soloDevice?.decoderEnd === true && online.sessions.has(soloDevice.sidHash)
+      && current?.duration > position && now < updatedAt + (current.duration - position) * 1000 + SOLO_DECODER_TAIL_MS;
+    if (!letDecoderFinish && !tail) changed = reconcilePlayback(row.state, now, random) || changed;
     const threshold = majority(online.members.length);
     const qualified = row.state.queue.length && row.state.votes.length >= threshold;
     if (!changed && !qualified) return snapshot(row, online, now, transition, id);
@@ -1201,16 +1261,59 @@ async function mutateLibrary(db, username, key, transform) {
   bad('library-busy', '音乐库正在更新，请稍后再试。', 409);
 }
 
+// Providers round their duration to whole seconds. A genuine decoder end
+// may precede that value by up to half a second. Do not spend the tail
+// allowance waiting for data the active solo output has already rendered.
+function soloDecoderDuration(state, data, sidHash, device) {
+  if (!state.current || !state.playing || !state.soloPlayback
+      || state.soloDevice?.decoderEnd !== true || !ownsSoloOutput(state.soloDevice, sidHash, device)
+      || data.playbackVersion !== state.playbackVersion) return null;
+  if (!Object.hasOwn(data, 'decodedDurationMs')) return state.current.duration;
+  if (!Number.isSafeInteger(data.decodedDurationMs)) return null;
+  const seconds = data.decodedDurationMs / 1000;
+  // Rounding a slightly shorter media duration to milliseconds can also
+  // produce the exact catalogue value. It must still wait for that value.
+  return seconds > 0 && seconds <= state.current.duration && Math.round(seconds) === state.current.duration ? seconds : null;
+}
+
+function reachedRoundedEnd(state, data, sidHash, device, now) {
+  if (!Object.hasOwn(data, 'decodedDurationMs')) return false;
+  const seconds = soloDecoderDuration(state, data, sidHash, device);
+  return seconds !== null && elapsed(state, now) >= seconds;
+}
+
+// The media clock can finish slightly ahead of the server.
+// A rejected end is never resent. It would otherwise cost the decoder
+// tail plus the next room read. Wait once, outside the shared writer,
+// then run the original command with fresh session, output and intent checks.
+async function waitForSoloEnd(db, id, trackId, data, sidHash, device, clock) {
+  const { state } = await roomRow(db, clock(), { id, initialize: false });
+  if (state.current?.id !== trackId || state.transitionStartedAt != null) return;
+  const seconds = soloDecoderDuration(state, data, sidHash, device);
+  if (!(seconds > 0)) return;
+  const remaining = state.updatedAt + (seconds - state.position) * 1000 - clock();
+  if (remaining > 0 && remaining <= SOLO_DECODER_LEAD_MS) {
+    await new Promise(resolve => setTimeout(resolve, Math.ceil(remaining) + 1));
+  }
+}
+
 function confirmedSoloEnd(state, data, sidHash, device, now) {
   const marker = state.soloPlayback?.lastNaturalEnd;
   if (marker && marker.track?.id === data.trackId && marker.version === data.playbackVersion) {
     return !marker.output || ownsSoloOutput(marker.output, sidHash, device) ? marker.track : null;
   }
+  // A short track can finish while the previous history request is still
+  // in flight. Require an earlier accepted ended command on this output.
+  if (ownsSoloOutput(state.soloDevice, sidHash, device) && state.soloPlayback?.decoderEnds?.some(end =>
+    end.id === data.trackId && end.version === data.playbackVersion && end.at <= now && now - end.at <= HISTORY_REQUEST_MS)) {
+    return [state.current, ...(state.recent || [])].find(track => track?.id === data.trackId) || null;
+  }
   if (state.current?.id !== data.trackId || state.playbackVersion !== data.playbackVersion || !state.playing
       || (state.soloDevice && !ownsSoloOutput(state.soloDevice, sidHash, device))) return null;
   // Public track durations and the decoded media can differ slightly.
   const duration = state.current.duration;
-  return duration > 0 && duration - elapsed(state, now) <= Math.min(2, duration * .02) ? state.current : null;
+  const nearEnd = duration > 0 && duration - elapsed(state, now) <= Math.min(2, duration * .02);
+  return nearEnd || reachedRoundedEnd(state, data, sidHash, device, now) ? state.current : null;
 }
 
 async function recordConfirmedSoloListen(db, username, track, version) {
@@ -1256,13 +1359,14 @@ function xenoNextTitle(state) {
   return state.queue.length ? xenoLabel(state.queue[0].title, '未命名歌曲') : null;
 }
 
-async function xenoPlayback(db, id, clock) {
+async function xenoPlayback(db, space, clock) {
+  const { id } = space;
   const { state } = await roomRow(db, clock(), { id, initialize: false });
   const now = clock();
   // Apply the normal end-of-track rules to this snapshot without writing
   // room state or advancing the browser's readiness barrier.
   const generation = state.playbackVersion;
-  reconcilePlayback(state, now);
+  if (!roomTail(space, state, null, now)) reconcilePlayback(state, now);
   // The first projected track was already drawn and committed. A further
   // random draw belongs to the next room mutation, so do not advertise it yet.
   const uncommittedRandomNext = randomRoom(state) && generation !== state.playbackVersion;
@@ -1350,7 +1454,8 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
       if (!track) bad('unknown-track', '搜索结果已过期，请重新点歌。', 403);
     }
     const sleepChanged = clearInactiveSleepTimer(state, online);
-    if (data.action !== 'ended' && reconcilePlayback(state, now, random)) {
+    const tail = roomTail(space, state, online, now);
+    if (data.action !== 'ended' && !tail && reconcilePlayback(state, now, random)) {
       await saveCAS(db, row, space.id, now);
       continue;
     }
@@ -1394,9 +1499,22 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
       prepareRoomDraw(state, random);
     } else if (data.action === 'takeover') {
       if (!device) bad('solo-transfer-unavailable', '此设备暂时无法接续播放。', 409);
-      if (!ownsSoloOutput(state.soloDevice, sidHash, device)) delete state.soloPlayback.sleepAfter;
+      // The receiving device must explicitly request replay of this exact
+      // natural ending. Never infer it from a paused clock at the duration.
+      const replay = data.replayFinished === true;
+      if (replay && (!state.current || !state.soloDevice || !finishedSolo(state) || ownsSoloOutput(state.soloDevice, sidHash, device))) {
+        bad('stale-playback', '播放状态已更新，正在重新同步。', 409);
+      }
+      if (!ownsSoloOutput(state.soloDevice, sidHash, device)) {
+        delete state.soloPlayback.sleepAfter;
+        delete state.soloPlayback.decoderEnds;
+      }
       state.soloDevice = { sidHash, device };
-      state.position = elapsed(state, now);
+      if (replay) {
+        state.queueFinished = false;
+        delete state.soloPlayback.finishedNaturally;
+      }
+      state.position = replay ? 0 : elapsed(state, now);
       state.playing = Boolean(state.current && !state.queueFinished);
       state.updatedAt = state.playing ? now + SOLO_TRANSFER_LEAD_MS : now;
       state.playbackVersion++;
@@ -1498,15 +1616,42 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
       if (state.votes.length >= threshold) skipped = advanceFromVote(row, now, threshold, random);
     } else if (data.action === 'ended') {
       if (data.currentId !== state.current?.id || (!Object.hasOwn(data, 'playbackVersion') && data.revision !== row.revision)) bad('stale-playback', '歌曲状态已更新。', 409);
+      if (solo && device && data.decoderEnd === true && reachedRoundedEnd(state, data, sidHash, device, now)) {
+        state.position = state.current.duration;
+      }
       if (!state.playing || !state.current || elapsed(state, now) < (state.current.duration || Infinity)) bad('not-ended', '歌曲尚未播放完毕。', 409);
       const previousId = state.current.id;
+      if (solo && device && data.decoderEnd === true && data.playbackVersion === state.playbackVersion) {
+        const prior = state.soloPlayback.decoderEnds || [];
+        state.soloPlayback.decoderEnds = [
+          { id: previousId, version: state.playbackVersion, at: now },
+          ...prior.filter(end => now - end.at <= HISTORY_REQUEST_MS),
+        ].slice(0, 8);
+      }
+      if (tail) {
+        // A session can only relinquish its own wait. Keep the original
+        // bound if another decoder is still playing the same ending.
+        tail.delete(sidHash);
+        const pending = Math.max(now, ...tail.values());
+        if (pending > now) {
+          return { room: snapshot(row, online, now, null, space.id), skipped: false, tailWaitMs: pending - now };
+        }
+      }
       reconcilePlayback(state, now, random);
       skipped = state.current.id !== previousId;
     } else if (data.action === 'rename') {
       if (typeof data.name !== 'string' || !data.name.trim() || [...data.name.trim()].length > 24) bad('invalid-name', '房间名称需要 1 到 24 个字。');
       state.roomName = data.name.trim();
     } else bad('unknown-action', '未知房间操作。');
-    if (solo) boundSoloOrder(state, SOLO_QUEUE_LIMIT);
+    if (solo) {
+      // Keep the capability on the private output, so a second device's
+      // read cannot truncate it or carry it across a takeover.
+      if (device && ownsSoloOutput(state.soloDevice, sidHash, device)) {
+        if (data.decoderEnd === true) state.soloDevice.decoderEnd = true;
+        else delete state.soloDevice.decoderEnd;
+      }
+      boundSoloOrder(state, SOLO_QUEUE_LIMIT);
+    }
     if (await saveCAS(db, row, space.id, now)) {
       if (bridge) return { track: xenoTrack(track) };
       const transition = transitionStatus(space, state, online, readiness);
@@ -1517,7 +1662,7 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
   bad('room-busy', '房间正在更新，请稍后再试。', 409);
 }
 
-export function createHandler({ importPlaylist = providerImport, resolveTrack = providerResolve, checkMembership = providerMembership, fetchLyrics = providerLyrics, fetchArtwork = providerArtwork, searchTracks = providerSearch, similarTracks = readSimilarTracks, readMusicPage = providerMusicPage, loadBilibiliLink = readBilibiliVideo, loadBilibiliTrack = readBilibiliTrack, fetchBilibiliAudio = streamBilibiliAudio, now = () => Date.now(), random = Math.random, resolverCache = new ResolverCache({ now }), homeCharts = createHomeCharts({ now }), homeDaily = createHomeDaily({ now }), requireAccountDevice, requireAccountPassword } = {}) {
+export function createHandler({ importPlaylist = providerImport, resolveTrack = providerResolve, checkMembership = providerMembership, fetchLyrics = providerLyrics, fetchArtwork = providerArtwork, searchTracks = providerSearch, similarTracks = readSimilarTracks, readMusicPage = providerMusicPage, loadBilibiliLink = readBilibiliVideo, loadBilibiliTrack = readBilibiliTrack, fetchBilibiliAudio = streamBilibiliAudio, now = () => Date.now(), random = Math.random, resolverCache = new ResolverCache({ now }), homeCharts = createHomeCharts({ now }), homeDaily = createHomeDaily({ now }), requireAccountDevice, requireAccountPassword, roomEvents = true } = {}) {
   const clientDiagnostics = createClientDiagnostics({ now });
   const spaces = createPlaybackSpaces({ bad, initialRoom });
   const discoverTracks = createTrackDiscovery({ searchTracks, now });
@@ -1840,7 +1985,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         }
         const space = await spaces.bridgeRoom(env, roomId, time);
         if (path === '/api/xeno/events' && request.method === 'GET') return json(await xenoVoteEvents(env.DB, space.id, url.searchParams, time));
-        if (path === '/api/xeno/playing' && request.method === 'GET') return json(await xenoPlayback(env.DB, space.id, now));
+        if (path === '/api/xeno/playing' && request.method === 'GET') return json(await xenoPlayback(env.DB, space, now));
         if (path === '/api/xeno/search' && request.method === 'POST') {
           const data = await body(request, 1024, { checkOrigin: false });
           const query = typeof data.query === 'string' ? data.query.trim() : '';
@@ -2016,6 +2161,11 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
       isolatedSignup = deviceLogin && !scopedRequest && Boolean(ownerHash);
       if (deviceLogin && touchPresence(session.sidHash)) await recordPresence(env, session, time);
       const { username } = session;
+      // Reading personal favorites must not create or activate a playback space.
+      if (path === '/api/favorites' && request.method === 'GET') {
+        const own = await library(env.DB, username);
+        return timedJson({ username, favorites: own.favorites.map(withTrackVip) });
+      }
       if (path === '/api/home-music' && request.method === 'GET') {
         const platforms = url.searchParams.getAll('platform');
         const kinds = url.searchParams.getAll('kind');
@@ -2437,6 +2587,10 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         const loginContext = platform === 'netease' && ['login', 'poll'].includes(action) && (data.ydDeviceToken !== undefined || data.secureCaptcha !== undefined) ? { ydDeviceToken: data.ydDeviceToken, userAgent: request.headers.get('user-agent'), ...(data.secureCaptcha !== undefined ? { secureCaptcha: data.secureCaptcha } : {}) } : undefined;
         const options = { origin: url.origin, signal: request.signal, ...(loginContext ? { loginContext } : {}) };
         if (request.method === 'POST' && action === 'login') {
+          if (Object.hasOwn(data, 'webQR')) {
+            if (platform !== 'netease' || typeof data.webQR !== 'boolean') bad('invalid-music-login-method', '扫码方式无效。', 400);
+            options.webQR = data.webQR;
+          }
           resolverCache.invalidate(session.sidHash, platform);
           const userAgent = platform === 'netease' ? request.headers.get('user-agent') : null;
           return timedJson(await accounts.start(session, platform, { ...options, ...(userAgent ? { userAgent } : {}) }));
@@ -2469,6 +2623,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         const headers = deviceLogin && !await signupClientHash(env, owner.username) ? await enrollAccountDevice(request, env, owner, now()) : {};
         return timedJson({
           ...playbackScopeReceipt(space),
+          ...(roomEvents ? {} : { roomEvents: false }),
           user: {
             username: owner.username, avatar: profile ? parseJSON(profile.avatar_json, null) : null,
             ...(passwordAuth && !passwordHash ? { passwordSetupRequired: true } : {}),
@@ -2506,11 +2661,17 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
           const source = await versionAudio(env, session, verifiedReplacement, parseRequestedQuality(data.quality), request.signal, replacementCookie);
           if (source?.kind !== 'full') bad('song-version-unavailable', '这个来源暂时没有完整音源。', 422);
         }
+        const soloDecoderEnd = data.action === 'ended' && data.decoderEnd === true && device && url.searchParams.get('space') === 'solo';
+        if (soloDecoderEnd) {
+          const space = await resolveSpace(time, session, { touchPresence: false, passivePresence: true });
+          await waitForSoloEnd(env.DB, space.id, data.currentId, data, session.sidHash, device, now);
+        }
         // One writer per process avoids a burst of listeners exhausting CAS
         // retries. CAS still protects against an external writer. Recheck the
         // session and presence when this operation actually reaches the queue.
         const result = await serializeRoom(env.DB, async () => {
           const currentTime = now();
+          if (soloDecoderEnd && request.signal.aborted) bad('request-cancelled', '请求已取消。', 499);
           const currentSession = await authenticate(request, env, currentTime, { touchPresence });
           const space = await resolveSpace(currentTime, currentSession);
           if (verifiedReplacement && (request.signal.aborted || currentSession.sidHash !== session.sidHash ||
@@ -2524,7 +2685,9 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
               const { state } = await roomRow(env.DB, currentTime, { id: space.id });
               assertSoloOutput(state, currentSession.sidHash, device);
             }
-            const report = { currentId: data.currentId, playbackVersion: data.playbackVersion, sidHash: currentSession.sidHash };
+            const report = { currentId: data.currentId, playbackVersion: data.playbackVersion, sidHash: currentSession.sidHash,
+              fastSolo: space.kind === 'solo' && data.fastSolo === true, device,
+              ...(space.kind === 'room' && Object.hasOwn(data, 'tailMs') ? { tailMs: data.tailMs } : {}) };
             const room = await readRoom(env.DB, online, now, readinessByRoom, report, { ...space, random });
             result = { room, skipped: false };
           } else {
@@ -2631,6 +2794,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
       }
       if (path === '/api/favorites/bilibili' && request.method === 'POST') {
         const data = await body(request);
+        if (Object.hasOwn(data, 'owner') && data.owner !== username) bad('account-changed', '当前账号已更换，请重新确认收藏。', 409);
         if (Object.hasOwn(data, 'url') === Object.hasOwn(data, 'trackId')) bad('invalid-bilibili-input', '每次请添加一个 B 站视频。');
         const cookie = env.MUSIC_ACCOUNTS?.cookie(session, 'bilibili');
         const options = { signal: request.signal, cookie };
@@ -2645,20 +2809,34 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         const track = normalizeTrack(video);
         if (track?.platform !== 'bilibili' || track.duration <= 0) bad('invalid-provider-response', 'B 站返回的视频信息无效。', 502);
         const owner = await authenticate(request, env, now(), { touchPresence });
+        if (owner.username !== username) bad('account-changed', '当前账号已更换，请重新确认收藏。', 409);
         const favorites = await mutateLibrary(env.DB, owner.username, 'favorites',
           list => list.some(item => item.id === track.id) ? list : [track, ...list].slice(0, 500));
         return timedJson({ track, favorites });
       }
       if (path === '/api/favorites' && request.method === 'POST') {
         const data = await body(request);
-        const track = withTrackVip(await knownTrack(env.DB, username, data.trackId, time, searchedTrack, scope.id));
-        const favorites = await mutateLibrary(env.DB, username, 'favorites', list => list.some(item => item.id === track.id) ? list.filter(item => item.id !== track.id) : [track, ...list].slice(0, 500));
+        if (Object.hasOwn(data, 'liked') && typeof data.liked !== 'boolean') bad('invalid-like', '收藏操作无效。');
+        if (Object.hasOwn(data, 'owner') && data.owner !== username) bad('account-changed', '当前账号已更换，请重新确认收藏。', 409);
+        const { trackId, liked } = data;
+        if (typeof trackId !== 'string' || !trackId || trackId.length > 70) bad('invalid-track', '歌曲编号无效。');
+        // A second removal can arrive after the only saved copy has gone.
+        // Only adds and legacy toggles need to resolve an authorized track.
+        const track = liked === false ? null : withTrackVip(await knownTrack(env.DB, username, trackId, time, searchedTrack, scope.id));
+        const favorites = await mutateLibrary(env.DB, username, 'favorites', list => {
+          const found = list.some(item => item.id === trackId);
+          if (found === liked) return list;
+          return found ? list.filter(item => item.id !== trackId) : [track, ...list].slice(0, 500);
+        });
         return timedJson({ favorites });
       }
       if (path === '/api/history' && request.method === 'POST') {
         const data = await body(request);
         if (url.searchParams.get('space') === 'solo' && scope.kind === 'solo'
             && Number.isSafeInteger(data.playbackVersion) && data.playbackVersion >= 0) {
+          // A short track may send its listen before its end command.
+          // Verify both at the same deadline without counting the clock alone.
+          if (device) await waitForSoloEnd(env.DB, scope.id, data.trackId, data, session.sidHash, device, now);
           const recorded = await serializeRoom(env.DB, async () => {
             const moment = now();
             const owner = await authenticate(request, env, moment, { touchPresence: false });
@@ -2766,4 +2944,6 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
   return handle;
 }
 
-export const handleApi = createHandler({ requireAccountDevice: true });
+// The framework route serves snapshots only. The local HTTP server provides
+// its own /api/room/events endpoint outside this handler.
+export const handleApi = createHandler({ requireAccountDevice: true, roomEvents: false });

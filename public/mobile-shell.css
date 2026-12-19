@@ -42,6 +42,8 @@
   height: auto;
   pointer-events: none;
 }
+/* Keep each page's header stacked with its own content while the pages slide. */
+.mobile-shell:has(> .ms-page-snapshot) > .ms-page { isolation: isolate; }
 .mobile-shell *, :is(.ms-sheet, .ms-queue-rail) * { box-sizing: border-box; }
 .mobile-shell button, :is(.ms-sheet, .ms-queue-rail) button {
   font-family: inherit;
@@ -449,19 +451,128 @@
   box-shadow: 0 3px 12px var(--theme-shadow);
 }
 .mobile-shell .ms-mini-progress { position: absolute; inset: 0; border-radius: inherit; overflow: hidden; pointer-events: none; }
-.mobile-shell .ms-mini-progress > i { display: block; height: 100%; background: var(--theme-accent); opacity: .07; transition: width .3s linear; width: 0; }
+.mobile-shell .ms-mini-progress > i {
+  display: block;
+  width: 0;
+  height: 100%;
+  background: linear-gradient(to right, var(--theme-accent), var(--theme-accent) calc(100% - 24px), transparent);
+  opacity: .07;
+  transition: width .3s linear;
+}
+[data-tongpin-progress-bar] .mobile-shell .ms-mini-progress {
+  inset: 3px clamp(22px, 5%, 52px) auto;
+  height: 2px;
+}
+[data-tongpin-progress-bar] .mobile-shell .ms-mini[data-track]:not([data-track=""]) .ms-mini-progress {
+  background: color-mix(in srgb, var(--theme-accent) 10%, transparent);
+}
+[data-tongpin-progress-bar] .mobile-shell .ms-mini-progress > i { background: var(--theme-accent); opacity: .74; }
+@media (prefers-reduced-motion: reduce) {
+  .mobile-shell .ms-mini-progress > i { transition: none; }
+}
 .mobile-shell .ms-mini-song { position: relative; display: flex; flex: 1; align-items: center; gap: 11px; padding: 0; min-width: 0; min-height: 48px; text-align: left; border-radius: 24px; }
 .mobile-shell .ms-mini-song:disabled { opacity: 1; }
 .mobile-shell .ms-mini-art { display: flex; align-items: center; justify-content: center; width: 42px; height: 42px; border-radius: 50%; overflow: hidden; flex-shrink: 0; background: var(--theme-soft); border: 2px solid var(--theme-line); color: var(--theme-subtle); }
 .mobile-shell .ms-mini-art > img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .mobile-shell .ms-mini-art > .ms-icon { width: 21px; height: 21px; }
 .mobile-shell .ms-mini-meta { display: block; min-width: 0; flex: 1; }
-.mobile-shell .ms-mini-meta strong { display: block; font-size: 12px; font-weight: 550; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.mobile-shell .ms-mini-meta strong { display: block; font-size: 14px; font-weight: 650; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .mobile-shell .ms-mini-subtitle { display: block; margin-top: 4px; font-size: 9px; color: var(--theme-subtle); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mobile-shell .ms-mini-controls { position: relative; display: flex; flex: none; align-items: center; gap: 5px; }
+.mobile-shell .ms-mini-subtitle[data-interrupted] {
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--theme-ink);
+}
+.tg-mini-transport, .tg-mini-utilities { display: contents; }
+.tg-mini-utilities .ms-mini-badges { order: -1; }
+.tg-mini-volume { position: relative; display: none; }
+.tg-mini-volume-flyout {
+  position: absolute;
+  z-index: 2;
+  inset-inline-start: 50%;
+  inset-block-end: 100%;
+  translate: -50% 0;
+  inline-size: 195px;
+  padding-block-end: 9px;
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+.tg-mini-volume-panel {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--theme-line);
+  border-radius: 16px;
+  background: var(--theme-panel);
+  box-shadow: 0 8px 24px var(--theme-shadow);
+}
+.tg-mini-volume-panel input[type="range"] {
+  flex: 1;
+  min-inline-size: 0;
+  inline-size: 100%;
+  margin: 0;
+  accent-color: var(--theme-accent);
+}
+.tg-mini-volume-value {
+  min-inline-size: 3.5ch;
+  text-align: end;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.tg-mini-volume:focus-within > .tg-mini-volume-flyout {
+  visibility: visible;
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (hover: hover) and (pointer: fine) {
+  .tg-mini-volume:hover > .tg-mini-volume-flyout {
+    visibility: visible;
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+@media (min-width: 721px) {
+  [data-tongpin-mini-layout] .responsive-listening-ui:not(.compact-music-ui) .mobile-shell .ms-mini {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(90px, 1fr);
+    gap: 12px;
+    height: 66px;
+    border-radius: 24px;
+  }
+  [data-tongpin-mini-layout] .responsive-listening-ui:not(.compact-music-ui) .ms-mini-controls { display: contents; }
+  [data-tongpin-mini-layout] .responsive-listening-ui:not(.compact-music-ui) .ms-mini-song { grid-area: 1 / 1; }
+  [data-tongpin-mini-layout] .responsive-listening-ui:not(.compact-music-ui) :is(.tg-mini-transport, .tg-mini-utilities) {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  [data-tongpin-mini-layout] .responsive-listening-ui:not(.compact-music-ui) .tg-mini-transport {
+    grid-area: 1 / 2;
+    gap: 2px;
+    padding: 3px;
+    border: 1px solid var(--theme-line);
+    border-radius: 999px;
+    background: var(--tg-soft, var(--theme-soft));
+  }
+  [data-tongpin-mini-layout] .responsive-listening-ui:not(.compact-music-ui) .tg-mini-utilities {
+    grid-area: 1 / 3;
+    justify-self: end;
+    max-inline-size: 100%;
+    min-inline-size: 0;
+  }
+  [data-tongpin-mini-layout] .responsive-listening-ui:not(.compact-music-ui) .mobile-shell .tg-mini-utilities .ms-mini-badges {
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 3px;
+    margin-inline-end: 0;
+  }
+}
 .mobile-shell .ms-mini-badges { display: flex; flex-direction: column; align-items: flex-end; justify-content: center; gap: 3px; width: 64px; }
 .mobile-shell .ms-mini-source { display: flex; }
-.mobile-shell .ms-mini .ms-mini-quality { display: block; max-width: 100%; font-size: 8px; }
+.mobile-shell .ms-mini .ms-mini-quality { display: block; min-width: 28px; min-height: 24px; max-width: 100%; padding-inline: 2px; font-size: 9px; }
 .mobile-shell .ms-mini-play { position: relative; }
 .mobile-shell .ms-mini-play::before { content: ''; position: absolute; inset: 5px; border: 1.5px solid var(--theme-muted); border-radius: 50%; pointer-events: none; }
 .mobile-shell .ms-mini-play .ms-icon { width: 16px; height: 16px; }
@@ -593,8 +704,50 @@
 .mobile-shell .ms-collection-filter input::-webkit-search-cancel-button { -webkit-appearance: none; }
 .mobile-shell .ms-collection-filter > button { min-width: 44px; min-height: 44px; }
 .mobile-shell .ms-collection-no-results { text-align: center; padding: 22px 0; color: var(--theme-muted); font-size: 13px; }
-.mobile-shell [data-ms-search-text] { content-visibility: auto; contain-intrinsic-block-size: auto 68px; }
+/* Reserve the content box. The row adds 18px of padding and a 1px border. */
+.mobile-shell [data-ms-search-text] { content-visibility: auto; contain-intrinsic-block-size: auto 49px; }
 .mobile-shell .ms-collection-page .ms-track-index { width: 23px; }
+/* Rows use content-visibility. Keep the focus ring inside the row's paint
+   bounds, including the last item when the list is scrolled to the end. */
+.ms-collection-page .tg-track-actions :is(.tg-menu-trigger, summary):focus-visible {
+  outline-offset: -3px;
+}
+@media (max-width: 390px) {
+  .mobile-shell .ms-collection-page .ms-track-copy { position: relative; }
+  .mobile-shell .ms-collection-page .ms-track-copy .ms-source {
+    position: absolute;
+    inset-inline-start: 0;
+    inset-block-end: 1px;
+  }
+  .mobile-shell .ms-collection-page .ms-track-copy:has(.ms-source) small {
+    padding-inline-start: 16px;
+    min-height: 13px;
+  }
+}
+@media (max-width: 520px) {
+  /* Two-line titles exceed the 49px estimate. In WebKit a row could move
+     below the dock between pointerdown and click. Lay out short lists once,
+     and give virtualized long lists a stable two-line row from the start. */
+  .mobile-shell .ms-collection-page [data-ms-search-text] { content-visibility: visible; }
+  .mobile-shell .ms-collection-page .ms-tracks[data-tp-glass-ignore] [data-ms-search-text] {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 61px;
+    min-block-size: 80px;
+  }
+  .mobile-shell .ms-collection-page .ms-track-main { align-self: stretch; }
+  .mobile-shell .ms-collection-page .ms-track-copy strong {
+    font-size: 15px;
+    font-weight: 650;
+    line-height: 1.35;
+  }
+  .mobile-shell .ms-collection-page .ms-track-copy strong > span:first-child {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+}
 .mobile-shell .ms-import-note { font-size: 10px; color: var(--theme-warning-ink); line-height: 1.9; background: var(--theme-warning-bg); border-radius: 7px; padding: 9px 11px; }
 .mobile-shell .ms-profile-intro { display: flex; align-items: center; gap: 16px; padding: 14px 0 27px; }
 .mobile-shell .ms-profile-intro .ms-profile-avatar { width: 66px; height: 66px; font-size: 24px; border: 4px solid var(--theme-line); margin-left: 0; }
@@ -696,9 +849,6 @@
 .ms-default-volume input { display: block; width: 100%; height: 28px; margin: 5px 0 0; accent-color: var(--theme-accent); }
 .ms-default-volume p { margin: 2px 0 0; color: var(--theme-subtle); font-size: 11px; }
 .ms-sheet {
-  --ms-sheet-footer-overlap: 36px;
-  --ms-sheet-footer-fade: 34px;
-  --ms-sheet-list-fade: calc(var(--ms-sheet-footer-overlap) + var(--ms-sheet-footer-fade));
   position: fixed;
   inset: auto 0 0;
   margin: 0;
@@ -763,68 +913,27 @@
   contain-intrinsic-block-size: auto 63px;
 }
 :is(.ms-sheet, .ms-queue-rail) .ms-sheet-empty { max-height: none; padding-bottom: calc(10px + var(--tp-safe-bottom, env(safe-area-inset-bottom, 0px))); }
-/* The visual copy scrolls under a fixed mask, which blends it into the clear list. */
 :is(.ms-sheet, .ms-queue-rail) .ms-sheet-queue {
-  position: relative;
   display: flex;
   flex-direction: column;
   min-height: 0;
-  margin-bottom: calc(-1 * var(--ms-sheet-footer-overlap));
 }
 :is(.ms-sheet, .ms-queue-rail) .ms-sheet-queue > .ms-sheet-list {
   min-height: 0;
-  max-height: calc(50dvh + var(--ms-sheet-footer-overlap));
   overflow-x: hidden;
-  padding-bottom: var(--ms-sheet-list-fade);
-  scroll-padding-bottom: var(--ms-sheet-list-fade);
-}
-:is(.ms-sheet, .ms-queue-rail) .ms-sheet-queue > .ms-sheet-list,
-:is(.ms-sheet, .ms-queue-rail) .ms-sheet-queue-blur > div {
+  padding-inline: var(--tg-queue-gutter, 20px);
+  padding-block-end: 12px;
+  scroll-padding-block-end: 12px;
   scrollbar-gutter: stable;
 }
-:is(.ms-sheet, .ms-queue-rail) .ms-sheet-queue-blur {
-  --ms-sheet-blur-mask: linear-gradient(
-    to top,
-    #000 0,
-    rgb(0 0 0 / .85) calc(var(--ms-sheet-list-fade) / 4),
-    rgb(0 0 0 / .50) calc(var(--ms-sheet-list-fade) / 2),
-    rgb(0 0 0 / .15) calc(var(--ms-sheet-list-fade) * 3 / 4),
-    transparent var(--ms-sheet-list-fade)
-  );
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background: var(--theme-panel);
-  -webkit-mask-image: var(--ms-sheet-blur-mask);
-  mask-image: var(--ms-sheet-blur-mask);
-}
-:is(.ms-sheet, .ms-queue-rail) .ms-sheet-queue-blur > div {
-  height: 100%;
-  overflow: hidden scroll;
-  padding: 0 20px var(--ms-sheet-list-fade);
-  filter: blur(7px);
-}
 :is(.ms-sheet, .ms-queue-rail) .ms-sheet-footer {
-  position: relative;
-  z-index: 1;
   display: flex;
-  padding: 12px 21px calc(14px + env(safe-area-inset-bottom, 0px));
+  padding: 12px var(--tg-queue-gutter, 21px) calc(14px + env(safe-area-inset-bottom, 0px));
   flex-shrink: 0;
+  border-block-start: 1px solid var(--theme-line);
+  background: var(--theme-panel);
 }
-:is(.ms-sheet, .ms-queue-rail) .ms-sheet-queue + .ms-sheet-footer::before {
-  content: '';
-  position: absolute;
-  inset: calc(-1 * var(--ms-sheet-footer-fade)) 0 0;
-  background: linear-gradient(
-    to bottom,
-    transparent 10px,
-    color-mix(in srgb, var(--theme-panel) 15%, transparent) 32px,
-    color-mix(in srgb, var(--theme-panel) 60%, transparent) 52px,
-    var(--theme-panel) var(--ms-sheet-list-fade)
-  );
-  pointer-events: none;
-}
-:is(.ms-sheet, .ms-queue-rail) .ms-sheet-footer .ms-primary { position: relative; z-index: 1; width: 100%; min-height: 44px; }
+:is(.ms-sheet, .ms-queue-rail) .ms-sheet-footer .ms-primary { width: 100%; min-height: 44px; }
 .playlist-organizer { display: grid; gap: 10px; }
 .playlist-organizer [hidden] { display: none; }
 .playlist-organizer label > .text-input { margin-top: 5px; }
@@ -879,7 +988,6 @@
   .mobile-shell .ms-track { gap: 7px; }
   .mobile-shell .ms-track-index { width: 12px; }
   .mobile-shell .ms-collection-page .ms-track { gap: 5px; }
-  .mobile-shell .ms-collection-page .ms-track .ms-icon-button { width: 34px; }
   .mobile-shell .ms-track-main { gap: 7px; }
   .mobile-shell .ms-track-copy strong { font-size: 12px; }
   .mobile-shell .ms-track-image { width: 39px; height: 39px; }
@@ -887,8 +995,9 @@
   .mobile-shell .ms-mini-song { gap: 8px; }
   .mobile-shell .ms-mini-art { width: 38px; height: 38px; }
   .mobile-shell .ms-mini-controls { gap: 4px; }
-  .mobile-shell .ms-mini-badges { width: 58px; }
-  .mobile-shell .ms-mini-meta strong { font-size: 11px; }
+  .mobile-shell .ms-mini-badges { width: 60px; }
+  .mobile-shell .ms-mini .ms-mini-quality { font-size: 8.5px; }
+  .mobile-shell .ms-mini-meta strong { font-size: 13px; }
   .mobile-shell .ms-collection-intro { gap: 13px; }
   .mobile-shell .ms-collection-art { width: 94px; height: 94px; }
   .mobile-shell .ms-collection-intro h2 { font-size: 16px; }
@@ -932,6 +1041,22 @@
   .mobile-shell .ms-page { max-width: 760px; margin: 0 auto; }
   .mobile-shell .ms-page > .ms-header, .mobile-shell .ms-room-header .ms-header { padding-block: calc(6px + var(--tp-safe-top, env(safe-area-inset-top, 0px))) 6px; }
   .mobile-shell .ms-room-header .ms-header p { display: none; }
+  .mobile-shell .ms-room-header:has(+ .ms-room-page-combined) .ms-header > div:first-of-type {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+  }
+  .mobile-shell .ms-room-header:has(+ .ms-room-page-combined) .ms-header > div:first-of-type > h1 {
+    flex: none;
+  }
+  .mobile-shell .ms-room-header:has(+ .ms-room-page-combined) .ms-header > div:first-of-type > p {
+    display: block;
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .mobile-shell .ms-room-tabs { margin-bottom: 8px; }
   .mobile-shell .ms-room-tabs button { min-height: 29px; }
   .mobile-shell .ms-header h1 { font-size: 22px; }
@@ -1233,7 +1358,6 @@
     max-height: none;
     padding-bottom: 12px;
   }
-  .ms-queue-rail .ms-sheet-queue + .ms-sheet-footer::before { display: none; }
   .ms-queue-rail .ms-track { position: relative; gap: 6px; }
   .ms-queue-rail .ms-track-copy .ms-source { padding: 0; }
   .ms-queue-rail .ms-track-action { margin-inline-end: -5px; }
@@ -1268,16 +1392,16 @@
   margin-inline: auto;
 }
 @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
-  :where(html:not([data-tongpin-android]):not([data-tongpin-ios])) .mobile-shell .ms-page > :is(.ms-header, .ms-room-header) {
+  :where(html:not([data-tongpin-android], [data-tongpin-ios], [data-tongpin-glass])) .mobile-shell .ms-page > :is(.ms-header, .ms-room-header) {
     --ms-header-fade: clamp(32px, 6dvh, 56px);
     position: relative;
     z-index: 2;
     background: transparent;
   }
-  :where(html:not([data-tongpin-android]):not([data-tongpin-ios])) .mobile-shell .ms-room-header .ms-header {
+  :where(html:not([data-tongpin-android], [data-tongpin-ios], [data-tongpin-glass])) .mobile-shell .ms-room-header .ms-header {
     background: transparent;
   }
-  :where(html:not([data-tongpin-android]):not([data-tongpin-ios])) .mobile-shell .ms-page > :is(.ms-header, .ms-room-header)::before {
+  :where(html:not([data-tongpin-android], [data-tongpin-ios], [data-tongpin-glass])) .mobile-shell .ms-page > :is(.ms-header, .ms-room-header)::before {
     --ms-header-mask: linear-gradient(to bottom,
       #000 calc(100% - var(--ms-header-fade)),
       rgb(0 0 0 / .9) calc(100% - var(--ms-header-fade) * .65),
@@ -1297,16 +1421,36 @@
     mask-image: var(--ms-header-mask);
   }
   /* Let scrolled content pass behind the fade while keeping its starting position. */
-  :where(html:not([data-tongpin-android]):not([data-tongpin-ios])) .mobile-shell .ms-page > .ms-header + .ms-main {
+  :where(html:not([data-tongpin-android], [data-tongpin-ios], [data-tongpin-glass])) .mobile-shell .ms-page > .ms-header + .ms-main {
     --ms-header-overlap: clamp(32px, 6dvh, 56px);
     margin-block-start: calc(-1 * var(--ms-header-overlap));
     padding-block-start: var(--ms-header-overlap);
     scroll-padding-block-start: var(--ms-header-overlap);
   }
   @media (width < 1050px) {
-    :where(html:not([data-tongpin-android]):not([data-tongpin-ios])) .mobile-shell .ms-page:has(> .ms-room-page-combined) > .ms-room-header {
+    :where(html:not([data-tongpin-android], [data-tongpin-ios], [data-tongpin-glass])) .mobile-shell .ms-page:has(> .ms-room-page-combined) > .ms-room-header {
       background: transparent;
     }
+  }
+}
+@media (max-height: 300px) {
+  .compact-music-ui .mobile-shell:has(.ms-room-gate) {
+    --ms-mini-height: 48px;
+    --ms-tabs-height: 56px;
+    --ms-dock-gap: 4px;
+  }
+  :where(html:not([data-tongpin-glass])) .compact-music-ui .mobile-shell:has(.ms-room-gate) .ms-tabs {
+    padding-block: 1px calc(1px + var(--ms-safe-bottom));
+  }
+  .compact-music-ui .mobile-shell .ms-page:has(> .ms-room-gate) > .ms-header {
+    --ms-header-fade: 12px;
+    padding-block: calc(4px + var(--tp-safe-top, env(safe-area-inset-top, 0px))) 4px;
+  }
+  .compact-music-ui .mobile-shell .ms-page:has(> .ms-room-gate) > .ms-header h1 {
+    font-size: 22px;
+  }
+  .compact-music-ui .mobile-shell .ms-page > .ms-header + .ms-room-gate {
+    --ms-header-overlap: 12px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -1333,4 +1477,82 @@
 .ms-room-suggestions span, .ms-room-suggestions small { display: block; color: var(--theme-muted); font-size: 11px; }
 .ms-room-suggestions button { flex: none; }
 :is(.ms-sheet, .ms-queue-rail) .ms-room-suggestions { padding: 12px 20px; min-height: 0; overflow: auto; }
-:is(.ms-sheet, .ms-queue-rail) .ms-sheet-queue:has(+ .ms-room-suggestions) { margin-bottom: 0; }
+
+/* Grouped queue controls, available with either appearance. */
+:is(.ms-sheet, .ms-queue-rail) .ms-queue-order:has(> .tg-queue-modes) {
+  display: grid;
+  gap: 5px;
+  margin: 0 var(--tg-queue-gutter, 17px) 10px;
+}
+.tg-queue-modes {
+  --tp-coat: var(--tg-soft, var(--theme-soft));
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--theme-line);
+  border-radius: 17px;
+  background: var(--tg-soft, var(--theme-soft));
+}
+:is(.ms-sheet, .ms-queue-rail) .tg-queue-modes > button {
+  justify-content: center;
+  min-height: 40px;
+  padding-inline: 3px;
+  border-radius: 13px;
+  font-size: 11px;
+}
+:is(.ms-sheet, .ms-queue-rail) .tg-queue-modes > button:not([aria-pressed="true"], [data-mode="all"], [data-mode="one"]) {
+  background: transparent;
+}
+.tg-queue-modes > button:not([aria-pressed="true"], [data-mode="all"], [data-mode="one"], :hover, :focus-visible) > tongpin-glass-pane {
+  opacity: 0;
+}
+.tg-queue-tools {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+:is(.ms-sheet, .ms-queue-rail) .tg-queue-tools > button {
+  min-height: 40px;
+  padding-inline: 8px;
+  border-radius: 12px;
+  background: transparent;
+}
+.tg-queue-tools > button:not(:hover, :focus-visible, :active) > tongpin-glass-pane {
+  opacity: 0;
+}
+
+.mobile-shell .ms-profile-counts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  padding: 0;
+  border: 0;
+}
+.mobile-shell .ms-profile-counts > * {
+  justify-content: center;
+  gap: 5px;
+  min-height: 66px;
+  padding: 7px 2px;
+  border: 1px solid var(--theme-line);
+  border-radius: 13px;
+  background: var(--theme-panel);
+}
+.mobile-shell .ms-profile-counts > button { background: var(--theme-soft); }
+.mobile-shell .ms-profile-listening strong {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: center;
+  column-gap: 3px;
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+}
+.mobile-shell .ms-profile-listening small {
+  margin-inline-start: 0;
+  white-space: nowrap;
+}
+@media (max-width: 355px) {
+  .mobile-shell .ms-profile-counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.mobile-shell .ms-profile-options > :is(button, .ms-update-download) { padding-inline: 4px; }

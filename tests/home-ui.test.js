@@ -40,6 +40,18 @@ test('room home song actions enqueue into the room and daily auth state stays tr
   assert.match(feed, /配置 QQ 音乐每日推荐授权/);
 });
 
+test('homepage song menus are available in both layouts with distinct shelf identities', () => {
+  for (const coverLayout of [false, true]) {
+    const html = renderListeningHome({ tracks: [track], discoveries: { tracks: [track] }, image, icon, badge,
+      scope: 'mobile', connected: true, saveTrack: true, coverLayout });
+    assert.deepEqual([...html.matchAll(/data-tp-track-menu="([^"]+)"/g)].map(match => match[1]),
+      ['for-you:netease:19', 'discovery:netease:19']);
+    assert.match(html, /data-ms-action="solo-play"/);
+    assert.match(html, /data-ms-action="save-track"[^>]*>[\s\S]*?存到歌单/);
+    assert.doesNotMatch(html, /listening-track-meta/);
+  }
+});
+
 test('entering a room keeps discovered songs visible and switches their actions to room requests', () => {
   const shell = Object.assign(Object.create(MobileShell.prototype), {
     state: { currentId: null, queue: [], connected: true, playbackScope: 'solo' },
@@ -64,6 +76,21 @@ for (const inRoom of [false, true]) {
       image, icon, badge, currentId: null, queue: [], connected: true, inRoom });
     assert.match(html, new RegExp(`data-ms-action="${inRoom ? 'add' : 'solo-play'}" data-ms-id="netease:19"`));
     assert.match(html, new RegExp(`data-ms-action="${inRoom ? 'add' : 'solo-add'}" data-ms-id="netease:19"`));
+    assert.match(html, /data-tp-track-menu="netease-daily:netease:19"/);
     if (inRoom) assert.doesNotMatch(html, /data-ms-action="solo-play"|data-ms-action="play-next"/);
   });
 }
+
+test('both homepage layouts distinguish a completed remote track from a live handoff', () => {
+  for (const coverLayout of [false, true]) {
+    for (const soloFinishedNaturally of [false, true]) {
+      const html = renderListeningHome({ tracks: [track], takeover: true, remoteTrack: track,
+        image, icon, badge, currentId: track.id, queue: [], connected: true,
+        scope: 'mobile', inRoom: false, coverLayout, soloFinishedNaturally });
+      assert.match(html, /data-ms-action="play"/);
+      assert.match(html, soloFinishedNaturally ? /在这台重播/ : /在这台继续听/);
+      assert.doesNotMatch(html, soloFinishedNaturally ? /在这台继续听/ : /在这台重播/);
+      if (soloFinishedNaturally) assert.match(html, /已播完/);
+    }
+  }
+});

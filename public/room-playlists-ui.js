@@ -1,5 +1,7 @@
 import { dismissDialog, openSlidingDialog } from './dialog-slide.js';
 
+const roomPlaylistOpener = '.ms-room-header [data-ms-action="room-playlists"]';
+
 export class RoomPlaylistsPanel {
   constructor({ escape, renderClose }) {
     this.escape = escape;
@@ -36,7 +38,15 @@ export class RoomPlaylistsPanel {
     this.dialog.addEventListener('submit', event => this.submit(event));
     this.picker = this.dialog.querySelector('[data-room-playlist-picker]');
     this.picker.addEventListener('change', event => this.select(event.target.value));
-    this.dialog.addEventListener('close', () => this.reset());
+    this.dialog.addEventListener('close', () => {
+      if (this.dialog.open) return;
+      const restoreFocus = this.openedFromRoomButton && this.client?.getState().scopeVersion === this.scope;
+      this.reset();
+      const active = document.activeElement;
+      if (restoreFocus && (active === document.body || this.dialog.contains(active))) {
+        document.querySelector(roomPlaylistOpener)?.focus({ preventScroll: true });
+      }
+    });
     document.body.append(this.dialog);
   }
 
@@ -48,6 +58,7 @@ export class RoomPlaylistsPanel {
     this.read = null;
     this.search = null;
     this.client = null;
+    this.openedFromRoomButton = false;
     this.selected = null;
     this.playlist = null;
     this.rows = [];
@@ -64,6 +75,7 @@ export class RoomPlaylistsPanel {
     const state = client.getState();
     this.client = client;
     this.scope = state.scopeVersion;
+    this.openedFromRoomButton = document.activeElement?.matches(roomPlaylistOpener) === true;
     this.selected = state.lastRoomPlaylistId;
     this.dialog.querySelectorAll('form').forEach(form => form.reset());
     this.message('');
@@ -150,6 +162,12 @@ export class RoomPlaylistsPanel {
     if (list.dataset.content !== key) {
       list.dataset.content = key;
       const focused = list.contains(document.activeElement) ? document.activeElement.dataset : null;
+      const samePlaylist = playlist && list.dataset.playlistId === playlist.id;
+      const previousManage = samePlaylist ? list.querySelector('.music-library-manage') : null;
+      const previousName = previousManage?.querySelector('input[name="name"]');
+      const renameDraft = previousName && previousName.value !== previousName.defaultValue ? previousName.value : null;
+      const renameSelection = previousName === document.activeElement ? [previousName.selectionStart, previousName.selectionEnd] : null;
+      list.dataset.playlistId = playlist?.id || '';
       const tracks = playlist?.tracks || [];
       list.innerHTML = playlist ? `
         <div class="music-library-controls">
@@ -164,7 +182,7 @@ export class RoomPlaylistsPanel {
             <button type="button" class="music-library-icon" data-room-list="move" data-direction="1" data-id="${esc(track.id)}" aria-label="下移 ${esc(track.title)}" ${disabled || index === tracks.length - 1 ? 'disabled' : ''}>↓</button>
             <button type="button" class="music-library-icon" data-room-list="remove" data-id="${esc(track.id)}" aria-label="移除 ${esc(track.title)}" ${disabled ? 'disabled' : ''}>×</button>
           </li>`).join('')}</ol>` : '<p>歌单还是空的，可以搜索添加歌曲。</p>'}
-        <details class="music-library-manage" ${this.confirmDelete ? 'open' : ''}>
+        <details class="music-library-manage" ${this.confirmDelete || previousManage?.open ? 'open' : ''}>
           <summary>管理歌单</summary>
           <form data-form="rename" class="music-library-form">
             <input class="text-input" name="name" aria-label="歌单名称" maxlength="40" required value="${esc(playlist.name)}">
@@ -175,7 +193,12 @@ export class RoomPlaylistsPanel {
         </details>` : this.selected
         ? this.readFailure ? `<button type="button" class="button outline" data-room-list="retry" ${disabled ? 'disabled' : ''}>重试读取</button>` : '<p>正在读取房间歌单…</p>'
         : '<p>创建一份歌单，让房间成员一起加歌。</p>';
-      if (focused) [...list.querySelectorAll('[data-room-list]')].find(button => !button.disabled
+      const rename = list.querySelector('[data-form="rename"] input[name="name"]');
+      if (rename && renameDraft !== null) rename.value = renameDraft;
+      if (rename && renameSelection) {
+        rename.focus({ preventScroll: true });
+        rename.setSelectionRange(...renameSelection);
+      } else if (focused?.roomList) [...list.querySelectorAll('[data-room-list]')].find(button => !button.disabled
         && button.dataset.roomList === focused.roomList && button.dataset.id === focused.id
         && button.dataset.direction === focused.direction)?.focus({ preventScroll: true });
     }

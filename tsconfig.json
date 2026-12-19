@@ -41,6 +41,8 @@
     "**/*.mts"
   ],
   "exclude": [
+    "components/liquid-glass",
+    "components/tongpin-glass",
     "node_modules",
     "examples",
     "dist",

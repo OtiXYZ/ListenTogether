@@ -13,10 +13,12 @@ export default function RootLayout({ children }: { children: ReactNode }) {
   <link rel="stylesheet" href="/playlist-import-status.css" />
   <link rel="stylesheet" href="/desktop-shell.css" />
   <link rel="stylesheet" href="/mobile-shell.css" />
+  <link rel="stylesheet" href="/listening-home.css" />
   <link rel="stylesheet" href="/lyrics-page.css" />
   <link rel="stylesheet" href="/vip-badges.css" />
   <link rel="stylesheet" href="/shell-bridge.css" />
   <link rel="stylesheet" href="/platform-auth.css" />
   <link rel="stylesheet" href="/usage-consent.css" />
-  <link rel="stylesheet" href="/bilibili-library.css" /></head><body>{children}</body></html>;
+  <link rel="stylesheet" href="/bilibili-library.css" />
+  <link rel="stylesheet" href="/offline-library.css" /></head><body>{children}</body></html>;
 }

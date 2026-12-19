@@ -1,0 +1,11 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "target": "ES2022",
+    "types": [],
+    "plugins": [],
+    "incremental": false
+  },
+  "include": ["index.tsx"],
+  "exclude": []
+}

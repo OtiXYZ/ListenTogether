@@ -1,0 +1,507 @@
+html[data-tongpin-glass] {
+  --tp-glass-fill: color-mix(in srgb, var(--theme-panel, #fbfcfb) 92%, var(--theme-accent, #3f654a));
+  --tp-glass-panel: color-mix(in srgb, var(--theme-panel, #fbfcfb) 95%, var(--theme-accent, #3f654a));
+  --tp-glass-line: color-mix(in srgb, var(--theme-border, #b9cbb8) 66%, var(--theme-panel, #fbfcfb));
+  --tp-glass-focus: var(--theme-accent, #356447);
+  --tp-glass-lift: 0 5px 18px color-mix(in srgb, var(--theme-ink, #27352a) 12%, transparent);
+  --tp-checkbox-fill: var(--theme-accent);
+}
+html[data-tongpin-glass][data-theme="night"] { --tp-checkbox-fill: var(--theme-border); }
+
+[data-tp-glass-position] { position: relative; }
+[data-tp-glass-control] { isolation: isolate; }
+tongpin-glass-pane, tongpin-glass-widget {
+  position: absolute;
+  display: block;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+}
+tongpin-glass-pane {
+  z-index: -1;
+  border: 1px solid var(--tp-coat-line, var(--tp-glass-line));
+  background: var(--tp-coat, var(--tp-glass-fill));
+  isolation: isolate;
+  overflow: clip;
+}
+.tg-feature-play > tongpin-glass-pane { overflow: visible; }
+
+[data-tp-glass-control="action"],
+[data-tp-glass-control="choice"] {
+  --tp-coat-line: color-mix(in srgb, var(--tp-glass-line) 75%, transparent);
+}
+[data-tp-glass-control="action"]:is(.button, .ms-primary, .pa-button, .ms-icon-button, .icon-button, .search-submit) {
+  border-radius: 999px;
+}
+[data-tp-glass-control="action"].listening-search { border-radius: 26px; --glass-tint: var(--theme-panel); }
+[data-tp-glass-control="action"]:is(.primary, .ms-primary, .listening-room-submit, .pa-button:where(:not(.pa-button-outline)), .ms-mini-play, .play-button) {
+  --tp-coat: var(--theme-accent, #3f654a);
+  --tp-coat-line: color-mix(in srgb, var(--tp-coat) 74%, white);
+  background-color: var(--theme-accent);
+  color: var(--theme-on-accent, #fff);
+}
+[data-tp-glass-control="action"]:is(.playlist-refresh-toggle, .search-submit, .ms-room-command, .ms-vote) {
+  --tp-coat: var(--theme-soft, #eaf1ec);
+}
+[data-tp-glass-control="action"]:is([aria-pressed="true"], [aria-current="page"], .active, .selected, .ms-tab-active),
+[data-tp-glass-control="choice"]:has(input:checked) {
+  --tp-coat: var(--theme-tint, #e0ebe2);
+  --tp-coat-line: var(--theme-border, #b9cbb8);
+}
+[data-tp-glass-control="action"]:is(.ms-track-main, .ms-mini-song, .listening-track-play, .listening-platform-card, .ms-playlist, .lp-line),
+[data-tp-glass-control="link"] {
+  --tp-coat: transparent;
+  --tp-coat-line: transparent;
+}
+[data-tp-glass-control="action"]:is(.ms-track-main, .ms-mini-song, .listening-track-play, .listening-platform-card, .ms-playlist, .lp-line) > tongpin-glass-pane:not([data-glass-ready]),
+[data-tp-glass-control="link"] > tongpin-glass-pane:not([data-glass-ready]) { visibility: hidden; }
+[data-tp-glass-control="action"]:is(.ms-track-main, .ms-current, .ms-mini-song, .listening-track-play, .listening-platform-card, .ms-playlist, .lp-line):not(:is(:hover, :focus-visible, :active)) > tongpin-glass-pane,
+[data-tp-glass-control="link"]:not(:is(:hover, :focus-visible, :active)) > tongpin-glass-pane { opacity: 0; }
+[data-tp-glass-control="action"]:is(.ms-track-main, .ms-mini-song, .listening-track-play, .ms-playlist):is(:hover, :focus-visible),
+[data-tp-glass-control="link"]:is(:hover, :focus-visible) {
+  --tp-coat: var(--tp-glass-fill);
+}
+[data-tp-glass-control="action"]:is(:disabled, [aria-disabled="true"]) > tongpin-glass-pane { opacity: .48; }
+[data-tp-glass-control="action"].ms-mini-song:disabled > tongpin-glass-pane { opacity: 0; }
+/* A toast changes width with each message. Keep its contrasting fill behind
+   the glass while WebKit resizes and presents the next canvas frame. */
+[data-tp-glass-control]:where(:not(#toast)):is([data-tp-glass-control="panel"], [data-tp-glass-control="dock"], .tg-feature-play, .listening-search):has(> tongpin-glass-pane[data-glass-ready]) {
+  background-color: transparent !important;
+  border-color: transparent !important;
+}
+[data-tp-glass-control="action"]:is(.listening-platform-card, .ms-playlist) > tongpin-glass-pane { z-index: 0; }
+
+[data-tp-glass-control="field"] { --tp-coat: var(--tp-glass-panel); border-radius: 14px; }
+[data-tp-glass-control="field"]:has(> tongpin-glass-pane[data-glass-ready]),
+tongpin-glass-field[data-tp-glass-control="field"]:has(> tongpin-glass-pane[data-glass-ready]) > :is(input, select, textarea) {
+  background-color: transparent !important;
+  border-color: transparent !important;
+}
+tongpin-glass-field {
+  display: inline-flex;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  vertical-align: middle;
+}
+tongpin-glass-field[data-tp-glass-control="field"], tongpin-glass-field[data-tp-glass-control="range"] {
+  inline-size: 100%;
+}
+tongpin-glass-field > :is(input, select, textarea) { min-inline-size: 0; }
+tongpin-glass-field > :is(input, select, textarea):not([type="checkbox"], [type="radio"]) { flex: 1 1 auto; }
+tongpin-glass-field:has(> [hidden]) { display: none; }
+tongpin-glass-field:has(> :focus-visible), [data-tp-glass-control="field"]:focus-within,
+[data-tp-glass-control="action"]:focus-visible, [data-tp-glass-control="link"]:focus-visible {
+  outline: 2px solid var(--tp-glass-focus);
+  outline-offset: 3px;
+}
+tongpin-glass-field[data-tp-glass-control="field"] > :is(.text-input, .audio-quality-select, textarea) { border-radius: inherit; }
+tongpin-glass-field > input[type="file"]::file-selector-button {
+  border: 1px solid var(--tp-glass-line);
+  border-radius: 999px;
+  padding: .45em .75em;
+  font: inherit;
+  background: var(--tp-glass-fill);
+  color: var(--theme-ink, #27352a);
+}
+
+/* The input still supplies the native hit area, keyboard and form value. */
+tongpin-glass-widget { display: flex; align-items: center; justify-content: center; }
+tongpin-glass-widget > * { flex: 0 0 auto; }
+tongpin-glass-widget button { background: transparent; border: 0; padding: 0; }
+tongpin-glass-field[data-tp-glass-control="range"] > tongpin-glass-widget > * {
+  flex: 1;
+  min-width: 0;
+  max-width: none;
+}
+tongpin-glass-field[data-tp-glass-control="range"] input { margin-inline: 0; }
+tongpin-glass-field[data-tp-glass-control="range"] > input {
+  position: relative;
+  margin-block: 0;
+  min-height: 28px;
+}
+tongpin-glass-field[data-tp-glass-control="check"] { min-height: 24px; min-width: 23px; align-items: center; justify-content: center; }
+tongpin-glass-field[data-tp-glass-control="check"] > input[type="checkbox"] + tongpin-glass-widget:has(canvas[data-glass-ready]) {
+  inset: 50% auto auto 50%;
+  inline-size: 18px;
+  block-size: 18px;
+  translate: -50% -50%;
+  overflow: clip;
+  border-radius: 5px;
+  background: var(--theme-panel);
+}
+tongpin-glass-field[data-tp-glass-control="check"] > input[type="checkbox"] + tongpin-glass-widget:has(canvas[data-glass-ready])::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 1px solid color-mix(in srgb, var(--theme-ink) 57%, var(--theme-panel));
+  border-radius: inherit;
+}
+tongpin-glass-field[data-tp-glass-control="check"] > input[type="checkbox"]:not(:checked) + tongpin-glass-widget canvas {
+  opacity: .42;
+}
+tongpin-glass-field[data-tp-glass-control="check"] > input[type="checkbox"]:checked + tongpin-glass-widget::after {
+  border-color: color-mix(in srgb, var(--tp-checkbox-fill) 72%, var(--theme-ink));
+}
+.playlist-import-option:has(> tongpin-glass-field[data-tp-glass-control="check"]) + .playlist-import-help {
+  padding-inline-start: 31px;
+}
+tongpin-glass-field[data-tp-glass-control="switch"] { min-height: 28px; min-width: 50px; align-items: center; justify-content: center; }
+tongpin-glass-field:is([data-tp-glass-control="range"], [data-tp-glass-control="check"], [data-tp-glass-control="switch"]):has(> tongpin-glass-widget canvas[data-glass-ready]) > input {
+  opacity: 0;
+}
+.ms-settings-switch .ms-switch-track:has(> tongpin-glass-widget canvas[data-glass-ready]) {
+  background: transparent !important;
+  border-color: transparent !important;
+  flex-basis: 50px;
+}
+.ms-settings-switch .ms-switch-track:has(> tongpin-glass-widget canvas[data-glass-ready])::before { visibility: hidden; }
+.lp-controls [data-tp-glass-control="range"] { color: var(--lp-text, white); }
+.lp-controls tongpin-glass-field:has(> #lp-volume) { max-width: 86px; }
+
+[data-tp-glass-control="panel"] { --tp-coat: var(--tp-glass-panel); }
+dialog[data-tp-glass-control="panel"]::backdrop { background-color: color-mix(in srgb, #182529 33%, transparent); }
+@media (max-height: 360px) {
+  #import-dialog > .dialog-body { background-color: var(--theme-panel); }
+}
+#toast[data-tp-glass-control="panel"] { --tp-coat: var(--theme-ink, #26342a); color: var(--theme-panel, white); }
+[data-tp-glass-control="dock"] { --glass-tint: var(--theme-panel, #fbfcfb); --tp-coat: var(--tp-glass-panel); }
+.mobile-shell .ms-mini[data-tp-glass-control] { box-shadow: var(--tp-glass-lift); }
+.mobile-shell .ms-mini-controls { gap: 8px; }
+.mobile-shell .ms-mini-controls .ms-mini-play { inline-size: 40px; block-size: 40px; }
+.mobile-shell .ms-mini-controls .ms-mini-play::before { display: none; }
+.mobile-shell .ms-mini-controls .ms-mini-play .ms-icon { inline-size: 19px; block-size: 19px; }
+.mobile-shell .ms-mini-controls .ms-mini-queue { inline-size: 40px; block-size: 40px; }
+.mobile-shell .ms-tabs > button:not(.ms-tab-active) > tongpin-glass-pane { opacity: .24; }
+.mobile-shell .ms-tabs > button:not(.ms-tab-active):is(:hover, :focus-visible) > tongpin-glass-pane { opacity: .74; }
+.lyrics-page {
+  --tp-glass-fill: color-mix(in srgb, var(--lp-color-1) 78%, var(--lp-white));
+  --tp-glass-panel: var(--lp-color-2);
+  --tp-glass-line: #ffffff33;
+  --tp-glass-focus: #fff;
+  --lp-control-hover: color-mix(in srgb, var(--lp-white) 16%, transparent);
+  --lp-progress-track: color-mix(in srgb, var(--lp-white) 25%, transparent);
+}
+.lyrics-page .lp-transport {
+  --glass-tint: var(--lp-color-1);
+  --tp-coat: color-mix(in srgb, var(--lp-color-1) 54%, transparent);
+  padding: 3px 5px;
+  border: 1px solid var(--lp-control-hover);
+  border-radius: 999px;
+  background: var(--tp-coat);
+}
+.lyrics-page :is(.lp-back, .lp-icon, .lp-follow, .lp-switch) {
+  border-radius: 999px;
+}
+.lyrics-page .lp-play[data-tp-glass-control="action"] {
+  --tp-coat: color-mix(in srgb, var(--lp-color-1, #494c54) 80%, #fff);
+  --tp-coat-line: #ffffff70;
+  background-color: var(--tp-coat);
+  color: #fff;
+}
+.lyrics-page .lp-transport > :is(.lp-icon, .lp-switch):not(:hover, :focus-visible, :active) > tongpin-glass-pane {
+  opacity: 0;
+}
+.lyrics-page :is(.lp-back, .lp-like-current, .lp-more-toggle) {
+  --glass-tint: color-mix(in srgb, var(--lp-color-1) 80%, var(--lp-white));
+  --tp-coat: color-mix(in srgb, var(--glass-tint) 43%, transparent);
+  --tp-coat-line: var(--lp-control-hover);
+}
+.lyrics-page :is(.lp-back, .lp-like-current, .lp-more-toggle):is(:hover, :focus-visible, :active, [aria-expanded="true"]):not(:has(> tongpin-glass-pane[data-glass-ready])) {
+  --tp-coat: color-mix(in srgb, var(--glass-tint) 65%, transparent);
+}
+.lyrics-page :is(.lp-back, .lp-like-current, .lp-more-toggle):not(:has(> tongpin-glass-pane)) {
+  background-color: var(--tp-coat);
+  box-shadow: inset 0 0 0 1px var(--tp-coat-line);
+}
+.lyrics-page :is(.lp-back, .lp-like-current, .lp-more-toggle):has(> tongpin-glass-pane[data-glass-ready]) {
+  background-color: transparent;
+}
+.lyrics-page input.lp-progress { min-height: 28px; }
+.lyrics-page .lp-progress::-webkit-slider-runnable-track {
+  height: 4px;
+  background: linear-gradient(to right, var(--lp-white) var(--fill, 0%), var(--lp-progress-track) var(--fill, 0%));
+}
+.lyrics-page .lp-progress::-moz-range-track { height: 4px; background: var(--lp-progress-track); }
+.lyrics-page .lp-progress::-moz-range-progress { height: 4px; background: var(--lp-white); }
+.lyrics-page .lp-progress::-webkit-slider-thumb { width: 12px; height: 12px; margin-top: -4px; }
+.lyrics-page .lp-progress::-moz-range-thumb { width: 12px; height: 12px; }
+.lyrics-page .lp-times {
+  color: #ffffffae;
+}
+.mobile-shell .ms-dock {
+  background-color: var(--tg-page);
+}
+.mobile-shell.ms-dock-gradient .ms-dock {
+  background-image:
+    radial-gradient(ellipse at 18% 112%, var(--theme-tint) 0, transparent 67%),
+    linear-gradient(var(--tg-page), var(--theme-dock-bottom, var(--theme-canvas)));
+}
+.mobile-shell .ms-page > .ms-header .ms-header-actions { gap: 8px; }
+#search-dialog .search-scope-tabs {
+  position: relative;
+  isolation: isolate;
+  border: 1px solid var(--tp-glass-line);
+  border-radius: 24px;
+  padding: 4px;
+  gap: 4px;
+}
+#search-dialog .search-scope-tabs > button {
+  min-height: 40px;
+  border-radius: 20px;
+  background: transparent;
+  box-shadow: none;
+}
+#search-dialog .search-scope-tabs > button > tongpin-glass-pane { display: none; }
+.tongpin-glass-highlight {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--theme-panel, white);
+}
+[data-glass-moving] .tongpin-glass-highlight { opacity: 0; }
+#search-dialog .search-field { border-radius: 26px; }
+#search-dialog .search-field input { height: 48px; }
+#search-dialog .search-platforms, .settings-actions { gap: 8px; }
+
+.compact-music-ui .mobile-shell {
+  --ms-tabs-height: 56px;
+  --ms-dock-gap: 10px;
+}
+.compact-music-ui .mobile-shell .ms-tabs {
+  inset-inline: max(10px, env(safe-area-inset-left)) max(10px, env(safe-area-inset-right));
+  bottom: calc(var(--ms-safe-bottom) + 5px);
+  max-width: 704px;
+  margin-inline: auto;
+  min-height: 48px;
+  padding: 4px;
+  gap: 5px;
+  border-radius: 28px;
+  background-color: var(--tp-glass-panel);
+  box-shadow: var(--tp-glass-lift);
+}
+.compact-music-ui .mobile-shell .ms-tabs > button {
+  min-height: 40px;
+  flex: 1 1 0;
+  min-width: 0;
+  border-radius: 22px;
+}
+.responsive-listening-ui:not(.compact-music-ui) .mobile-shell .ms-tabs {
+  gap: 8px;
+  --tp-coat: var(--theme-sidebar);
+}
+.responsive-listening-ui:not(.compact-music-ui) .mobile-shell .ms-tabs > button {
+  flex-basis: 40px;
+  border-radius: 20px;
+}
+.responsive-listening-ui:not(.compact-music-ui) .mobile-shell .ms-tabs > tongpin-glass-pane {
+  display: none;
+}
+.responsive-listening-ui:not(.compact-music-ui) .mobile-shell .ms-tabs[data-tp-glass-control="dock"] {
+  background-color: var(--theme-sidebar) !important;
+  border-inline-end-color: var(--theme-line) !important;
+}
+
+/* The listening workspace and its controls share the selected app palette. */
+html[data-tongpin-glass] {
+  --tg-page: color-mix(in srgb, var(--theme-canvas, #f5f8f3) 62%, white);
+  --tg-rail: color-mix(in srgb, var(--theme-canvas, #f5f8f3) 80%, var(--theme-tint, #dfe9df));
+  --tg-soft: color-mix(in srgb, var(--theme-soft, #edf2ed) 72%, var(--theme-panel, white));
+  --tg-track-elevation: 0 10px 22px color-mix(in srgb, var(--theme-ink) 15%, transparent);
+}
+html[data-tongpin-glass][data-theme="night"] {
+  --tg-page: var(--theme-canvas);
+  --tg-rail: var(--theme-sidebar);
+  --tg-track-elevation: 0 10px 24px #0005;
+}
+.mobile-shell, .mobile-shell .ms-page {
+  background-color: var(--tg-page);
+}
+html[data-tongpin-glass] .mobile-shell .ms-page > :is(.ms-header, .ms-room-header),
+html[data-tongpin-glass] .mobile-shell .ms-room-header > .ms-header {
+  background-color: var(--tg-page);
+}
+.tg-track-menu-popup {
+  /* The SDK sets --available-height on the popup only. Keep the glass
+     surface fixed and scroll its action list in short landscape windows. */
+  --tp-menu-height: calc(var(--available-height, 100dvh) - 14px);
+  min-width: 150px;
+  border: 1px solid transparent;
+  border-radius: 19px;
+  padding: 6px;
+  color: var(--theme-ink);
+}
+.tg-track-menu-popup > [data-glass-list] {
+  max-height: var(--tp-menu-height);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.tg-track-menu-popup[data-glass-popup][data-glass-off] {
+  border-color: var(--theme-line);
+  background: var(--theme-panel);
+}
+.tg-track-menu-popup .tg-track-menu-item { min-height: 44px; padding-inline: 10px; font-size: 13px; color: inherit; }
+.tg-track-menu-item .tg-track-menu-icon { display: inline-flex; pointer-events: none; }
+.tg-track-menu-item .ms-icon {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.tg-track-menu-popup .tg-track-menu-item:is([data-disabled], [aria-disabled="true"]) { opacity: .55; }
+.tg-track-menu-popup [data-highlighted] { background: var(--theme-tint); }
+.tg-mini-transport[data-tp-glass-control] {
+  --tp-coat: var(--tg-soft);
+}
+html:not([data-tongpin-mini-layout]) .tg-mini-transport > tongpin-glass-pane,
+.compact-music-ui .tg-mini-transport > tongpin-glass-pane { display: none; }
+.mobile-shell .ms-mini .ms-mini-art { border-radius: 12px; border: 0; }
+.mobile-shell .ms-mini .ms-mini-play {
+  --tp-coat: var(--theme-accent);
+  --tp-coat-line: color-mix(in srgb, var(--theme-accent) 63%, white);
+  background: var(--theme-accent);
+  color: var(--theme-on-accent);
+}
+.mobile-shell .ms-mini .ms-mini-play:disabled { background: var(--theme-soft); color: var(--theme-muted); }
+.mobile-shell .ms-mini :is(.ms-mini-next, .ms-mini-mute) > tongpin-glass-pane { opacity: 0; }
+.mobile-shell .ms-mini :is(.ms-mini-next, .ms-mini-mute):not(:disabled):is(:hover, :focus-visible, :active) > tongpin-glass-pane { opacity: .9; }
+.tg-mini-volume-panel :is(tongpin-glass-field, input[type="range"]) { flex: 1; min-inline-size: 0; }
+.mobile-shell .ms-mini .ms-mini-queue[aria-expanded="true"] {
+  --tp-coat: var(--theme-tint);
+  --tp-coat-line: var(--theme-border);
+  color: var(--theme-accent);
+}
+.mobile-shell .ms-profile-counts > button {
+  --tp-coat: var(--tg-soft);
+  --tp-coat-line: var(--theme-line);
+  background: var(--tg-soft);
+}
+.mobile-shell .ms-profile-counts > button:is(:hover, :focus-visible) {
+  --tp-coat: var(--theme-tint);
+}
+.mobile-shell .ms-profile-options > :is(button, .ms-update-download) {
+  --tp-coat: var(--theme-soft);
+  --tp-coat-line: var(--theme-line);
+}
+.mobile-shell .ms-profile-options > :is(button, .ms-update-download) > tongpin-glass-pane {
+  inset-block: 4px;
+  border-radius: 10px;
+  opacity: 0;
+}
+.mobile-shell .ms-profile-options > :is(button, .ms-update-download):is(:focus-visible, :active) > tongpin-glass-pane {
+  opacity: 1;
+}
+@media (hover: hover) and (pointer: fine) {
+  .mobile-shell .ms-profile-options > :is(button, .ms-update-download):hover > tongpin-glass-pane { opacity: 1; }
+}
+.mobile-shell .ms-settings-logout {
+  --tp-coat: var(--theme-danger-bg);
+  --tp-coat-line: var(--theme-danger-line);
+}
+.mobile-shell .ms-room-hero { border-radius: 26px; }
+.mobile-shell .ms-room-hero .ms-current[data-tp-glass-control="action"] { border-radius: 12px; }
+.playback-settings-header .playback-page-back[data-tp-glass-control="action"] {
+  border-radius: 999px;
+  padding-inline: 9px;
+  gap: 4px;
+}
+.mobile-shell .ms-room-tabs { border-radius: 999px; }
+.mobile-shell .ms-room-tabs button { border-radius: 999px; }
+.mobile-shell .ms-library-page .ms-playlist img { border-radius: 15px; }
+.mobile-shell .ms-library-page .ms-playlist { border: 0; }
+
+html[data-tongpin-glass] :is(.ms-sheet, .ms-queue-rail) {
+  --tg-queue-gutter: 16px;
+}
+html[data-tongpin-glass] :is(.ms-sheet, .ms-queue-rail) > header {
+  padding-inline: var(--tg-queue-gutter);
+  padding-block-end: 12px;
+}
+html[data-tongpin-glass] :is(.ms-sheet, .ms-queue-rail) > header h2 {
+  font-size: clamp(17px, 1.6vw, 21px);
+}
+html[data-tongpin-glass] :is(.ms-sheet, .ms-queue-rail) > header h2 span {
+  font-variant-numeric: tabular-nums;
+}
+html[data-tongpin-glass] :is(.ms-sheet, .ms-queue-rail) .ms-queue-current {
+  --tp-coat: color-mix(in srgb, var(--theme-tint) 65%, var(--theme-panel));
+  margin-inline: var(--tg-queue-gutter);
+  padding: 10px 12px;
+  border-radius: 16px;
+  background: var(--tp-coat);
+}
+html[data-tongpin-glass] :is(.ms-sheet, .ms-queue-rail) .ms-queue-current > img {
+  width: 46px;
+  height: 46px;
+  border-radius: 8px;
+}
+html[data-tongpin-glass] :is(.ms-sheet, .ms-queue-rail) .ms-queue-current strong {
+  font-size: 13px;
+}
+html[data-tongpin-glass] :is(.ms-sheet, .ms-queue-rail) .ms-track-action {
+  margin-inline-end: 0;
+}
+html[data-tongpin-glass] :is(.ms-sheet, .ms-queue-rail) .ms-sheet-list .ms-track-image {
+  border-radius: 8px;
+}
+:is(.ms-sheet, .ms-queue-rail) .ms-sheet-list :is(.ms-track-next, .ms-track-action, .ms-queue-grip):not(:hover, :focus-visible, :active) > tongpin-glass-pane {
+  opacity: .24;
+}
+
+/* Long lists keep their glass tint without repeatedly mounting a surface per row action. */
+html[data-tongpin-glass] :is(#ms-collection-results, .ms-sheet-list)[data-tp-glass-ignore] .ms-track > :is(.ms-icon-button, .ms-queue-grip) {
+  border-radius: 999px;
+  background: var(--tp-glass-fill);
+  box-shadow: inset 0 0 0 1px var(--tp-glass-line);
+}
+html[data-tongpin-glass] :is(#ms-collection-results, .ms-sheet-list)[data-tp-glass-ignore] .ms-track > :is(.ms-icon-button, .ms-queue-grip):is(:hover, :focus-visible, [aria-pressed="true"]) {
+  background: var(--theme-tint);
+  box-shadow: inset 0 0 0 1px var(--theme-border);
+}
+
+@media (min-width: 721px) {
+  .responsive-listening-ui:not(.compact-music-ui) .mobile-shell .ms-tabs[data-tp-glass-control="dock"] {
+    background: var(--tg-rail) !important;
+    border-inline-end-color: var(--theme-line) !important;
+    gap: 5px;
+    padding-inline: clamp(12px, 1.55vw, 24px);
+  }
+  .responsive-listening-ui:not(.compact-music-ui) .mobile-shell .ms-tabs > button {
+    flex-basis: 44px;
+    border-radius: 14px;
+  }
+  .mobile-shell .ms-tabs > button:not(.ms-tab-active):not(:hover):not(:focus-visible) > tongpin-glass-pane { opacity: 0; }
+  #search-dialog:not(.room-search-sheet):not(:has(.search-result, .search-pending)) { max-height: 440px; }
+}
+@media (max-width: 720px), (max-height: 540px) {
+  .compact-music-ui .mobile-shell .ms-mini { border-radius: 20px; }
+  .compact-music-ui .mobile-shell .ms-tabs { border-radius: 22px; gap: 3px; }
+  .compact-music-ui .mobile-shell .ms-tabs > button { border-radius: 17px; font-size: 10px; }
+}
+
+html[data-tongpin-glass] .lyrics-page .lp-art { border-radius: 21px; }
+html[data-tongpin-glass] .lyrics-page .lp-kicker { display: none; }
+html[data-tongpin-glass] .lyrics-page .lp-controls { margin-top: clamp(18px, 3vw, 34px); }
+html[data-tongpin-glass] .lyrics-page .lp-transport,
+html[data-tongpin-glass] .lyrics-page .lp-tools { max-width: 100%; }
+@media (max-width: 760px) and (orientation: portrait) {
+  html[data-tongpin-glass] .lyrics-page[data-single-pane] .lp-body { padding-inline: 23px; }
+  html[data-tongpin-glass] .lyrics-page[data-single-pane] .lp-art-frame {
+    width: min(100cqw, 100cqh, 72vw, 40dvh);
+  }
+}
+
+.login-layout .login-art {
+  --theme-ink: #edfaee;
+  --theme-muted: #d2e9d5ad;
+  --theme-subtle: #cfe4d2a8;
+  background: radial-gradient(ellipse at 80% 85%, #6f98724c, transparent 55%), linear-gradient(135deg, #102820, #1c3a2e 70%, #365742);
+  color: var(--theme-ink);
+}
+.login-layout .login-art .login-record { opacity: .86; }
+:where(html[data-tongpin-glass]) .login-layout .login-panel:has(> .login-panel-content) {
+  background:
+    radial-gradient(ellipse at 8% 24%, color-mix(in srgb, var(--theme-accent) 10%, transparent), transparent 68%),
+    var(--tg-page, var(--theme-canvas));
+}

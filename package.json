@@ -11,6 +11,7 @@
     "dev": "node scripts/run-framework.mjs dev",
     "build": "node scripts/run-framework.mjs build",
     "build:folia": "node scripts/build-folia.mjs",
+    "build:liquid-glass": "node scripts/build-liquid-glass.mjs",
     "pack:source": "node scripts/package-source.mjs",
     "build:qrcode": "node scripts/build-qrcode.mjs",
     "start": "node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js dev --config dist/server/wrangler.json --local --persist-to .wrangler/state --ip 127.0.0.1 --inspector-port 0",
@@ -18,7 +19,7 @@
     "db:generate": "drizzle-kit generate",
     "check": "node --check public/app.js && node --check public/room-client.js && node --check public/audio-player.js && node --check public/platform-auth.js && node --check public/netease-login-sdk.js && node --check server/api.js && node --check server/music-providers.js && node --check server/account-vault.js && node --check server/music-account-service.js && node --check server/netease-login.js && node --check server/qq-login.js && node --check server/local-server.js && node --check public/playback-diagnostics.js && node --check public/usage-consent.js && node --check server/client-diagnostics.js && node --check server/diagnostic-log.js && node --check server/session-cache.js",
     "test": "node --test tests/*.test.js",
-    "predev:local": "npm run build:folia && npm run pack:source",
+    "predev:local": "npm run build:folia && npm run build:liquid-glass && npm run pack:source",
     "dev:local": "node server/local-server.js"
   },
   "dependencies": {
@@ -26,6 +27,8 @@
     "@hookform/resolvers": "^5.7.1",
     "@neteasecloudmusicapienhanced/api": "4.41.1",
     "@shadcn/react": "^0.3.0",
+    "@ui-sdk/core": "0.1.0-beta.13",
+    "@ui-sdk/react": "0.1.0-beta.13",
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",
     "cmdk": "^1.1.1",

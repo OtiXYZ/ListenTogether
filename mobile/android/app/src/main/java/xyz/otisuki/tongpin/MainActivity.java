@@ -25,6 +25,7 @@ import android.provider.MediaStore;
 import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
+import android.webkit.CookieManager;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.SslErrorHandler;
 import android.webkit.ValueCallback;
@@ -46,6 +47,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.Objects;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.SynchronousQueue;
@@ -67,6 +69,11 @@ public final class MainActivity extends Activity {
     private static final int FILE_PICKER_RESULT = 3;
     private static final String IMAGE_MIME = "image/*";
     private static final String AUDIO_MIME = "audio/*";
+    // WebView batches cookie writes. A newly signed-in process can die before
+    // the first batch. Flush off the UI thread, retaining at most one pending
+    // flush for the whole app, with no reference to an Activity or WebView.
+    private static final ExecutorService COOKIE_WRITER = new ThreadPoolExecutor(
+        0, 1, 15, TimeUnit.SECONDS, new ArrayBlockingQueue<>(1), new ThreadPoolExecutor.DiscardPolicy());
     private final Handler mainThread = new Handler(Looper.getMainLooper());
     private final ExecutorService publicAudioWorker = new ThreadPoolExecutor(0, 2, 15, TimeUnit.SECONDS, new SynchronousQueue<>());
     private AppUpdates updates;
@@ -532,7 +539,17 @@ public final class MainActivity extends Activity {
                 return;
             }
             if ("TONGPIN_ROOM_READY".equals(json.opt("type"))) {
-                if (json.length() == 2 && Integer.valueOf(1).equals(json.opt("version"))) diagnostic(pageLoad, "room-ready", 0);
+                if (json.length() == 2 && Integer.valueOf(1).equals(json.opt("version"))) {
+                    diagnostic(pageLoad, "room-ready", 0);
+                    CookieManager cookies = CookieManager.getInstance();
+                    COOKIE_WRITER.execute(() -> {
+                        try {
+                            cookies.flush();
+                        } catch (RuntimeException ignored) {
+                            Log.w(LOAD_TAG, "Cookie flush unavailable");
+                        }
+                    });
+                }
                 return;
             }
             if ("TONGPIN_SYSTEM_BARS".equals(json.opt("type"))) {

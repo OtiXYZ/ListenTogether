@@ -1,5 +1,5 @@
 import { isBilibiliMediaURL } from './app-path.js';
-import { PlaybackDrift, NEXT_PRELOAD_WINDOW } from './playback-sync.js';
+import { PlaybackDrift, NEXT_PRELOAD_WINDOW, MAX_SEEK_RANGE_WAIT_MS } from './playback-sync.js';
 import { LOUDNESS_STORAGE_KEY, loudnessGain, normalizedVolume } from './loudness.js';
 
 export const AUDIO_QUALITY_STORAGE_KEY = 'tongpin.audio-quality.v1';
@@ -62,7 +62,9 @@ export function audioQualityExplanation(status = {}, { includeActual = true } = 
   const reason = publicReason(status.fallbackReason);
   const metadataUnknown = status.quality?.level === 'hires' && !knownHiResParameters(status.quality)
     ? '平台标记为 Hi-Res，位深或采样率尚未确认。' : '';
-  return combineReasons(actual ? `实际：${actual}。` : '', reason, metadataUnknown);
+  const change = status.qualityChange === 'pending' ? '正在准备新音质，当前音频会继续播放。'
+    : status.qualityChange === 'deferred' ? '本曲暂不切换音质，下一首按新偏好加载。' : '';
+  return combineReasons(actual ? `实际：${actual}。` : '', change, reason, metadataUnknown);
 }
 
 export function isPlayingSharedAudio(state, status) {
@@ -122,9 +124,16 @@ const STANDARD_RESERVE = 6;
 const LOSSLESS_RESERVE = 8;
 const RECOVERY_RESERVE = 3;
 const SOURCE_RECOVERY_TIMEOUT = 9_000;
+const STALL_SAMPLE_MS = 1_000;
+const MEDIA_STALL_MS = 5_000;
+// A running decoder on WebKit can still output the old segment after
+// reporting a new time. Only drain a confirmed overlap with earlier output.
+const ACTIVE_SEEK_DRAIN_MS = 1_650;
+const METADATA_PROGRESS_LIMIT_MS = 15_000;
 const RESOLVE_RETRY_DELAY = 2_100;
 const ALTERNATE_TIMEOUT = 20_000;
 const ALTERNATE_RETRY = 15_000;
+const UPGRADE_WARMUP = 2_000;
 const HANDOFF_TOLERANCE = .12;
 const PRELOAD_SEEK_LEAD = 1.5;
 const AUDIO_HANDOFF_MS = 75;
@@ -139,23 +148,37 @@ function resolvedMediaURL(value) {
   return url;
 }
 
-function bufferedAhead(media, position = media.currentTime) {
+function bufferedAhead(media, position = media.currentTime, unknown = 0) {
   try {
-    for (let index = 0; index < media.buffered.length; index++) {
-      const end = media.buffered.end(index);
-      if (media.buffered.start(index) <= position + .05 && end >= position) return end - position;
+    const ranges = media.buffered;
+    if (!ranges?.length) return unknown;
+    for (let index = 0; index < ranges.length; index++) {
+      const end = ranges.end(index);
+      if (ranges.start(index) <= position + .05 && end >= position) return end - position;
     }
-  } catch { /* Detached media can invalidate a buffered range. */ }
-  return 0;
+    return 0;
+  } catch { return unknown; } // Detached media can invalidate a buffered range.
 }
 
-/** Keep one active media element for the shared timeline and its playback events. */
+// A prior seek can expose a nonzero currentTime even on a silent decoder.
+// Check for actual playback at the position we are leaving.
+function playedAt(media, position) {
+  try {
+    const ranges = media.played;
+    for (let i = 0; i < ranges?.length; i++) {
+      if (ranges.start(i) < position && ranges.end(i) >= position - .05) return true;
+    }
+  } catch { /* No proof of prior output on a detached decoder. */ }
+  return false;
+}
+
 function temporaryResolveFailure(error) {
   return !['rejected', 'missing', 'incomplete'].includes(error?.playback?.platformLogin)
     && (['NETWORK_ERROR', 'INVALID_RESPONSE', 'RESOLVE_AUTH_CHANGED'].includes(error?.code)
       || [429, 500, 502, 503, 504].includes(error?.status));
 }
 
+/** Keep one active media element for the shared timeline and its playback events. */
 export class AudioPlayer {
   constructor(client, {
     onStatus, onError, onBlocked, onTrackEnded, audio = null, syncInterval = 250,
@@ -169,6 +192,8 @@ export class AudioPlayer {
     this.client = client;
     this.audio = audio || new Audio();
     this._drift = new PlaybackDrift();
+    this._intentSeek = null;
+    this._seekWait = null;
     this._monotonicNow = monotonicNow;
     this._resolvePublicAudioURL = resolvePublicAudioURL;
     this.audio.preload = 'metadata';
@@ -203,6 +228,7 @@ export class AudioPlayer {
     this._loading = null;
     this._playPromise = null;
     this._playbackActivated = false;
+    this._renderedOutput = null;
     this._readyReport = null;
     this._scheduledStart = null;
     this._next = null;
@@ -217,6 +243,7 @@ export class AudioPlayer {
     this._roomStart = null;
     this._startTimeout = Math.min(10_000, Math.max(1, Number(startTimeout) || 10_000));
     this._sourceRecovery = null;
+    this._resumeSourceOnSync = null;
     this._sourceRecoveryUsed = false;
     this._ending = false;
     this._destroyed = false;
@@ -237,37 +264,106 @@ export class AudioPlayer {
     this._needsAlignment = false;
     this._eventTarget = eventTarget;
     this._visibilityTarget = visibilityTarget;
+    this._awaitingForeground = false;
     this._resume = () => {
       if (this._destroyed) return;
       if (this._visibilityTarget?.hidden) {
         this._discardAlternate();
-        this._drift.reset();
+        this._drift.background();
         this._setRate(1);
         return;
       }
+      this._awaitingForeground = false;
+      if (this._status.code === 'AWAITING_FOREGROUND') this._setStatus('ready');
       this._sync(this._readPlaybackState());
     };
     this._stallSample = null;
-    this._stallReported = false;
+    this._autoStart = null;
     this._listeningSample = null;
     this._handlers = {
       loadedmetadata: () => this._metadataReady(true),
       canplay: () => this._canPlay(),
       timeupdate: () => this._observeTime(),
-      seeking: () => { this._listeningSample = null; },
-      seeked: () => { if (this._needsAlignment) this._sync(this._readPlaybackState()); },
+      progress: () => {
+        // WebKit sometimes reports seeked before receiving the target bytes.
+        if (this._intentSeek && (this._seekWait || this._intentSeek.awaitingRange) && !this.audio.seeking) this._settleSeek();
+        // Before metadata, Chrome may download for over 12s at 144 kb/s
+        // while reporting zero buffered ranges. Only credit this very load.
+        const sample = this._stallSample;
+        if (this.audio.readyState === 0 && sample?.media === this.audio && sample.generation === this._generation) {
+          sample.lastProgress = this._monotonicNow();
+        }
+      },
+      stalled: () => {
+        const sample = this._stallSample;
+        if (sample?.media === this.audio && sample.generation === this._generation) sample.stalled = true;
+      },
+      seeking: () => {
+        // While seeking across a known gap, a native decoder can output
+        // the old position even before sending seeked. Keep this local.
+        const seek = this._seekWait;
+        if (seek && seek.media === this.audio && seek.generation === this._generation
+          && this.audio.seeking && !this.audio.paused
+          && bufferedAhead(this.audio, seek.target, null) === 0) {
+          this._finishAudioFade();
+          // A decoder that entered waiting can resume immediately after
+          // the last seeked. WebKit can retain a block of the prior audio.
+          seek.suppressUntil = this.audio.readyState >= 3 ? 'drain' : 'seeked';
+          this.audio.volume = 0;
+        }
+        this._listeningSample = null;
+        if (!this._stallSample?.adjusting) this._stallSample = null;
+        if (this._autoStart) this._autoStart.position = this.currentTime;
+      },
+      seeked: () => {
+        const state = this._readPlaybackState();
+        const sample = this._stallSample;
+        if (sample?.adjusting && !this.audio.seeking) {
+          sample.time = this.currentTime;
+          sample.adjusting = false;
+        }
+        if (this._seekWait && !this.audio.seeking) {
+          this._seekWait.landed = this.currentTime;
+          this._seekWait.landedAt = this._monotonicNow();
+        }
+        if (this._needsAlignment) this._sync(state);
+        else this._settleSeek();
+        if (!this.audio.seeking && this._seekWait?.suppressUntil === 'seeked' && !state.localRoomPaused) {
+          const seek = this._seekWait;
+          // Near a range boundary we can pause before waiting. WebKit may
+          // then report seeked with no target bytes and play the old block.
+          if (seek.roomResume && bufferedAhead(this.audio, this.currentTime, Infinity) < .03) seek.suppressUntil = 'drain';
+          else this._restoreSeekVolume(seek);
+        }
+        // Chromium can fire only seeked if the final solo snapshot pauses
+        // the element before the seek reaches its end. Require BOTH clocks.
+        if (this.audio.ended && !state.playing && state.soloFinishedNaturally) void this._handleEnded();
+      },
       playing: () => {
         if (this._kind !== 'full' || ['error', 'blocked'].includes(this._status.state)) { this._pause('playback-guard'); return; }
+        if (this.audio.paused) return;
+        const seek = this._seekWait;
+        if (seek?.roomResume && seek.suppressUntil === 'seeked' && seek.media === this.audio) {
+          if (!seek.fromWaiting || this.audio.seeking || bufferedAhead(this.audio, this.currentTime, Infinity) < .03) {
+            seek.suppressUntil = 'drain';
+          }
+        }
         this._buffering = false;
         this._bufferingSince = null;
-        if (this._readPlaybackState().playing && this._readPlaybackState().connected !== false && !this._ending) {
+        // Let the requested stream start before opening another decoder.
+        if (this._sourceRequestQuality === 'standard') {
+          this._alternateRetryAt = Math.max(this._alternateRetryAt, Date.now() + UPGRADE_WARMUP);
+        }
+        const state = this._readPlaybackState();
+        if (state.playing && !this._ending && (state.connected !== false || this._canHoldRoomAudio(state))) {
           this._playbackActivated = true;
-          this._correctDrift();
+          if (state.connected !== false) this._correctDrift();
           this._setStatus('playing');
         }
       },
       waiting: () => {
         this._listeningSample = null;
+        if (this._autoStart && this.audio.readyState < 3) this._autoStart.starved = true;
         this._finishAudioFade();
         this._buffering = true;
         this._bufferingSince ??= Date.now();
@@ -292,7 +388,7 @@ export class AudioPlayer {
     this._visibilityTarget?.addEventListener('visibilitychange', this._resume);
     this._syncTimer = syncInterval > 0 ? setInterval(() => this._sync(this._readPlaybackState()), syncInterval) : null;
     this._syncTimer?.unref?.();
-    this._stallTimer = setInterval(() => this._checkStall(), 5_000);
+    this._stallTimer = setInterval(() => this._checkStall(), STALL_SAMPLE_MS);
     this._stallTimer?.unref?.();
     this._sync(this._readPlaybackState());
   }
@@ -306,6 +402,7 @@ export class AudioPlayer {
     const state = this._readPlaybackState();
     this.client.reportDiagnostic?.(type, {
       trackId: this._currentId, currentTime: this.currentTime,
+      revision: state.revision, playbackVersion: state.playbackVersion, hidden: Boolean(this._visibilityTarget?.hidden),
       expectedPosition: this.client.getExpectedPosition(), bufferedAhead: bufferedAhead(this.audio),
       readyState: this.audio.readyState, networkState: this.audio.networkState,
       playbackRate: this.audio.playbackRate, paused: Boolean(this.audio.paused),
@@ -316,27 +413,90 @@ export class AudioPlayer {
 
   _pause(reason) {
     if (!this.audio.paused) this._reportDiagnostic('media-pause', { action: reason });
+    this._autoStart = null;
     this._listeningSample = null;
+    this._stallSample = null;
+    if (this._renderedOutput) this._renderedOutput.position = null;
     this.audio.pause();
   }
 
   _checkStall() {
     const state = this._readPlaybackState();
+    // Android can pause during a seek and never signal seeked/canplay.
+    // Only watch a pending automatic play or a decoder still waiting for
+    // data. A normal paused output must not start a source request.
+    const pending = this._playPromise || (this._buffering || this._seekWait) && this._status.state === 'loading'
+      && (this.audio.seeking || this.audio.readyState < 3);
+    if (this._destroyed || !state.playing || state.connected === false || state.scopeChanging || state.localRoomPaused
+      || state.transition || state.startInMs || this._ending || this._sourceRecovery || this._loading
+      || state.currentId !== this._currentId || !this._url || this._kind !== 'full'
+      || (this.audio.paused && !pending) || this.audio.ended || ['blocked', 'error'].includes(this._status.state)) {
+      this._stallSample = null;
+      return;
+    }
+    // A pending play() or an open HTTP connection can hang indefinitely without
+    // an error event. Measure the media clock, not a single waiting/stalled event.
     const sample = this._stallSample;
-    const currentTime = this.currentTime;
-    const eligible = !this._destroyed && state.playing && state.connected !== false
-      && this._kind === 'full' && !this._ending && !state.transition && !state.startInMs
-      && !this.audio.seeking && !['blocked', 'error'].includes(this._status.state);
-    if (eligible && sample?.trackId === this._currentId && Math.abs(currentTime - sample.currentTime) < .1) {
-      if (!this._stallReported) this._reportDiagnostic('playback-stall', { duration: 5 });
-      this._stallReported = true;
-    } else this._stallReported = false;
-    this._stallSample = eligible ? { trackId: this._currentId, currentTime } : null;
+    const key = this._timelineKey(state);
+    const now = this._monotonicNow();
+    const time = this.currentTime;
+    const ahead = bufferedAhead(this.audio);
+    // The timer can run between assigning currentTime and receiving
+    // seeking. A transient readyState drop is part of that same jump.
+    const same = sample?.key === key && sample.generation === this._generation && sample.media === this.audio;
+    if (same && sample.correctedAt != null && now - sample.correctedAt < STALL_SAMPLE_MS) return;
+    if (!same || Math.abs(time - sample.time) >= .1 || (this.audio.readyState < 3 && ahead > sample.ahead + .1)) {
+      this._stallSample = { key, generation: this._generation, media: this.audio, time, ahead, since: now };
+      return;
+    }
+    if (sample.adjusting && !this.audio.seeking) sample.adjusting = false;
+    if (now - sample.since < MEDIA_STALL_MS || this._alternate?.tier === 'standard') return;
+    if (this.audio.readyState === 0 && now - sample.since < METADATA_PROGRESS_LIMIT_MS) {
+      // Before metadata Chromium withholds progress on an opaque media load.
+      // A slow external stream can still be receiving its first decoder block.
+      // Do not retry it early unless the browser reports a stall, or visible
+      // progress has actually stopped. Never extend a mid-song stall this way.
+      if (Number.isFinite(sample.lastProgress)) {
+        if (now - sample.lastProgress < MEDIA_STALL_MS) return;
+      } else if (!sample.stalled && !this.audio.crossOrigin && this.audio.networkState === 2
+        && this.audio.currentSrc === this._url && this.audio.ownerDocument?.location?.origin
+        && new URL(this._url).origin !== this.audio.ownerDocument.location.origin) return;
+    }
+    this._stallSample = null;
+    this._reportDiagnostic('playback-stall', { duration: Math.round((now - sample.since) / 1000),
+      code: this.audio.readyState < 3 ? 'WAITING_FOR_DATA' : 'CLOCK_STOPPED' });
+    const error = Object.assign(new Error(this.audio.readyState >= 3
+      ? '本机播放进度停滞，请点播放重试。' : '本机播放进度停滞，请检查网络后重试。'), { code: 'MEDIA_STALLED' });
+    if (this._publicOuter || !this._beginSourceRecovery(error, {
+      stage: 'stall', fresh: true, quality: this._sourceRequestQuality || undefined,
+    })) this._fail(error);
   }
 
   get currentTime() { return Number(this.audio.currentTime) || 0; }
   get blocked() { return this._status.state === 'blocked'; }
-  getStatus() { return { ...this._status, pendingStart: Boolean(this._roomStart), quality: this._status.quality ? { ...this._status.quality } : null, qualityOptions: this.getQualityOptions(), loudnessNormalization: this._normalizeLoudness, loudnessGainDb: this._loudnessDb }; }
+  // Once Android has released its playback service we cannot safely
+  // reacquire focus in the background. Wait for visibility or a real play
+  // command. This changes neither the room state nor the user's pause.
+  deferBackgroundResume() {
+    const state = this._readPlaybackState();
+    if (this._destroyed || !this._visibilityTarget?.hidden || !this.audio.paused
+      || state.connected !== false || !state.playing || state.localRoomPaused || state.scopeChanging
+      || this._status.state !== 'disconnected') return;
+    this._awaitingForeground = true;
+    this._reportDiagnostic('room-sync', { action: 'await-foreground' });
+    this._waitForForeground();
+  }
+
+  _waitForForeground() {
+    this._setStatus('blocked', { code: 'AWAITING_FOREGROUND', message: '断网较久，打开同频或按系统播放键继续。' });
+  }
+  getStatus() {
+    const pending = this._resumeSourceOnSync;
+    return { ...this._status, pendingStart: Boolean(this._roomStart),
+      ...(pending && !pending.manualOnly && this._status.state === 'error' ? { pendingSourceResume: true } : {}),
+      quality: this._status.quality ? { ...this._status.quality } : null, qualityOptions: this.getQualityOptions(),
+      loudnessNormalization: this._normalizeLoudness, loudnessGainDb: this._loudnessDb };
+  }
 
   /** Temporarily silence local output while keeping the playback timeline running. */
   silenceForPreview() {
@@ -383,6 +543,12 @@ export class AudioPlayer {
       this.finishRoomStart(start);
       return false;
     }
+    return true;
+  }
+
+  cancelRoomStart() {
+    if (!this._roomStart) return false;
+    this.finishRoomStart(this._roomStart);
     return true;
   }
 
@@ -465,20 +631,108 @@ export class AudioPlayer {
     this._codecFallback = false;
     try { this._storage?.setItem(AUDIO_QUALITY_STORAGE_KEY, value); } catch { /* Continue with an in-memory preference. */ }
     if (!this._currentId) { this._setStatus('idle'); return true; }
+    const state = this._readPlaybackState();
+    this._discardNext();
+    this._discardAlternate();
+    const quality = this._startingQuality();
+    if (state.connected === false || state.scopeChanging || state.localRoomPaused || state.transition
+      || state.startInMs || this._sourceRecovery || state.currentId !== this._currentId) {
+      this._qualityChange = quality === this._sourceRequestQuality ? null : 'deferred';
+      const { message, code, previewEnded } = this._status;
+      this._setStatus(this._status.state, { message, code, previewEnded });
+      return true;
+    }
+    if (this._url && this._kind === 'full' && !this._publicOuter && !this.audio.paused) {
+      // Keep the current decoder alive while resolving and testing a replacement.
+      // A late/failed response must never clear a good, already buffered stream.
+      this._finishAudioFade();
+      this._alternateRetryAt = this._standardRetryAt = 0;
+      this._upgradedThisTrack = false;
+      if (quality === this._sourceRequestQuality) this._qualityChange = null;
+      else if (!state.playing || this._ending || this._loading || this._buffering
+        || this._visibilityTarget?.hidden || this._status.state !== 'playing'
+        || !(this.audio.duration - this.currentTime > RECOVERY_RESERVE + 1)) {
+        this._qualityChange = 'deferred';
+      } else {
+        this._qualityChange = 'pending';
+        this._prepareAlternate('preference', this._playbackKey, quality);
+      }
+      this._setStatus(this._status.state, { message: this._status.message });
+      return true;
+    }
     await this.reloadSource();
     return true;
   }
 
+  _waitingForSeek() {
+    const seek = this._seekWait;
+    if (!seek || seek.media !== this.audio || seek.generation !== this._generation || seek.key !== this._playbackKey) return false;
+    if (seek.suppressUntil && this._wasLocallyPaused && this.audio.paused) return true;
+    const moved = this.currentTime - (seek.landed ?? seek.target);
+    if (this.audio.seeking || this.audio.readyState < 3 || moved < .03) return true;
+    if (seek.suppressUntil !== 'drain') return false;
+    // A native decoder can still drain audio queued before this seek.
+    // Let the old block drain, then reapply the user's latest volume.
+    const now = this._monotonicNow();
+    const since = now - (seek.landedAt ?? seek.now);
+    if (seek.queuedOutput) return since < ACTIVE_SEEK_DRAIN_MS;
+    if (seek.roomResume && now - (seek.resumeLandedAt ?? seek.landedAt ?? seek.now) < ACTIVE_SEEK_DRAIN_MS) return true;
+    return (this._intentSeek === seek && since < MAX_SEEK_RANGE_WAIT_MS) || (moved < .42 && since < 520);
+  }
+
+  _endSeekWait() {
+    if (this._seekWait?.suppressUntil) this._restoreSeekVolume(this._seekWait);
+    this._seekWait = null;
+  }
+
+  _restoreSeekVolume(seek) {
+    seek.suppressUntil = null;
+    if (seek.media !== this.audio) return;
+    // Respect a changed slider or normalization setting, even on failure.
+    this.audio.volume = normalizedVolume(deviceVolume(this._readPlaybackState()), this._loudnessDb, this._normalizeLoudness);
+  }
+
+  _clockStopped() {
+    const output = this._renderedOutput;
+    if (!output || output.generation !== this._generation || output.key !== this._playbackKey
+      || output.media !== this.audio || output.position == null || this.audio.paused || this.audio.ended) return false;
+    // A seek can advance the reported position without rendering anything.
+    // Keep a stationary clock local across that single automatic correction.
+    const sample = this._stallSample;
+    const correcting = sample?.correctedAt != null && sample.media === this.audio
+      && sample.key === output.key && sample.generation === output.generation;
+    const position = correcting ? sample.time : output.position;
+    return this.currentTime === position && this._monotonicNow() - output.since >= STALL_SAMPLE_MS;
+  }
+
   _setStatus(state, extra = {}) {
+    // WebKit can report seeked and HAVE_FUTURE_DATA with the clock frozen
+    // outside every buffered range. Until this output actually advances,
+    // keep the local pause action instead of pausing the entire room.
+    if (this._seekWait && state === 'playing') {
+      if (this._waitingForSeek()) state = 'loading';
+      else this._endSeekWait();
+    } else if (this._seekWait && (!['loading', 'local-paused'].includes(state) || this._seekWait.generation !== this._generation)) {
+      this._endSeekWait();
+    }
+    // Keep the original recovery deadline. As soon as a complete sample
+    // interval has passed with no progress, pause must affect only this
+    // output, including system keys issued before recovery starts.
+    if (state === 'playing' && this._clockStopped()) {
+      state = 'loading';
+      extra = { ...extra, code: 'CLOCK_STOPPED' };
+    }
     const weakNetworkReason = this._sourceRequestQuality === 'standard' && this.usesWeakNetwork()
       ? '弱网优化正在播放标准音质。' : '';
     const next = {
       state, kind: this._kind, source: this._source, currentId: this._currentId,
+      ...(state === 'loading' && this._seekWait?.roomResume && this._seekWait.suppressUntil ? { resumingRoom: true } : {}),
       ...(this._shared ? { shared: true } : {}),
       quality: this._quality ? { ...this._quality } : null,
       requestedQuality: this._requestedQuality, qualityLimited: this._qualityLimited || Boolean(this._browserFallbackReason()),
       qualityPreference: this._qualityPreference, effectiveQuality: this._effectiveQuality(),
       weakNetwork: this._weakNetwork,
+      ...(this._qualityChange ? { qualityChange: this._qualityChange } : {}),
       fallbackReason: combineReasons(weakNetworkReason, this._browserFallbackReason(), this._serverFallbackReason) || null,
       ...extra,
     };
@@ -489,10 +743,25 @@ export class AudioPlayer {
 
   _observeTime() {
     if (!this._currentId) return;
+    if (this._intentSeek?.awaitingRange || (this._seekWait?.suppressUntil && this._intentSeek)) this._settleSeek();
+    if (this._seekWait?.suppressUntil && !this._waitingForSeek()) this._endSeekWait();
     const state = this._readPlaybackState();
     const active = this._kind === 'full' && this.audio.readyState >= 1 && Boolean(this._url)
       && (state.connected !== false || this._canHoldRoomAudio(state)) && ['playing', 'paused', 'ready'].includes(this._status.state);
     this.client.setAudioPosition?.(this.currentTime, { trackId: this._currentId, active });
+    if (active && this._status.state === 'playing' && !this.audio.paused && !this.audio.ended && !this.audio.seeking
+      && state.playing && state.currentId === this._currentId && !state.localRoomPaused && !state.scopeChanging) {
+      const prior = this._renderedOutput;
+      const position = this.currentTime;
+      if (prior?.media !== this.audio || prior.generation !== this._generation
+        || prior.key !== this._playbackKey || prior.position !== position) {
+        this._renderedOutput = { id: this._currentId, scope: state.scopeVersion, generation: this._generation,
+          key: this._playbackKey, media: this.audio, position, since: this._monotonicNow() };
+      }
+      this._observeRoomTail(state);
+      const start = this._autoStart;
+      if (start && this.currentTime - start.position >= .35 && this._monotonicNow() - start.at >= 300) this._autoStart = null;
+    }
     if (!this.client.addListeningTime) return;
     const previous = this._listeningSample;
     const audible = !this._destroyed && active && state.currentId === this._currentId && state.playing
@@ -512,6 +781,37 @@ export class AudioPlayer {
         this.client.addListeningTime(Math.min(progress, elapsed), members);
       }
     }
+  }
+
+  // A running decoder may be consistently behind the room after startup.
+  // Only ask once, while the whole tail is buffered and both clocks advance.
+  _observeRoomTail(state) {
+    const media = this.audio;
+    if (!state.joinedRoomId || !this.client.reportRoomTail || state.connected !== true
+      || state.clockTrusted !== true || !Number.isSafeInteger(state.playbackVersion)
+      || state.transition || state.startInMs || this._visibilityTarget?.hidden
+      || media.readyState < 3 || media.playbackRate !== 1 || media.error || media.muted || !media.volume
+      || this._needsAlignment || this._buffering || this._seekWait || this._sourceRecovery || this._alternate) return;
+    const position = this.currentTime;
+    const left = Number(media.duration) - position;
+    if (!(left > .5 && left < 3.2 && Math.abs(media.duration - state.current?.duration) <= .5)) return;
+    const key = this._timelineKey(state);
+    if (key === this._reportedTail || key !== this._playbackKey || bufferedAhead(media, position) < left - .05) return;
+    const remaining = state.current.duration - this.client.getExpectedPosition();
+    const tailMs = Math.round((left - remaining) * 1000);
+    if (!Number.isFinite(remaining) || remaining < .6 || remaining > 2.4 || tailMs < 140 || tailMs > 650) return;
+    const now = this._monotonicNow();
+    const prior = this._tailSample;
+    if (!prior || prior.key !== key || prior.generation !== this._generation || prior.media !== media
+      || now - prior.now > 950 || Math.abs(tailMs - prior.tailMs) > 45
+      || Math.abs((position - prior.position) * 1000 - (now - prior.now)) > 65) {
+      this._tailSample = { key, now, media, generation: this._generation, position, tailMs };
+      return;
+    }
+    if (now - prior.now < 450 || position - prior.position < .4) return;
+    this._reportedTail = key;
+    this._tailSample = null;
+    this.client.reportRoomTail(state.currentId, state.playbackVersion, Math.min(480, tailMs));
   }
 
   _reportReady(state) {
@@ -611,6 +911,7 @@ export class AudioPlayer {
     const alternate = this._alternate;
     if (!alternate) return;
     this._alternate = null;
+    alternate.release?.();
     alternate.controller.abort();
     clearTimeout(alternate.timer);
     clearTimeout(alternate.handoffTimer);
@@ -623,11 +924,20 @@ export class AudioPlayer {
       media.load();
       this._alternateAudio = media;
     }
-    if (alternate.tier === 'standard') this._standardRetryAt = Date.now() + retryDelay;
+    if (alternate.tier === 'preference') {
+      this._qualityChange = 'deferred';
+      if (!this._destroyed && this._status.state === 'playing') this._setStatus('playing');
+    } else if (alternate.tier === 'standard') this._standardRetryAt = Date.now() + retryDelay;
     else this._alternateRetryAt = Date.now() + retryDelay;
   }
 
   _syncAlternate(state) {
+    if (this._alternate?.tier === 'preference') {
+      if (this._ending || this._buffering || this._visibilityTarget?.hidden
+        || this.audio.duration - this.currentTime <= RECOVERY_RESERVE) this._discardAlternate();
+      else this._advanceAlternate(this._alternate, state);
+      return;
+    }
     if (!/^(netease|qq):/.test(this._currentId || '') || this._kind !== 'full' || this._publicOuter
       || !this._quality || this._ending
       || !this._playbackActivated || state.transition || state.startInMs
@@ -655,7 +965,7 @@ export class AudioPlayer {
     }
   }
 
-  _prepareAlternate(tier, playbackKey) {
+  _prepareAlternate(tier, playbackKey, preference = null) {
     const trackId = this._currentId;
     const alternate = { tier, playbackKey, trackId, controller: new AbortController(), media: null };
     this._alternate = alternate;
@@ -664,11 +974,39 @@ export class AudioPlayer {
       if (this._alternate === alternate) this._discardAlternate(ALTERNATE_RETRY);
     }, ALTERNATE_TIMEOUT);
     alternate.timer.unref?.();
-    const quality = tier === 'lossless' ? this._effectiveQuality(false) : 'standard';
+    const quality = preference ?? (tier === 'lossless' ? this._effectiveQuality(false) : 'standard');
+    // Concurrent speculative FLAC downloads can fill the shared HTTP/2
+    // receive window and starve room events or a second tab's first play.
+    // Only the optional upgrade contends. A busy tab keeps the standard
+    // stream for this song. Never queue upgrades behind earlier intents.
+    if (tier === 'lossless') {
+      try {
+        const locks = this.audio.ownerDocument?.defaultView?.navigator?.locks;
+        if (locks?.request) {
+          void locks.request('tongpin-auto-lossless', { ifAvailable: true }, lock => {
+            if (this._alternate !== alternate) return;
+            if (!lock) return this._discardAlternate(Infinity);
+            return new Promise(resolve => {
+              alternate.release = resolve;
+              this._loadAlternate(alternate, quality);
+            });
+          }).catch(() => {
+            if (this._alternate === alternate) this._discardAlternate(Infinity);
+          });
+          return;
+        }
+      } catch { /* Some WebViews restrict the Locks API. Keep the normal buffered handoff. */ }
+    }
+    this._loadAlternate(alternate, quality);
+  }
+
+  _loadAlternate(alternate, quality) {
+    const { tier, trackId } = alternate;
     void this.client.resolveTrack(trackId, { signal: alternate.controller.signal, quality }).then(resolved => {
       if (this._alternate !== alternate || this._currentId !== trackId) return;
       const metadata = qualitySnapshot(resolved.quality);
-      const matches = tier === 'lossless' ? metadata?.lossless && metadata.format === 'flac'
+      const matches = tier === 'preference' ? Boolean(metadata)
+        : tier === 'lossless' ? metadata?.lossless && metadata.format === 'flac'
         : metadata && !metadata.lossless && metadata.bitrate > 0 && metadata.bitrate <= 160_000;
       if (!matches || resolved.kind !== 'full' || resolved.source === PUBLIC_OUTER_SOURCE) {
         this._discardAlternate(Infinity);
@@ -738,7 +1076,7 @@ export class AudioPlayer {
       this._discardAlternate(ALTERNATE_RETRY);
       return;
     }
-    const target = upgrade ? this.currentTime : this.client.getExpectedPosition();
+    const target = upgrade || alternate.tier === 'preference' ? this.currentTime : this.client.getExpectedPosition();
     const required = upgrade ? LOSSLESS_RESERVE : RECOVERY_RESERVE;
     if (!Number.isFinite(target) || target < 0 || media.duration - target <= required) return;
     const aligned = Math.abs(media.currentTime - target) <= HANDOFF_TOLERANCE;
@@ -799,7 +1137,7 @@ export class AudioPlayer {
       if (this._alternate !== alternate || next.paused || next.error || next.ended
         || current.connected === false || !current.playing || current.currentId !== state.currentId
         || (current.playbackVersion ?? current.revision) !== (state.playbackVersion ?? state.revision)
-        || current.transition || current.startInMs || next.readyState < 3 || next.seeking) {
+        || current.localRoomPaused || current.transition || current.startInMs || next.readyState < 3 || next.seeking) {
         if (this._alternate === alternate) this._discardAlternate(Infinity);
         return;
       }
@@ -828,12 +1166,14 @@ export class AudioPlayer {
       previous.removeAttribute('id');
     }
     this._alternate = null;
+    alternate.release?.();
     clearTimeout(alternate.timer);
     clearTimeout(alternate.handoffTimer);
     this._upgradedThisTrack ||= alternate.tier === 'lossless';
     this._alternateAudio = previous;
     this._audioFade = { previous, level, previousDb: this._loudnessDb };
     this._url = alternate.url;
+    this._qualityChange = null;
     this._setSourceQuality(alternate.resolved, alternate.quality);
     if (canFade && next.volume === 0) this._fadeAudio();
     else this._finishAudioFade();
@@ -874,11 +1214,22 @@ export class AudioPlayer {
   }
 
   _canHoldRoomAudio(state) {
-    return state.recoveringSync === true && state.playing && !state.localRoomPaused && !state.transition
-      && !state.startInMs && this._timelineKey(state) === this._playbackKey
-      && this._url && this._kind === 'full' && this._status.state === 'playing' && !this._ending
-      && !this.audio.paused && !this.audio.ended && !this.audio.seeking
-      && this.audio.readyState >= 3 && bufferedAhead(this.audio) > .15;
+    if (state.recoveringSync !== true || !state.playing || state.localRoomPaused || state.transition
+      || state.startInMs || state.scopeChanging || this._timelineKey(state) !== this._playbackKey
+      || !this._url || this._kind !== 'full' || this._ending || this._sourceRecovery
+      || this.audio.paused || this.audio.ended || this.audio.error || this.audio.readyState < 1
+      || !(bufferedAhead(this.audio) > .15)) return false;
+    // WebKit may still be aligning the first frame when play() settles.
+    // A decoder with future data can finish that existing play request
+    // before the first timeupdate. Do not count it as heard until it moves.
+    if (this.audio.readyState >= 3 && (this._status.state === 'playing'
+      || this._status.state === 'loading' && this._playPromise)) return true;
+    // Seeking inside a fully buffered file can briefly produce HAVE_METADATA
+    // and waiting. Let an existing decoder finish that seek within the same
+    // grace period. Never start a new source or issue play() while offline.
+    const prior = this._renderedOutput;
+    return (this.audio.seeking || this._status.state === 'loading') && ['playing', 'loading'].includes(this._status.state)
+      && prior?.id === state.currentId && prior.scope === state.scopeVersion && prior.generation === this._generation;
   }
 
   _sync(state) {
@@ -889,18 +1240,44 @@ export class AudioPlayer {
     if (this._audioFade && (!state.playing || state.connected === false || muted
       || state.currentId !== this._currentId || this.audio.paused)) this._finishAudioFade();
     if (this._audioFade) this._audioFade.level = volume;
-    else this.audio.volume = normalizedVolume(volume, this._loudnessDb, this._normalizeLoudness);
+    else this.audio.volume = this._seekWait?.suppressUntil ? 0 : normalizedVolume(volume, this._loudnessDb, this._normalizeLoudness);
     this.audio.muted = muted;
     const connected = state.connected !== false;
+    const resume = this._resumeSourceOnSync;
+    const pending = resume || this._sourceRecovery;
+    // A cancelled retry may only be spent by an explicit, online follow.
+    // Reconnecting, even repeatedly, must leave this device silent.
+    const cancel = resume && !connected && state.awaitingSync && state.localRoomPaused;
+    const follow = resume?.manualOnly && connected && this._wasLocallyPaused && !state.localRoomPaused;
+    if (pending?.resumeKey && (!state.playing || state.scopeChanging || state.transition || state.startInMs
+      || (!connected && state.awaitingSync === false) || pending.resumeKey !== this._timelineKey(state)
+      || (state.localRoomPaused && !resume?.manualOnly && !cancel)
+      || (resume?.manualOnly && !state.localRoomPaused && !follow))) {
+      pending.resumeKey = null;
+      this._clearSourceResume();
+    } else if (cancel && !resume.manualOnly) {
+      resume.manualOnly = true;
+      this._onStatus?.(this.getStatus());
+    }
+    if (!connected || state.localRoomPaused || !state.playing) {
+      this._intentSeek = null;
+      // A native pause may not stop output synchronously. Keep this one
+      // decoder quiet across a local pause, until a real follow or cancel.
+      if (!state.playing || !this._seekWait?.suppressUntil || !(state.localRoomPaused || state.recoveringSync)) {
+        this._endSeekWait();
+      }
+    }
     if (state.localRoomPaused) {
       this._drift.reset();
-      this._pause('pause-local-room');
+      this._pause(state.joinedRoomId ? 'pause-local-room' : 'pause-local-solo');
       this._setRate(1);
     } else if (this._wasLocallyPaused) this._needsAlignment = true;
     this._wasLocallyPaused = state.localRoomPaused === true;
     if (this._sourceRecovery && this._sourceRecovery.scope !== state.scopeVersion) this._finishSourceRecovery();
     if (!connected && this._canHoldRoomAudio(state)) {
-      this._drift.reset();
+      const target = this.client.getExpectedPosition();
+      const position = this.currentTime;
+      this._drift.hold(position, target, this._driftSample(state, position, target));
       this._discardAlternate();
       this._setRate(1);
       this._observeTime();
@@ -928,10 +1305,17 @@ export class AudioPlayer {
     const playbackChanged = key !== this._playbackKey;
     this._playbackKey = key;
     if (playbackChanged || reconnected) this._needsAlignment = true;
-    if (playbackChanged) { this._ending = false; this._endedKey = null; }
+    if (playbackChanged) {
+      this._tailSample = null;
+      this._ending = false;
+      this._endedKey = null;
+      this._intentSeek = null;
+      this._endSeekWait();
+    }
     if (this._alternate && (this._alternate.playbackKey !== key || !state.playing
       || this._visibilityTarget?.hidden || state.localRoomPaused || sharingChanged)) this._discardAlternate();
     if (state.currentId !== this._currentId) {
+      this._renderedOutput = null;
       const nextSource = this._takeNext(state.currentId);
       this._currentId = state.currentId;
       this._finishSourceRecovery();
@@ -944,6 +1328,7 @@ export class AudioPlayer {
       this._standardRetryAt = 0;
       this._upgradedThisTrack = false;
       this._sourceRequestQuality = null;
+      this._qualityChange = null;
       this._kind = null;
       this._source = null;
       this._shared = false;
@@ -966,6 +1351,17 @@ export class AudioPlayer {
       if (!state.currentId) {
         this._setStatus('idle');
       } else this._loadTrack(state.currentId, nextSource);
+      return;
+    }
+    if (this._resumeSourceOnSync && (follow || (reconnected && !this._resumeSourceOnSync.manualOnly))) {
+      // A transport outage may have cancelled both the room read and the
+      // source refresh. Spend one new request only after room confirmation.
+      // Keep the used-recovery flag so flapping cannot start a retry loop.
+      const { quality } = this._resumeSourceOnSync;
+      this._resumeSourceOnSync = null;
+      ++this._generation;
+      this._reportDiagnostic('source-recovery', { action: follow ? 'follow-room' : 'room-restored', requestedQuality: quality });
+      void this._loadTrack(state.currentId, null, quality, { fresh: true });
       return;
     }
     if (state.currentId && !this._loading && sharingChanged) {
@@ -1009,12 +1405,24 @@ export class AudioPlayer {
       this._correctDrift(true);
     } else if (!['blocked', 'error'].includes(this._status.state)) {
       if (this._buffering && (this.audio.readyState < 3 || this.audio.seeking)) {
+        // A disconnected decoder can pause at the end of a byte range.
+        // Waiting for canplay at that stale position may never request the
+        // now-current range. Only resume on a new, valid playback intent.
+        if (this._needsAlignment && this.audio.paused && this._url && this._kind === 'full'
+          && !state.scopeChanging && !this._holdForRoomStart(state)) {
+          // Keep the disconnect visible to the same-decoder resume check.
+          // An unfinished seek still needs the bounded stall monitor.
+          this._correctDrift();
+          this._setStatus('loading');
+          if (!this._needsAlignment) this._tryPlay();
+        }
         this._syncAlternate(state);
         return;
       }
       // A background WebView may recover media readiness without delivering canplay.
       this._buffering = false;
       this._bufferingSince = null;
+      if (this._seekWait?.suppressUntil && this._intentSeek) this._settleSeek();
       this._correctDrift();
       this._tryPlay();
       this._syncAlternate(state);
@@ -1033,7 +1441,9 @@ export class AudioPlayer {
     this._serverFallbackReason = this._publicOuter ? '正在验证网易云公开外链的完整时长，音质参数未提供。' : publicReason(resolved.fallbackReason) || null;
   }
 
-  async _loadTrack(trackId, nextSource = null, quality = this._startingQuality(trackId, this._codecFallback), recovery = null) {
+  async _loadTrack(trackId, nextSource = null, quality = this._startingQuality(trackId, this._codecFallback), { recovery = null, fresh = recovery?.fresh } = {}) {
+    this._resumeSourceOnSync = null;
+    this._qualityChange = null;
     const generation = this._generation;
     this._abort?.abort();
     this._abort = new AbortController();
@@ -1051,7 +1461,7 @@ export class AudioPlayer {
     const preferred = this._effectiveQuality();
     const fallback = !recovery && this.usesWeakNetwork() && quality === 'standard' && preferred !== quality;
     const operation = nextSource ? Promise.resolve(nextSource)
-      : this.client.resolveTrack(trackId, { signal, quality, ...(recovery?.fresh ? { fresh: true } : {}) });
+      : this.client.resolveTrack(trackId, { signal, quality, ...(fresh ? { fresh: true } : {}) });
     this._loading = operation;
     try {
       const resolved = await operation;
@@ -1151,14 +1561,32 @@ export class AudioPlayer {
       return;
     }
     const duration = Number(this.audio.duration);
-    const fullDuration = Number(this._readPlaybackState().current?.duration);
+    const state = this._readPlaybackState();
+    const fullDuration = Number(state.current?.duration);
     if (Number.isFinite(duration) && fullDuration > 0 && duration + 3 < fullDuration) {
       const error = new Error('音源时长与房间歌曲不一致，无法进行完整同步。');
       error.code = 'AUDIO_TIMELINE_MISMATCH';
       this._fail(error);
       return;
     }
-    this._correctDrift(true);
+    // A hidden WebView can defer a paused seek until the next foreground
+    // event. A cached recovery may already be playable at loadedmetadata.
+    // Start it through the normal canplay path before the seek drops it
+    // back to HAVE_METADATA. Never infer readiness from buffered bytes.
+    if (this._sourceRecovery && this._visibilityTarget?.hidden && this.audio.paused
+      && this.audio.readyState >= 3 && this.audio.currentSrc === this._url
+      && state.playing && state.connected !== false && !state.scopeChanging && !state.localRoomPaused
+      && !state.transition && !state.startInMs && state.currentId === this._currentId) {
+      this._canPlay();
+      return;
+    }
+    // A snapshot may already have aligned the first samples before the
+    // queued metadata event. It must not create a second playback intent.
+    const alignedSolo = fromMetadataEvent && !this._needsAlignment && state.playing
+      && state.soloOutput === 'local' && state.initialPosition === 0 && !this.audio.paused
+      && this._renderedOutput?.generation === this._generation
+      && this._timelineKey(state) === this._playbackKey && this.currentTime < .1;
+    this._correctDrift(!alignedSolo);
     this._observeTime();
   }
 
@@ -1185,23 +1613,103 @@ export class AudioPlayer {
     }
   }
 
-  _correctDrift(force = false) {
+  _settleSeek() {
+    const seek = this._intentSeek;
+    if (!seek || this.audio.seeking || this._needsAlignment) return;
+    const state = this._readPlaybackState();
+    if (seek.key !== this._timelineKey(state) || seek.generation !== this._generation || seek.media !== this.audio
+      || !state.playing || state.localRoomPaused || state.connected === false || state.scopeChanging
+      || state.transition || this._sourceRecovery || this._destroyed) return;
+    // Chromium can resume at the original landing before it reports the
+    // bytes at the moving room position. Retain just that observation, not
+    // the loading state or the volume guard. Never extend the wait window.
+    if (seek.awaitingRange && this._monotonicNow() - seek.landedAt > MAX_SEEK_RANGE_WAIT_MS) {
+      this._intentSeek = null;
+      return;
+    }
+    if ((this._seekWait === seek || seek.awaitingRange) && bufferedAhead(this.audio, this.client.getExpectedPosition()) < .25) {
+      if (state.joinedRoomId && seek.landedAt != null && seek.landedAt - seek.now > 2000) seek.awaitingRange = true;
+      return;
+    }
+    this._intentSeek = null;
+    // On a fresh room source, metadata can arrive before any buffered
+    // ranges. Use the completed seek to check the actual landing and the
+    // moving, trusted room clock before learning the decoder startup cost.
+    if (this._buffering || this._seekWait === seek || seek.metadataStart || seek.awaitingRange) this._correctDrift(false, seek);
+  }
+
+  _resumingRoomOutput(state, target) {
+    const previous = this._renderedOutput;
+    // Guard only a jump on the same paused decoder. A new source, a live
+    // seek or a brief control loss with uninterrupted media needs no delay.
+    return state.joinedRoomId && !state.scopeChanging && !state.transition && !state.startInMs
+      && (this._status.state === 'disconnected' || this._status.state === 'local-paused')
+      && previous && previous.id === state.currentId && previous.scope === state.scopeVersion
+      && previous.generation === this._generation && this.audio.paused && this.currentTime > .15
+      && Math.abs(this.currentTime - target) > .55;
+  }
+
+  _driftSample(state, position, target) {
+    const media = this.audio;
+    const running = media.readyState >= 3 && media.playbackRate === 1 && !media.paused && !media.ended && !media.error
+      && !this._buffering && !this._seekWait && !this._sourceRecovery && !state.transition && !state.scopeChanging
+      && this._timelineKey(state) === this._playbackKey;
+    return {
+      now: this._monotonicNow(), paused: media.paused, hidden: Boolean(this._visibilityTarget?.hidden),
+      trusted: state.clockTrusted !== false, clockSampleExpired: state.clockSampleExpired,
+      targetBuffered: bufferedAhead(media, target) >= .25,
+      decoder: running ? { media, generation: this._generation, position } : null,
+    };
+  }
+
+  _correctDrift(force = false, completedSeek = null) {
     if (this.isRoomStartPending(this._roomStart)) return;
     if (force) this._needsAlignment = true;
     const state = this._readPlaybackState();
     if (this._ending || this.audio.seeking || this.audio.readyState < 1 || !this._url || this._kind !== 'full' || state.localRoomPaused || state.connected === false) return;
+    // A rounded-down catalogue end would rewind the finished decoder and
+    // clear its native ended flag. Explicit seek and play clear this marker.
+    if (state.soloFinishedNaturally && !state.playing && this.audio.ended) {
+      this._needsAlignment = false;
+      return;
+    }
     const expected = this.client.getExpectedPosition();
-    if (state.startAt && state.playing && expected <= .35 && this.audio.paused && this.currentTime < .1) {
+    const position = this.currentTime;
+    // Chromium can play the first few samples before loadedmetadata
+    // reaches a busy main thread. Keep the opening for a short local
+    // start from zero within the usual 100 ms seek tolerance.
+    const freshSolo = this._needsAlignment && state.soloOutput === 'local' && state.initialPosition === 0
+      && !state.transition && !state.startInMs && !state.scopeChanging && state.clockTrusted === true
+      && !this._visibilityTarget?.hidden && !this._renderedOutput && !this._intentSeek && !this._seekWait
+      && !this._sourceRecovery && (position === 0
+        || (!this.audio.paused && this.audio.readyState >= 3 && position > 0 && position < .1));
+    if (state.playing && expected <= .35 && (freshSolo || (state.startAt && this.audio.paused && position < .1))) {
+      this._drift.aligned(this._monotonicNow(), expected);
       this._setRate(1);
       this._needsAlignment = false;
       return;
     }
     const duration = Number(this.audio.duration);
     const target = Number.isFinite(duration) ? Math.min(expected, Math.max(0, duration)) : expected;
-    const correction = this._drift.observe(this.currentTime, target, {
-      now: this._monotonicNow(), force: this._needsAlignment, playing: state.playing,
-      trusted: state.clockTrusted !== false && !this._visibilityTarget?.hidden,
-      targetBuffered: bufferedAhead(this.audio, target) >= .25,
+    const sample = this._driftSample(state, position, target);
+    const { now, targetBuffered } = sample;
+    // An extra state update can arrive between metadata and the first
+    // buffered byte. There is no new decoder position to compare yet.
+    // Keep the start anchor and let canplay apply the usual clock checks.
+    if (!this._needsAlignment && !completedSeek && !this._intentSeek && !this._renderedOutput
+      && (state.joinedRoomId || state.soloOutput === 'local') && state.playing
+      && state.clockTrusted === true && !state.scopeChanging
+      && !sample.hidden && this.audio.readyState === 1 && !targetBuffered && position === 0 && target < .35) return;
+    // A buffered jump every four seconds can hide a stopped decoder
+    // from the five-second stall monitor. Allow one correction, then
+    // require actual progress. A new playback intent always wins.
+    const stall = this._stallSample;
+    const stationary = stall?.media === this.audio && stall.generation === this._generation
+      && stall.key === this._timelineKey(state) && Math.abs(position - stall.time) < .1
+      && this.audio.readyState >= 3 && !this.audio.paused;
+    if (stationary && stall.correctedAt != null && state.playing && !this._needsAlignment && !completedSeek) return;
+    const correction = this._drift.observe(position, target, {
+      ...sample, completedSeek, force: this._needsAlignment, playing: state.playing,
     });
     if (correction.seek !== null || correction.playbackRate !== this.audio.playbackRate) {
       this._reportDiagnostic('drift-correction', {
@@ -1213,8 +1721,51 @@ export class AudioPlayer {
     this._setRate(correction.playbackRate);
     if (correction.seek !== null) {
       this._listeningSample = null;
+      const seek = { now, target: correction.seek, media: this.audio, key: this._timelineKey(state), generation: this._generation };
+      this._intentSeek = correction.reason === 'playback-intent' && state.playing
+        && state.clockTrusted !== false ? seek : null;
+      if (this._intentSeek && !targetBuffered && state.joinedRoomId && !this._renderedOutput
+        && this.audio.readyState === 1 && this.currentTime < .1) seek.metadataStart = true;
+      // An empty or inaccessible TimeRanges does not establish a gap.
+      const missing = this.audio.readyState >= 2 && bufferedAhead(this.audio, seek.target, null) === 0;
+      const awayFromEnd = !Number.isFinite(duration) || duration - seek.target > .25;
+      const resume = state.playing && awayFromEnd && this._resumingRoomOutput(state, seek.target);
+      if (resume || (state.playing && awayFromEnd && (missing || this._seekWait || completedSeek))) {
+        const pending = this._seekWait;
+        seek.suppressUntil = pending?.suppressUntil;
+        // A delayed range can land so far behind that we seek again immediately.
+        // Preserve the original drain window through that correction. Do not
+        // restart it on each tick or reuse it for a new playback command.
+        if (!resume && pending?.roomResume && pending.suppressUntil === 'drain'
+          && pending.media === this.audio && pending.generation === this._generation && pending.key === seek.key) {
+          seek.roomResume = true;
+          seek.resumeLandedAt = pending.resumeLandedAt ?? pending.landedAt;
+        }
+        // Carry the risk through the follow-up seek to the moving target.
+        // A normal buffered jump or native waiting decoder never enters
+        // the 'drain' branch, even if it played before the seek.
+        seek.queuedOutput = !!completedSeek?.queuedOutput
+          || (missing && !this.audio.paused && playedAt(this.audio, position));
+        this._seekWait = seek;
+        if (resume) {
+          // A decoder may replay its old buffer before even firing seeking.
+          // A seeked event with playable target data can restore volume immediately.
+          this._finishAudioFade();
+          seek.roomResume = true;
+          seek.fromWaiting = this._buffering && this.audio.readyState < 3;
+          seek.suppressUntil = 'seeked';
+          this.audio.volume = 0;
+        }
+      } else this._endSeekWait();
       try { this.audio.currentTime = correction.seek; }
-      catch { return; } // Keep pending alignment if the browser defers seeking.
+      catch {
+        this._intentSeek = null;
+        this._endSeekWait();
+        return; // Keep pending alignment if the browser defers seeking.
+      }
+      this._stallSample = stationary && correction.reason === 'buffered-convergence'
+        ? { ...stall, time: this.currentTime, adjusting: true, correctedAt: now } : null;
+      if (this._seekWait && (resume || this._status.state === 'playing')) this._setStatus('loading');
     }
     this._needsAlignment = false;
   }
@@ -1226,21 +1777,48 @@ export class AudioPlayer {
 
   _tryPlay() {
     if (this._readPlaybackState().localRoomPaused) return null;
+    // The element can reach its end before the queued pause/ended events.
+    // Calling play() in that window replays the OLD song from zero. A real
+    // replay, seek or repeat first aligns the decoder to the new position.
+    if (this.audio.ended && (!Number.isFinite(this.audio.duration) || this.currentTime >= this.audio.duration - .25)) return null;
     if (this._destroyed || this._ending || this._sourceRecovery || !this._url || this._kind !== 'full' || this._playPromise || this._readPlaybackState().connected === false || ['blocked', 'error'].includes(this._status.state)) return this._playPromise;
     if (this._holdForRoomStart(this._readPlaybackState())) return null;
     if (!this.audio.paused && !this.audio.ended) { if (!this._buffering) this._setStatus('playing'); return Promise.resolve(true); }
+    if (this._awaitingForeground && this._visibilityTarget?.hidden) {
+      this._waitForForeground();
+      return null;
+    }
     const generation = this._generation;
+    // A WebView can resolve play(), then immediately lose audio focus and
+    // pause again. Room updates must not start a loop or skip the song.
+    const now = this._monotonicNow();
+    const prior = this._autoStart;
+    const tries = prior?.media === this.audio && prior.generation === generation
+      && prior.key === this._playbackKey ? prior.tries : 0;
+    if (tries >= 3) {
+      const code = 'OUTPUT_INTERRUPTED';
+      const message = '本机播放反复中断，点播放重试。';
+      this._reportDiagnostic('playback-stall', { code, action: 'pause-retries' });
+      this._setStatus('blocked', { code, message });
+      this._onBlocked?.({ code, message });
+      return null;
+    }
+    // A decoder may become ready without a canplay event after a genuine
+    // buffer shortage. Allow its first recovery immediately, still bounded.
+    if (tries && !(tries === 1 && prior.starved) && now - prior.at < 300 * tries) return null;
+    this._autoStart = { media: this.audio, generation, key: this._playbackKey, at: now, position: this.currentTime, tries: tries + 1 };
     let attempt;
     try { attempt = this.audio.play(); }
     catch (error) { return this._playRejected(error, generation); }
     const promise = Promise.resolve(attempt).then(() => {
       if (this._destroyed || generation !== this._generation) return false;
       const state = this._readPlaybackState();
-      if (!state.playing || state.localRoomPaused || state.connected === false) {
+      if (!state.playing || state.localRoomPaused || (state.connected === false && !this._canHoldRoomAudio(state))) {
         this._pause('playback-guard');
         this._setStatus(state.localRoomPaused ? 'local-paused' : 'paused');
         return false;
       }
+      if (this.audio.paused) return false;
       this._playbackActivated = true;
       this._setStatus('playing');
       this._observeTime();
@@ -1320,6 +1898,8 @@ export class AudioPlayer {
     }
     if (!this._url || this._kind !== 'full') return Promise.resolve(false);
     // Directly invoke play while transient user activation is still available.
+    this._awaitingForeground = false;
+    this._autoStart = null;
     this._setStatus('ready');
     this._correctDrift(true);
     const generation = this._generation;
@@ -1336,6 +1916,7 @@ export class AudioPlayer {
         return false;
       }
       if (this._readPlaybackState().connected === false) { this._pause('playback-guard'); return false; }
+      if (this.audio.paused) return false;
       this._playbackActivated = true;
       // The caller may still be sending the matching room play action. _sync will pause if it fails.
       this._setStatus('playing');
@@ -1354,6 +1935,9 @@ export class AudioPlayer {
     this.finishRoomStart(this._roomStart);
     const state = this._readPlaybackState();
     const trackId = this._currentId;
+    const reconciled = !state.playing && state.soloFinishedNaturally;
+    if (state.scopeChanging || state.currentId !== trackId || state.transition || (reconciled &&
+      (!this.audio.ended || this._renderedOutput?.id !== trackId || this._renderedOutput.scope !== state.scopeVersion))) return;
     const current = () => !this._destroyed && this._currentId === trackId
       && this._readPlaybackState().scopeVersion === state.scopeVersion;
     const key = this._timelineKey(state);
@@ -1366,17 +1950,30 @@ export class AudioPlayer {
       return;
     }
     this._ending = true;
+    this._renderedOutput = null;
     this._discardAlternate();
     this._endedKey = key;
     this._setRate(1);
     this._observeTime();
     this._setStatus('paused');
+    // Include an extra argument only for a catalogue duration rounded up
+    // from this exact local decoder. Keep ordinary and room calls unchanged.
+    const durationHint = state.soloOutput === 'local' && this.audio.ended && duration > 0
+      && duration < track?.duration && Math.round(duration) === track.duration
+      && Math.abs(this.audio.currentTime - duration) < .1 ? [Math.round(duration * 1000)] : [];
     this._onTrackEnded?.({ currentId: trackId, preview: false });
-    try { await this.client.recordHistory(trackId, state.playbackVersion); }
-    catch (error) { if (current()) this._onError?.(error); }
+    const saveHistory = async () => {
+      try { await this.client.recordHistory(trackId, state.playbackVersion, ...durationHint); }
+      catch (error) { if (current()) this._onError?.(error); }
+    };
+    // A slow library response must not hold an active solo output at the
+    // end. The server also recognises this version after a natural advance.
+    if (state.soloOutput === 'local' && !reconciled) void saveHistory();
+    else await saveHistory();
+    if (reconciled) return;
     if (!current() || this._readPlaybackState().localRoomPaused || this._readPlaybackState().connected === false) return;
     // Keep the version captured at the media event; a later seek must not be mistaken for its end.
-    try { await this.client.onEnded(trackId, state.revision, state.playbackVersion); }
+    try { await this.client.onEnded(trackId, state.revision, state.playbackVersion, ...durationHint); }
     catch (error) {
       if (!current()) return;
       // A concurrent vote/seek can supersede this end notification. Never retry a mutation.
@@ -1408,8 +2005,13 @@ export class AudioPlayer {
     this.audio.load?.();
     this._kind = null;
     this._quality = null;
-    this._setStatus('recovering-source', { message: '正在恢复这首歌的音源…' });
-    const recovery = { fresh, scope: state.scopeVersion };
+    const output = stage === 'output';
+    this._setStatus('recovering-source', output
+      ? { code: error.code, message: '正在恢复本机音频输出…' }
+      : { message: '正在恢复这首歌的音源…', retryPending: delay > 0 });
+    const canResume = ['stall', 'download', 'resolve'].includes(stage) && state.playing
+      && !state.localRoomPaused && !state.transition && !state.startInMs;
+    const recovery = { fresh, scope: state.scopeVersion, quality, resumeKey: canResume ? this._timelineKey(state) : null };
     const current = () => this._sourceRecovery === recovery && generation === this._generation
       && this._readPlaybackState().currentId === trackId && this._readPlaybackState().scopeVersion === recovery.scope;
     this._sourceRecovery = recovery;
@@ -1418,15 +2020,20 @@ export class AudioPlayer {
       ++this._generation;
       this._abort?.abort();
       this._loading = null;
-      this._fail(Object.assign(new Error('恢复音源超时。可点重试，或到原平台确认这首歌能否播放。'), {
-        code: 'SOURCE_RECOVERY_TIMEOUT', playback: error.playback,
+      this._fail(Object.assign(new Error(output ? '恢复本机音频输出超时，请点播放重试。'
+        : '恢复音源超时。可点重试，或到原平台确认这首歌能否播放。'), {
+        code: output ? 'OUTPUT_RECOVERY_TIMEOUT' : 'SOURCE_RECOVERY_TIMEOUT', playback: error.playback,
       }));
     }, SOURCE_RECOVERY_TIMEOUT);
     recovery.deadline?.unref?.();
     if (delay > 0) {
-      recovery.retry = setTimeout(() => { if (current()) void this._loadTrack(trackId, null, quality, recovery); }, delay);
+      recovery.retry = setTimeout(() => {
+        if (!current()) return;
+        this._setStatus('recovering-source', { message: '正在恢复这首歌的音源…' });
+        if (current()) void this._loadTrack(trackId, null, quality, { recovery });
+      }, delay);
       recovery.retry?.unref?.();
-    } else void this._loadTrack(trackId, null, quality, recovery);
+    } else void this._loadTrack(trackId, null, quality, { recovery });
     return true;
   }
 
@@ -1444,6 +2051,18 @@ export class AudioPlayer {
     this.finishRoomStart(this._roomStart);
     const code = this.audio.error?.code || fallbackCode;
     const decode = code === 3;
+    // WebView reports output startup failures as MEDIA_ERR_DECODE too.
+    // Only this explicit renderer error warrants reopening the same quality.
+    // Share the single source retry and its deadline. Never log the native message.
+    if (decode && /^AUDIO_RENDERER_ERROR(?::|$)/.test(this.audio.error?.message ?? '')) {
+      const state = this._readPlaybackState();
+      const error = Object.assign(new Error('本机音频输出中断，请点播放重试。'), { code: 'MEDIA_OUTPUT_FAILED' });
+      if (this._kind === 'full' && !this._publicOuter && state.playing && !state.localRoomPaused
+        && state.connected !== false && !state.transition && !state.startInMs && this._status.state !== 'blocked'
+        && this._beginSourceRecovery(error, { stage: 'output', quality: this._sourceRequestQuality || undefined })) return;
+      this._fail(error);
+      return;
+    }
     const error = Object.assign(new Error(decode
       ? '设备未能解码音频。可切换本机播放音质后重试。'
       : this._publicOuter ? '网易云未向本机提供可验证的完整公开音源，可到原平台查看。'
@@ -1463,10 +2082,37 @@ export class AudioPlayer {
     this._fail(error);
   }
 
+  _clearSourceResume() {
+    if (!this._resumeSourceOnSync) return;
+    this._resumeSourceOnSync = null;
+    if (this._status.state === 'error') this._onStatus?.(this.getStatus());
+  }
+
+  async _checkSourceOutage(pending) {
+    // A source can time out before the room heartbeat observes the same
+    // interruption. Reuse one bounded read. A healthy reply, cancellation or
+    // loss of access must not arm a retry for an unrelated later disconnect.
+    try {
+      const room = await this.client.refresh();
+      if (room?.connected === false && room.awaitingSync === true) return;
+    } catch { /* No confirmed room outage. Leave retry to the listener. */ }
+    if (this._resumeSourceOnSync === pending) this._clearSourceResume();
+  }
+
   _fail(error, extra = {}) {
     if (this._status.state === 'error') return;
-    this._finishSourceRecovery();
     const { resolveStage, platformLogin, requestedQuality } = error?.playback ?? {};
+    const recovery = this._sourceRecovery;
+    const state = this._readPlaybackState();
+    const disconnected = state.connected === false;
+    if (recovery?.resumeKey && !this._url && recovery.resumeKey === this._timelineKey(state)
+      && (disconnected ? state.awaitingSync !== false : typeof this.client.refresh === 'function')
+      && !platformLogin && ![401, 403].includes(error?.status)
+      && ['NETWORK_ERROR', 'SOURCE_RECOVERY_TIMEOUT'].includes(error?.code)) {
+      this._resumeSourceOnSync = { resumeKey: recovery.resumeKey, quality: recovery.quality };
+      if (!disconnected) void this._checkSourceOutage(this._resumeSourceOnSync);
+    }
+    this._finishSourceRecovery();
     this._reportDiagnostic('media-error', {
       code: error?.code, status: error?.status, mediaErrorCode: this.audio.error?.code,
       resolveStage, platformLogin,
@@ -1493,6 +2139,7 @@ export class AudioPlayer {
 
   destroy() {
     this._destroyed = true;
+    this._resumeSourceOnSync = null;
     this._finishSourceRecovery();
     this._clearScheduledStart();
     this._discardNext();

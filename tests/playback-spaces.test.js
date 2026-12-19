@@ -48,7 +48,8 @@ async function fixture(t, { usernames = '甲,乙,丙,旧端', playlist, searchTr
     if (cookie) headers.set('Cookie', cookie);
     if (data !== undefined) { headers.set('Origin', options.origin || origin); headers.set('Content-Type', 'application/json'); }
     const response = await handle(new Request(origin + path, {
-      method: data === undefined ? 'GET' : 'POST', headers, ...(data === undefined ? {} : { body: JSON.stringify(data) }),
+      method: data === undefined ? 'GET' : 'POST', headers, signal: options.signal,
+      ...(data === undefined ? {} : { body: JSON.stringify(data) }),
     }), env, options);
     return { status: response.status, headers: response.headers, data: response.headers.get('content-type')?.includes('json') ? await response.json() : await response.text() };
   }
@@ -1155,4 +1156,343 @@ test('verifying room invites after reopening preserves membership, playback and 
   assert.equal((await f.request('/api/spaces', owner, { action: 'join', code: otherCode })).status, 200);
   assert.equal((await verify(owner, room.id, code)).status, 404);
   assert.deepEqual((await f.request('/api/spaces', owner)).data.room, second);
+});
+
+test('only a ready, current solo output can opt into the shorter start lead', async t => {
+  for (const kind of ['local', 'legacy', 'no-device', 'invalid', 'expired']) await t.test(kind, async t => {
+    const f = await fixture(t);
+    const owner = await f.login('甲');
+    const [first, second] = STARTER_TRACKS;
+    const path = '/api/room' + solo + (kind === 'no-device' ? '' : '&device=' + 'a'.repeat(32));
+    const send = body => f.request(path, owner, body);
+    const start = await send({ action: 'select', trackId: first.id });
+    await send({ action: 'enqueue', trackId: second.id });
+    const active = await send({ action: 'play', ...intent(start.data.room) });
+    f.advance(first.duration * 1000 + 1);
+    const waiting = (await send()).data.room;
+    assert.equal(waiting.current.id, second.id);
+    assert.ok(waiting.transition);
+    const action = { action: 'ready', ...intent(waiting), ...(kind === 'legacy' ? {} : { fastSolo: kind === 'invalid' ? 'true' : true }) };
+    if (kind === 'local') {
+      const stale = await send({ ...action, ...intent(active.data.room) });
+      assert.equal(stale.data.room.transition.ready, 0);
+      const other = await f.request('/api/room' + solo + '&device=' + 'b'.repeat(32), owner, action);
+      assert.equal(other.status, 409);
+      assert.equal(other.data.error.code, 'solo-output-remote');
+    }
+    if (kind === 'expired') f.advance(8001);
+    const scheduled = (await send(kind === 'expired' ? undefined : action)).data;
+    assert.equal(scheduled.room.startAt - scheduled.serverTime, kind === 'local' ? 200 : 750);
+    f.advance(50);
+    const again = await send(action);
+    assert.equal(again.data.room.startAt, scheduled.room.startAt);
+    assert.equal(again.data.room.playbackVersion, waiting.playbackVersion);
+    const paused = await send({ action: 'pause', ...intent(scheduled.room) });
+    assert.equal(paused.data.room.startAt, null);
+    f.advance(1000);
+    assert.equal((await send()).data.room.playing, false);
+  });
+});
+
+test('only an opted-in active solo decoder can finish its tail before a read advances the queue', async t => {
+  for (const mode of ['ended', 'deadline', 'second-device', 'seek-to-end', 'invalid', 'transfer']) await t.test(mode, async t => {
+    const f = await fixture(t);
+    const owner = await f.login('甲');
+    const [first, second] = STARTER_TRACKS;
+    const endpoint = '/api/room' + solo + '&device=';
+    const send = body => f.request(endpoint + 'a'.repeat(32), owner, body);
+    const other = body => f.request(endpoint + 'b'.repeat(32), owner, body);
+    const staged = (await send({ action: 'select', trackId: first.id })).data.room;
+    await send({ action: 'enqueue', trackId: second.id });
+    const active = (await send({ action: 'play', ...intent(staged), decoderEnd: mode === 'invalid' ? 'true' : true })).data.room;
+    if (mode === 'seek-to-end') {
+      await send({ action: 'seek', ...intent(active), position: first.duration, decoderEnd: true });
+    } else {
+      if (mode === 'transfer') {
+        // A takeover by an older client must not inherit the first device's option.
+        const moved = await other({ action: 'takeover', ...intent(active) });
+        assert.equal(moved.status, 200);
+        f.advance(moved.data.room.startAt - moved.data.serverTime);
+      }
+      f.advance(first.duration * 1000 + 1);
+    }
+    let snapshot = (await (mode === 'second-device' ? other() : send())).data.room;
+    assert.ok(!Object.hasOwn(snapshot, 'soloDevice'));
+    if (['ended', 'deadline', 'second-device'].includes(mode)) {
+      assert.equal(snapshot.current.id, first.id);
+      assert.equal(snapshot.playbackVersion, active.playbackVersion);
+      assert.equal(snapshot.playing, true);
+      f.advance(1600);
+      assert.equal((await send()).data.room.current.id, first.id);
+      if (mode === 'ended') {
+        snapshot = (await send({ action: 'ended', ...intent(active), decoderEnd: true })).data.room;
+      } else {
+        f.advance(200);
+        snapshot = (await send()).data.room;
+      }
+    }
+    assert.equal(snapshot.current.id, second.id);
+    assert.equal(snapshot.playbackVersion, active.playbackVersion + (mode === 'seek-to-end' || mode === 'transfer' ? 2 : 1));
+    assert.ok(snapshot.transition);
+    const fresh = (await f.request('/api/bootstrap' + solo, owner)).data;
+    assert.deepEqual(fresh.history, [], 'clock and end notifications alone cannot count a listen');
+  });
+});
+
+async function roundedSoloEnd(t, duration = 5540) {
+  const first = { ...ownTrack, duration: 6 };
+  const second = STARTER_TRACKS[0];
+  const f = await fixture(t, { playlist: { platform: 'netease', id: '321', title: '取整', tracks: [first, second], total: 2 } });
+  const owner = await f.login('甲');
+  await f.request('/api/playlists/import', owner, { url: 'netease:321' });
+  const scope = solo + '&device=' + 'a'.repeat(32);
+  const send = data => f.request('/api/room' + scope, owner, data);
+  const staged = (await send({ action: 'select', trackId: first.id })).data.room;
+  await send({ action: 'enqueue', trackId: second.id });
+  const active = (await send({ action: 'play', ...intent(staged), decoderEnd: true })).data.room;
+  const decodedDurationMs = duration ?? undefined;
+  const event = { action: 'ended', ...intent(active), decoderEnd: true, decodedDurationMs };
+  const history = { trackId: first.id, playbackVersion: active.playbackVersion, decodedDurationMs };
+  const record = () => f.request('/api/history' + scope, owner, history);
+  return { f, owner, second, scope, send, active, event, record };
+}
+
+test('only the current solo output may finish within the exact rounded catalogue second', async t => {
+  const { f, owner, second, send, active, event, record } = await roundedSoloEnd(t);
+  f.advance(5539);
+  assert.equal((await send(event)).status, 409);
+  assert.equal((await record()).data.soloListenVersion, undefined);
+  f.advance(1);
+  const other = '/api/room' + solo + '&device=' + 'b'.repeat(32);
+  assert.equal((await f.request(other, owner, event)).status, 409);
+  for (const decodedDurationMs of [undefined, -1, 5499, 5540.1, '5540', 5541, 6000]) {
+    assert.equal((await send({ ...event, decodedDurationMs })).status, 409);
+  }
+  assert.equal((await send({ ...event, decoderEnd: false })).status, 409);
+  assert.equal((await record()).data.soloListenVersion, active.playbackVersion);
+  const result = await send(event);
+  assert.equal(result.status, 200);
+  assert.equal(result.data.room.current.id, second.id);
+  assert.equal(result.data.room.playbackVersion, active.playbackVersion + 1);
+  assert.equal((await send(event)).status, 409);
+  assert.equal((await record()).data.soloListenVersion, active.playbackVersion);
+});
+
+test('a short solo listen is confirmed whichever end request completes first', async t => {
+  const cases = [
+    { name: 'rounded', duration: 5540, lead: 6 },
+    { name: 'exact', duration: null, lead: 232 },
+    { name: 'rounded to the same millisecond', duration: 6000, lead: 147 },
+    { name: 'too late for a gradual correction', duration: null, lead: 413 },
+    { name: 'rounded with a moving clock', duration: 5540, lead: 274 },
+  ];
+  for (const { name, duration, lead } of cases) for (const order of ['history', 'ended']) {
+    await t.test(name + ' / ' + order, { timeout: 5000 }, async t => {
+      const { f, second, scope, owner, send, active, event, record } = await roundedSoloEnd(t, duration);
+      const finish = () => send(event);
+      f.advance((duration ?? 6000) - lead);
+      const timers = [Promise.withResolvers(), Promise.withResolvers()];
+      let count = 0;
+      t.mock.method(globalThis, 'setTimeout', (resume, ms) => timers[count++].resolve({ resume, ms }));
+      const pending = {};
+      for (const [key, submit] of [['history', record], ['ended', finish]]) {
+        const timer = timers[count];
+        const job = submit();
+        const { resume, ms } = await Promise.race([timer.promise, job]);
+        assert.ok(ms >= lead && ms <= lead + 2);
+        pending[key] = { resume, job };
+      }
+      assert.equal((await f.request('/api/bootstrap' + scope, owner)).data.history.length, 0);
+      f.advance(lead + 2);
+      for (const key of order === 'history' ? ['history', 'ended'] : ['ended', 'history']) {
+        pending[key].resume();
+        const result = await pending[key].job;
+        assert.equal(result.status, 200);
+        if (key === 'history') assert.equal(result.data.soloListenVersion, active.playbackVersion);
+        else assert.equal(result.data.room.current.id, second.id);
+      }
+      assert.equal((await record()).data.soloListenVersion, active.playbackVersion);
+      assert.equal((await f.request('/api/bootstrap' + scope, owner)).data.history.length, 1);
+      assert.equal(count, 2);
+    });
+  }
+});
+
+test('two simultaneous solo decoder ends only advance one generation', { timeout: 5000 }, async t => {
+  const { f, second, send, active, event } = await roundedSoloEnd(t);
+  f.advance(5534);
+  const ready = Promise.withResolvers();
+  const timers = [];
+  t.mock.method(globalThis, 'setTimeout', resume => {
+    timers.push(resume);
+    if (timers.length === 2) ready.resolve();
+  });
+  const pair = [send(event), send(event)];
+  await Promise.race([ready.promise, ...pair]);
+  assert.equal(timers.length, 2);
+  f.advance(8);
+  timers.forEach(resume => resume());
+  const results = await Promise.all(pair);
+  assert.deepEqual(results.map(r => r.status).sort(), [200, 409]);
+  const after = (await send()).data.room;
+  assert.equal(after.current.id, second.id);
+  assert.equal(after.playbackVersion, active.playbackVersion + 1);
+  assert.ok(after.transition);
+});
+
+test('a solo decoder a few milliseconds ahead waits outside the writer and honors newer actions', async t => {
+  for (const mode of ['ordinary', 'limit', 'rounded', 'frozen-clock', 'pause', 'seek', 'next', 'takeover', 'sleep', 'leave', 'logout', 'abort']) {
+    await t.test(mode, { timeout: 5000 }, async t => {
+      const f = await fixture(t);
+      const owner = await f.login('甲');
+      const first = STARTER_TRACKS.find(track => Number.isInteger(track.duration));
+      const second = STARTER_TRACKS.find(track => track.id !== first.id);
+      const route = '/api/room' + solo + '&device=';
+      const send = (body, device = 'a') => f.request(route + device.repeat(32), owner, body);
+      const staged = (await send({ action: 'select', trackId: first.id })).data.room;
+      await send({ action: 'enqueue', trackId: second.id });
+      const active = (await send({ action: 'play', ...intent(staged), decoderEnd: true })).data.room;
+      const event = { action: 'ended', ...intent(active), decoderEnd: true };
+      const duration = first.duration * 1000;
+      if (mode === 'rounded') event.decodedDurationMs = duration - 460;
+      const lead = mode === 'limit' ? 550 : 6;
+      f.advance((event.decodedDurationMs ?? duration) - lead);
+      const timer = Promise.withResolvers();
+      const schedule = t.mock.method(globalThis, 'setTimeout', (resume, ms) => timer.resolve({ resume, ms }));
+      const controller = new AbortController();
+      const pending = f.request(route + 'a'.repeat(32), owner, event, { signal: controller.signal });
+      const { resume, ms } = await Promise.race([timer.promise, pending]);
+      assert.ok(ms >= lead && ms <= lead + 2, 'one bounded wait for the real server deadline');
+      // An independent read and any newer write must complete while this end is parked.
+      const before = (await send()).data.room;
+      assert.deepEqual(intent(before), intent(active));
+      assert.equal(before.playing, true);
+      if (['pause', 'seek', 'next', 'takeover', 'sleep'].includes(mode)) {
+        const action = mode === 'sleep' ? { action: 'sleep-after-track', enabled: true }
+          : mode === 'seek' ? { action: mode, position: 2 } : { action: mode };
+        const update = await send({ ...action, ...intent(active), decoderEnd: true }, mode === 'takeover' ? 'b' : 'a');
+        assert.equal(update.status, 200);
+      } else if (mode === 'leave') {
+        assert.equal((await f.request('/api/spaces', owner, { action: 'create', name: '离开独听', code: 'EdgeSolo' })).status, 201);
+      } else if (mode === 'abort') {
+        controller.abort();
+      } else if (mode === 'logout') {
+        assert.equal((await f.request('/api/logout', owner, {})).status, 200);
+      }
+      if (mode !== 'frozen-clock') f.advance(ms);
+      resume();
+      const result = await pending;
+      assert.equal(schedule.mock.callCount(), 1);
+      if (mode === 'logout') return assert.equal(result.status, 401);
+      if (mode === 'leave') return assert.equal(result.data.error.code, 'space-active-elsewhere');
+      const after = (await send()).data.room;
+      if (mode === 'frozen-clock' || mode === 'abort') {
+        assert.equal(result.data.error.code, mode === 'abort' ? 'request-cancelled' : 'not-ended');
+        assert.deepEqual(intent(after), intent(active));
+      } else if (['pause', 'seek', 'next', 'takeover'].includes(mode)) {
+        assert.equal(result.status, 409);
+        assert.equal(after.playbackVersion, active.playbackVersion + 1);
+        assert.equal(after.current.id, mode === 'next' ? second.id : first.id);
+        if (mode === 'pause') assert.equal(after.playing, false);
+        if (mode === 'seek') assert.ok(after.position >= 2 && after.position < 3);
+      } else {
+        assert.equal(result.status, 200);
+        assert.equal(after.playbackVersion, active.playbackVersion + 1);
+        assert.equal(after.current.id, mode === 'sleep' ? first.id : second.id);
+        assert.equal(after.playing, false);
+        assert.equal(Boolean(after.transition), mode !== 'sleep');
+        assert.equal((await send(event)).status, 409);
+        assert.deepEqual(intent((await send()).data.room), intent(after));
+        if (mode !== 'sleep') {
+          const ready = await send({ action: 'ready', ...intent(after), fastSolo: true });
+          assert.equal(ready.data.room.playing, true);
+          assert.equal(ready.data.room.current.id, second.id);
+        }
+      }
+    });
+  }
+});
+
+test('long leads, incomplete intents and other devices cannot park a solo end', async t => {
+  const f = await fixture(t);
+  const owner = await f.login('甲');
+  const first = STARTER_TRACKS.find(track => Number.isInteger(track.duration));
+  const route = '/api/room' + solo + '&device=';
+  const send = (body, device = 'a') => f.request(route + device.repeat(32), owner, body);
+  const staged = (await send({ action: 'select', trackId: first.id })).data.room;
+  const active = (await send({ action: 'play', ...intent(staged), decoderEnd: true })).data.room;
+  const end = { action: 'ended', ...intent(active), decoderEnd: true };
+  const timer = t.mock.method(globalThis, 'setTimeout', resume => resume());
+  f.advance(first.duration * 1000 - 551);
+  assert.equal((await send(end)).data.error.code, 'not-ended');
+  f.advance(550);
+  for (const change of [
+    { currentId: undefined }, { playbackVersion: undefined, revision: active.revision },
+    { decoderEnd: 'true' }, { decoderEnd: false }, { decodedDurationMs: 1 }, { decodedDurationMs: '123' },
+  ]) assert.equal((await send({ ...end, ...change })).status, 409);
+  assert.equal((await send(end, 'b')).status, 409);
+  assert.equal(timer.mock.callCount(), 0);
+  assert.deepEqual(intent((await send()).data.room), intent(active));
+  const legacy = (await send({ action: 'seek', ...intent(active), position: first.duration - .006 })).data.room;
+  assert.equal((await send({ ...end, ...intent(legacy) })).data.error.code, 'not-ended');
+  assert.equal(timer.mock.callCount(), 0);
+});
+
+test('a single decoder cannot advance a shared room before its catalogue time', async t => {
+  const f = await fixture(t);
+  const owner = await f.login('甲');
+  const { room } = (await f.request('/api/spaces', owner, { action: 'create', name: '时钟', code: 'ClockRoom' })).data;
+  const route = '/api/room' + inRoom(room) + '&device=' + 'a'.repeat(32);
+  const send = data => f.request(route, owner, data);
+  const first = STARTER_TRACKS.find(track => Number.isInteger(track.duration));
+  await send({ action: 'enqueue', trackId: first.id });
+  await send({ action: 'enqueue', trackId: STARTER_TRACKS[0].id });
+  const active = (await send({ action: 'play', decoderEnd: true })).data.room;
+  f.advance(first.duration * 1000 - 460);
+  const end = { action: 'ended', ...intent(active), decoderEnd: true, decodedDurationMs: first.duration * 1000 - 460 };
+  assert.equal((await send(end)).data.error.code, 'not-ended');
+  assert.equal((await send()).data.room.current.id, first.id);
+  f.advance(454);
+  const timer = t.mock.method(globalThis, 'setTimeout', resume => resume());
+  assert.equal((await send({ ...end, decodedDurationMs: undefined })).data.error.code, 'not-ended');
+  assert.equal(timer.mock.callCount(), 0);
+  f.advance(6);
+  assert.equal((await send(end)).data.room.current.id, STARTER_TRACKS[0].id);
+});
+
+test('a late solo history report needs a recent end acknowledged by the same device', async t => {
+  for (const mode of ['same', 'observer', 'takeover', 'expired', 'skip']) await t.test(mode, async t => {
+    const f = await fixture(t);
+    const owner = await f.login('甲');
+    const [first, second] = STARTER_TRACKS;
+    const a = solo + '&device=' + 'a'.repeat(32), b = solo + '&device=' + 'b'.repeat(32);
+    const act = async (data, scope = a) => {
+      const result = await f.request('/api/room' + scope, owner, { ...data, decoderEnd: true });
+      assert.equal(result.status, 200, JSON.stringify(result.data));
+      return result.data.room;
+    };
+    const staged = await act({ action: 'select', trackId: first.id });
+    await act({ action: 'enqueue', trackId: second.id });
+    const active = await act({ action: 'play', ...intent(staged) });
+    if (mode !== 'skip') f.advance(first.duration * 1000 + 5);
+    let room = await act({ action: mode === 'skip' ? 'next' : 'ended', ...intent(active) });
+    if (room.transition) {
+      room = await act({ action: 'ready', ...intent(room) });
+      f.advance(900);
+    }
+    room = await act({ action: 'seek', ...intent(room), position: second.duration - 2 });
+    f.advance(2100);
+    room = await act({ action: 'ended', ...intent(room) });
+    assert.ok(!Object.hasOwn(room, 'decoderEnds'));
+    if (mode === 'takeover') await act({ action: 'takeover', ...intent(room) }, b);
+    if (mode === 'expired') f.advance(10001);
+    const report = () => f.request('/api/history' + (mode === 'observer' ? b : a), owner,
+      { trackId: first.id, playbackVersion: active.playbackVersion });
+    const answer = await report();
+    assert.equal(answer.status, 200);
+    assert.equal(answer.data.soloListenVersion, mode === 'same' ? active.playbackVersion : undefined);
+    await report();
+    const saved = await f.db.prepare('SELECT solo_listens_json FROM user_library WHERE username = ?').bind('甲').first();
+    assert.equal(JSON.parse(saved.solo_listens_json || '[]').length, mode === 'same' ? 1 : 0);
+  });
 });

@@ -139,10 +139,28 @@ test('immersive artwork falls back to the scoped proxy and stops after the place
   assert.equal(image.src, proxy);
   assert.equal(image.hidden, false);
   page.recoverArtwork(image);
-  assert.equal(image.src, appURL('assets/orange-sea.svg'));
+  assert.equal(image.src, appURL('assets/favicon.svg'));
   assert.equal(image.hidden, true);
   Object.freeze(image);
   page.recoverArtwork(image);
+});
+
+test('immersive artwork waits for the new image and ignores stale load and error events', () => {
+  const page = Object.create(LyricsPage.prototype);
+  const image = { complete: true, naturalWidth: 200, currentSrc: 'https://example.com/a.jpg', dataset: {} };
+  page.requestArtwork(image, 'https://example.com/b.jpg');
+  assert.equal(image.dataset.artworkPending, '');
+  image.complete = false;
+  page.showLoadedArtwork(image);
+  page.recoverArtwork(image);
+  assert.equal(image.src, 'https://example.com/b.jpg');
+  assert.equal(image.dataset.artworkPending, '');
+  image.currentSrc = image.src;
+  image.complete = true;
+  page.showLoadedArtwork(image);
+  page.recoverArtwork(image);
+  assert.equal(image.dataset.artworkPending, undefined);
+  assert.equal(image.src, 'https://example.com/b.jpg');
 });
 
 test('immersive artwork with no proxy falls back to the placeholder', () => {
@@ -152,7 +170,11 @@ test('immersive artwork with no proxy falls back to the placeholder', () => {
     classList: { contains: () => false },
   };
   page.recoverArtwork(image);
-  assert.equal(image.src, appURL('assets/orange-sea.svg'));
+  assert.equal(image.src, appURL('assets/favicon.svg'));
+  assert.equal(image.alt, '暂无专辑封面');
+  assert.equal(image.dataset.artworkPlaceholder, '');
+  page.requestArtwork(image, 'https://example.com/later.jpg');
+  assert.equal(image.dataset.artworkPlaceholder, undefined);
   assert.equal(page.safeImage(''), '');
   assert.equal(page.safeImage('javascript:alert(1)'), '');
 });
@@ -201,6 +223,29 @@ function lyricPageFixture() {
   return { page, buttons, calls, click, follow };
 }
 
+
+test('focused lyric actions move focus to the pane before their buttons disappear', () => {
+  const { page } = lyricPageFixture();
+  const ownerDocument = page.dialog.ownerDocument = { activeElement: null };
+  const calls = [];
+  const pane = { focus: options => calls.push(['focus', options]) };
+  page.$ = selector => selector === '.lp-lyric-pane' ? pane : null;
+  page.follow = () => calls.push(['follow']);
+  page.loadLyrics = (track, force) => calls.push(['retry', track.id, force]);
+
+  for (const action of ['follow', 'retry']) {
+    const button = { dataset: { lp: action } };
+    const click = () => page.handleClick({ target: { closest: selector => selector === '[data-lp]' ? button : null } });
+    ownerDocument.activeElement = button;
+    click();
+    ownerDocument.activeElement = pane;
+    click();
+  }
+  assert.deepEqual(calls, [
+    ['focus', { preventScroll: true }], ['follow'], ['follow'],
+    ['focus', { preventScroll: true }], ['retry', 'track-a', true], ['retry', 'track-a', true],
+  ]);
+});
 
 test('first lyric activation previews time without seeking; second activation seeks exactly once', () => {
   const { page, buttons, calls, click } = lyricPageFixture();
@@ -295,13 +340,22 @@ test('one button alternates the cover and lyrics without seeking or replacing th
   });
   page.mode = 'cover';
   page.narrow = { matches: true };
+  page.reducedMotion = { matches: false };
+  page.viewAnimations = [];
   page.effects = { style: 'classic' };
   page.dialog.open = true;
   page.dialog.dataset = { mode: 'cover' };
   page.dialog.toggleAttribute = (name, on) => { page.dialog[name] = on; };
+  page.dialog.hasAttribute = name => page.dialog[name] === true;
   const cover = {}, lyrics = {};
+  const tools = {};
+  const more = { parentElement: tools };
   const find = page.$;
-  page.$ = selector => selector === '.lp-art-wrap' ? cover : selector === '.lp-lyric-pane' ? lyrics : find(selector);
+  const controls = new Map([
+    ['.lp-art-wrap', cover], ['.lp-lyric-pane', lyrics],
+    ['.lp-tools', tools], ['[data-lp="more"]', more],
+  ]);
+  page.$ = selector => controls.get(selector) ?? find(selector);
   page.refreshEffects = () => {};
   let scrolls = 0;
   page.scrollCurrent = () => { scrolls++; };

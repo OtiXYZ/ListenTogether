@@ -47,6 +47,18 @@ function fixture(environment = {}, handlerOptions = {}, requestOrigin = 'https:/
   return { DB, request, login, importOwn, action, advance: milliseconds => { time += milliseconds; }, calls: () => ({ importCalls, resolveCalls }), resolveOptions: () => resolveOptions };
 }
 
+test('only a polling-only host opts out of event streams during bootstrap', async t => {
+  for (const options of [{}, { roomEvents: false }]) {
+    const f = fixture({}, options);
+    t.after(() => f.DB.close());
+    const cookie = await f.login('柠檬');
+    const result = await f.request('/api/bootstrap', { cookie });
+    assert.equal(result.status, 200);
+    assert.equal(result.data.roomEvents, options.roomEvents);
+    assert.ok(Number.isFinite(result.data.room.revision));
+  }
+});
+
 test('personal playback transfer fences old commands and preserves the playhead and queue', async () => {
   const f = fixture();
   const first = await f.login('柠檬');
@@ -832,4 +844,144 @@ test('logout while encrypted browser credential is verified prevents a late vaul
  const p=(await f.request('/api/music-accounts/netease/browser-bridge/start',{method:'POST',cookie:alice})).data;const key=randomBytes(32),iv=randomBytes(12),c=createCipheriv('aes-256-gcm',key,iv);c.setAAD(Buffer.from(JSON.stringify({version:1,origin:'https://otisuki.xyz',path:'/music/',platform:'netease',flowId:p.flowId})));const ct=Buffer.concat([c.update(JSON.stringify({flowId:p.flowId,nonce:p.nonce,cookieValue:'private-fake-cookie'})),c.final(),c.getAuthTag()]);
  const op=f.request('/api/music-accounts/netease/browser-bridge/complete',{method:'POST',cookie:alice,data:{flowId:p.flowId,envelope:{version:1,keyId:p.keyId,wrappedKey:publicEncrypt({key:keys.publicKey,oaepHash:'sha256'},key).toString('base64'),iv:iv.toString('base64'),ciphertext:ct.toString('base64')}}});
  await ready;await f.request('/api/logout',{method:'POST',cookie:alice});finish({nickname:'Late'});assert.notEqual((await op).status,200);assert.equal(Object.keys(vault.entries).length,0);
+});
+
+test('favorite intent is idempotent per account and the legacy request still toggles', async () => {
+  const f = fixture();
+  const a = await f.login('柠檬');
+  const b = await f.login('叶原');
+  await f.importOwn(a);
+  const read = cookie => f.request('/api/favorites', { cookie });
+  const write = (cookie, data) => f.request('/api/favorites', { cookie, method: 'POST', data });
+  const ids = r => r.data.favorites.map(t => t.id);
+  const first = { trackId: 'netease:1', liked: true, owner: '柠檬' };
+  const second = { trackId: 'netease:2', liked: true, owner: '柠檬' };
+  assert.equal((await read()).status, 401);
+  assert.equal((await write(a, { ...first, liked: 'true' })).status, 400);
+  assert.equal((await write(a, { ...first, trackId: '' })).status, 400);
+  assert.equal((await write(a, { ...first, owner: '叶原' })).status, 409);
+  assert.deepEqual(ids(await read(a)), []);
+  assert.equal((await write(b, { ...first, owner: '叶原' })).status, 403);
+  assert.deepEqual(ids(await write(a, first)), [first.trackId]);
+  assert.deepEqual(ids(await write(a, second)), [second.trackId, first.trackId]);
+  assert.deepEqual(ids(await write(a, first)), [second.trackId, first.trackId]);
+  const saved = await read(a);
+  assert.equal(saved.data.username, '柠檬');
+  assert.deepEqual(ids(saved), [second.trackId, first.trackId]);
+  assert.deepEqual(ids(await read(b)), []);
+  for (let n = 0; n < 2; n++) {
+    assert.deepEqual(ids(await write(a, { ...first, liked: false })), [second.trackId]);
+  }
+  assert.deepEqual(ids(await write(a, { trackId: 'netease:404404', liked: false })), [second.trackId]);
+  assert.deepEqual(ids(await write(a, { trackId: second.trackId })), []);
+  assert.deepEqual(ids(await write(a, { trackId: second.trackId })), [second.trackId]);
+});
+
+test('a finished solo output replays only on an explicit transfer of the same ending', async t => {
+  for (const mode of ['replay', 'legacy', 'unversioned', 'changed', 'sleep', 'paused', 'near-end']) {
+    await t.test(mode, async () => {
+      const f = fixture();
+      const first = await f.login('柠檬');
+      const second = await f.login('柠檬');
+      const a = '/api/room?space=solo&device=' + 'a'.repeat(32);
+      const b = '/api/room?space=solo&device=' + 'b'.repeat(32);
+      const act = (data, old = true) => f.request(old ? a : b, { method: 'POST', cookie: old ? first : second, data });
+      const peek = async () => (await f.request(b, { cookie: second })).data.room;
+      const intent = s => ({ currentId: s.current.id, playbackVersion: s.playbackVersion });
+      await f.importOwn(first);
+      assert.equal((await act({ action: 'select', trackId: 'netease:1' })).status, 200);
+      assert.equal((await act({ action: 'play' })).status, 200);
+      if (mode === 'sleep') {
+        assert.equal((await act({ action: 'seek', position: 119 })).status, 200);
+        const timer = await act({ action: 'sleep-after-track', ...intent(await peek()), enabled: true });
+        assert.equal(timer.data.room.sleepAfterTrack, true);
+      }
+      if (mode === 'paused') {
+        f.advance(30000);
+        assert.equal((await act({ action: 'pause' })).status, 200);
+      }
+      f.advance(mode === 'near-end' ? 119800 : mode === 'sleep' ? 1100 : 120100);
+      const seen = await peek();
+      assert.equal(seen.soloOutput, 'remote');
+      assert.equal(seen.soloFinishedNaturally, !['sleep', 'paused', 'near-end'].includes(mode));
+      if (mode === 'replay') {
+        const sameDevice = await act({ action: 'takeover', replayFinished: true, ...intent(seen) });
+        assert.equal(sameDevice.data.error.code, 'stale-playback');
+        const add = await act({ action: 'enqueue', trackId: 'netease:2' }, false);
+        assert.equal(add.data.error.code, 'solo-output-remote');
+        assert.match(add.data.error.message, /已播完.*在这台重播/);
+      }
+      if (mode === 'changed') assert.equal((await act({ action: 'play' })).status, 200);
+      if (mode === 'near-end') f.advance(300);
+      const result = await act({ action: 'takeover', ...(mode === 'unversioned' ? {} : intent(seen)),
+        ...(mode === 'legacy' ? {} : { replayFinished: true }) }, false);
+      const next = await peek();
+      if (mode !== 'replay' && mode !== 'legacy') {
+        assert.equal(result.status, mode === 'unversioned' ? 400 : 409);
+        assert.equal(result.data.error.code, mode === 'unversioned' ? 'missing-playback-intent' : 'stale-playback');
+        assert.equal(next.soloOutput, 'remote');
+        if (mode === 'changed') assert.equal(next.playing, true);
+        else assert.equal(next.playing, false);
+        return;
+      }
+      assert.equal(result.status, 200);
+      assert.equal(next.soloOutput, 'local');
+      assert.equal(next.current.id, seen.current.id);
+      assert.equal(next.playbackVersion, seen.playbackVersion + 1);
+      assert.deepEqual(next.queue, []);
+      assert.equal(next.playing, mode === 'replay');
+      assert.equal(next.soloFinishedNaturally, mode === 'legacy');
+      assert.equal(next.position, mode === 'replay' ? 0 : 120);
+      if (mode === 'replay') {
+        assert.ok(next.startAt > result.data.serverTime);
+        f.advance(next.startAt - result.data.serverTime + 750);
+        assert.equal((await peek()).playing, true);
+        assert.equal((await act({ action: 'takeover', replayFinished: true, ...intent(seen) })).status, 409);
+        assert.equal((await act({ action: 'pause', ...intent(next) })).data.error.code, 'solo-output-remote');
+      }
+    });
+  }
+});
+
+test('web QR is an explicit NetEase-only login choice and the server owns the device context and poll route', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'tongpin-webqr-api-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const now = () => 1_800_000_000_000;
+  const vault = new AccountVault({ directory, now });
+  const contexts = [];
+  const accounts = new MusicAccountService({ vault, now, providers: { netease: {
+    requiresBrowserContext: false,
+    create: async () => assert.fail('unexpected PC request'),
+    poll: async () => assert.fail('unexpected PC poll'),
+    webQR: {
+      requiresBrowserContext: true,
+      create: async ({ loginContext }) => {
+        contexts.push(loginContext);
+        return { public: { qrUrl: 'https://music.163.com/login?codekey=web-test' }, private: { state: 'test' } };
+      },
+      poll: async (state, { loginContext }) => {
+        contexts.push(loginContext);
+        assert.deepEqual(state, { state: 'test' });
+        return { state: 'authorized', cookie: 'MUSIC_U=only-server-fixture' };
+      },
+    },
+  } } });
+  const f = fixture({ MUSIC_ACCOUNTS: accounts });
+  const cookie = await f.login('柠檬');
+  const post = (route, data) => f.request('/api/music-accounts/' + route, {
+    method: 'POST', cookie, data, headers: { 'user-agent': 'BrowserFixture' },
+  });
+  assert.equal((await f.request('/api/music-accounts', { cookie })).data.neteaseWebQR, true);
+  assert.equal((await post('qq/login', { webQR: true })).status, 400);
+  assert.equal((await post('netease/login', { webQR: 'false' })).status, 400);
+  assert.equal((await post('netease/login', { webQR: true })).status, 422);
+  const ydDeviceToken = 'fixture-context-from-sdk';
+  const created = await post('netease/login', { webQR: true, ydDeviceToken, userAgent: 'ignore' });
+  assert.equal(created.status, 200);
+  const { flowId } = created.data;
+  assert.equal((await post('netease/poll', { flowId })).status, 422);
+  const authorized = await post('netease/poll', { flowId, webQR: false, ydDeviceToken });
+  assert.equal(authorized.data.state, 'authorized');
+  assert.deepEqual(contexts, Array(2).fill({ ydDeviceToken, userAgent: 'BrowserFixture' }));
+  assert.doesNotMatch(JSON.stringify([created.data, authorized.data]), /MUSIC_U|only-server-fixture|fixture-context-from-sdk/);
 });

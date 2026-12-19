@@ -60,6 +60,11 @@
 .song-search-body p.search-feedback{font-size:10px;line-height:1.7;color:var(--theme-muted);margin:0 0 10px;flex:none}
 .song-search-body p.search-feedback:empty{display:none}
 .song-search-body .search-results{flex:1;min-height:0;max-height:none;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+@media(max-height:480px){
+  .song-search-dialog:not(.room-search-sheet) .song-search-body:has(> #search-panel:not([hidden])){overflow:auto;overscroll-behavior:contain}
+  .song-search-dialog:not(.room-search-sheet) #search-panel{flex:0 0 auto}
+  .song-search-dialog:not(.room-search-sheet) .song-search-body .search-results{overflow:visible}
+}
 .song-search-body .search-result{min-height:74px;gap:10px}
 .song-search-body .search-result .queue-track{min-width:0}
 .song-search-body .search-result .queue-track-info{min-width:0}

@@ -35,21 +35,29 @@ export class OfflineMusicStore {
 
   async file(id) {
     const db = await this.open();
-    return requestResult(db.transaction('files').objectStore('files').get(id));
+    const saved = await requestResult(db.transaction('files').objectStore('files').get(id));
+    return saved?.bytes instanceof ArrayBuffer ? new Blob([saved.bytes], { type: saved.type }) : saved;
   }
 
   async write(id, song, file) {
     const db = await this.open();
+    // Store bytes because WebKit can fail preparing a File or Blob for IndexedDB.
+    const recordedFile = song ? { bytes: await file.arrayBuffer(), type: file.type } : null;
     const transaction = db.transaction(['songs', 'files'], 'readwrite');
     const completed = new Promise((resolve, reject) => {
       transaction.oncomplete = resolve;
       transaction.onabort = () => reject(transaction.error || new Error('无法保存本地音频。'));
+      transaction.onerror = event => {
+        reject(event.target.error || new Error('无法保存本地音频。'));
+        try { transaction.abort(); }
+        catch { /* IndexedDB may already have aborted the transaction. */ }
+      };
     });
     const songs = transaction.objectStore('songs');
     const files = transaction.objectStore('files');
     if (song) {
       songs.put(song);
-      files.put(file, id);
+      files.put(recordedFile, id);
     } else {
       songs.delete(id);
       files.delete(id);
@@ -149,10 +157,14 @@ export class OfflineLibrary {
 
   render() {
     const list = this.root.querySelector('ul');
+    const focused = document.activeElement;
+    const action = list.contains(focused) ? focused.dataset.offlineAction : null;
+    const previousIndex = action ? [...list.children].indexOf(focused.closest('li')) : -1;
     if (!this.rows.length) {
       const empty = document.createElement('li');
       empty.textContent = '还没有本地音频。';
       list.replaceChildren(empty);
+      if (action) this.files?.focus();
       return;
     }
     list.replaceChildren(...this.rows.map(song => {
@@ -172,6 +184,19 @@ export class OfflineLibrary {
       item.append(play, remove);
       return item;
     }));
+    if (action) {
+      const buttons = [...list.querySelectorAll(`[data-offline-action="${action}"]`)];
+      const destination = buttons.find(button => button.dataset.id === focused.dataset.id)
+        || buttons[Math.min(previousIndex, buttons.length - 1)];
+      destination?.focus();
+    }
+  }
+
+  markCurrent() {
+    for (const button of this.root.querySelectorAll('[data-offline-action="play"]')) {
+      if (button.dataset.id === this.current?.id) button.setAttribute('aria-current', 'true');
+      else button.removeAttribute('aria-current');
+    }
   }
 
   async import(files) {
@@ -225,7 +250,7 @@ export class OfflineLibrary {
       this.root.querySelector('.offline-now strong').textContent = song.title;
       this.notice('');
       this.refreshVolume();
-      this.render();
+      this.markCurrent();
       await this.audio.play();
     } catch {
       if (sequence === this.operation) this.notice('无法播放这个文件。可点播放键再试一次。');
@@ -256,6 +281,6 @@ export class OfflineLibrary {
     this.releaseAudio();
     this.current = null;
     this.root.querySelector('.offline-now strong').textContent = '尚未选曲';
-    this.render();
+    this.markCurrent();
   }
 }

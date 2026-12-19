@@ -1,3 +1,5 @@
+import { soloTransferLabel } from './playback-actions.js';
+
 const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 }[char]));
@@ -75,16 +77,72 @@ function recommendationReason(track) {
   return label + ' · ' + detail;
 }
 
+export function listeningSearch(attr, icon) {
+  return `<button type="button" class="listening-search" ${attr}-action="solo-search" aria-haspopup="dialog">
+    ${icon('search')}<span>搜索音乐</span>
+  </button>`;
+}
+
+function trackActions({ attr, id, title, icon, added, current, connected, saveTrack, inRoom, discovery, menuItem }) {
+  return `
+    <button type="button" class="listening-queue-add" ${attr}-action="${inRoom ? 'add' : 'solo-add'}" ${attr}-id="${id}"
+      ${menuItem}
+      aria-label="${added ? '已在播放列表' : inRoom ? '加入房间待播列表' : '加入个人待播列表'}：${title}" title="${added ? '已在播放列表' : '加入待播列表'}"
+      ${added || !connected ? 'disabled' : ''}>${icon(added ? 'check' : 'plus')}<span>${added ? '已在播放列表' : '加入待播列表'}</span></button>
+    ${inRoom ? '' : `<button type="button" class="listening-queue-add" ${attr}-action="play-next" ${attr}-id="${id}"
+      ${menuItem}
+      aria-label="下一首播放：${title}" title="下一首播放" ${current || !connected ? 'disabled' : ''}>${icon('play-next')}<span>下一首播放</span></button>`}
+    ${saveTrack ? `<button type="button" class="listening-queue-add" ${attr}-action="save-track" ${attr}-id="${id}"
+      ${menuItem}
+      aria-label="存到歌单：${title}" title="存到歌单" aria-haspopup="dialog" ${!connected ? 'disabled' : ''}>${icon('save')}<span>存到歌单</span></button>` : ''}
+    ${discovery ? `<button type="button" class="listening-queue-add" ${attr}-action="suppress-discovery" ${attr}-id="${id}"
+      ${menuItem}
+      aria-label="少推荐这首：${title}" title="少推荐这首">${icon('minus')}<span>少推荐这首</span></button>` : ''}`;
+}
+
+export function renderTrackMenu({ key, title, menuId, actions }) {
+  const nativePopup = typeof globalThis.HTMLElement?.prototype.showPopover === 'function';
+  const items = actions(nativePopup ? 'role="menuitem" tabindex="-1"' : '');
+  const label = `歌曲操作：${title}`;
+  const fallback = nativePopup
+    ? `<div class="tg-menu-fallback">
+        <button class="tg-menu-trigger" type="button" popovertarget="${menuId}" aria-haspopup="menu" aria-expanded="false" aria-label="${label}">⋯</button>
+        <div id="${menuId}" class="tg-menu-items" popover="auto" role="menu" tabindex="-1" aria-label="${label}">${items}</div>
+      </div>`
+    : `<details class="tg-menu-fallback">
+        <summary aria-label="${label}">⋯</summary>
+        <div class="tg-menu-items">${items}</div>
+      </details>`;
+  return `<div class="tg-track-actions" data-tp-track-menu="${key}" data-menu-label="${label}">
+    ${fallback}
+  </div>`;
+}
+
+export function placeTrackMenu(menu) {
+  const trigger = menu.previousElementSibling;
+  if (!trigger) return;
+  const { right, top, bottom } = trigger.getBoundingClientRect();
+  const { innerWidth, innerHeight } = window;
+  const edge = 8;
+  const x = Math.max(edge, Math.min(right - menu.offsetWidth, innerWidth - menu.offsetWidth - edge));
+  const y = bottom + edge + menu.offsetHeight <= innerHeight - edge ? bottom + edge : top - edge - menu.offsetHeight;
+  menu.style.left = `${x}px`;
+  menu.style.top = `${Math.max(edge, y)}px`;
+}
+
 function trackRows({ attr, image, icon, badge, currentId, queue = [], connected = true, saveTrack = false, inRoom = false }) {
   const queued = new Set(queue);
-  return (items, { discovery = false, ranked = false } = {}) => {
+  return (items, { discovery = false, ranked = false, shelf = false, surface = 'feed' } = {}) => {
     const tag = ranked ? 'ol' : 'ul';
-    return `<${tag} class="listening-tracks${ranked ? ' listening-ranked-tracks' : ''}">${items.map((track, index) => {
+    return `<${tag} class="listening-tracks${ranked ? ' listening-ranked-tracks' : ''}${shelf ? ' tg-album-shelf' : ''}">${items.map((track, index) => {
     const id = escape(track.id);
     const title = escape(track.title);
     const current = track.id === currentId;
     const added = current || queued.has(track.id);
     const reason = discovery && recommendationReason(track);
+    const menu = renderTrackMenu({ key: `${surface}:${id}`, title, menuId: `${attr}-${surface}-track-actions-${index}`,
+      actions: menuItem => trackActions({ attr, id, title, icon, added, current, connected, saveTrack, inRoom, discovery, menuItem }),
+    });
     return `<li class="listening-track" data-listening-track="${id}">
       ${ranked ? `<span class="listening-track-rank" aria-label="第 ${index + 1} 名">${index + 1}</span>` : ''}
       <button type="button" class="listening-track-play" ${attr}-action="${inRoom ? 'add' : 'solo-play'}" ${attr}-id="${id}"
@@ -92,17 +150,7 @@ function trackRows({ attr, image, icon, badge, currentId, queue = [], connected 
         <span class="listening-art">${image(track)}<span>${icon(current ? 'wave' : 'play')}</span></span>
         <span class="listening-copy"><strong>${title}</strong><small><span class="listening-artist">${escape(track.artist)}</span>${badge(track.platform)}</small>${reason ? `<small>${escape(reason)}</small>` : ''}</span>
       </button>
-      <div class="listening-track-meta">
-        <button type="button" class="listening-queue-add" ${attr}-action="${inRoom ? 'add' : 'solo-add'}" ${attr}-id="${id}"
-          aria-label="${added ? '已在播放列表' : inRoom ? '加入房间待播列表' : '加入个人待播列表'}：${title}" title="${added ? '已在播放列表' : '加入待播'}"
-          ${added || connected === false ? 'disabled' : ''}>${icon(added ? 'check' : 'plus')}</button>
-        ${inRoom ? '' : `<button type="button" class="listening-queue-add" ${attr}-action="play-next" ${attr}-id="${id}"
-          aria-label="下一首播放：${title}" title="下一首播放" ${current || connected === false ? 'disabled' : ''}>${icon('play-next')}</button>`}
-        ${saveTrack ? `<button type="button" class="listening-queue-add" ${attr}-action="save-track" ${attr}-id="${id}"
-          aria-label="存到歌单：${title}" title="存到歌单" aria-haspopup="dialog" ${connected === false ? 'disabled' : ''}>${icon('save')}</button>` : ''}
-        ${discovery ? `<button type="button" class="listening-queue-add" ${attr}-action="suppress-discovery" ${attr}-id="${id}"
-          aria-label="少推荐这首：${title}" title="少推荐这首">${icon('minus')}</button>` : ''}
-      </div>
+      ${menu}
     </li>`;
     }).join('')}</${tag}>`;
   };
@@ -124,7 +172,7 @@ export function renderHomeMusicPage({ activeFeed, chartPlatform, feeds = {}, ...
   let content;
   if (feed.status === 'authorization-required') content = `<p class="listening-empty">${section.platform === 'qq' ? '请在音乐账号中配置 QQ 音乐每日推荐授权。' : '请在音乐账号中重新连接网易云。'}</p><button type="button" class="listening-platform-action" data-ms-action="accounts">音乐账号</button>${retry}`;
   else if (feed.status === 'unavailable') content = `<p class="listening-empty">暂时无法加载，请稍后重试。</p>${retry}`;
-  else if (feed.status === 'ready') content = feed.tracks?.length ? rows(feed.tracks, { ranked: isChart })
+  else if (feed.status === 'ready') content = feed.tracks?.length ? rows(feed.tracks, { ranked: isChart, surface: section.id })
     : '<p class="listening-empty">暂时没有歌曲。</p>';
   else content = '<p class="listening-empty listening-discovery-progress" role="status"><span class="playlist-spinner" aria-hidden="true"></span>正在加载…</p>';
   const results = `<div class="listening-platform-results">${content}</div>`;
@@ -133,17 +181,60 @@ export function renderHomeMusicPage({ activeFeed, chartPlatform, feeds = {}, ...
 }
 
 export function renderListeningHome({
-  tracks, continuation, takeover, remoteTrack, discoveries = {}, feeds = {}, image, icon, badge, currentId, queue,
-  connected = true, scope = 'desktop', saveTrack = false, inRoom = false,
+  tracks, continuation, takeover, remoteTrack, soloFinishedNaturally, discoveries = {}, feeds = {}, image, icon, badge, currentId, queue,
+  connected = true, scope = 'desktop', saveTrack = false, inRoom = false, coverLayout = false, headerSearch = false,
 }) {
   const attr = scope === 'mobile' ? 'data-ms' : 'data';
   const rows = trackRows({ attr, image, icon, badge, currentId, queue, connected, saveTrack, inRoom });
+  const transferLabel = soloTransferLabel(soloFinishedNaturally);
+  const remoteNote = soloFinishedNaturally ? '已播完' : '另一台设备';
+  const remoteTitle = remoteTrack ? escape(remoteTrack.title) : '';
   const continuedTrack = continuation?.track;
   const continuedSeconds = Number.isFinite(continuation?.elapsed) && continuation.elapsed > 0 ? Math.floor(continuation.elapsed) : 0;
   const continuedTime = `${Math.floor(continuedSeconds / 60)}:${String(continuedSeconds % 60).padStart(2, '0')}`;
   const discovered = discoveries.tracks || [];
   const undo = shelf => discoveries.lastHidden && (discoveries.lastHiddenShelf || 'discovery') === shelf
     ? `<button type="button" class="button outline" ${attr}-action="undo-discovery" aria-label="撤销少推荐：${escape(discoveries.lastHidden)}">撤销少推荐</button>` : '';
+  if (coverLayout) {
+    const featured = takeover ? remoteTrack : continuedTrack || tracks[0];
+    const current = featured?.id === currentId;
+    const queued = Boolean(featured && (current || queue?.includes(featured.id)));
+    const action = takeover ? 'play' : continuedTrack ? 'continue' : inRoom ? 'add' : 'solo-play';
+    const label = takeover ? transferLabel : continuedTrack ? '继续播放' : inRoom ? queued ? '已加入房间' : '点歌' : '播放';
+    const title = escape(featured?.title || '继续听');
+    const playbackNote = takeover ? remoteNote : continuedSeconds ? continuedTime : '';
+    const feature = featured || takeover ? `
+      <section class="tg-home-feature" aria-label="${takeover || continuedTrack ? '继续听' : '推荐歌曲'}">
+        <div class="tg-feature-backdrop" aria-hidden="true">${featured ? image(featured) : ''}</div>
+        <div class="tg-feature-copy">
+          <h2>${title}</h2>
+          <p class="tg-feature-meta">${featured?.artist ? `<span>${escape(featured.artist)}</span>` : ''}${playbackNote ? `<span class="tg-feature-status">${playbackNote}</span>` : ''}</p>
+          <div class="tg-feature-actions">
+            <button type="button" class="tg-feature-play" ${attr}-action="${action}" ${attr}-id="${escape(featured?.id)}"
+              aria-label="${label}：${title}" ${!connected || (inRoom && queued && action === 'add') ? 'disabled' : ''}>${icon(action === 'add' ? 'plus' : 'play')}<span>${label}</span></button>
+          </div>
+        </div>
+        <div class="tg-feature-art">${featured ? image(featured) : icon('music')}</div>
+      </section>` : '';
+    const recommended = !continuedTrack && !takeover && tracks.length > 1 ? [...tracks.slice(1), tracks[0]] : tracks;
+    return `<div class="listening-home tg-home">
+      ${headerSearch ? '' : listeningSearch(attr, icon)}
+      ${feature}
+      <section class="listening-recommendations" data-home-shelf="for-you" aria-labelledby="${scope}-listening-recommendations">
+        <h2 id="${scope}-listening-recommendations" tabindex="-1">为你推荐</h2>
+        ${undo('for-you')}
+        ${recommended.length ? rows(recommended, { discovery: true, shelf: true, surface: 'for-you' }) : '<p class="listening-empty">可以先搜索一首想听的歌。</p>'}
+      </section>
+      <section class="listening-recommendations listening-discovery" data-home-shelf="discovery" aria-labelledby="${scope}-listening-discovery">
+        <h2 id="${scope}-listening-discovery" tabindex="-1">发现新歌</h2>
+        ${undo('discovery')}
+        ${discovered.length ? rows(discovered, { discovery: true, shelf: true, surface: 'discovery' })
+          : discoveries.loading ? '<p class="listening-empty listening-discovery-progress" role="status"><span class="playlist-spinner" aria-hidden="true"></span>正在找新歌…</p>'
+            : '<p class="listening-empty">暂时没有新歌推荐。</p>'}
+      </section>
+      ${renderHomeMusic({ feeds, attr, scope, icon, image })}
+    </div>`;
+  }
   return `
     <div class="listening-home">
       <button type="button" class="listening-search" ${attr}-action="solo-search" aria-haspopup="dialog">
@@ -151,7 +242,7 @@ export function renderListeningHome({
       </button>
       ${takeover ? `<button type="button" class="listening-continue" ${attr}-action="play" ${connected ? '' : 'disabled'}>
         <span class="listening-art">${remoteTrack ? image(remoteTrack) : icon('music')}</span>
-        <span class="listening-copy"><strong>在这台继续听</strong><small>${remoteTrack ? `${escape(remoteTrack.title)} · ` : ''}另一台设备</small></span>
+        <span class="listening-copy"><strong>${transferLabel}</strong><small>${remoteNote}${remoteTitle ? ` · ${remoteTitle}` : ''}</small></span>
         <span class="listening-continue-icon">${icon('play')}</span>
       </button>` : continuedTrack ? `<section class="listening-recommendations" aria-labelledby="${scope}-continue-listening">
         <h2 id="${scope}-continue-listening">继续听</h2>
@@ -167,12 +258,12 @@ export function renderListeningHome({
       <section class="listening-recommendations" data-home-shelf="for-you" aria-labelledby="${scope}-listening-recommendations">
         <h2 id="${scope}-listening-recommendations" tabindex="-1">为你推荐</h2>
         ${undo('for-you')}
-        ${tracks.length ? rows(tracks, { discovery: true }) : '<p class="listening-empty">可以先搜索一首想听的歌。</p>'}
+        ${tracks.length ? rows(tracks, { discovery: true, surface: 'for-you' }) : '<p class="listening-empty">可以先搜索一首想听的歌。</p>'}
       </section>
       <section class="listening-recommendations listening-discovery" data-home-shelf="discovery" aria-labelledby="${scope}-listening-discovery">
         <h2 id="${scope}-listening-discovery" tabindex="-1">发现新歌</h2>
         ${undo('discovery')}
-        ${discovered.length ? rows(discovered, { discovery: true })
+        ${discovered.length ? rows(discovered, { discovery: true, surface: 'discovery' })
           : discoveries.loading ? '<p class="listening-empty listening-discovery-progress" role="status"><span class="playlist-spinner" aria-hidden="true"></span>正在找新歌…</p>'
             : '<p class="listening-empty">暂时没有新歌推荐。</p>'}
       </section>
