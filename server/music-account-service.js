@@ -128,7 +128,6 @@ export class MusicAccountService {
     const context = platform === 'netease' ? browserContext(loginContext, provider.requiresBrowserContext) : undefined;
     if (context?.secureCaptcha) throw new MusicAccountError('NETEASE_CAPTCHA_NOT_REQUESTED', '本次登录没有待完成的安全验证。', 400);
     const agent = platform === 'netease' && provider.requiresBrowserContext === false ? browserUserAgent(userAgent) : undefined;
-    if (context?.secureCaptcha) throw new MusicAccountError('NETEASE_CAPTCHA_INVALID', '请先开始扫码，再完成平台要求的安全验证。', 400);
     const key = `${owner.sidHash}:${platform}`;
     if (this.lastStarted.has(key) && this.lastStarted.get(key) + 2500 > this.now()) throw new MusicAccountError('MUSIC_LOGIN_TOO_FAST', '请稍等片刻再刷新二维码。', 429);
     if (this.flows.size >= 100) throw new MusicAccountError('MUSIC_LOGIN_BUSY', '登录请求较多，请稍后重试。', 503);
