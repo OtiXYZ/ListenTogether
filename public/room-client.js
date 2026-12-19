@@ -410,6 +410,7 @@ export class RoomClient {
       sourceSharing: room.sourceSharing || null,
       connected: this._connected,
       recoveringSync: this._recoveringSync(),
+      awaitingSync: !this._connected && Number.isFinite(this._lastRoomConfirmation),
       clockTrusted: this._serverClock.trusted,
       clockSampleExpired: this._serverClock.sampleExpired,
       // Mute this output as soon as Pause is requested, even behind a seek.

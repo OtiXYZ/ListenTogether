@@ -1239,7 +1239,7 @@ export class AudioPlayer {
     const connected = state.connected !== false;
     const pending = this._resumeSourceOnSync || this._sourceRecovery;
     if (pending?.resumeKey && (!state.playing || state.localRoomPaused || state.scopeChanging
-      || state.transition || state.startInMs || pending.resumeKey !== this._timelineKey(state))) {
+      || (!connected && state.awaitingSync === false) || state.transition || state.startInMs || pending.resumeKey !== this._timelineKey(state))) {
       pending.resumeKey = null;
       this._resumeSourceOnSync = null;
     }
@@ -2066,17 +2066,29 @@ export class AudioPlayer {
     this._fail(error);
   }
 
+  async _checkSourceOutage(pending) {
+    // A source can time out before the room heartbeat observes the same
+    // interruption. Reuse one bounded read. A healthy reply, cancellation or
+    // loss of access must not arm a retry for an unrelated later disconnect.
+    try {
+      const room = await this.client.refresh();
+      if (room?.connected === false && room.awaitingSync === true) return;
+    } catch { /* No confirmed room outage. Leave retry to the listener. */ }
+    if (this._resumeSourceOnSync === pending) this._resumeSourceOnSync = null;
+  }
+
   _fail(error, extra = {}) {
     if (this._status.state === 'error') return;
     const { resolveStage, platformLogin, requestedQuality } = error?.playback ?? {};
     const recovery = this._sourceRecovery;
     const state = this._readPlaybackState();
-    // Only a lost resolver *during* a confirmed outage is eligible. Never
-    // retry a decoder/permission failure on a subsequent unrelated reconnect.
-    if (recovery?.resumeKey && !this._url && state.connected === false
-      && recovery.resumeKey === this._timelineKey(state) && !platformLogin
+    const disconnected = state.connected === false;
+    if (recovery?.resumeKey && !this._url && recovery.resumeKey === this._timelineKey(state)
+      && (disconnected ? state.awaitingSync !== false : typeof this.client.refresh === 'function')
+      && !platformLogin && ![401, 403].includes(error?.status)
       && ['NETWORK_ERROR', 'SOURCE_RECOVERY_TIMEOUT'].includes(error?.code)) {
       this._resumeSourceOnSync = { resumeKey: recovery.resumeKey, quality: recovery.quality };
+      if (!disconnected) void this._checkSourceOutage(this._resumeSourceOnSync);
     }
     this._finishSourceRecovery();
     this._reportDiagnostic('media-error', {

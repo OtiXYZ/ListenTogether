@@ -3137,6 +3137,74 @@ test('a source request lost during a room outage can resume once on a confirmed,
   }
 });
 
+test('a lost source checks the live room once if the next heartbeat has not detected the outage', async t => {
+  for (const mode of ['late-outage', 'network', 'healthy', 'access-lost', 'paused', 'new-version', 'failed-read', 'destroy']) {
+    await t.test(mode, async t => {
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const client = new FakeClient({ playing: true, connected: true, awaitingSync: false, playbackVersion: 2, scopeVersion: 7, queue: [] });
+      const audio = new FakeAudio();
+      let reads = 0, now = 0, finishRead, rejectSource;
+      const requests = [];
+      client.refresh = async () => {
+        ++reads;
+        if (mode === 'failed-read') throw new Error('read cancelled');
+        await new Promise(resolve => { finishRead = resolve; });
+        return client.getState();
+      };
+      client.resolve = async (_, options) => {
+        requests.push(options);
+        if (requests.length === 2) return new Promise((_, reject) => { rejectSource = reject; });
+        return { url: 'https://m10.music.126.net/after-check-' + requests.length + '.mp3', kind: 'full' };
+      };
+      const player = new AudioPlayer(client, { audio, storage: null, syncInterval: 0, monotonicNow: () => now });
+      t.after(() => player.destroy());
+      await flush();
+      audio.readyState = 0;
+      audio.currentTime = 0;
+      audio.dispatchEvent(new Event('waiting'));
+      player._checkStall();
+      now += 5100;
+      player._checkStall();
+      await flush();
+      if (mode === 'network') rejectSource(Object.assign(new Error('unavailable'), { code: 'NETWORK_ERROR' }));
+      else t.mock.timers.tick(9001);
+      await flush();
+      assert.equal(reads, 1);
+      assert.equal(requests.length, 2);
+      if (mode === 'destroy') player.destroy();
+      if (mode === 'paused') {
+        client.emit({ localRoomPaused: true });
+        client.emit({ localRoomPaused: false });
+      }
+      if (mode === 'new-version') client.emit({ playbackVersion: 3 });
+      if (mode !== 'healthy' && mode !== 'failed-read') {
+        client.emit({ connected: false, awaitingSync: mode !== 'access-lost' });
+      }
+      finishRead?.();
+      await flush();
+      assert.equal(requests.length, 2);
+      // A later unrelated outage cannot revive a rejected or obsolete attempt.
+      client.emit({ connected: false, awaitingSync: true });
+      audio.readyState = 4;
+      client.emit({ connected: true, awaitingSync: false, expectedPosition: 36 });
+      await flush();
+      const resumed = mode === 'late-outage' || mode === 'network';
+      assert.equal(requests.length, resumed ? 3 : 2);
+      if (resumed) {
+        assert.equal(requests[2].fresh, true);
+        assert.equal(audio.currentTime, 36);
+        assert.equal(audio.paused, false);
+      } else assert.equal(audio.paused, true);
+      client.emit({ connected: false, awaitingSync: true });
+      client.emit({ connected: true, awaitingSync: false });
+      await flush();
+      assert.equal(reads, 1);
+      assert.equal(requests.length, resumed ? 3 : 2);
+      assert.ok(client.calls.every(([name]) => name === 'resolve'));
+    });
+  }
+});
+
 test('a room seek can learn the target range after normal playback has already resumed', async t => {
   for (const cause of ['progress', 'timeupdate', 'expired', 'clock', 'hidden', 'new-intent', 'wrong-landing', 'local-pause', 'unbuffered']) {
     await t.test(cause, async t => {
