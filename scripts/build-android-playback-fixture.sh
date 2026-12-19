@@ -56,5 +56,10 @@ for name, replacements in edits.items():
         text = text.replace(before, after)
     file.write_text(text)
 PY
-"$qa_dir/mobile/android/gradlew" -p "$qa_dir/mobile/android" :app:assembleDebug -x buildFoliaWeb
+skip_tasks=(-x buildFoliaWeb)
+if [[ -f "$source_dir/scripts/build-liquid-glass.mjs" ]]; then
+  node "$source_dir/scripts/build-liquid-glass.mjs"
+  skip_tasks+=(-x buildLiquidGlassWeb)
+fi
+"$qa_dir/mobile/android/gradlew" -p "$qa_dir/mobile/android" :app:assembleDebug "${skip_tasks[@]}"
 printf '%s\n' "$app_dir/build/outputs/apk/debug/app-debug.apk"

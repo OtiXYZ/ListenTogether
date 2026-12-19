@@ -515,3 +515,19 @@ test('NetEase exposes only a strictly validated public captcha site key', async 
     assert.equal(result.cookie, undefined);
   }
 });
+
+test('web authorization does not ignore an explicit account rejection or revocation after phone approval', async () => {
+  for (const reply of [
+    () => json({ code: 301 }),
+    () => json({ code: 401 }),
+    () => new Response('', { status: 401 }),
+    () => json({ code: 200 }, ['MUSIC_U=deleted; Max-Age=0; Domain=.163.com']),
+  ]) {
+    await assert.rejects(pollNetEaseLogin(session(), { fetchImpl: async url => url.endsWith('/client/login')
+      ? json({ code: 803 }, ['MUSIC_U=fixture-new-session; Domain=.163.com']) : reply() }),
+    { code: 'NETEASE_LOGIN_ACCOUNT_REJECTED', status: 422 });
+  }
+  const authorized = await pollNetEaseLogin(session(), { fetchImpl: async url => url.endsWith('/client/login')
+    ? json({ code: 803 }, ['MUSIC_U=fixture-new-session; Domain=.163.com']) : new Response('', { status: 503 }) });
+  assert.equal(authorized.state, 'authorized', 'an unavailable display name alone does not revoke the session');
+});

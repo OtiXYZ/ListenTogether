@@ -80,7 +80,8 @@ test('the first ready room listener starts the next track while an unready liste
   assert.equal(next.transition.total, 2);
   assert.equal(next.transition.quorum, 1);
   assert.equal((await f.mutate(path, slow, { action: 'ready', ...intent(first) })).transition.ready, 0);
-  const startResponse = await f.request(path, host, { action: 'ready', ...intent(next) });
+  // A solo latency hint, even if sent by the host, must not shorten room sync.
+  const startResponse = await f.request(path, host, { action: 'ready', fastSolo: true, ...intent(next) });
   const started = startResponse.data.room;
   assert.equal(started.transition, null);
   assert.equal(started.playing, true);
@@ -589,4 +590,170 @@ test('only room members can read up to 15 saved track records without fabricated
   assert.deepEqual((await f.request(secondRoom, bob)).data.room.recentPlayed, []);
   assert.equal((await f.request('/api/room?space=solo', alice)).data.room.recentPlayed, undefined);
   assert.equal((await f.request('/api/room', alice)).data.room?.recentPlayed, undefined);
+});
+
+async function roomAtTail(t, count = 3) {
+  const f = await fixture(t);
+  const host = await f.login();
+  const guest = await f.login('乙');
+  await f.load(host);
+  const path = await f.create(host);
+  assert.equal((await f.request('/api/spaces', guest, { action: 'join', code: 'Pool-room' })).status, 200);
+  await f.request(path, guest);
+  for (const track of tracks.slice(0, count)) await f.mutate(path, host, { action: 'enqueue', trackId: track.id });
+  const first = await f.mutate(path, host, { action: 'play' });
+  const now = (await f.request(path, host)).data.serverTime;
+  const end = first.updatedAt + 10_000;
+  f.advance(end - now - 1400);
+  const tail = (tailMs, extra = {}) => f.mutate(path, guest, { action: 'ready', ...intent(first), tailMs, ...extra });
+  const read = async () => (await f.request(path, host)).data.room;
+  return { ...f, host, guest, path, first, end, read, tail };
+}
+
+test('a buffered room tail defers the earlier ended without spending any of the next track’s start lead', async t => {
+  const f = await roomAtTail(t);
+  const { first, path, host, guest, end } = f;
+  const prior = await f.tail(400);
+  assert.equal(prior.revision, first.revision);
+  assert.equal(prior.playbackVersion, first.playbackVersion);
+  assert.ok(!Object.hasOwn(prior, 'tailMs'));
+  f.advance(1400);
+  const pending = (await f.request(path, host, { action: 'ended', ...intent(first) })).data;
+  assert.equal(pending.tailWaitMs, 470);
+  assert.equal(pending.skipped, false);
+  assert.equal(pending.room.revision, first.revision);
+  f.advance(408);
+  assert.equal((await f.read()).current.id, first.current.id);
+  const next = await f.mutate(path, guest, { action: 'ended', ...intent(first) });
+  assert.equal(next.current.id, tracks[1].id);
+  assert.equal(next.playbackVersion, first.playbackVersion + 1);
+  assert.equal(next.transition.ready, 0);
+  const late = await f.mutate(path, guest, { action: 'ready', tailMs: 300, ...intent(next) });
+  assert.equal(late.transition.ready, 0, 'a tail report cannot join the readiness barrier');
+  const scheduled = await f.mutate(path, host, { action: 'ready', ...intent(next) });
+  assert.equal(scheduled.startAt, end + 408 + 750);
+  assert.equal(scheduled.transition, null);
+  const old = await f.request(path, guest, { action: 'ended', ...intent(first) });
+  assert.equal(old.status, 409);
+  f.advance(10_750);
+  const third = await f.read();
+  assert.equal(third.current.id, tracks[2].id);
+  const ready = await f.request(path, host, { action: 'ready', ...intent(third) });
+  assert.equal(ready.data.room.startAt, ready.data.serverTime + 750);
+});
+
+test('room tail deadline is fixed even after a duplicate notice, a lost decoder or a late read', async t => {
+  for (const delay of [0, 4000]) await t.test(String(delay), async t => {
+    const f = await roomAtTail(t);
+    await f.tail(200);
+    f.advance(950);
+    await f.tail(480);
+    f.advance(719);
+    assert.equal((await f.read()).current.id, f.first.current.id);
+    f.advance(1 + delay);
+    const next = await f.read();
+    assert.equal(next.current.id, tracks[1].id);
+    const ready = await f.request(f.path, f.host, { action: 'ready', ...intent(next) });
+    assert.equal(ready.data.room.startAt, ready.data.serverTime + 750);
+  });
+});
+
+test('manual room controls override a pending natural end', async t => {
+  for (const action of ['pause', 'seek', 'vote']) await t.test(action, async t => {
+    const f = await roomAtTail(t);
+    await f.tail(450);
+    f.advance(1450);
+    const event = { action, ...intent(f.first), ...(action === 'seek' ? { position: 1 } : {}) };
+    const changed = await f.mutate(f.path, f.host, event);
+    if (action === 'vote') {
+      const next = changed.current.id === tracks[1].id ? changed : await f.mutate(f.path, f.guest, event);
+      assert.equal(next.current.id, tracks[1].id);
+      const ready = await f.request(f.path, f.guest, { action: 'ready', ...intent(next) });
+      assert.equal(ready.data.room.startAt, ready.data.serverTime + 750);
+    } else {
+      f.advance(1200);
+      const same = await f.read();
+      assert.equal(same.playing, action === 'seek');
+      assert.equal(same.current.id, f.first.current.id);
+      assert.equal(same.playbackVersion, changed.playbackVersion);
+    }
+  });
+});
+
+test('out-of-window, stale and unbounded hints leave the ordinary room schedule alone', async t => {
+  const f = await roomAtTail(t);
+  for (const value of [0, -1, 139, 481, 10_000, 400.5, '400', null]) await f.tail(value);
+  await f.tail(400, { currentId: tracks[2].id });
+  await f.tail(400, { playbackVersion: f.first.playbackVersion - 1 });
+  f.advance(1200);
+  await f.tail(400);
+  f.advance(200);
+  const next = await f.read();
+  assert.equal(next.current.id, tracks[1].id);
+  const ready = await f.request(f.path, f.host, { action: 'ready', ...intent(next) });
+  assert.equal(ready.data.room.startAt, ready.data.serverTime + 750);
+});
+
+test('two outputs can report distinct buffered room tails without adding their delays', async t => {
+  const f = await roomAtTail(t);
+  const { path, first, host, guest, end } = f;
+  await f.mutate(path, host, { action: 'ready', ...intent(first), tailMs: 215 });
+  await f.tail(408);
+  f.advance(1600);
+  const wait = (await f.request(path, host, { action: 'ended', ...intent(first) })).data;
+  assert.equal(wait.tailWaitMs, 278);
+  assert.equal(wait.room.revision, first.revision);
+  f.advance(210);
+  assert.equal((await f.read()).current.id, first.current.id);
+  const next = await f.mutate(path, guest, { action: 'ended', ...intent(first) });
+  assert.equal(next.current.id, tracks[1].id);
+  const scheduled = await f.mutate(path, host, { action: 'ready', ...intent(next) });
+  assert.equal(scheduled.startAt, end + 410 + 750);
+});
+
+test('a member leaving before its room tail cancels that wait', async t => {
+  const f = await roomAtTail(t);
+  await f.tail(470);
+  assert.equal((await f.request('/api/spaces', f.guest, { action: 'leave' })).status, 200);
+  f.advance(1400);
+  const next = await f.read();
+  assert.equal(next.current.id, tracks[1].id);
+  const response = await f.request(f.path, f.host, { action: 'ready', ...intent(next) });
+  assert.equal(response.data.room.startAt, f.end + 750);
+});
+
+test('the last buffered room tail ends exactly once and the next enqueue still starts', async t => {
+  const f = await roomAtTail(t, 1);
+  await f.tail(400);
+  f.advance(1400);
+  const earlier = await f.request(f.path, f.host, { action: 'ended', ...intent(f.first) });
+  assert.equal(earlier.data.tailWaitMs, 470);
+  assert.equal(earlier.data.room.playing, true);
+  f.advance(406);
+  const stopped = await f.mutate(f.path, f.guest, { action: 'ended', ...intent(f.first) });
+  assert.equal(stopped.playing, false);
+  assert.equal(stopped.position, 10);
+  assert.equal(stopped.transition, null);
+  assert.equal((await f.request(f.path, f.guest, { action: 'ended', ...intent(f.first) })).status, 409);
+  f.advance(1000);
+  assert.equal((await f.read()).revision, stopped.revision);
+  const next = await f.mutate(f.path, f.host, { action: 'enqueue', trackId: tracks[1].id });
+  assert.equal(next.current.id, tracks[1].id);
+  assert.equal(next.transition.ready, 0);
+});
+
+test('a room tail cannot survive a restart or cross room membership', async t => {
+  const f = await roomAtTail(t);
+  const other = await f.login('丙');
+  await f.load(other);
+  const path = await f.create(other, 'Other-room');
+  for (const track of tracks.slice(0, 2)) await f.mutate(path, other, { action: 'enqueue', trackId: track.id });
+  await f.mutate(path, other, { action: 'play' });
+  await f.mutate(path, other, { action: 'seek', position: 8.6 });
+  await f.tail(470);
+  f.advance(1450);
+  assert.equal((await f.read()).current.id, f.first.current.id);
+  assert.equal((await f.request(path, other)).data.room.current.id, tracks[1].id);
+  f.restart();
+  assert.equal((await f.read()).current.id, tracks[1].id);
 });

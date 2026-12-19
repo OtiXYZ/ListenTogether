@@ -19,6 +19,24 @@ export function mediaArtworkURL(cover) {
 
 const finite = value => Number.isFinite(Number(value)) ? Number(value) : 0;
 
+// The Android media service is already running for this output. Keep its
+// pause action and zero-speed buffering state during a bounded interruption.
+// A real pause, revoked session or another output always wins.
+export function androidTransportStatus(state, status, media, { sameTrack, preparing, expired = false }) {
+  if (state.soloNeedsTakeover || state.scopeChanging || state.localSoloPaused
+    || state.localRoomPaused || state.pausePending) return 'paused';
+  if (preparing) return expired ? 'paused' : 'buffering';
+  if (!sameTrack || !(state.playing || state.playPending) || ['error', 'blocked'].includes(status)) return 'paused';
+  if (status === 'playing' && !media.paused && (state.connected || state.recoveringSync)) return 'playing';
+  if (expired || !(state.connected || state.awaitingSync)) return 'paused';
+  // play() clears paused before the playing event. A room update in
+  // between still sees the previous decoder status. Dropping the existing
+  // service here can make its next foreground start fail on the lock screen.
+  if (status === 'paused' && state.connected && state.playing && media.paused === false) return 'buffering';
+  return ['loading', 'ready', 'playing', 'recovering-source', 'disconnected'].includes(status)
+    || (status === 'paused' && media.ended) ? 'buffering' : 'paused';
+}
+
 export class WebMediaSession {
   constructor({ handlers = {}, session = globalThis.navigator?.mediaSession, Metadata = globalThis.MediaMetadata } = {}) {
     this.handlers = handlers;
@@ -39,8 +57,8 @@ export class WebMediaSession {
 
   _bind() {
     this._action('play', () => this.handlers.onPlay?.());
-    this._action('pause', () => this.handlers.onPause?.());
-    this._action('stop', () => this.handlers.onPause?.());
+    this._action('pause', () => this.handlers.onPause?.('pause'));
+    this._action('stop', () => this.handlers.onPause?.('stop'));
     this._action('seekto', details => { if (Number.isFinite(Number(details?.seekTime))) this.handlers.onSeek?.(Math.max(0, Number(details.seekTime))); });
     this._action('seekbackward', details => this.handlers.onSeekRelative?.(-Math.abs(finite(details?.seekOffset) || 10)));
     this._action('seekforward', details => this.handlers.onSeekRelative?.(Math.abs(finite(details?.seekOffset) || 10)));

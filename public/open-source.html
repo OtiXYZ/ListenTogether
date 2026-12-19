@@ -7,9 +7,9 @@
   <link rel="icon" href="./assets/favicon.svg" type="image/svg+xml">
   <style>
     html { color-scheme: light dark; }
-    body { margin: 0; padding: 24px; font: 1rem/1.65 system-ui, sans-serif; }
-    main { max-width: 42rem; margin: 3rem auto; }
-    h1 { font-size: 1.75rem; }
+    body { margin: 0; font: 1rem/1.65 system-ui, sans-serif; }
+    main { max-width: 42rem; margin-inline: auto; padding: clamp(24px, 6vw, 56px) clamp(16px, 5vw, 24px); overflow-wrap: anywhere; }
+    h1 { font-size: clamp(1.5rem, 5vw, 1.75rem); line-height: 1.3; }
     h2 { font-size: 1.15rem; margin-top: 1.75rem; }
     ul { padding-inline-start: 1.3rem; }
     li { margin-block: 0.35rem; }
@@ -17,6 +17,7 @@
 </head>
 <body>
   <main>
+    <a href="./">返回同频</a>
     <h1>开源许可证与源码</h1>
     <p>同频由 OtiXYZ 和贡献者开发，按 GNU Affero General Public License 3.0 发布。</p>
     <ul>
@@ -33,6 +34,11 @@
       <li><a href="./folia/NOTO-SERIF-SC-LICENSE.txt">Noto Serif SC 字体的 SIL Open Font License</a></li>
       <li><a href="./folia/nebbia-NOTICE.txt">雾笺的 AnimCJK 笔顺数据声明</a></li>
       <li><a href="./vendor/qrcode.LICENSE.txt">二维码组件的 MIT 许可证</a></li>
+    </ul>
+    <h2>Liquid Glass UI</h2>
+    <p>液态玻璃控件使用 Bilal Abdullah Gürşen 发布的 Liquid Glass UI，按 MIT 许可证分发。</p>
+    <ul>
+      <li><a href="https://github.com/bilalgursen/liquid-glass/blob/6dedc5d0e7f54b04740bf250d82dab23f9f0a72e/LICENSE">Liquid Glass UI 的 MIT 许可证</a></li>
     </ul>
   </main>
 </body>

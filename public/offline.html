@@ -2,16 +2,19 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
   <title>同频 · 本地音乐</title>
+  <link rel="stylesheet" href="./themes.css">
   <link rel="stylesheet" href="./offline-library.css">
 </head>
 <body class="offline-page">
   <main>
-    <header><a href="./">返回同频</a><h1>本地音乐</h1></header>
+    <header><a href="./" id="offline-home">返回同频</a><h1>本地音乐</h1></header>
+    <p id="offline-network-status" class="offline-note" role="status" hidden></p>
     <div id="offline-library"></div>
   </main>
   <script type="module" src="./offline-entry.js"></script>
+  <script type="module" src="./liquid-glass-ui.js"></script>
 </body>
 </html>

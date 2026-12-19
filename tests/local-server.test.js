@@ -742,6 +742,47 @@ test('disconnecting an HTTP search request aborts the upstream handler signal', 
   await aborted;
 });
 
+test('server shutdown drains accepted API work even after both clients have disconnected', { timeout: 4000 }, async t => {
+  const calls = new Map(['read', 'stream'].map(id => [id, {
+    entered: Promise.withResolvers(), release: Promise.withResolvers(), closed: Promise.withResolvers(),
+  }]));
+  const completed = [];
+  const f = await fixture(t, { handler: async (_request, env, options) => {
+    const id = options.passivePresence ? 'stream' : 'read';
+    const call = calls.get(id);
+    call.entered.resolve();
+    await call.release.promise;
+    await env.DB.prepare('INSERT INTO final_writes(id) VALUES(?)').bind(id).run();
+    completed.push(id);
+    return Response.json({ ok: true });
+  } });
+  await f.app.db.exec('CREATE TABLE final_writes(id TEXT PRIMARY KEY)');
+  f.app.server.on('request', (req, res) => {
+    const call = calls.get(req.url.endsWith('events') ? 'stream' : 'read');
+    res.once('close', call.closed.resolve);
+  });
+  for (const [id, call] of calls) {
+    const req = httpRequest(f.origin + '/api/room' + (id === 'stream' ? '/events' : ''));
+    req.on('error', () => {}); // The client deliberately closes without a response.
+    req.end();
+    await call.entered.promise;
+    req.destroy();
+    await call.closed.promise;
+  }
+  const listenerClosed = new Promise(resolve => f.app.server.once('close', resolve));
+  const closing = f.app.close();
+  await listenerClosed;
+  await new Promise(resolve => setImmediate(resolve));
+  calls.get('read').release.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  calls.get('stream').release.resolve();
+  await closing;
+  assert.deepEqual(completed.sort(), ['read', 'stream']);
+  const saved = new DatabaseSync(f.app.db.path, { readOnly: true });
+  try { assert.equal(saved.prepare('SELECT count(*) AS n FROM final_writes').get().n, 2); }
+  finally { saved.close(); }
+});
+
 test('reading a complete JSON request does not cancel a connected API handler', async t => {
   const f = await fixture(t, { handler: async request => {
     const value = await request.json();

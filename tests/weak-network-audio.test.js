@@ -181,3 +181,168 @@ test('when the standard tier is unavailable, the verified FLAC path can start', 
     assert.equal(player.getStatus().kind, 'full');
   } finally { player.destroy(); }
 });
+
+test('manual quality is silent until a buffered, aligned replacement is actually playing', async () => {
+  const { player, active, spare, update, requests, client, events } = setup(false);
+  try {
+    await flush();
+    active.currentTime = 25;
+    active.end = 70;
+    await player.setQualityPreference('standard');
+    await flush();
+    assert.equal(player.getStatus().qualityChange, 'pending');
+    assert.deepEqual(requests.map(request => request.quality), ['auto', 'standard']);
+    assert.equal(player.audio, active);
+    assert.equal(active.paused, false);
+    assert.equal(spare.muted, true);
+    spare.currentTime = 25;
+    spare.end = 45;
+    update();
+    await new Promise(resolve => setTimeout(resolve, 120));
+    assert.equal(player.audio, spare);
+    assert.equal(player.getStatus().qualityChange, undefined);
+    assert.equal(player.getStatus().quality.level, 'standard');
+    assert.equal(spare.paused, false);
+    assert.equal(active.paused, true);
+    assert.equal(spare.volume, .65);
+    assert.equal(client.getState().playbackVersion, 1);
+    assert.equal(events.filter(type => type === 'quality-handoff').length, 1);
+  } finally { player.destroy(); }
+});
+
+test('failed or superseded manual quality never interrupts the good decoder', async () => {
+  for (const fault of ['resolver', 'preview', 'media', 'autoplay', 'differentDuration', 'late']) {
+    const { player, active, spare, update, client } = setup(false);
+    try {
+      await flush();
+      active.currentTime = 11;
+      active.end = 60;
+      const prior = active.src;
+      const resolve = client.resolveTrack.bind(client);
+      let release;
+      client.resolveTrack = async (...args) => {
+        if (fault === 'resolver') throw Object.assign(new Error(), { status: 503 });
+        if (fault === 'late') await new Promise(done => { release = done; });
+        const candidate = await resolve(...args);
+        if (fault === 'preview') candidate.kind = 'preview';
+        return candidate;
+      };
+      await player.setQualityPreference('standard');
+      await flush();
+      if (fault === 'late') {
+        await player.setQualityPreference('auto');
+        release();
+      }
+      if (fault === 'media') spare.dispatchEvent(new Event('error'));
+      if (fault === 'autoplay') spare.play = () => Promise.reject(new DOMException('Blocked', 'NotAllowedError'));
+      if (fault === 'differentDuration') spare.duration -= 20;
+      spare.currentTime = 11;
+      spare.end = 60;
+      update();
+      await flush();
+      assert.equal(player.audio, active, fault);
+      assert.equal(active.paused, false, fault);
+      assert.equal(active.src, prior);
+      assert.equal(spare.paused, true);
+      assert.equal(player.getStatus().state, 'playing');
+      assert.equal(player.getStatus().qualityChange, fault === 'late' ? undefined : 'deferred', fault);
+    } finally { player.destroy(); }
+  }
+});
+
+test('quality changes during disconnection or a local pause never wake or discard the local decoder', async () => {
+  for (const paused of [{ connected: false }, { localRoomPaused: true }]) {
+    const { player, active, requests, update } = setup(false);
+    try {
+      await flush();
+      const prior = active.src;
+      active.currentTime = 11;
+      active.end = 60;
+      update(paused);
+      assert.equal(active.paused, true);
+      await player.setQualityPreference('standard');
+      await flush();
+      assert.equal(active.paused, true);
+      assert.equal(active.src, prior);
+      assert.equal(requests.length, 1);
+      assert.equal(player.getStatus().qualityChange, 'deferred');
+      update({ currentId: null, current: null, playing: false, connected: true, localRoomPaused: false });
+      assert.equal(player.getStatus().qualityChange, undefined);
+      assert.equal(player.getStatus().qualityPreference, 'standard');
+    } finally { player.destroy(); }
+  }
+});
+
+test('starting weak-network playback gets its own head start before an automatic upgrade', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  const { player, active, requests, update } = setup();
+  t.after(() => player.destroy());
+  await flush();
+  active.currentTime = 30;
+  active.end = 60;
+  active.dispatchEvent(new Event('playing'));
+  t.mock.timers.tick(1999);
+  update();
+  assert.equal(requests.length, 1);
+  t.mock.timers.tick(1);
+  update();
+  assert.deepEqual(requests.map(r => r.quality), ['standard', 'auto']);
+});
+
+test('another tab preparing lossless never blocks requested audio or queues a stale upgrade', async t => {
+  for (const outcome of ['busy', 'cancel', 'changed', 'unavailable', 'denied', 'destroy', 'handoff']) await t.test(outcome, async t => {
+    const { player, active, spare, requests, update } = setup();
+    await flush();
+    t.after(() => player.destroy());
+    let held = false, calls = 0, fulfill;
+    const locks = { async request(name, options, action) {
+      calls++;
+      assert.equal(name, 'tongpin-auto-lossless');
+      assert.deepEqual(options, { ifAvailable: true });
+      if (outcome === 'denied') throw new Error('restricted');
+      if (outcome === 'busy') return action(null);
+      if (outcome === 'changed') await new Promise(resolve => { fulfill = resolve; });
+      held = true;
+      try { await action({ name }); } finally { held = false; }
+    } };
+    active.ownerDocument = { defaultView: { navigator: { get locks() {
+      if (outcome === 'unavailable') throw new Error('storage disabled');
+      return locks;
+    } } } };
+    active.currentTime = 15;
+    active.end = 40;
+    update();
+    await flush();
+    assert.equal(active.paused, false);
+    if (outcome === 'busy' || outcome === 'denied') {
+      update();
+      assert.deepEqual(requests.map(r => r.quality), ['standard']);
+      assert.equal(calls, 1);
+      await player.setQualityPreference('high');
+      assert.deepEqual(requests.map(r => r.quality), ['standard', 'high']);
+      assert.equal(calls, 1);
+    } else if (outcome === 'changed') {
+      update({ playing: false, playbackVersion: 2 });
+      fulfill();
+      await flush();
+      assert.equal(requests.length, 1);
+      assert.equal(active.paused, true);
+    } else if (outcome === 'unavailable') {
+      assert.equal(requests.length, 2);
+      assert.equal(calls, 0);
+    } else {
+      assert.equal(held, true);
+      assert.equal(requests.length, 2);
+      if (outcome === 'handoff') {
+        spare.currentTime = 15;
+        spare.end = 40;
+        update();
+        await new Promise(resolve => setTimeout(resolve, 12));
+        assert.equal(player.audio, spare);
+      } else if (outcome === 'cancel') update({ playing: false, playbackVersion: 2 });
+      else player.destroy();
+      await flush();
+    }
+    assert.equal(held, false);
+  });
+});

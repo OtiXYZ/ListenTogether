@@ -928,21 +928,31 @@ test('cancelled SDK and human challenge callbacks cannot send credentials into a
 
 test('official popup temporarily releases native modal top-layer and restores it without cancelling the flow', () => {
   const app = { inert: false };
-  const dialog = {
-    open: true, modal: true, style: {}, ownerDocument: { querySelector: () => app },
+  const modal = () => ({
+    open: true, modal: true, isConnected: true, style: {}, dataset: {},
+    querySelector: () => null,
     getAttribute: () => null, removeAttribute() {}, setAttribute() {},
     close() { this.open = false; this.modal = false; },
     show() { this.open = true; this.modal = false; },
     showModal() { this.open = true; this.modal = true; },
-  };
-  const ui = Object.assign(Object.create(PlatformAuth.prototype), { destroyed: false, challengePresentation: null, ignoreCloseEvents: 0, dialog, manager: { active: true } });
-  ui.prepareChallengePresentation();
-  assert.equal(dialog.modal, false, 'the SDK body popup no longer sits behind a native top-layer modal');
-  assert.equal(app.inert, true, 'background music controls stay unavailable during human verification');
-  ui.restoreChallengePresentation();
-  assert.equal(dialog.modal, true);
-  assert.equal(app.inert, false);
-  assert.equal(ui.ignoreCloseEvents, 2, 'presentation-only close events do not cancel the login flow');
+  });
+  for (const settings of [null, modal()]) {
+    const dialog = modal();
+    dialog.ownerDocument = { querySelector: selector => selector === '#app' ? app : settings };
+    const ui = Object.assign(Object.create(PlatformAuth.prototype), { destroyed: false, challengePresentation: null, ignoreCloseEvents: 0, dialog, manager: { active: true } });
+    ui.prepareChallengePresentation();
+    assert.equal(dialog.modal, false, 'the SDK body popup no longer sits behind a native top-layer modal');
+    if (settings) {
+      assert.equal(settings.modal, false);
+      assert.equal(settings.open, true);
+    }
+    assert.equal(app.inert, true, 'background music controls stay unavailable during human verification');
+    ui.restoreChallengePresentation();
+    assert.equal(dialog.modal, true);
+    if (settings) assert.equal(settings.modal, true);
+    assert.equal(app.inert, false);
+    assert.equal(ui.ignoreCloseEvents, 2, 'presentation-only close events do not cancel the login flow');
+  }
 });
 
 const extensionId = 'a'.repeat(32);
@@ -974,7 +984,7 @@ test('browser bridge capability is opt-in, sanitized per fresh status, and does 
   assert.equal(f.manager.getState().requiresBrowserContext.netease, false);
   const html = PlatformAuth.prototype.card('netease', f.manager.getState());
   assert.match(html, /data-pa-action="browser-connect"/);
-  assert.match(html, /连接官网登录/);
+  assert.match(html, /用浏览器扩展连接/);
   assert.match(html, /href="\/netease-browser-bridge.zip" download/);
   assert.match(html, /扫码连接/);
   assert.doesNotMatch(PlatformAuth.prototype.card('qq', f.manager.getState()), /browser-connect/);
@@ -1022,21 +1032,20 @@ test('phone web NetEase keeps the original QR tab and offers only trusted verifi
   const state = f.manager.getState();
   const card = platform => PlatformAuth.prototype.card(platform, state);
   assert.match(card('netease'), /网易云音乐 App 扫描此码并确认，再回到当前同频标签页/);
-  assert.match(card('netease'), /官网登录只在网易云页面生效/);
   assert.match(card('netease'), /data-pa-action="poll-qr"/);
-  assert.doesNotMatch(card('netease'), /href=|在本机打开官方页面/);
+  assert.doesNotMatch(card('netease'), /href=|打开官方扫码页面/);
   state.flows.qq = { ...state.flows.netease, qrUrl: 'https://ssl.ptlogin2.qq.com/qr?key=example' };
   assert.match(card('qq'), /在本机打开官方页面/);
   assert.doesNotMatch(card('qq'), /poll-qr/);
 
   userAgent = 'Mozilla/5.0 (Macintosh) Chrome/131.0.0.0';
-  assert.match(card('netease'), /在本机打开官方页面/);
+  assert.match(card('netease'), /打开官方扫码页面<\/a>会显示同一次扫码请求/);
   assert.doesNotMatch(card('netease'), /poll-qr/);
 
   userAgent = 'Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 Mobile/15E148';
   state.flows.netease.state = 'verification_required';
   state.flows.netease.verificationUrl = 'https://evil.example/verify';
-  assert.match(card('netease'), /网易云限制了本次扫码授权.*没有可用的官方验证入口.*取消连接/);
+  assert.match(card('netease'), /网易云限制了本次扫码授权.*没有可用的官方验证入口.*取消连接/s);
   assert.doesNotMatch(card('netease'), /poll-qr|data-pa-action="continue"|href=|已连接/);
   state.flows.netease.verificationUrl = 'https://st.music.163.com/security/verify';
   assert.match(card('netease'), /href="https:\/\/st\.music\.163\.com\/security\/verify"/);
@@ -1271,4 +1280,166 @@ test('connector failures use fixed actionable messages without exposing external
   const f=browserFixture({browserConnect:async()=>({error:{code,message:'MUSIC_U=private-value; nonce=do-not-show'}})});
   await f.manager.open();await f.manager.connectBrowser();const s=f.manager.getState();assert.equal(s.accounts.netease.connected,false);assert.match(s.flows.netease.error,new RegExp(text));assert.doesNotMatch(JSON.stringify(s),/private-value|do-not-show/);assert.equal(f.calls.some(c=>c.path.endsWith('/browser-bridge/complete')),false);await f.manager.destroy();
  }
+});
+
+test('a manual NetEase status check explains the wait and cannot confirm a cancelled flow', async t => {
+  for (const outcome of ['pending', 'cancelled', 'retry', 'no-link']) {
+    await t.test(outcome, async () => {
+      const timers = fakeTimers();
+      let polls = 0;
+      const deferred = Promise.withResolvers();
+      const restricted = { state: 'verification_required', verificationUrl: 'https://st.music.163.com/security/verify' };
+      const manager = new PlatformAuthSession({ ...timers, clock: () => 1000, request: async path => {
+        if (path === '/api/music-accounts') return { ...accounts(), requiresBrowserContext: { netease: false } };
+        if (path.endsWith('/login')) return flow();
+        if (path.endsWith('/poll')) {
+          if (++polls === 1) return restricted;
+          return deferred.promise;
+        }
+        return { ok: true };
+      } });
+      const card = () => PlatformAuth.prototype.card('netease', manager.getState());
+      await manager.open();
+      await manager.start('netease');
+      await manager.poll('netease');
+      const checking = manager.poll('netease');
+      await new Promise(resolve => setImmediate(resolve));
+      assert.match(card(), /aria-disabled="true".*正在查询/);
+      assert.equal(await manager.poll('netease'), false);
+      assert.equal(polls, 2);
+      if (outcome === 'cancelled') {
+        await manager.cancel('netease');
+        deferred.resolve({ state: 'authorized' });
+      } else if (outcome === 'retry') {
+        deferred.reject(Object.assign(new Error('暂时无法查询'), { status: 503 }));
+      } else if (outcome === 'no-link') {
+        deferred.resolve({ state: 'verification_required' });
+      } else deferred.resolve(restricted);
+      await checking;
+      assert.doesNotMatch(card(), /正在查询|aria-disabled="true"/);
+      assert.equal(manager.getState().accounts.netease.connected, false);
+      if (outcome === 'pending') assert.match(card(), /尚未确认.*查询登录状态/s);
+      if (outcome === 'cancelled') assert.doesNotMatch(card(), /尚未确认|查询登录状态/);
+      if (outcome === 'no-link') assert.doesNotMatch(card(), /官方组件|尚未确认|查询登录状态|href=/);
+      if (outcome === 'retry') {
+        assert.match(card(), /暂时无法查询/);
+        await manager.poll('netease');
+        assert.match(card(), /手动继续查询/);
+        assert.doesNotMatch(card(), /正在查询|aria-disabled="true"/);
+      }
+      assert.equal(manager.runtime.netease.timer, null);
+      await manager.destroy();
+    });
+  }
+});
+
+test('web verification is offered on a capable browser and only submits a human result for the selected scan', async () => {
+  const sent = [];
+  let tokens = 0;
+  const manager = new PlatformAuthSession({
+    ...fakeTimers(), clock: () => 1000,
+    deviceToken: async () => `browser-device-test-${++tokens}`,
+    challenge: async () => 'human-test-response',
+    request: async (path, options) => {
+      if (path === '/api/music-accounts') return { ...accounts(), neteaseWebQR: true, requiresBrowserContext: { netease: false } };
+      sent.push(options.body);
+      if (path.endsWith('/login')) return flow('web');
+      if (path.endsWith('/poll')) return options.body.secureCaptcha
+        ? { state: 'authorized' }
+        : { state: 'verification_required', captchaId: 'a'.repeat(32) };
+      return {};
+    },
+  });
+  await manager.open();
+  const card = () => PlatformAuth.prototype.card('netease', manager.getState());
+  assert.match(card(), /免插件扫码连接/);
+  assert.match(card(), /data-pa-action="standard-scan"/);
+  assert.doesNotMatch(PlatformAuth.prototype.card('qq', manager.getState()), /免插件|standard-scan/);
+  await manager.start('netease');
+  assert.doesNotMatch(card(), /standard-scan|browser-connect/);
+  await manager.poll('netease');
+  assert.match(card(), /开始安全验证/);
+  assert.equal(manager.getState().accounts.netease.connected, false);
+  await manager.beginChallenge('netease');
+  assert.equal(manager.getState().accounts.netease.connected, true);
+  assert.deepEqual(sent, [
+    { webQR: true, ydDeviceToken: 'browser-device-test-1' },
+    { flowId: 'web', ydDeviceToken: 'browser-device-test-2' },
+    { flowId: 'web', ydDeviceToken: 'browser-device-test-3', secureCaptcha: 'human-test-response' },
+  ]);
+  assert.doesNotMatch(JSON.stringify(manager.getState()), /human-test-response|browser-device-test/);
+  await manager.destroy();
+});
+
+test('an unavailable device SDK leaves the ordinary scan usable without another SDK call', async () => {
+  const sent = [];
+  let attempts = 0;
+  const manager = new PlatformAuthSession({
+    ...fakeTimers(), clock: () => 1000,
+    deviceToken: async () => { attempts++; throw new Error('组件加载失败'); },
+    request: async (path, options) => {
+      if (path === '/api/music-accounts') return { ...accounts(), neteaseWebQR: true, requiresBrowserContext: { netease: false } };
+      sent.push(options.body);
+      return path.endsWith('/login') ? flow('standard') : { state: 'waiting' };
+    },
+  });
+  await manager.open();
+  await manager.start('netease');
+  assert.equal(manager.getState().flows.netease.state, 'error');
+  assert.match(PlatformAuth.prototype.card('netease', manager.getState()), /改用普通扫码/);
+  await manager.start('netease', { standardScan: true });
+  await manager.poll('netease');
+  assert.deepEqual(sent, [{}, { flowId: 'standard' }]);
+  assert.equal(attempts, 1);
+  await manager.close();
+  assert.equal(manager.getState().neteaseWebQR, false);
+  await manager.destroy();
+});
+
+test('a late cancellation or duplicate click cannot replace the most recent scan choice', async () => {
+  let finish;
+  const sent = [];
+  const manager = new PlatformAuthSession({
+    ...fakeTimers(), clock: () => 1000,
+    deviceToken: async () => 'device-test-fresh-token',
+    request: async (path, options) => {
+      if (path === '/api/music-accounts') return { ...accounts(), neteaseWebQR: true, requiresBrowserContext: { netease: false } };
+      if (path.endsWith('/login')) { sent.push(options.body); return flow('flow-' + sent.length); }
+      if (options.body.flowId === 'flow-1') return new Promise(resolve => { finish = resolve; });
+      return {};
+    },
+  });
+  await manager.open();
+  await Promise.all([manager.start('netease'), manager.start('netease', { standardScan: true })]);
+  assert.deepEqual(sent, [{}]);
+  const earlier = manager.start('netease');
+  await manager.start('netease', { standardScan: true });
+  finish({});
+  await earlier;
+  assert.deepEqual(sent, [{}, {}]);
+  assert.equal(manager.getState().flows.netease.flowId, 'flow-2');
+  await manager.destroy();
+});
+
+test('retired QR images are evicted and late encoders cannot put a cancelled login back in the cache', async () => {
+  let release;
+  const view = {
+    dialog: { open: true, querySelector: () => null },
+    qrCache: new Map(), qrGeneration: 0,
+    encode: () => new Promise(resolve => { release = resolve; }),
+  };
+  const inactive = { state: 'idle' };
+  const fill = netease => PlatformAuth.prototype.fillQRCodes.call(view, {
+    flows: { netease, qq: inactive, bilibili: inactive },
+  });
+  const pending = fill(flow());
+  await fill(inactive);
+  release('data:image/png;base64,AAAA');
+  await pending;
+  assert.equal(view.qrCache.size, 0);
+  view.encode = async () => 'data:image/png;base64,AAAA';
+  await fill(flow());
+  assert.equal(view.qrCache.size, 1);
+  await fill({ ...flow(), state: 'verification_required' });
+  assert.equal(view.qrCache.size, 0);
 });

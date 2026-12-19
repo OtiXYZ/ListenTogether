@@ -77,6 +77,7 @@ export class MusicAccountService {
       })),
       support: Object.fromEntries(platforms.map(platform => [platform, this.supports(platform)])),
       requiresBrowserContext: Object.fromEntries(platforms.map(platform => [platform, this.providers[platform]?.requiresBrowserContext === true])),
+      ...(this.providers.netease?.webQR ? { neteaseWebQR: true } : {}),
       browserBridge: { netease: this.browserBridge?.supportsOrigin(origin) ? { available: true, keyId: this.browserBridge.keyId, extensionId: this.browserBridge.extensionId } : { available: false } },
     };
   }
@@ -114,19 +115,25 @@ export class MusicAccountService {
     return new MusicAccountError('MUSIC_LOGIN_UNAVAILABLE', '音乐平台暂时无法登录，请稍后重试。', 502);
   }
 
-  async start(owner, platform, { signal, loginContext, userAgent } = {}) {
+  async start(owner, platform, { signal, loginContext, userAgent, webQR = false } = {}) {
     this._check(owner, platform); this._cleanup();
-    const provider = this.providers[platform];
+    const configured = this.providers[platform];
+    if (typeof webQR !== 'boolean' || (webQR && (platform !== 'netease' || !configured?.webQR))) {
+      throw new MusicAccountError('MUSIC_LOGIN_UNSUPPORTED', '当前服务不支持网页验证扫码，请改用普通扫码。', 422);
+    }
+    // Bind the transport once. A poll must never switch a QR or its proof to
+    // another adapter, even if two tabs chose different ways to connect.
+    const provider = webQR ? configured.webQR : configured;
     if (!provider) throw new MusicAccountError('MUSIC_LOGIN_UNSUPPORTED', '此平台的自动登录当前不可用。', 503);
     const context = platform === 'netease' ? browserContext(loginContext, provider.requiresBrowserContext) : undefined;
+    if (context?.secureCaptcha) throw new MusicAccountError('NETEASE_CAPTCHA_NOT_REQUESTED', '本次登录没有待完成的安全验证。', 400);
     const agent = platform === 'netease' && provider.requiresBrowserContext === false ? browserUserAgent(userAgent) : undefined;
-    if (context?.secureCaptcha) throw new MusicAccountError('NETEASE_CAPTCHA_INVALID', '请先开始扫码，再完成平台要求的安全验证。', 400);
     const key = `${owner.sidHash}:${platform}`;
     if (this.lastStarted.has(key) && this.lastStarted.get(key) + 2500 > this.now()) throw new MusicAccountError('MUSIC_LOGIN_TOO_FAST', '请稍等片刻再刷新二维码。', 429);
     if (this.flows.size >= 100) throw new MusicAccountError('MUSIC_LOGIN_BUSY', '登录请求较多，请稍后重试。', 503);
     this.lastStarted.set(key, this.now()); this._cancelPlatform(owner, platform);
     const flowId = randomUUID();
-    const flow = { sidHash: owner.sidHash, platform, expiresAt: this.now() + 120_000, state: 'waiting', lastPoll: -Infinity };
+    const flow = { sidHash: owner.sidHash, platform, provider, expiresAt: this.now() + 120_000, state: 'waiting', lastPoll: -Infinity };
     this.flows.set(flowId, flow);
     try {
       const created = await provider.create({ signal, ...(context ? { loginContext: context } : {}), ...(agent ? { userAgent: agent } : {}) });
@@ -157,7 +164,7 @@ export class MusicAccountService {
     if (!flow || flow.sidHash !== owner.sidHash || flow.platform !== platform) throw new MusicAccountError('MUSIC_LOGIN_FLOW_NOT_FOUND', '二维码已失效，请重新连接。', 404);
     if (flow.expiresAt <= this.now()) { this.flows.delete(flowId); return { state: 'expired' }; }
     if (flow.result) return { ...flow.result };
-    const context = platform === 'netease' ? browserContext(loginContext, this.providers[platform].requiresBrowserContext) : undefined;
+    const context = platform === 'netease' ? browserContext(loginContext, flow.provider.requiresBrowserContext) : undefined;
     if (context?.secureCaptcha && (flow.state !== 'verification_required' || !flow.publicState?.captchaId)) throw new MusicAccountError('NETEASE_CAPTCHA_NOT_REQUESTED', '本次登录没有待完成的安全验证。', 400);
     if (flow.operation) {
       if (!context?.secureCaptcha) return flow.operation;
@@ -177,7 +184,7 @@ export class MusicAccountService {
     flow.lastPoll = this.now();
     flow.operation = Promise.resolve().then(async () => {
       try {
-        const result = await this.providers[platform].poll(flow.private, { signal, ...(context ? { loginContext: context } : {}) });
+        const result = await flow.provider.poll(flow.private, { signal, ...(context ? { loginContext: context } : {}) });
         if (this.flows.get(flowId) !== flow || flow.expiresAt <= this.now()) return { state: 'expired' };
         if (!['waiting', 'scanned', 'authorized', 'expired', 'verification_required'].includes(result.state) || (result.state === 'verification_required' && platform !== 'netease')) throw new Error();
         if (result.private) flow.private = result.private;
@@ -256,10 +263,18 @@ export function createLocalMusicAccounts({ directory, providers, now = () => Dat
   const browserBridge = browserBridgeEnabled ? new NetEaseBrowserBridge({
     privateKey: loadBrowserBridgeKey(join(directory, 'netease-browser-bridge.key')), verifyCookie: verifyNetEasePCCookie, now, directOrigin: browserBridgeDirectOrigin,
   }) : null;
+  const defaultScan = neteaseTransport === 'pc'
+    ? { create: createNetEasePCLogin, poll: pollNetEasePCLogin, requiresBrowserContext: false }
+    : { create: createNetEaseLogin, poll: pollNetEaseLogin, requiresBrowserContext: true };
+  // Older clients keep using the configured default. Browser clients can
+  // start a fresh, device-bound QR and complete a human verification there.
+  const webQR = {
+    requiresBrowserContext: true,
+    create: options => createNetEaseLogin({ ...options, mode: 'device-bound' }),
+    poll: pollNetEaseLogin,
+  };
   return new MusicAccountService({ vault: new AccountVault({ directory, now }), now, browserBridge, providers: providers || {
-    netease: neteaseTransport === 'pc'
-      ? { create: createNetEasePCLogin, poll: pollNetEasePCLogin, requiresBrowserContext: false }
-      : { create: createNetEaseLogin, poll: pollNetEaseLogin, requiresBrowserContext: true },
+    netease: { ...defaultScan, webQR },
     qq: { create: createQQLogin, poll: pollQQLogin },
     bilibili: { create: createBilibiliLogin, poll: pollBilibiliLogin },
   } });

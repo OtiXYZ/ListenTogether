@@ -12,6 +12,10 @@
 - 媒体事件包括 `media-pause`、`media-waiting`、`media-stalled`、`media-playing`、`media-canplay`、`media-seeking`、`media-seeked`、`media-ended`、`media-error`。
 - 播放与页面事件包括 `playback-stall`、`visibility`、`source-load`、`room-sync`、`source-recovery`、`drift-correction`、`user-action`。
 
+排查曲中暂停时，先看同一曲目和播放版本的 `user-action`。`web-media-pause`、`web-media-stop`、`web-media-play` 标记浏览器媒体会话入口。`android-media-pause` 和 `android-media-play` 标记 Android 桥接入口。接着看本机暂停、房间操作及 `media-pause` 的顺序。入口记录只能说明系统向页面送达了该命令，不能区分耳机按键、锁屏控制、其他应用或系统策略。只记录固定动作名和已有状态字段。
+
+如果 `media-playing` 后很快出现 `media-error`，先核对设备进度和可用缓冲。媒体错误码 3 也可能来自输出端。仅当浏览器明确报告 `AUDIO_RENDERER_ERROR` 时，播放器才把它记为 `MEDIA_OUTPUT_FAILED`，不收集原始错误文本。满足本机正在收听、房间在线及完整音源等条件时，可用本曲的单次自动重试重新打开输出，沿用原音质请求与授权检查。`source-recovery` 的 `output` 表示开始尝试，`restored` 只表示媒体已就绪，仍要核对后续播放位置是否持续推进。9 秒内未就绪会报告 `OUTPUT_RECOVERY_TIMEOUT`，不会因此向房间发暂停或切歌。
+
 `data` 允许的字段如下。
 
 | 类型 | 字段与限制 |

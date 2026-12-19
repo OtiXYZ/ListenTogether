@@ -13,15 +13,15 @@ import { mountPlaylistOrganizer, playlistOrganizerMarkup } from './playlist-orga
 import { LyricsPage } from './lyrics-page.js';
 import { createPlaybackSettingsScreen } from './playback-effects.js';
 import { PlatformAuth } from './platform-auth.js';
-import { hasPlaybackFailure, roomPreparationLabel, toggleRoomPlayback } from './playback-actions.js';
-import { WebMediaSession } from './media-session.js';
+import { hasPlaybackFailure, protectPlaybackToggle, roomPreparationLabel, soloTransferLabel, toggleRoomPlayback } from './playback-actions.js';
+import { androidTransportStatus, WebMediaSession } from './media-session.js';
 import { SleepTimer, SLEEP_TIMER_MINUTES } from './sleep-timer.js';
 import { neteaseArtworkPath as trackArtworkPath } from './track-artwork.js';
 import { trackVipBadge } from './vip-badges.js';
 import { ensureUsageConsent, hasAcceptedUsage, showUsageConsent, revokeUsageConsent, watchUsageConsent } from './usage-consent.js';
-import { initializeTheme, setTheme, themes } from './theme.js';
+import { appearanceChange, appearanceRetry, canUseAppearanceOptions, initializeTheme, selectedAppearance, setAppearance, setTheme, themes } from './theme.js';
 import { homeMusicSections } from './listening-home.js';
-import { applyHomeCoverContrast, refreshHomeCoverContrast } from './home-cover-contrast.js';
+import { applyHomeCoverContrast, applyHomeFeaturePalette, refreshHomeCoverContrast } from './home-cover-contrast.js';
 import { MusicPagePanel } from './music-page-ui.js';
 import { OfflineLibrary } from './offline-library.js';
 import { SoloRadio } from './solo-radio.js';
@@ -30,9 +30,13 @@ import { RoomPlaylistsPanel } from './room-playlists-ui.js';
 import { groupSongVersions, sameRecording } from './song-versions.js';
 import { discoveryFeedback } from './discovery-feedback.js';
 
-initializeTheme(theme => {
-  const selected = document.querySelector(`#info-dialog[open] .theme-picker input[value="${theme}"]`);
-  if (selected) selected.checked = true;
+initializeTheme();
+document.addEventListener(appearanceChange, () => {
+  const picker = document.querySelector('#info-dialog[open] .theme-appearance-picker');
+  if (!picker) return;
+  picker.querySelector(`[name="tongpin-theme"][value="${document.documentElement.dataset.theme}"]`).checked = true;
+  const material = picker.querySelector(`[name="tongpin-material"][value="${selectedAppearance()}"]`);
+  if (material) material.checked = true;
 });
 
 const androidShell = document.documentElement.hasAttribute('data-tongpin-android');
@@ -79,7 +83,8 @@ const sourceSharingPlatforms = [['netease', '网易云'], ['qq', 'QQ 音乐'], [
 let mobileShell=null,platformAuth=null,bilibiliLibrary=null;
 let returningToLogin=false;
 let passwordAuth=false;
-let starterTracks=[], soloPlayIntent=null, selectingSolo=false, roomInvite=null;
+let previewPasswordEntry = false;
+let starterTracks=[], soloPlayIntent=null, pendingSoloSelection=null, roomInvite=null;
 const inviteCacheKey = 'tongpin.room-invite';
 let pendingRoomInvite = readRoomInvite(new URL(location.href));
 let inviteDialog = null;
@@ -93,10 +98,13 @@ const DISCOVERY_FEEDBACK_KEY='tongpin-discovery-muted-artists:';
 let pendingFeedback, feedbackRetryAt=0;
 let usageExiting=false, connectingClient=null;
 let searchSession=null;
+let androidSearchReturn=null;
 let versionSession=null;
 let transferringSolo=false;
 const playerDevice = soloDeviceId();
 let androidMediaState=null;
+let androidBufferTimer=null;
+let androidBufferExpired=false;
 let androidMediaCommandPending=false;
 let sleepTimer=null;
 if (iosShell) {
@@ -136,6 +144,8 @@ const lyricsPage=new LyricsPage({
   },
 });
 
+const playbackPress = () => ({ client: store, state, status: audioStatus });
+protectPlaybackToggle(lyricsPage.dialog.querySelector('.lp-play'), () => !lyricsPage.preview && playbackPress());
 const inSharedRoom=()=>state?.playbackScope==='room';
 const roomRecapsPanel = new RoomRecapsPanel({ escape: esc, closeIcon: icon('close') });
 const roomPlaylistsPanel = new RoomPlaylistsPanel({ escape: esc,
@@ -358,7 +368,15 @@ function openAvatarEditor(){
   openDialog('info',`${dialogHeader('info','设置头像')}<div class="dialog-body avatar-editor"><div class="avatar-editor-preview" id="avatar-preview" style="background:${selected}">${current?.image?`<img src="${current.image}" alt="头像预览">`:esc(current?.text||[...state.user.username][0])}</div><div class="avatar-editor-tabs"><button type="button" class="button outline" data-avatar-mode="color">纯色文字</button><button type="button" class="button outline" data-avatar-mode="upload">上传图片</button></div><section data-avatar-panel="color"><label class="form-label" for="avatar-text">头像文字</label><input class="text-input" id="avatar-text" maxlength="2" value="${esc(current?.text||[...state.user.username].slice(0,2).join(''))}" placeholder="最多两个字"><div class="avatar-color-list">${colors.map(color=>`<button type="button" class="avatar-color${selected===color?' selected':''}" style="--avatar-swatch:${color}" data-avatar-color="${color}" aria-label="选择颜色 ${color}" aria-pressed="${selected===color}"></button>`).join('')}</div></section><section data-avatar-panel="upload" hidden><label class="form-label" for="avatar-file">选择图片</label><input class="text-input" id="avatar-file" type="file" accept="image/*"><p class="avatar-hint">选择 5 MB 以内图片，压缩后上传</p></section><p class="form-error" id="avatar-error" role="alert"></p><div class="settings-actions"><button type="button" class="button outline" data-action="reset-avatar">恢复默认</button><button type="button" class="button primary" data-action="save-avatar">保存头像</button></div></div>`, { slide: 'up' });
   if(current?.image)$('#avatar-preview').dataset.image=current.image;
 }
-function notify(message){clearTimeout(toastTimer);$('#toast').textContent=message;$('#toast').classList.add('visible');toastTimer=setTimeout(()=>$('#toast').classList.remove('visible'),3800);}
+function notify(message) {
+  clearTimeout(toastTimer);
+  const toast = $('#toast');
+  // Changing the entire live region also removes its mounted glass layer.
+  const label = toast.querySelector(':scope > span') || toast.appendChild(document.createElement('span'));
+  label.textContent = message;
+  toast.classList.add('visible');
+  toastTimer = setTimeout(() => toast.classList.remove('visible'), 3800);
+}
 function openRenameDialog(){openDialog('info',`${dialogHeader('info','修改名字')}<form class="dialog-body" id="rename-form"><p>新名字会成为你下次登录的名字。歌单、收藏和头像都会一起带过去。</p><label class="form-label" for="rename-name">新名字</label><input class="text-input" id="rename-name" maxlength="16" value="${esc(state.user.username)}" required/><p class="form-hint">每个账号 24 小时只能修改一次名字。</p><p class="form-error" id="rename-error" role="alert"></p><div class="settings-actions"><button type="button" class="button outline" data-action="close-dialog">取消</button><button type="submit" class="button primary">保存新名字</button></div></form>`, { slide: 'up' });const input=$('#rename-name');input?.focus();input?.select();}
 function report(error){if(error?.status===401){returnToLogin();return;}const message=error?.message||'暂时没有连接上，请稍后重试。';if(message!==lastError||Date.now()-lastErrorAt>12000){notify(message);lastError=message;lastErrorAt=Date.now();}}
 function refreshActivityTimes() {
@@ -446,11 +464,22 @@ function accountInviteText() {
   return pendingRoomInvite.name ? '登录后即可加入「' + pendingRoomInvite.name + '」。' : '登录后即可加入邀请的房间。';
 }
 
+const loginTitle = iosShell ? '好久不见，来听歌吧。' : '登录同频';
+
+function accountPasswordField({ settingPassword = false, creatingPassword = false, optional = false } = {}) {
+  return `
+    <label class="form-label" for="account-password">${settingPassword ? '新密码' : '密码'}</label>
+    <input class="text-input" id="account-password" name="password" type="password"
+      autocomplete="${creatingPassword ? 'new-password' : 'current-password'}" maxlength="256"
+      ${optional ? 'placeholder="正式站密码（test 可留空）"' : 'required'}
+      ${creatingPassword ? 'aria-describedby="account-password-length"' : ''}/>`;
+}
+
 function accountPasswordForm({ mode = 'login', username = '', signedIn = false, message = '' } = {}) {
   const registering = mode === 'register';
   const settingPassword = mode === 'setup';
   const creatingPassword = registering || settingPassword;
-  const title = settingPassword ? '为原账号设置密码' : registering ? '注册同频' : '好久不见，来听歌吧。';
+  const title = settingPassword ? '为原账号设置密码' : registering ? '注册同频' : loginTitle;
   const invite = accountInviteText();
   const note = settingPassword
     ? (signedIn ? '完成后继续使用同频，原有歌单和收藏会保留。' : '请在注册或已登录过原账号的设备上继续。')
@@ -463,10 +492,7 @@ function accountPasswordForm({ mode = 'login', username = '', signedIn = false, 
       <label class="form-label" for="username">用户名</label>
       <input class="text-input" id="username" name="username" autocomplete="username" maxlength="${registering ? 16 : 60}"
         value="${esc(username)}" required${signedIn ? ' readonly' : ''}/>
-      <label class="form-label" for="account-password">${settingPassword ? '新密码' : '密码'}</label>
-      <input class="text-input" id="account-password" name="password" type="password"
-        autocomplete="${creatingPassword ? 'new-password' : 'current-password'}" maxlength="256" required
-        ${creatingPassword ? 'aria-describedby="account-password-length"' : ''}/>
+      ${accountPasswordField({ settingPassword, creatingPassword })}
       ${creatingPassword ? `
         <p class="account-password-length" id="account-password-length">使用 12 至 128 个字符。</p>
         <label class="form-label" for="confirm-account-password">确认密码</label>
@@ -488,15 +514,17 @@ function renderLogin(account = {}){
   clearAndroidMediaState();
   clearWebMediaState();
   document.body.classList.remove('is-playing','session-active','responsive-listening-ui');
+  const invite = accountInviteText();
   // The shipped Android shell recognizes #login-form as ready for interaction.
-  const panel = passwordAuth ? `${accountPasswordForm(account)}${deviceMusicButton()}` : `
+  const panel = passwordAuth ? accountPasswordForm(account) : `
     <form id="login-form" class="login-form">
       <span class="room-eyebrow">WELCOME TO OUR LITTLE ROOM</span>
-      <h2>好久不见，来听歌吧。</h2>
-      <p>${pendingRoomInvite?.code ? '登录后即可加入' + esc(pendingRoomInvite.name ? '「' + pendingRoomInvite.name + '」' : '邀请的房间') + '。' : '输入你的名字，打开个人音乐首页。'}</p>
+      <h2>${loginTitle}</h2>
+      ${invite || iosShell ? `<p>${esc(invite || '输入你的名字，打开个人音乐首页。')}</p>` : ''}
       ${openInviteInAppButton()}
-      <label class="form-label" for="username">你的名字</label>
+      <label class="form-label" for="username">${previewPasswordEntry ? '用户名' : '你的名字'}</label>
       <input class="text-input" id="username" name="username" autocomplete="username" maxlength="24" placeholder="例如：听众" required autofocus/>
+      ${previewPasswordEntry ? accountPasswordField({ optional: true }) : ''}
       <p class="form-error" id="login-error" role="alert"></p>
       <button type="submit" class="button primary wide">登录 ${icon('arrow')}</button>
       <p class="login-note">歌单和收藏跟着你的名字保存。</p>
@@ -510,10 +538,11 @@ function renderLogin(account = {}){
       </div>
       <p class="form-error" id="register-error" role="alert"></p>
       <p class="login-note" id="register-note">每台设备每 24 小时可以注册一个名字。</p>
-    </form>
-    ${deviceMusicButton()}`;
+    </form>`;
   const download = legacyAndroidUpdate ? `<a class="login-apk-download" href="${ANDROID_DOWNLOAD_URL}">下载新版 APK</a>` : '';
-  $('#app').innerHTML=`<main class="login-layout"><section class="login-art"><a class="brand" href="${homePath}">${brand}<div><div class="brand-name">同频</div><p class="brand-sub">TOGETHER IN TUNE</p></div></a><div class="login-art-copy"><span class="label">GOOD MUSIC, GOOD COMPANY.</span><h1>把耳机里的世界，<br>分你一半。</h1><p>一个房间，几位朋友。<br>让喜欢的歌，陪我们待一会儿。</p><div class="login-platforms">${badge('netease')}${badge('qq')}</div></div><div class="login-record" aria-hidden="true"><span>同频<br><small>SIDE A · TOGETHER</small></span></div><span class="login-art-footer">A LITTLE MUSIC, A LITTLE CLOSER.</span></section><section class="login-panel">${panel}${download}<span class="login-footer">同频 · 因为音乐，所以靠近。</span></section></main>`;
+  const panelContents = `${panel}${deviceMusicButton()}${download}<span class="login-footer">同频 · 因为音乐，所以靠近。</span>`;
+  const loginPanel = iosShell ? panelContents : `<div class="login-panel-content">${panelContents}</div>`;
+  $('#app').innerHTML=`<main class="login-layout"><section class="login-art"><a class="brand" href="${homePath}">${brand}<div><div class="brand-name">同频</div><p class="brand-sub">TOGETHER IN TUNE</p></div></a><div class="login-art-copy"><span class="label">GOOD MUSIC, GOOD COMPANY.</span><h1>把耳机里的世界，<br>分你一半。</h1><p>一个房间，几位朋友。<br>让喜欢的歌，陪我们待一会儿。</p><div class="login-platforms">${badge('netease')}${badge('qq')}</div></div><div class="login-record" aria-hidden="true"><span>同频<br><small>SIDE A · TOGETHER</small></span></div><span class="login-art-footer">A LITTLE MUSIC, A LITTLE CLOSER.</span></section><section class="login-panel">${loginPanel}</section></main>`;
 }
 
 document.addEventListener('click', event => {
@@ -538,6 +567,7 @@ async function startupRequest(path, options, timeoutMs) {
 async function readSession() {
   const session = await startupRequest('/api/session?space=solo', undefined, androidShell ? 6000 : 12000);
   passwordAuth = session.passwordAuth === true;
+  previewPasswordEntry = !iosShell && session.previewPasswordEntry === true;
   return session;
 }
 
@@ -661,9 +691,15 @@ async function startSession(){
   roomInvite=savedRoomInvite(state.user.username);
   sleepTimer=new SleepTimer({
     getState:()=>store===client ? state : null,
-    pause:intent=>client.pauseSoloForTimer(intent),
+    pause:intent=>{
+      if (client === store) soloPlayIntent = null;
+      return client.pauseSoloForTimer(intent);
+    },
     armEnd:(enabled,intent)=>client.setSoloSleepAfterTrack(enabled,intent),
-    onChange:refreshSleepTimer,
+    onChange:timer=>{
+      if (timer.waitingForConnection && client === store) client.pauseDuringSync();
+      refreshSleepTimer(timer);
+    },
     onError:report,
   });
   refreshSleepTimer(sleepTimer.getState());
@@ -679,7 +715,7 @@ async function startSession(){
   audio=new AudioPlayer(store,{
     resolvePublicAudioURL: androidShell ? window.TongpinResolveNetEasePublicAudio : null,
     onStatus:status=>{audioStatus=status;renderPlayback();maybeStartSoloTrack();void loadDiscoveries();},
-    onError:report,onBlocked:()=>notify('浏览器需要你点一下播放，才能开始收听。'),
+    onError:report,onBlocked:error=>notify(error?.code==='OUTPUT_INTERRUPTED'?error.message:'浏览器需要你点一下播放，才能开始收听。'),
   });
   audioStatus=audio.getStatus();
   audio.audio.id='client-audio';audio.audio.hidden=true;$('#app').append(audio.audio);
@@ -812,17 +848,24 @@ function refreshCompanionViews() {
 function refreshLyricsPage() {
   lyricsPage.update({
     track:state.current,
+    scopeVersion:state.scopeVersion,
     user:state.user,
     userColor:state.members.find(member=>member.id===state.user.username)?.color,
     elapsed:state.elapsed,
     playing:state.playing && !state.soloNeedsTakeover,
+    playPending:state.playPending,
+    pausePending:state.pausePending,
     soloNeedsTakeover:state.soloNeedsTakeover,
+    soloFinishedNaturally:state.soloFinishedNaturally,
     preparationLabel:roomPreparationLabel(state),
     volume:state.muted?0:state.volume,
     showVolumeSlider:state.showVolumeSlider,
     connected:state.connected,
     recoveringSync:state.recoveringSync,
+    awaitingSync:state.awaitingSync,
+    scopeChanging:state.scopeChanging,
     localRoomPaused:state.localRoomPaused,
+    localSoloPaused:state.localSoloPaused,
     canSkip:canSkipTrack(state),
     canPrevious:Boolean(state.playbackOrder?.canPrevious && !roomPreparationLabel(state)),
     solo:!inSharedRoom(),
@@ -841,6 +884,10 @@ function openPlayer({ fromMini = false } = {}) {
 }
 
 async function playRoom() {
+  if (state?.playing && !inSharedRoom()) soloPlayIntent = null;
+  if (!state?.connected && (state?.recoveringSync || state?.awaitingSync)) return store.pauseDuringSync();
+  if (state?.localRoomPaused) return toggleLocalRoomPause();
+  if (state?.localSoloPaused) return store.resumeLocalSolo();
   if (state?.soloNeedsTakeover) {
     if (transferringSolo) return;
     transferringSolo = true;
@@ -934,7 +981,7 @@ function openSaveTrack(trackId) {
   const track=trackById(trackId);
   if (!track) return;
   const choices=state.playlists.filter(list=>list.platform==='custom');
-  openDialog('info',`${dialogHeader('info','存到歌单')}<form class="dialog-body solo-save-form" id="solo-save-form" data-track-id="${esc(trackId)}" data-scope-version="${state.scopeVersion}">
+  return openDialog('info',`${dialogHeader('info','存到歌单')}<form class="dialog-body solo-save-form" id="solo-save-form" data-track-id="${esc(trackId)}" data-scope-version="${state.scopeVersion}">
     <p>《${esc(track.title)}》</p>
     <label for="solo-save-destination">选择歌单</label>
     <select class="text-input" id="solo-save-destination" name="destination">${choices.map(list=>
@@ -991,36 +1038,48 @@ function maybeStartSoloTrack() {
   if(!['ready','paused'].includes(audioStatus.state)) return;
   soloPlayIntent=null;
   queueMicrotask(()=>{
-    if(intent.client===store && !inSharedRoom() && state?.scopeVersion===intent.scopeVersion
+    if(!soloPlayIntent && intent.client===store && !inSharedRoom() && state?.scopeVersion===intent.scopeVersion
       && state.currentId===intent.id && !state.playing) void playRoom().catch(report);
   });
 }
 
 async function playSoloTrack(id, playlistId=null, pageId=null) {
-  if(selectingSolo || inSharedRoom() || state?.scopeChanging || !state?.connected) return;
-  if(state.soloNeedsTakeover) { notify('当前由另一台设备播放，请先选择「在这台继续听」。'); return; }
-  if(!pageId && !playlistId && state.currentId===id && audioStatus.state==='playing') return;
-  if(!pageId && !playlistId && state.currentId===id && ['paused','ready','blocked','error'].includes(audioStatus.state)) {
-    await playRoom();
-    return;
-  }
+  if(inSharedRoom() || state?.scopeChanging || !state?.connected) return false;
+  if(state.soloNeedsTakeover) { notify(`请先选择「${soloTransferLabel(state.soloFinishedNaturally)}」。`); return false; }
   const client=store;
   const intent={client,id,scopeVersion:state.scopeVersion,selected:false};
+  // Selection changes server state, so don't race writes. Supersede pending
+  // intent immediately and let only the latest choice through after the write.
+  const previous = pendingSoloSelection;
+  let release;
+  const done = new Promise(resolve => { release = resolve; });
+  const selection = { client, scopeVersion: intent.scopeVersion, done };
+  pendingSoloSelection = selection;
   soloPlayIntent=intent;
-  selectingSolo=true;
   try {
+    if (previous?.client === client && previous.scopeVersion === intent.scopeVersion) await previous.done;
+    if (client !== store || soloPlayIntent !== intent || state?.scopeVersion !== intent.scopeVersion
+      || state.scopeChanging || !state.connected || inSharedRoom() || state.soloNeedsTakeover) return false;
+    if (!pageId && !playlistId && state.currentId === id) {
+      if (audioStatus.state === 'playing' && !state.localSoloPaused) return true;
+      if (state.localSoloPaused || ['paused','ready','blocked','error'].includes(audioStatus.state)) {
+        await playRoom();
+        return client === store && state.currentId === id && !inSharedRoom();
+      }
+    }
     if(playlistId || pageId) {
       const result=pageId ? await client.playCatalog(pageId,id) : await client.playSoloCollection(playlistId,id);
       intent.id=result.room.current?.id;
     } else if(state.currentId!==id) await client.selectSoloTrack(id);
-    if(client!==store || soloPlayIntent!==intent) return;
+    if(client!==store || soloPlayIntent!==intent || state?.scopeVersion!==intent.scopeVersion
+      || state.currentId!==intent.id || state.soloNeedsTakeover || inSharedRoom()) return false;
     intent.selected=true;
     maybeStartSoloTrack();
-  } catch(error) {
-    if(soloPlayIntent===intent) soloPlayIntent=null;
-    throw error;
+    return true;
   } finally {
-    selectingSolo=false;
+    if (!intent.selected && soloPlayIntent === intent) soloPlayIntent = null;
+    if (pendingSoloSelection === selection) pendingSoloSelection = null;
+    release();
   }
 }
 
@@ -1118,19 +1177,63 @@ function postAndroidMediaState(data) {
   } catch { /* The room continues playing without system controls. */ }
 }
 
+function clearAndroidBufferWindow() {
+  clearTimeout(androidBufferTimer);
+  androidBufferTimer=null;
+  androidBufferExpired=false;
+}
+
 function clearAndroidMediaState() {
+  clearAndroidBufferWindow();
   if (!androidMediaState) return;
   androidMediaState=null;
   postAndroidMediaState({status:'none'});
 }
 
+// The OS can dispatch a transport command without a click in the page. Record
+// its entry before a local pause or a room write obscures the original state.
+function recordMediaCommand(action, room) {
+  if (!room?.currentId) return;
+  const media = audio?.audio;
+  store?.reportDiagnostic('user-action', {
+    action, trackId: room.currentId, shared: room.playbackScope === 'room',
+    connected: room.connected, playing: room.playing, paused: media?.paused,
+    currentTime: media?.currentTime, readyState: media?.readyState,
+  });
+}
+
+function pauseFromMediaControl(command) {
+  soloPlayIntent = null;
+  const current = store?.getState();
+  recordMediaCommand(androidShell ? 'android-media-pause' : command === 'stop' ? 'web-media-stop' : 'web-media-pause', current);
+  if (current?.playPending && current.connected && !current.localRoomPaused && !current.localSoloPaused) {
+    return store.togglePlay().catch(report);
+  }
+  if (current && !current.playing) {
+    // Pause can arrive while play() is waiting for decodable data, before
+    // there is a server request to follow with a matching pause.
+    audio?.cancelRoomStart();
+    return;
+  }
+  if (!current?.playing || current.localRoomPaused || current.localSoloPaused || current.soloNeedsTakeover) return;
+  if (!current.connected) return store.pauseDuringSync();
+  // A pause/stop callback on a device which isn't rendering the shared song
+  // must not interrupt everyone else, or let a retry undo that local pause.
+  const status = audio?.getStatus();
+  if (current.playbackScope === 'room' && (status?.currentId !== current.currentId
+    || status?.state !== 'playing' || audio.audio.paused)) return store.pauseLocalRoom();
+  // A platform pause is never a request to unlock or retry a failed source.
+  return store.togglePlay().catch(report);
+}
+
 const webMedia = androidShell ? null : new WebMediaSession({ handlers: {
   onPlay:()=>{
-    if (!state?.connected) return;
+    recordMediaCommand('web-media-play', state);
+    if (!state?.connected || state.playPending || state.pausePending) return;
     if (state.localRoomPaused) toggleLocalRoomPause().catch(report);
-    else if (!state.playing || ['blocked','error'].includes(audioStatus.state)) playRoom().catch(report);
+    else if (state.localSoloPaused || !state.playing || ['blocked','error'].includes(audioStatus.state)) playRoom().catch(report);
   },
-  onPause:()=>{ if (state?.connected && state.playing && !state.localRoomPaused && !state.soloNeedsTakeover) playRoom().catch(report); },
+  onPause:pauseFromMediaControl,
   onSeek:seconds=>{ if(state?.connected&&!roomPreparationLabel(state)) store?.seek(seconds).catch(report); },
   onSeekRelative:delta=>{ if(!state?.connected||roomPreparationLabel(state)) return; const duration=Number(state.current?.duration)||Infinity; store?.seek(Math.max(0,Math.min(duration,Number(state.elapsed)+delta))).catch(report); },
   onPrevious:()=>{
@@ -1150,13 +1253,13 @@ function updateWebMediaState(){
   const sameTrack=audioStatus.currentId===track.id;
   const media=audio?.audio;
   const preparing=Boolean(roomPreparationLabel(state));
-  const playing=Boolean(!preparing&&state.playing&&sameTrack&&audioStatus.state==='playing'&&media&&!media.paused&&(state.connected||state.recoveringSync));
+  const playing=Boolean(!preparing&&(state.playing||state.playPending)&&sameTrack&&audioStatus.state==='playing'&&media&&!media.paused&&(state.connected||state.recoveringSync));
   const hasPosition=Boolean(!preparing&&sameTrack&&media&&media.readyState>=1&&Number.isFinite(media.currentTime));
   webMedia.update({
     track:{id:track.id,title:track.title,artist:track.artist,album:track.album,cover:track.cover},
     playing, connected:state.connected||playing,
     status:sameTrack?audioStatus.state:'',
-    position:hasPosition?media.currentTime:state.elapsed,
+    position:hasPosition?media.currentTime:state.outputElapsed,
     duration:Number(track.duration)||0,
     canSeek:Boolean(state.connected&&hasPosition&&audioStatus.kind==='full'&&(Number(track.duration)||0)>0),
     canNext:canSkipTrack(state),
@@ -1183,13 +1286,26 @@ function updateAndroidMediaState() {
   const sameTrack=audioStatus.currentId===track.id;
   const preparing=Boolean(roomPreparationLabel(state));
   if (audioStatus.currentId && !sameTrack && !preparing) return;
-  const playing=!preparing && (state.connected||state.recoveringSync) && sameTrack && audioStatus.state==='playing' && !audio.audio.paused && state.playing;
+  const status=androidTransportStatus(state,audioStatus.state,audio.audio,{sameTrack,preparing,expired:androidBufferExpired});
+  const playing=status==='playing';
   // Publish after this device starts playback, including starts triggered by the room.
   if (!playing && !androidMediaState) return;
-  const status=playing?'playing':preparing||state.connected&&state.playing&&sameTrack&&['loading','recovering-source'].includes(audioStatus.state)?'buffering':'paused';
+  if (status==='buffering' && androidBufferTimer===null) {
+    // Progress updates do not extend this window. It affects only the
+    // existing output, never the room grace period or permission to play.
+    // For a lost control connection allow one server presence interval.
+    const notificationWindow=state.awaitingSync?30_000:20_000;
+    androidBufferTimer=setTimeout(()=>{
+      androidBufferTimer=null;
+      androidBufferExpired=true;
+      if (state?.awaitingSync) audio?.deferBackgroundResume();
+      if (state && androidMediaState) updateAndroidMediaState();
+    },notificationWindow);
+  } else if (playing || !preparing && (!state.playing || state.localSoloPaused || state.localRoomPaused
+    || state.pausePending || ['blocked','error'].includes(audioStatus.state))) clearAndroidBufferWindow();
   const durationMs=Math.round((Number(track.duration)||0)*1000);
   const hasPosition=!preparing && sameTrack && audio.audio.readyState>=1;
-  const positionMs=Math.min(durationMs, Math.round(Math.max(0, hasPosition?audio.currentTime:state.elapsed)*1000));
+  const positionMs=Math.min(durationMs, Math.round(Math.max(0, hasPosition?audio.currentTime:state.outputElapsed)*1000));
   const data={
     title:String(track.title||'同频').slice(0,160), artist:String(track.artist||'').slice(0,160),
     album:String(track.album||'').slice(0,160), artwork:androidArtworkURL(track.cover), status, durationMs,
@@ -1311,6 +1427,7 @@ function mountMobileShell() {
     onError:report,
   });
   mobileShell.mount($('#app'));
+  protectPlaybackToggle(mobileShell.root.querySelector('.ms-mini-play'), playbackPress);
 }
 async function changePlaylistRefresh(id) {
   const playlist = state.playlists.find(item => item.id === id);
@@ -1372,11 +1489,12 @@ const dialogHeader=(id,title)=>`<div class="dialog-header"><h2 id="${id}-title">
 function openSongVersions(track, { replace = false, candidates = [] } = {}) {
   if (!track || !store || !state?.connected) return;
   if (replace && (inSharedRoom() || state.soloNeedsTakeover)) {
-    notify(state.soloNeedsTakeover ? '请先选择「在这台继续听」。' : '切换音源可在独听中使用。');
+    notify(state.soloNeedsTakeover ? `请先选择「${soloTransferLabel(state.soloFinishedNaturally)}」。` : '切换音源可在独听中使用。');
     return;
   }
   versionSession?.controller.abort();
   const session = { track, replace, candidates, client: store, scope: state.scopeVersion,
+    search: replace ? null : searchSession, queryVersion: searchSession?.version,
     playbackVersion: state.playbackVersion, controller: new AbortController(), options: [] };
   versionSession = session;
   const dialog = openDialog('versions', `${dialogHeader('versions', replace ? '切换音源' : '选择歌曲来源')}
@@ -1416,15 +1534,18 @@ async function chooseSongVersion(button) {
     message.textContent = '当前播放已更新，请返回后重新选择。';
     return;
   }
-  if (state.soloNeedsTakeover) { message.textContent = '请先选择「在这台继续听」。'; return; }
+  if (state.soloNeedsTakeover) { message.textContent = `请先选择「${soloTransferLabel(state.soloFinishedNaturally)}」。`; return; }
   const buttons = [...dialog.querySelectorAll('[data-action="version-choose"]:enabled')];
   buttons.forEach(option => { option.disabled = true; });
   try {
     if (session.replace) await session.client.replaceSoloSource(button.dataset.id, audio?.getStatus().effectiveQuality || 'auto');
     else if (inSharedRoom()) await session.client.addTrack(button.dataset.id);
-    else await playSoloTrack(button.dataset.id);
-    if (versionSession === session && dialog.open) await dismissDialog(dialog);
-    if (!session.replace && $('#search-dialog')?.open) await dismissDialog($('#search-dialog'));
+    else if (!await playSoloTrack(button.dataset.id)) return;
+    if (versionSession !== session || !dialog.open) return;
+    await dismissDialog(dialog);
+    if (session.search && activeSearch(session.search) && session.search.version === session.queryVersion) {
+      await dismissSelectedSearch();
+    }
   } catch (error) {
     if (versionSession === session && dialog.open) message.textContent = error.message || '切换失败，请重试。';
   } finally { buttons.forEach(option => { option.disabled = false; }); }
@@ -1533,6 +1654,24 @@ function renderSearchControls(){
     : global?'搜索网易云音乐和 QQ 音乐的歌曲。':session.playlistId?`仅搜索${searchScopeName(session)}，不会查询平台曲库。`:'仅搜索已导入歌单、收藏和最近播放。';
   $('#search-panel').setAttribute('aria-labelledby',global?'search-scope-global':'search-scope-local');
 }
+// While another song is queued, an unreleased pointer or Space key still
+// belongs to its original button. Compare before glass decorates the DOM.
+function updateSearchRows(session, list, empty, rows) {
+  const previous = session.renderedRows;
+  session.renderedRows = empty ? null : { list, version: session.version, rows };
+  if (empty || previous?.list !== list || previous.version !== session.version
+    || list.childElementCount !== previous.rows.length) {
+    list.innerHTML = empty || rows.join('');
+    return;
+  }
+  rows.forEach((markup, index) => {
+    if (markup === previous.rows[index]) return;
+    const row = list.children[index];
+    if (row) row.outerHTML = markup;
+    else list.insertAdjacentHTML('beforeend', markup);
+  });
+  while (list.childElementCount > rows.length) list.lastElementChild.remove();
+}
 function renderSearchResults(){
   const session=searchSession;if(!session||!activeSearch(session))return;
   if(session.scope==='bilibili'){session.bilibili?.refreshPlaylist();return;}
@@ -1550,19 +1689,24 @@ function renderSearchResults(){
   const rows = groups.flatMap(group => new Set(group.map(track => track.platform)).size > 1 ? [group] : group.map(track => [track]));
   session.versions = new Map(rows.filter(group => group.length > 1).map(group => [group[0].id, group.map(track => track.id)]));
   resultList.setAttribute('aria-busy',String(loading));
-  $('#search-results-label').textContent=global?`${session.platform==='all'?'全平台':platformName(session.platform)} · ${results.length} 首结果`:`${searchScopeName(session)} · ${localTotal} 首${localTotal>80?'，显示前 80 首':''}`;
+  const countLabel = rows.length < results.length
+    ? `${rows.length} 首（合并前 ${results.length} 条）`
+    : `${rows.length} 首结果`;
+  $('#search-results-label').textContent = global
+    ? `${session.platform === 'all' ? '全平台' : platformName(session.platform)} · ${countLabel}`
+    : `${searchScopeName(session)} · ${localTotal} 首${localTotal > 80 ? '，显示前 80 首' : ''}`;
   const failures=session.platforms.filter(p=>p.state==='error');
   const feedback = session.queueError || session.playlistFeedback || session.error;
   const searchFeedback = loading ? '正在搜索歌曲…'
     : global && failures.length ? `${failures.map(p => platformName(p.platform)).join('、')}暂时无法搜索${results.length ? '，以下显示已返回的结果。' : '，请稍后重试。'}`
-    : global && session.phase === 'ready' && !session.roomSheet ? `已找到 ${results.length} 首歌曲${session.addToPlaylist ? '。' : '，完整播放与音质以平台权限为准。'}` : '';
+    : global && rows.length && session.phase === 'ready' && !session.roomSheet ? `已找到 ${rows.length} 首歌曲${session.addToPlaylist ? '。' : '，完整播放与音质以平台权限为准。'}` : '';
   $('#search-feedback').textContent = feedback || searchFeedback;
   let empty='';
   if(loading)empty='<div class="empty-state search-loading">正在查询平台曲库…</div>';
   else if(global&&session.error)empty='<div class="empty-state">这次搜索没有完成。<button class="button outline" data-action="search-retry">重新搜索</button></div>';
   else if(global&&session.phase==='idle')empty='<div class="empty-state">输入歌名或歌手，搜索网易云和 QQ 音乐。<br>也可以按 Enter 立即搜索。</div>';
   else if(!results.length)empty=`<div class="empty-state">${global?'没有找到匹配的歌曲，试试歌名或歌手。':session.query?'没有匹配的歌曲。':'这里还没有歌曲。'}${!global?'<button class="button outline" data-action="search-scope" data-scope="global">去全平台搜索</button>':''}</div>`;
-  resultList.innerHTML=empty||rows.map(([t, ...versions])=>{
+  const markup = empty ? [] : rows.map(([t, ...versions]) => {
     const current=state.currentId===t.id,queued=roomRequestIds(state).includes(t.id);
     const random=isRandomRoom(state);
     const added = session.addToPlaylist ? alreadyAdded.has(t.id) : roomTrackAdded(state,t.id);
@@ -1576,8 +1720,9 @@ function renderSearchResults(){
       title="存到歌单" aria-label="存到歌单：${esc(t.title)}" ${state.connected?'':'disabled'}>${icon('saveTrack')}</button>` : '';
     const sources = versions.length ? `<button type="button" class="button outline version-source-link" data-action="search-versions" data-id="${esc(t.id)}">${new Set([t, ...versions].map(track => track.platform)).size} 个来源</button>` : '';
     return `<div class="search-result"><div class="queue-track"><img class="queue-cover" data-artwork-track="${esc(t.id)}" src="${safeImage(t.cover || neteaseArtworkPath(t.id))}" alt="" width="40" height="40" loading="lazy" referrerpolicy="no-referrer"/><div class="queue-track-info"><strong><span class="song-name">${esc(t.title)}</span>${badge(t.platform)}${trackVipBadge(global ? t : trackById(t.id) || t)}</strong><small>${esc(t.artist)} · ${formatTime(t.duration)}</small>${t.album?`<span class="search-result-album">${esc(t.album)}</span>`:''}${sources}</div></div><div class="solo-search-actions"${solo?' data-solo-search':''}>${solo?`<button class="button outline" type="button" data-action="solo-play" data-id="${esc(t.id)}" aria-label="播放：${esc(t.title)}" ${state.connected?'':'disabled'}>${icon('play')}</button>`:''}${playNext}${saveToPlaylist}<button class="button outline" data-action="${session.addToPlaylist?'playlist-add-track':'add'}" data-id="${esc(t.id)}" aria-label="将${esc(t.title)}（${platformName(t.platform)}）加入${destination}" title="${label}" ${disabled?'disabled':''}>${icon(added?'check':'plus')}<span>${label}</span></button></div></div>`;
-  }).join('');
-  if(focusedResult) {
+  });
+  updateSearchRows(session, resultList, empty, markup);
+  if (focusedResult && !focusedResult.isConnected) {
     const { id, action }=focusedResult.dataset;
     const replacement=[...resultList.querySelectorAll('button')].find(button=>button.dataset.id===id && button.dataset.action===action && !button.disabled);
     (replacement||(session.roomSheet ? $('#search-dialog [data-action="close-dialog"]') : $('#song-search')))?.focus({preventScroll:true});
@@ -1632,9 +1777,13 @@ function openSearch(context){
   const scope=explicit&&context.scope?context.scope:playlist?'local':'global';
   const addToPlaylist = context?.addToPlaylist === true && playlist?.platform === 'custom';
   if (context?.addToPlaylist && !addToPlaylist) return;
+  const trigger = context?.opener || document.activeElement;
+  const opener = trigger?.matches('button, [role="button"], a[href]') ? trigger : null;
+  const openerPage = opener?.closest('.ms-page');
+  const openerView = openerPage?.dataset.view;
   const roomSheet = context?.roomSheet === true && document.body.classList.contains('compact-music-ui');
   const header = roomSheet ? `<div class="dialog-header"><h2 id="search-title">点歌</h2>
-    <button type="button" class="room-search-grip" aria-expanded="false" aria-label="展开搜索面板"></button>
+    <button type="button" class="room-search-grip" data-tp-glass-ignore aria-expanded="false" aria-label="展开搜索面板"></button>
     <button type="button" class="icon-button" data-action="close-dialog" aria-label="关闭" autofocus>${icon('close')}</button></div>`
     : dialogHeader('search', addToPlaylist ? '添加歌曲' : '搜索歌曲');
   let cleanupSheet;
@@ -1670,12 +1819,24 @@ function openSearch(context){
       }
     },
   });
-  searchSession={store,username:state.user.username,playlistId:playlist?.id||null,playlistName:playlist?.name||'',addToPlaylist,roomSheet,cleanupSheet,playlistFeedback:'',queueError:'',scope:scope==='local'?'local':'global',platform:'all',query:'',phase:scope==='local'?'ready':'idle',results:[],platforms:[],error:'',version:0,controller:null,timer:null,renderKey:null,composing:false};
+  searchSession={store,username:state.user.username,playlistId:playlist?.id||null,playlistName:playlist?.name||'',addToPlaylist,roomSheet,cleanupSheet,opener,openerPage,openerView,playlistFeedback:'',queueError:'',scope:scope==='local'?'local':'global',platform:'all',query:'',phase:scope==='local'?'ready':'idle',results:[],platforms:[],error:'',version:0,controller:null,timer:null,renderKey:null,composing:false};
   renderSearchControls();renderSearchResults();
   if (!roomSheet) $('#song-search').focus();
 }
+async function dismissSelectedSearch() {
+  const dialog = $('#search-dialog');
+  if (!androidShell) return dismissDialog(dialog);
+  // WebView dispatches Back asynchronously. An action already on its way to
+  // close search can otherwise reach the root after the committed selection
+  // has closed it, destroying the player. Allow just one such late event.
+  const pending = androidSearchReturn = { until: 0 };
+  await dismissDialog(dialog);
+  // Software composition can take over a second to deliver a native Back
+  // queued while the last frame still showed the search results.
+  if (androidSearchReturn === pending && !dialog.open) pending.until = performance.now() + 2000;
+}
 async function finishRoomSearch(session, title) {
-  if (activeSearch(session)) await dismissDialog($('#search-dialog'));
+  if (activeSearch(session)) await dismissSelectedSearch();
   if (store === session.store) notify(`《${title}》${isRandomRoom(state)?'已加入点歌池':'已点给房间'}`);
 }
 async function addSearchResultToPlaylist(id) {
@@ -1697,6 +1858,7 @@ function openBilibiliTool(mode, id) {
   closeDialogs();
   bilibiliLibrary?.destroy();
   bilibiliLibrary = new BilibiliLibrary(store, { mode, track, silenceMainAudio: () => audio?.silenceForPreview() });
+  return bilibiliLibrary.dialog;
 }
 function openSettings() {
   if (!inSharedRoom()) return;
@@ -1736,6 +1898,16 @@ function refreshQualityDialog(dialog = $('#info-dialog[open]')) {
 }
 function openThemePicker() {
   const current = document.documentElement.dataset.theme;
+  const material = selectedAppearance();
+  const materials = canUseAppearanceOptions() ? `<fieldset class="theme-materials" data-tp-glass-ignore>
+    <legend>界面材质</legend>
+    <label><input type="radio" name="tongpin-material" value="classic" ${material === 'classic' ? 'checked' : ''}>经典</label>
+    <label><input type="radio" name="tongpin-material" value="glass" ${material === 'glass' ? 'checked' : ''}>Liquid Glass</label>
+  </fieldset>
+  <div class="theme-material-fallback" data-tp-glass-ignore>
+    <p role="status">Liquid Glass 暂不可用，当前使用经典材质。</p>
+    <button type="button" class="button ghost" data-theme-retry>重试</button>
+  </div>` : '';
   const options = themes.map(({ id, name }) => `<label class="theme-option" data-theme-swatch="${id}">
     <input type="radio" name="tongpin-theme" value="${id}" ${current === id ? 'checked' : ''}>
     <span class="theme-option-preview" aria-hidden="true">
@@ -1746,12 +1918,21 @@ function openThemePicker() {
     <span class="theme-option-name">${name}</span>
   </label>`).join('');
   const dialog = openDialog('info', `${dialogHeader('info', '外观主题')}
-    <div class="dialog-body"><fieldset class="theme-picker">
-      <legend class="sr-only">配色</legend>
+    <div class="dialog-body theme-appearance-picker">
+      ${materials}
+      <fieldset class="theme-picker" data-tp-glass-ignore>
+      <legend>配色</legend>
       ${options}
     </fieldset></div>`, { slide: 'up' });
-  const picker = dialog.querySelector('.theme-picker');
-  picker.addEventListener('change', event => setTheme(event.target.value));
+  const picker = dialog.querySelector('.theme-appearance-picker');
+  picker.addEventListener('change', event => {
+    if (event.target.name === 'tongpin-theme') setTheme(event.target.value);
+    if (event.target.name === 'tongpin-material') setAppearance(event.target.value);
+  });
+  picker.querySelector('[data-theme-retry]')?.addEventListener('click', () => {
+    picker.querySelector('[name="tongpin-material"]:checked')?.focus({ preventScroll: true });
+    document.dispatchEvent(new Event(appearanceRetry));
+  });
   picker.querySelector('input:checked')?.focus({ preventScroll: true });
 }
 function openFeedbackLocation() {
@@ -1913,29 +2094,54 @@ function stopForUsageExit(){
 if (androidShell) {
   window.TongpinMediaCommand=async (action, positionMs)=>{
     const room=store?.getState();
-    if (!androidMediaState || androidMediaCommandPending || !room?.connected || !room.current || !audio) return;
+    if (!androidMediaState || !room?.current || !audio) return;
+    if (action === 'play') recordMediaCommand('android-media-play', room);
+    if (androidMediaCommandPending && (!['play','pause','seek'].includes(androidMediaCommandPending)
+        || !['pause','seek'].includes(action))) return;
+    if (action === 'play' && (room.playPending || room.pausePending)) return;
+    if (!room.connected) {
+      if (action === 'pause') pauseFromMediaControl();
+      return;
+    }
     if (action!=='next' && roomPreparationLabel(room)) return;
-    androidMediaCommandPending=true;
+    const ownsCommand = !androidMediaCommandPending;
+    if (ownsCommand) androidMediaCommandPending=action;
     try {
       const canRetry=['blocked','error'].includes(audio.getStatus().state);
       if (action==='play' && room.localRoomPaused) await toggleLocalRoomPause();
-      else if (action==='play' && (!room.playing || canRetry)) await playRoom();
-      if (action==='pause' && room.playing && !room.localRoomPaused) await store.togglePlay();
+      else if (action==='play' && (room.localSoloPaused || !room.playing || canRetry)) await playRoom();
+      if (action==='pause') await pauseFromMediaControl();
       if (action==='next' && canSkipTrack(room)) await voteRoom();
       if (action==='previous' && room.playbackScope==='solo') await previousSoloTrack();
       if (action==='seek' && Number.isFinite(positionMs) && positionMs>=0) await store.seek(positionMs/1000);
     } catch (error) { report(error); }
-    finally { androidMediaCommandPending=false; }
+    finally { if (ownsCommand) androidMediaCommandPending=false; }
   };
   window.addEventListener('pagehide', () => { clearAndroidMediaState(); clearWebMediaState(); });
   // The topmost dialog follows its opening order, which can differ from DOM order.
   const openDialogs = new Set();
+  const clearSearchReturn = () => { androidSearchReturn = null; };
+  document.addEventListener('pointerdown', clearSearchReturn, true);
+  document.addEventListener('keydown', clearSearchReturn, true);
+  document.addEventListener('visibilitychange', clearSearchReturn);
   document.addEventListener('beforetoggle', event => {
     if (!(event.target instanceof HTMLDialogElement)) return;
     openDialogs.delete(event.target);
-    if (event.newState === 'open') openDialogs.add(event.target);
+    if (event.newState === 'open') {
+      clearSearchReturn();
+      openDialogs.add(event.target);
+    }
   }, true);
   window.addEventListener('tongpin:back', event => {
+    const justSelected = androidSearchReturn && performance.now() < androidSearchReturn.until;
+    clearSearchReturn();
+    // Android dispatches on window itself. In WebView an earlier window
+    // listener can run before a later capture listener at that same target.
+    // Let a mounted menu consume Back before changing its underlying page.
+    if (!document.dispatchEvent(new Event('tongpin:dismiss-track-menu', { cancelable: true }))) {
+      event.preventDefault();
+      return;
+    }
     let dialog;
     for (const candidate of openDialogs) {
       if (candidate.isConnected && candidate.open) dialog = candidate;
@@ -1948,12 +2154,22 @@ if (androidShell) {
       else if (dialog.id === 'playback-settings-screen') playbackSettingsScreen.back();
       else void dismissDialog(dialog);
     } else if (mobileShell?.goBack()) event.preventDefault();
+    else if (justSelected && store && state?.user && !usageExiting) {
+      event.preventDefault();
+      notify('搜索已收起，再按一次返回可离开同频。');
+    }
   });
 }
 
 document.addEventListener('click',async event=>{
   if(event.target.closest('[data-offline-library]')){openDeviceMusic();return;}
-  const button=event.target.closest('button[data-action]');if(!button||button.disabled||!store)return;const{action,id}=button.dataset;const key=`${action}:${id||''}`;if(busy.has(key))return;
+  const button=event.target.closest('button[data-action]');
+  if(!button||button.disabled||!store)return;
+  const {action,id}=button.dataset;
+  const key=`${action}:${id||''}`;
+  // A → B → A is an intentional return to A, not a repeated tap on A.
+  const reselect = action === 'solo-play' && soloPlayIntent && soloPlayIntent.id !== id;
+  if(busy.has(key) && !reselect)return;
   if(action==='bug-feedback'){void submitPlaybackFeedback(button);return;}
   if(action==='feedback-location'){openFeedbackLocation();return;}
   if(action==='usage'){closeDialogs();await showUsageConsent({review:true});return;}
@@ -2017,7 +2233,15 @@ document.addEventListener('click',async event=>{
   busy.add(key);button.setAttribute('aria-busy','true');
   try{
     if(action==='play')await playRoom();
-    else if(action==='solo-play'){await playSoloTrack(id);if(button.closest('#search-dialog'))closeDialogs();}
+    else if(action==='solo-play'){
+      // Playback can replace the selected row. Close only the
+      // search that originated the committed choice, never a newer query.
+      const session = button.closest('#search-dialog') && searchSession;
+      const queryVersion = session?.version;
+      const selected = await playSoloTrack(id);
+      if (selected && session && activeSearch(session) && queryVersion === session.version
+        && !document.querySelector('dialog[open]:not(#search-dialog)')) await dismissSelectedSearch();
+    }
     else if(action==='solo-add')await addTrackToRoom(id);
     else if(action==='solo-next')await playNextSolo(id);
     else if(action==='clear-solo-queue'){
@@ -2147,7 +2371,10 @@ document.addEventListener('submit',async event=>{
     if(form.id==='login-form'){
       $('#login-error').textContent='';
       button.textContent='正在进入…';
-      await startupRequest('/api/login?space=solo', { method: 'POST', body: { username: $('#username').value.trim() } }, 10000);
+      const username = form.elements.username.value.trim();
+      const password = form.elements.password?.value;
+      const credentials = password ? { username, password } : { username };
+      await startupRequest('/api/login?space=solo', { method: 'POST', body: credentials }, 10000);
       clearSessionVolume();
       if (androidShell) await openAndroidRoom(); else await openBrowserRoom();
     }
@@ -2238,7 +2465,52 @@ document.querySelectorAll('dialog').forEach(dialog=>dialog.addEventListener('cli
   if(dialog===lyricsPage.dialog)lyricsPage.dismiss();
   else void dismissDialog(dialog);
 }));
-$('#search-dialog')?.addEventListener('close',()=>{if(!$('#search-dialog').open)cancelSearch();});
+const searchDialog = $('#search-dialog');
+// A touch can be hit-tested again after a different tab has reordered
+// local favorites. Never let a replacement row inherit that tap.
+let searchTouch;
+searchDialog?.addEventListener('pointerdown', event => {
+  if (!event.isPrimary) return;
+  searchTouch = event.pointerType === 'touch' && event.target.closest('#search-results')
+    ? { id: event.pointerId, button: event.target.closest('button[data-action]') } : null;
+}, true);
+searchDialog?.addEventListener('pointercancel', event => {
+  if (event.pointerId === searchTouch?.id) searchTouch = null;
+}, true);
+searchDialog?.addEventListener('click', event => {
+  if (!searchTouch || !event.detail || (event.pointerType && event.pointerId !== searchTouch.id)) return;
+  const { button } = searchTouch;
+  searchTouch = null;
+  if (event.target.closest('button[data-action]') !== button) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+}, true);
+searchDialog?.addEventListener('close', () => {
+  searchTouch = null;
+  if (searchDialog.open) return;
+  const session = searchSession;
+  cancelSearch();
+  const active = document.activeElement;
+  if (!session || document.querySelector('dialog[open]') || (active !== document.body && !searchDialog.contains(active))) return;
+  const { opener, openerPage, openerView, addToPlaylist, playlistId } = session;
+  let target = opener?.isConnected ? opener : null;
+  // Queue changes can re-render the home or collection while search owns focus.
+  if (!target && openerPage?.isConnected && openerPage.dataset.view === openerView && opener?.dataset.msAction) {
+    target = [...openerPage.querySelectorAll(`[data-ms-action="${CSS.escape(opener.dataset.msAction)}"]`)].find(button =>
+      !button.disabled && button.dataset.msSearchScope === opener.dataset.msSearchScope
+      && button.dataset.msPlaylistId === opener.dataset.msPlaylistId
+      && button.hasAttribute('data-ms-add-to-playlist') === opener.hasAttribute('data-ms-add-to-playlist'));
+  }
+  if (!target && addToPlaylist && playlistId) target = $(`[data-ms-add-to-playlist][data-ms-playlist-id="${CSS.escape(playlistId)}"]`);
+  target?.focus({ preventScroll: true });
+});
+searchDialog?.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented || !event.target.matches('input[type="search"]')) return;
+  // The native search input can consume Escape before the modal can close.
+  event.preventDefault();
+  void dismissDialog(searchDialog);
+});
 document.addEventListener('keydown', event => {
   const tab = event.target.closest('[role="tab"][data-action="search-scope"]');
   if (!tab || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
@@ -2252,15 +2524,30 @@ document.addEventListener('keydown', event => {
 });
 document.addEventListener('load', event => {
   const image = event.target;
-  if (!(image instanceof HTMLImageElement) || !image.matches('.listening-platform-photo > img')) return;
+  if (!(image instanceof HTMLImageElement)) return;
+  const feature = image.matches('.tg-feature-art > img');
+  if (!feature && !image.matches('.listening-platform-photo > img')) return;
   const id = image.dataset.artworkTrack;
   const path = store && id ? appPath(store.playbackPath(`/api/artwork?trackId=${encodeURIComponent(id)}`)) : '';
-  void applyHomeCoverContrast(image, path);
+  if (feature) void applyHomeFeaturePalette(image, path);
+  else void applyHomeCoverContrast(image, path);
 }, true);
 window.addEventListener('resize', () => refreshHomeCoverContrast(document));
+// The fallback itself must decode with the network off. A missing src with
+// a CSS background still draws a broken-image badge in some WebViews.
+const offlineRecord = 'data:image/svg+xml,' + encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+  + '<rect width="64" height="64" fill="#869299" fill-opacity=".13"/>'
+  + '<circle cx="32" cy="32" r="26" fill="#24282c"/><circle cx="32" cy="32" r="20" stroke="#42474d" fill="none"/>'
+  + '<circle cx="32" cy="32" r="10" fill="#e67f55"/><circle cx="32" cy="32" r="2" fill="#fff9ec"/></svg>');
 document.addEventListener('error', event => {
   const image = event.target;
-  if (!(image instanceof HTMLImageElement) || image.matches('.lp-art') || image.closest('.platform-auth-dialog') || image.src === appURL('assets/favicon.svg')) return;
+  // Both layers belong to the immersive player's scoped artwork retry.
+  if (!(image instanceof HTMLImageElement) || image.matches('.lp-art, .lp-art-haze') || image.closest('.platform-auth-dialog') || image.src === offlineRecord) return;
+  if (image.src === appURL('assets/favicon.svg')) {
+    if (image.hasAttribute('data-artwork-track')) image.src = offlineRecord;
+    return;
+  }
   if (image.parentElement?.classList.contains('listening-platform-photo')) {
     image.parentElement.hidden = true;
     image.closest('.listening-platform-card')?.removeAttribute('data-has-cover');

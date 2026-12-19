@@ -138,6 +138,29 @@ test('LAN WebViews without randomUUID still persist and synchronize listening ba
   } finally { Object.defineProperty(globalThis, 'crypto', descriptor); }
 });
 
+test('a page leaving skips reading listening stats but still uploads queued playback', async () => {
+  const requests = [];
+  const client = new AccountListeningTime({ storage: new Storage(), now: () => TIME,
+    request: async (_path, options) => {
+      requests.push(options);
+      return { username: '甲', totalSeconds: options.method === 'POST' && options.body.intervals.length ? 1 : 0 };
+    },
+  });
+  client.setUser('甲');
+  await client.sync({ force: true });
+  await client.sync({ force: true, keepalive: true });
+  assert.equal(requests.length, 1);
+
+  await client.sync({ force: true });
+  assert.equal(requests[1].method, undefined);
+
+  client.record(1);
+  await client.sync({ force: true, keepalive: true });
+  assert.equal(requests[2].method, 'POST');
+  assert.equal(requests[2].keepalive, true);
+  assert.equal(client.totalSeconds, 1);
+});
+
 test('idle account intervals are compacted without a new playback report and sparse reports commit once', async t => {
   const f = fixture(t);
   await recordAccountListening(f.DB, '甲', normalizeListeningReport({ intervals: [] }, TIME));
