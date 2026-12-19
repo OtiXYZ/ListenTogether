@@ -3136,3 +3136,52 @@ test('a source request lost during a room outage can resume once on a confirmed,
     });
   }
 });
+
+test('a room seek can learn the target range after normal playback has already resumed', async t => {
+  for (const cause of ['progress', 'timeupdate', 'expired', 'clock', 'hidden', 'new-intent', 'wrong-landing', 'local-pause', 'unbuffered']) {
+    await t.test(cause, async t => {
+      const client = new FakeClient({ playing: true, connected: true, clockTrusted: true, joinedRoomId: 'room', playbackVersion: 1 });
+      const audio = new FakeAudio();
+      const visibilityTarget = new EventTarget();
+      let end = 28, now = 0;
+      audio.buffered = { length: 1, start: () => 0, end: () => end };
+      audio.readyState = 4;
+      const player = new AudioPlayer(client, { audio, storage: null, syncInterval: 0, visibilityTarget, monotonicNow: () => now });
+      t.after(() => player.destroy());
+      await flush();
+      client.emit({ playbackVersion: 2, expectedPosition: 53 });
+      audio.seeking = true;
+      audio.readyState = 1;
+      audio.dispatchEvent(new Event('seeking'));
+      audio.dispatchEvent(new Event('waiting'));
+      now = 2680;
+      client.state.expectedPosition = 55.68;
+      audio.seeking = false;
+      audio.readyState = 4;
+      end = 54.8;
+      if (cause === 'wrong-landing') audio.currentTime += .8;
+      for (const event of ['seeked', 'canplay', 'playing']) audio.dispatchEvent(new Event(event));
+      now += 110;
+      audio.currentTime += .11;
+      client.emit({ expectedPosition: 55.79 });
+      assert.equal(player.getStatus().state, 'playing');
+      assert.equal(audio.volume, .4);
+      now += cause === 'expired' ? 780 : 240;
+      audio.currentTime += .24;
+      client.state.expectedPosition = 53 + now / 1000;
+      if (cause !== 'unbuffered') end = 90;
+      if (cause === 'clock') client.state.clockTrusted = false;
+      if (cause === 'hidden') visibilityTarget.hidden = true;
+      if (cause === 'new-intent') client.emit({ playbackVersion: 3, expectedPosition: 18 });
+      if (cause === 'local-pause') client.emit({ localRoomPaused: true });
+      const previous = audio.currentTime;
+      audio.dispatchEvent(new Event(cause === 'timeupdate' ? 'timeupdate' : 'progress'));
+      const expected = ['progress', 'timeupdate'].includes(cause) ? client.state.expectedPosition : previous;
+      assert.equal(audio.currentTime, expected);
+      now += 100;
+      client.state.expectedPosition += .1;
+      audio.dispatchEvent(new Event('progress'));
+      assert.equal(audio.currentTime, expected, 'do not chase every progress event');
+    });
+  }
+});

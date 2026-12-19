@@ -286,7 +286,7 @@ export class AudioPlayer {
       timeupdate: () => this._observeTime(),
       progress: () => {
         // WebKit sometimes reports seeked before receiving the target bytes.
-        if (this._seekWait && this._intentSeek && !this.audio.seeking) this._settleSeek();
+        if (this._intentSeek && (this._seekWait || this._intentSeek.awaitingRange) && !this.audio.seeking) this._settleSeek();
         // Before metadata, Chrome may download for over 12s at 144 kb/s
         // while reporting zero buffered ranges. Only credit this very load.
         const sample = this._stallSample;
@@ -737,10 +737,8 @@ export class AudioPlayer {
 
   _observeTime() {
     if (!this._currentId) return;
-    if (this._seekWait?.suppressUntil) {
-      if (this._intentSeek) this._settleSeek();
-      if (!this._waitingForSeek()) this._endSeekWait();
-    }
+    if (this._intentSeek?.awaitingRange || (this._seekWait?.suppressUntil && this._intentSeek)) this._settleSeek();
+    if (this._seekWait?.suppressUntil && !this._waitingForSeek()) this._endSeekWait();
     const state = this._readPlaybackState();
     const active = this._kind === 'full' && this.audio.readyState >= 1 && Boolean(this._url)
       && (state.connected !== false || this._canHoldRoomAudio(state)) && ['playing', 'paused', 'ready'].includes(this._status.state);
@@ -1606,12 +1604,22 @@ export class AudioPlayer {
     if (seek.key !== this._timelineKey(state) || seek.generation !== this._generation || seek.media !== this.audio
       || !state.playing || state.localRoomPaused || state.connected === false || state.scopeChanging
       || state.transition || this._sourceRecovery || this._destroyed) return;
-    if (this._seekWait === seek && bufferedAhead(this.audio, this.client.getExpectedPosition()) < .25) return;
+    // Chromium can resume at the original landing before it reports the
+    // bytes at the moving room position. Retain just that observation, not
+    // the loading state or the volume guard. Never extend the wait window.
+    if (seek.awaitingRange && this._monotonicNow() - seek.landedAt > MAX_SEEK_RANGE_WAIT_MS) {
+      this._intentSeek = null;
+      return;
+    }
+    if ((this._seekWait === seek || seek.awaitingRange) && bufferedAhead(this.audio, this.client.getExpectedPosition()) < .25) {
+      if (state.joinedRoomId && seek.landedAt != null && seek.landedAt - seek.now > 2000) seek.awaitingRange = true;
+      return;
+    }
     this._intentSeek = null;
     // On a fresh room source, metadata can arrive before any buffered
     // ranges. Use the completed seek to check the actual landing and the
     // moving, trusted room clock before learning the decoder startup cost.
-    if (this._buffering || this._seekWait === seek || seek.metadataStart) this._correctDrift(false, seek);
+    if (this._buffering || this._seekWait === seek || seek.metadataStart || seek.awaitingRange) this._correctDrift(false, seek);
   }
 
   _resumingRoomOutput(state, target) {
