@@ -251,7 +251,7 @@ export class PlaybackDrift {
       // can arrive separately. Keep the original landing as the reference.
       // If seeked arrived early and the clock stayed at the original
       // target, the usual direct check still applies when data arrives.
-      const reported = completedSeek.suppressUntil === 'drain' && completedSeek.landedAt != null
+      const reported = (completedSeek.suppressUntil === 'drain' || completedSeek.awaitingRange) && completedSeek.landedAt != null
         && now - completedSeek.landedAt <= MAX_SEEK_RANGE_WAIT_MS;
       const landed = reported ? completedSeek.landed : actual;
       const age = reported ? (now - completedSeek.landedAt) / 1000 : 0;
