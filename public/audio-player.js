@@ -243,6 +243,7 @@ export class AudioPlayer {
     this._roomStart = null;
     this._startTimeout = Math.min(10_000, Math.max(1, Number(startTimeout) || 10_000));
     this._sourceRecovery = null;
+    this._resumeSourceOnSync = null;
     this._sourceRecoveryUsed = false;
     this._ending = false;
     this._destroyed = false;
@@ -1238,6 +1239,12 @@ export class AudioPlayer {
     else this.audio.volume = this._seekWait?.suppressUntil ? 0 : normalizedVolume(volume, this._loudnessDb, this._normalizeLoudness);
     this.audio.muted = muted;
     const connected = state.connected !== false;
+    const pending = this._resumeSourceOnSync || this._sourceRecovery;
+    if (pending?.resumeKey && (!state.playing || state.localRoomPaused || state.scopeChanging
+      || state.transition || state.startInMs || pending.resumeKey !== this._timelineKey(state))) {
+      pending.resumeKey = null;
+      this._resumeSourceOnSync = null;
+    }
     if (!connected || state.localRoomPaused || !state.playing) {
       this._intentSeek = null;
       // A native pause may not stop output synchronously. Keep this one
@@ -1332,6 +1339,17 @@ export class AudioPlayer {
       } else this._loadTrack(state.currentId, nextSource);
       return;
     }
+    if (reconnected && this._resumeSourceOnSync) {
+      // A transport outage may have cancelled both the room read and the
+      // source refresh. Spend one new request only after room confirmation.
+      // Keep the used-recovery flag so flapping cannot start a retry loop.
+      const { quality } = this._resumeSourceOnSync;
+      this._resumeSourceOnSync = null;
+      ++this._generation;
+      this._reportDiagnostic('source-recovery', { action: 'room-restored', requestedQuality: quality });
+      void this._loadTrack(state.currentId, null, quality, { fresh: true });
+      return;
+    }
     if (state.currentId && !this._loading && sharingChanged) {
       const needsCompleteSource = this._kind === 'client-check' || [
         'AUDIO_UNAVAILABLE', 'FULL_AUDIO_REQUIRED', 'PUBLIC_AUDIO_UNAVAILABLE',
@@ -1409,7 +1427,8 @@ export class AudioPlayer {
     this._serverFallbackReason = this._publicOuter ? '正在验证网易云公开外链的完整时长，音质参数未提供。' : publicReason(resolved.fallbackReason) || null;
   }
 
-  async _loadTrack(trackId, nextSource = null, quality = this._startingQuality(trackId, this._codecFallback), recovery = null) {
+  async _loadTrack(trackId, nextSource = null, quality = this._startingQuality(trackId, this._codecFallback), { recovery = null, fresh = recovery?.fresh } = {}) {
+    this._resumeSourceOnSync = null;
     this._qualityChange = null;
     const generation = this._generation;
     this._abort?.abort();
@@ -1428,7 +1447,7 @@ export class AudioPlayer {
     const preferred = this._effectiveQuality();
     const fallback = !recovery && this.usesWeakNetwork() && quality === 'standard' && preferred !== quality;
     const operation = nextSource ? Promise.resolve(nextSource)
-      : this.client.resolveTrack(trackId, { signal, quality, ...(recovery?.fresh ? { fresh: true } : {}) });
+      : this.client.resolveTrack(trackId, { signal, quality, ...(fresh ? { fresh: true } : {}) });
     this._loading = operation;
     try {
       const resolved = await operation;
@@ -1966,7 +1985,9 @@ export class AudioPlayer {
     this._setStatus('recovering-source', output
       ? { code: error.code, message: '正在恢复本机音频输出…' }
       : { message: '正在恢复这首歌的音源…', retryPending: delay > 0 });
-    const recovery = { fresh, scope: state.scopeVersion };
+    const canResume = ['stall', 'download', 'resolve'].includes(stage) && state.playing
+      && !state.localRoomPaused && !state.transition && !state.startInMs;
+    const recovery = { fresh, scope: state.scopeVersion, quality, resumeKey: canResume ? this._timelineKey(state) : null };
     const current = () => this._sourceRecovery === recovery && generation === this._generation
       && this._readPlaybackState().currentId === trackId && this._readPlaybackState().scopeVersion === recovery.scope;
     this._sourceRecovery = recovery;
@@ -1985,10 +2006,10 @@ export class AudioPlayer {
       recovery.retry = setTimeout(() => {
         if (!current()) return;
         this._setStatus('recovering-source', { message: '正在恢复这首歌的音源…' });
-        if (current()) void this._loadTrack(trackId, null, quality, recovery);
+        if (current()) void this._loadTrack(trackId, null, quality, { recovery });
       }, delay);
       recovery.retry?.unref?.();
-    } else void this._loadTrack(trackId, null, quality, recovery);
+    } else void this._loadTrack(trackId, null, quality, { recovery });
     return true;
   }
 
@@ -2039,8 +2060,17 @@ export class AudioPlayer {
 
   _fail(error, extra = {}) {
     if (this._status.state === 'error') return;
-    this._finishSourceRecovery();
     const { resolveStage, platformLogin, requestedQuality } = error?.playback ?? {};
+    const recovery = this._sourceRecovery;
+    const state = this._readPlaybackState();
+    // Only a lost resolver *during* a confirmed outage is eligible. Never
+    // retry a decoder/permission failure on a subsequent unrelated reconnect.
+    if (recovery?.resumeKey && !this._url && state.connected === false
+      && recovery.resumeKey === this._timelineKey(state) && !platformLogin
+      && ['NETWORK_ERROR', 'SOURCE_RECOVERY_TIMEOUT'].includes(error?.code)) {
+      this._resumeSourceOnSync = { resumeKey: recovery.resumeKey, quality: recovery.quality };
+    }
+    this._finishSourceRecovery();
     this._reportDiagnostic('media-error', {
       code: error?.code, status: error?.status, mediaErrorCode: this.audio.error?.code,
       resolveStage, platformLogin,
@@ -2067,6 +2097,7 @@ export class AudioPlayer {
 
   destroy() {
     this._destroyed = true;
+    this._resumeSourceOnSync = null;
     this._finishSourceRecovery();
     this._clearScheduledStart();
     this._discardNext();
