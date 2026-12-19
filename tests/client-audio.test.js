@@ -3253,3 +3253,64 @@ test('a room seek can learn the target range after normal playback has already r
     });
   }
 });
+
+test('a failed source waiting on room confirmation can be cancelled and followed explicitly', async t => {
+  for (const mode of ['stay', 'follow', 'offline-release', 'new-version', 'pause-room', 'leave', 'denied', 'healthy']) {
+    await t.test(mode, async t => {
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const client = new FakeClient({ playing: true, connected: true, playbackVersion: 2, scopeVersion: 7, queue: [] });
+      const audio = new FakeAudio();
+      const requests = [];
+      let reject, now = 0, shown;
+      if (mode === 'healthy') client.refresh = async () => client.getState();
+      client.resolve = async (id, options) => {
+        requests.push({ id, ...options });
+        if (requests.length === 2) return new Promise((_, fail) => { reject = fail; });
+        return { url: 'https://m10.music.126.net/load-' + requests.length + '.mp3', kind: 'full' };
+      };
+      const player = new AudioPlayer(client, { audio, storage: null, syncInterval: 0, monotonicNow: () => now,
+        onStatus: info => { shown = info; } });
+      t.after(() => player.destroy());
+      await flush();
+      audio.readyState = 0;
+      audio.currentTime = 0;
+      audio.dispatchEvent(new Event('waiting'));
+      player._checkStall();
+      now += 5100;
+      player._checkStall();
+      await flush();
+      if (mode !== 'healthy') client.emit({ connected: false, recoveringSync: true, awaitingSync: true });
+      if (mode === 'denied') reject(Object.assign(new Error('denied'), { status: 403, code: 'NETWORK_ERROR' }));
+      else t.mock.timers.tick(9001);
+      await flush();
+      assert.equal(requests.length, 2);
+      assert.equal(shown.state, 'error');
+      const eligible = mode !== 'denied' && mode !== 'healthy';
+      assert.equal(Boolean(shown.pendingSourceResume), eligible);
+      if (mode === 'healthy') client.emit({ connected: false, awaitingSync: true });
+      client.emit({ localRoomPaused: true });
+      assert.equal(Boolean(shown.pendingSourceResume), false);
+      if (mode === 'offline-release') client.emit({ localRoomPaused: false });
+      audio.readyState = 4;
+      const change = mode === 'pause-room' ? { playing: false, playbackVersion: 3 }
+        : mode === 'new-version' ? { playbackVersion: 3 }
+        : mode === 'leave' ? { current: null, currentId: null, scopeVersion: 8, playing: false } : {};
+      client.emit({ connected: true, recoveringSync: false, awaitingSync: false, expectedPosition: 35, ...change });
+      await flush();
+      assert.equal(requests.length, 2, 'reconnecting cannot undo a local pause');
+      assert.ok(audio.paused);
+      client.emit({ connected: false, awaitingSync: true });
+      client.emit({ connected: true, awaitingSync: false });
+      assert.equal(requests.length, 2);
+      if (mode !== 'stay') client.emit({ localRoomPaused: false, expectedPosition: 43 });
+      await flush();
+      assert.equal(requests.length, mode === 'follow' ? 3 : 2);
+      if (mode === 'follow') {
+        assert.equal(requests[2].fresh, true);
+        assert.equal(audio.currentTime, 43);
+        assert.equal(audio.paused, false);
+      } else assert.ok(audio.paused);
+      assert.ok(client.calls.every(([action]) => action === 'resolve'));
+    });
+  }
+});

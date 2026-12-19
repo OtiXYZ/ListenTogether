@@ -490,7 +490,13 @@ export class AudioPlayer {
   _waitForForeground() {
     this._setStatus('blocked', { code: 'AWAITING_FOREGROUND', message: '断网较久，打开同频或按系统播放键继续。' });
   }
-  getStatus() { return { ...this._status, pendingStart: Boolean(this._roomStart), quality: this._status.quality ? { ...this._status.quality } : null, qualityOptions: this.getQualityOptions(), loudnessNormalization: this._normalizeLoudness, loudnessGainDb: this._loudnessDb }; }
+  getStatus() {
+    const pending = this._resumeSourceOnSync;
+    return { ...this._status, pendingStart: Boolean(this._roomStart),
+      ...(pending && !pending.manualOnly && this._status.state === 'error' ? { pendingSourceResume: true } : {}),
+      quality: this._status.quality ? { ...this._status.quality } : null, qualityOptions: this.getQualityOptions(),
+      loudnessNormalization: this._normalizeLoudness, loudnessGainDb: this._loudnessDb };
+  }
 
   /** Temporarily silence local output while keeping the playback timeline running. */
   silenceForPreview() {
@@ -1237,11 +1243,21 @@ export class AudioPlayer {
     else this.audio.volume = this._seekWait?.suppressUntil ? 0 : normalizedVolume(volume, this._loudnessDb, this._normalizeLoudness);
     this.audio.muted = muted;
     const connected = state.connected !== false;
-    const pending = this._resumeSourceOnSync || this._sourceRecovery;
-    if (pending?.resumeKey && (!state.playing || state.localRoomPaused || state.scopeChanging
-      || (!connected && state.awaitingSync === false) || state.transition || state.startInMs || pending.resumeKey !== this._timelineKey(state))) {
+    const resume = this._resumeSourceOnSync;
+    const pending = resume || this._sourceRecovery;
+    // A cancelled retry may only be spent by an explicit, online follow.
+    // Reconnecting, even repeatedly, must leave this device silent.
+    const cancel = resume && !connected && state.awaitingSync && state.localRoomPaused;
+    const follow = resume?.manualOnly && connected && this._wasLocallyPaused && !state.localRoomPaused;
+    if (pending?.resumeKey && (!state.playing || state.scopeChanging || state.transition || state.startInMs
+      || (!connected && state.awaitingSync === false) || pending.resumeKey !== this._timelineKey(state)
+      || (state.localRoomPaused && !resume?.manualOnly && !cancel)
+      || (resume?.manualOnly && !state.localRoomPaused && !follow))) {
       pending.resumeKey = null;
-      this._resumeSourceOnSync = null;
+      this._clearSourceResume();
+    } else if (cancel && !resume.manualOnly) {
+      resume.manualOnly = true;
+      this._onStatus?.(this.getStatus());
     }
     if (!connected || state.localRoomPaused || !state.playing) {
       this._intentSeek = null;
@@ -1337,14 +1353,14 @@ export class AudioPlayer {
       } else this._loadTrack(state.currentId, nextSource);
       return;
     }
-    if (reconnected && this._resumeSourceOnSync) {
+    if (this._resumeSourceOnSync && (follow || (reconnected && !this._resumeSourceOnSync.manualOnly))) {
       // A transport outage may have cancelled both the room read and the
       // source refresh. Spend one new request only after room confirmation.
       // Keep the used-recovery flag so flapping cannot start a retry loop.
       const { quality } = this._resumeSourceOnSync;
       this._resumeSourceOnSync = null;
       ++this._generation;
-      this._reportDiagnostic('source-recovery', { action: 'room-restored', requestedQuality: quality });
+      this._reportDiagnostic('source-recovery', { action: follow ? 'follow-room' : 'room-restored', requestedQuality: quality });
       void this._loadTrack(state.currentId, null, quality, { fresh: true });
       return;
     }
@@ -2066,6 +2082,12 @@ export class AudioPlayer {
     this._fail(error);
   }
 
+  _clearSourceResume() {
+    if (!this._resumeSourceOnSync) return;
+    this._resumeSourceOnSync = null;
+    if (this._status.state === 'error') this._onStatus?.(this.getStatus());
+  }
+
   async _checkSourceOutage(pending) {
     // A source can time out before the room heartbeat observes the same
     // interruption. Reuse one bounded read. A healthy reply, cancellation or
@@ -2074,7 +2096,7 @@ export class AudioPlayer {
       const room = await this.client.refresh();
       if (room?.connected === false && room.awaitingSync === true) return;
     } catch { /* No confirmed room outage. Leave retry to the listener. */ }
-    if (this._resumeSourceOnSync === pending) this._resumeSourceOnSync = null;
+    if (this._resumeSourceOnSync === pending) this._clearSourceResume();
   }
 
   _fail(error, extra = {}) {

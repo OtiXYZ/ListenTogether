@@ -308,3 +308,19 @@ test('a manual transfer labels replay only for a known natural end', () => {
   assert.equal(playbackControl({ ...ended, connected: false }).disabled, true);
   assert.equal(playbackControl({ ...ended, soloNeedsTakeover: false }).label, '播放');
 });
+
+test('a pending source retry has one local cancel action even after the sync grace ends', () => {
+  const state = { playbackScope: 'room', playing: true, currentId: 'a', connected: false, awaitingSync: true };
+  const status = { state: 'error', code: 'SOURCE_RECOVERY_TIMEOUT', currentId: 'a', pendingSourceResume: true };
+  for (const recoveringSync of [true, false]) {
+    const offline = { ...state, recoveringSync };
+    assert.deepEqual(playbackControl(offline, status), { label: '取消自动接续', showPause: true, disabled: false });
+    assert.match(playbackNotice(offline, status), /点暂停取消/);
+    assert.equal(playbackNotice(offline, status, true), '待自动接续');
+  }
+  for (const canceled of [{ awaitingSync: false }, { localRoomPaused: true }, { currentId: 'b' }, { playing: false }]) {
+    assert.equal(playbackControl({ ...state, ...canceled }, status).disabled, true);
+  }
+  assert.equal(playbackControl(state, { ...status, pendingSourceResume: false }).disabled, true);
+  assert.equal(playbackControl({ ...state, connected: true, awaitingSync: false }, status).label, '重试播放');
+});
