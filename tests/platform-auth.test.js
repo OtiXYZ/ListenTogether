@@ -1332,3 +1332,114 @@ test('a manual NetEase status check explains the wait and cannot confirm a cance
     });
   }
 });
+
+test('web verification is offered on a capable browser and only submits a human result for the selected scan', async () => {
+  const sent = [];
+  let tokens = 0;
+  const manager = new PlatformAuthSession({
+    ...fakeTimers(), clock: () => 1000,
+    deviceToken: async () => `browser-device-test-${++tokens}`,
+    challenge: async () => 'human-test-response',
+    request: async (path, options) => {
+      if (path === '/api/music-accounts') return { ...accounts(), neteaseWebQR: true, requiresBrowserContext: { netease: false } };
+      sent.push(options.body);
+      if (path.endsWith('/login')) return flow('web');
+      if (path.endsWith('/poll')) return options.body.secureCaptcha
+        ? { state: 'authorized' }
+        : { state: 'verification_required', captchaId: 'a'.repeat(32) };
+      return {};
+    },
+  });
+  await manager.open();
+  const card = () => PlatformAuth.prototype.card('netease', manager.getState());
+  assert.match(card(), /免插件扫码连接/);
+  assert.match(card(), /data-pa-action="standard-scan"/);
+  assert.doesNotMatch(PlatformAuth.prototype.card('qq', manager.getState()), /免插件|standard-scan/);
+  await manager.start('netease');
+  assert.doesNotMatch(card(), /standard-scan|browser-connect/);
+  await manager.poll('netease');
+  assert.match(card(), /开始安全验证/);
+  assert.equal(manager.getState().accounts.netease.connected, false);
+  await manager.beginChallenge('netease');
+  assert.equal(manager.getState().accounts.netease.connected, true);
+  assert.deepEqual(sent, [
+    { webQR: true, ydDeviceToken: 'browser-device-test-1' },
+    { flowId: 'web', ydDeviceToken: 'browser-device-test-2' },
+    { flowId: 'web', ydDeviceToken: 'browser-device-test-3', secureCaptcha: 'human-test-response' },
+  ]);
+  assert.doesNotMatch(JSON.stringify(manager.getState()), /human-test-response|browser-device-test/);
+  await manager.destroy();
+});
+
+test('an unavailable device SDK leaves the ordinary scan usable without another SDK call', async () => {
+  const sent = [];
+  let attempts = 0;
+  const manager = new PlatformAuthSession({
+    ...fakeTimers(), clock: () => 1000,
+    deviceToken: async () => { attempts++; throw new Error('组件加载失败'); },
+    request: async (path, options) => {
+      if (path === '/api/music-accounts') return { ...accounts(), neteaseWebQR: true, requiresBrowserContext: { netease: false } };
+      sent.push(options.body);
+      return path.endsWith('/login') ? flow('standard') : { state: 'waiting' };
+    },
+  });
+  await manager.open();
+  await manager.start('netease');
+  assert.equal(manager.getState().flows.netease.state, 'error');
+  assert.match(PlatformAuth.prototype.card('netease', manager.getState()), /改用普通扫码/);
+  await manager.start('netease', { standardScan: true });
+  await manager.poll('netease');
+  assert.deepEqual(sent, [{}, { flowId: 'standard' }]);
+  assert.equal(attempts, 1);
+  await manager.close();
+  assert.equal(manager.getState().neteaseWebQR, false);
+  await manager.destroy();
+});
+
+test('a late cancellation or duplicate click cannot replace the most recent scan choice', async () => {
+  let finish;
+  const sent = [];
+  const manager = new PlatformAuthSession({
+    ...fakeTimers(), clock: () => 1000,
+    deviceToken: async () => 'device-test-fresh-token',
+    request: async (path, options) => {
+      if (path === '/api/music-accounts') return { ...accounts(), neteaseWebQR: true, requiresBrowserContext: { netease: false } };
+      if (path.endsWith('/login')) { sent.push(options.body); return flow('flow-' + sent.length); }
+      if (options.body.flowId === 'flow-1') return new Promise(resolve => { finish = resolve; });
+      return {};
+    },
+  });
+  await manager.open();
+  await Promise.all([manager.start('netease'), manager.start('netease', { standardScan: true })]);
+  assert.deepEqual(sent, [{}]);
+  const earlier = manager.start('netease');
+  await manager.start('netease', { standardScan: true });
+  finish({});
+  await earlier;
+  assert.deepEqual(sent, [{}, {}]);
+  assert.equal(manager.getState().flows.netease.flowId, 'flow-2');
+  await manager.destroy();
+});
+
+test('retired QR images are evicted and late encoders cannot put a cancelled login back in the cache', async () => {
+  let release;
+  const view = {
+    dialog: { open: true, querySelector: () => null },
+    qrCache: new Map(), qrGeneration: 0,
+    encode: () => new Promise(resolve => { release = resolve; }),
+  };
+  const inactive = { state: 'idle' };
+  const fill = netease => PlatformAuth.prototype.fillQRCodes.call(view, {
+    flows: { netease, qq: inactive, bilibili: inactive },
+  });
+  const pending = fill(flow());
+  await fill(inactive);
+  release('data:image/png;base64,AAAA');
+  await pending;
+  assert.equal(view.qrCache.size, 0);
+  view.encode = async () => 'data:image/png;base64,AAAA';
+  await fill(flow());
+  assert.equal(view.qrCache.size, 1);
+  await fill({ ...flow(), state: 'verification_required' });
+  assert.equal(view.qrCache.size, 0);
+});
