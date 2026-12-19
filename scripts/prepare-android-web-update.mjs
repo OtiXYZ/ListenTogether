@@ -22,6 +22,13 @@ const required = ['music.html', 'app.js', 'styles.css', 'android-safe-area.css',
 const requiredFolia = ['folia/index.html', 'folia/THIRD-PARTY-LICENSES.txt', 'open-source.html', 'AGPL-3.0.txt'];
 // Published APKs through code 48 reject Folia's renderer paths during archive verification.
 const lastLegacyApkCode = 48;
+// APKs through 60 require these bundled filenames in every OTA archive.
+// The retired player has no page or behavior, including in the compatibility files.
+const retiredLocalPlayerAssets = new Map([
+  ['offline-entry.js', 'export {};\n'],
+  ['offline-library.js', 'export {};\n'],
+  ['offline-library.css', '/* Retired local music stylesheet. */\n'],
+]);
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 const [sourceArg, outputArg, revisionArg, versionName, minArg, maxArg, notes = ''] = process.argv.slice(2);
@@ -66,14 +73,26 @@ const stage = await mkdtemp(join(tmpdir(), 'tongpin-web-update-'));
 let createdOutput = false;
 try {
   const entries = await inventory();
+  const compatibilityFiles = new Map(
+    Number(minArg) <= 60 ? [...retiredLocalPlayerAssets].filter(([path]) => !entries.includes(path)) : [],
+  );
+  entries.push(...compatibilityFiles.keys());
+  entries.sort();
+  if (entries.length > maxFiles) throw new Error('Unexpected number of Android web assets');
   const stagedAssets = join(stage, 'web');
   let total = 0;
   for (const path of entries) {
-    const input = join(source, path);
-    const stat = await lstat(input);
-    if (!stat.isFile() || stat.size < 1 || stat.size > maxFile || total + stat.size > maxTotal) throw new Error(`Invalid web asset size ${path}`);
-    const bytes = await readFile(input);
-    if (bytes.length !== stat.size) throw new Error(`Web asset changed while packaging ${path}`);
+    let bytes;
+    if (compatibilityFiles.has(path)) {
+      bytes = Buffer.from(compatibilityFiles.get(path));
+    } else {
+      const input = join(source, path);
+      const stat = await lstat(input);
+      if (!stat.isFile() || stat.size < 1 || stat.size > maxFile || total + stat.size > maxTotal) throw new Error(`Invalid web asset size ${path}`);
+      bytes = await readFile(input);
+      if (bytes.length !== stat.size) throw new Error(`Web asset changed while packaging ${path}`);
+    }
+    if (total + bytes.length > maxTotal) throw new Error(`Android web archive exceeds the expanded size limit at ${path}`);
     if (path === 'music.html' && (!bytes.includes('data-tongpin-android') || !bytes.includes('src="./app.js"'))) {
       throw new Error('Build the Android web assets with Gradle before packaging');
     }
