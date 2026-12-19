@@ -50,12 +50,16 @@ export function hasPlaybackFailure(trackId, status) {
   return Boolean(trackId && status?.state === 'error' && status.currentId === trackId);
 }
 
+function automaticResumePending(status) {
+  return status?.state === 'disconnected' || (status?.state === 'error' && status.pendingSourceResume === true);
+}
+
 export function canPauseDuringSync(state, status) {
   if (!state || state.connected !== false || !state.playing || state.scopeChanging || state.localRoomPaused
     || state.localSoloPaused || state.soloNeedsTakeover || state.transition || state.startInMs) return false;
   const id = state.currentId ?? state.track?.id;
   if (!id || status?.currentId !== id) return false;
-  if (state.awaitingSync && status.state === 'disconnected') return true;
+  if (state.awaitingSync && automaticResumePending(status)) return true;
   return Boolean(state.recoveringSync && (status.state === 'playing' || status.state === 'loading' && status.kind === 'full'));
 }
 
@@ -78,7 +82,7 @@ export function playbackControl(state, status = {}) {
   const room = state.playbackScope === 'room' || state.solo === false;
   const preparation = state.preparationLabel || roomPreparationLabel(state);
   const control = (label, showPause = false, disabled = false) => ({ label, showPause, disabled });
-  if (needsLocalPause(state, status)) return control(status.state === 'disconnected' ? '取消自动接续' : '仅暂停本机', true);
+  if (needsLocalPause(state, status)) return control(automaticResumePending(status) ? '取消自动接续' : '仅暂停本机', true);
   if (state.connected === false) return control('等待重连', false, true);
   if (state.soloNeedsTakeover) return control(soloTransferLabel(state.soloFinishedNaturally));
   if (preparation) return control(preparation, false, true);
@@ -101,7 +105,7 @@ export function playbackNotice(state, status, compact = false) {
     return compact ? '已暂停 · 接续' : '本机已暂停，点播放接续当前进度';
   }
   if (state.connected === false) {
-    if (status?.state === 'disconnected' && canPauseDuringSync(state, status)) {
+    if (automaticResumePending(status) && canPauseDuringSync(state, status)) {
       return compact ? '待自动接续' : '重连后会自动接续，点暂停取消';
     }
     if (state.recoveringSync && status?.state === 'playing') {
