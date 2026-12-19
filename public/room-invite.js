@@ -1,3 +1,6 @@
+const musicRoot = 'https://music.otisuki.xyz/';
+const oldWebOrigins = new Set(['https://otisuki.xyz', 'https://music-direct.otisuki.xyz']);
+
 const roomIdPattern = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const codePattern = /^[^\p{C}\p{Z}]{4,64}$/u;
 
@@ -21,7 +24,8 @@ export function inviteParameters({ code, id, name }) {
 }
 
 export function inviteLink(appBase, invite) {
-  const url = new URL('join.html', appBase);
+  const base = new URL(appBase);
+  const url = new URL('join.html', oldWebOrigins.has(base.origin) && base.pathname === '/music/' ? musicRoot : base);
   url.hash = inviteParameters(invite);
   return url.href;
 }
