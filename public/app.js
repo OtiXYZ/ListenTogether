@@ -23,7 +23,6 @@ import { appearanceChange, appearanceRetry, canUseAppearanceOptions, initializeT
 import { homeMusicSections } from './listening-home.js';
 import { applyHomeCoverContrast, applyHomeFeaturePalette, refreshHomeCoverContrast } from './home-cover-contrast.js';
 import { MusicPagePanel } from './music-page-ui.js';
-import { OfflineLibrary } from './offline-library.js';
 import { SoloRadio } from './solo-radio.js';
 import { RoomRecapsPanel } from './room-recaps-ui.js';
 import { RoomPlaylistsPanel } from './room-playlists-ui.js';
@@ -42,7 +41,6 @@ document.addEventListener(appearanceChange, () => {
 const androidShell = document.documentElement.hasAttribute('data-tongpin-android');
 const iosShell = document.documentElement.hasAttribute('data-tongpin-ios');
 const legacyAndroidUpdate = androidShell && !window.TongpinAndroidVersion;
-let offlineDialog, offlineLibrary, releaseOnlineAudio;
 
 const paths = {
   room:'<path d="M4 10a8 8 0 0 1 16 0v7a3 3 0 0 1-3 3h-1v-8h4M4 12h4v8H7a3 3 0 0 1-3-3z"/>',
@@ -419,46 +417,6 @@ function refreshSourceSharing() {
   document.querySelectorAll('.room-source-sharing').forEach(updateSourceSharingPanel);
 }
 
-function deviceMusicButton() {
-  return androidShell
-    ? '<button type="button" class="button outline" data-offline-library>本地音乐</button>'
-    : `<a class="button outline" href="${appPath('offline.html')}">本地音乐</a>`;
-}
-
-function openDeviceMusic() {
-  if (!androidShell) { location.assign(appPath('offline.html')); return; }
-  if (!offlineDialog) {
-    offlineDialog = document.createElement('dialog');
-    offlineDialog.className = 'music-library-dialog';
-    offlineDialog.setAttribute('aria-labelledby', 'device-music-title');
-    offlineDialog.innerHTML = `<header class="dialog-header"><h2 id="device-music-title">本地音乐</h2>
-      <button type="button" class="icon-button" aria-label="关闭">${icon('close')}</button></header>
-      <div class="dialog-body"></div>`;
-    offlineLibrary = new OfflineLibrary(offlineDialog.querySelector('.dialog-body'), {
-      onNormalization: enabled => audio?.setLoudnessNormalization(enabled),
-      onUpdate: window.TongpinAndroidOfflineAudio === true ? undefined : async () => {
-        await dismissDialog(offlineDialog);
-        if (window.TongpinAndroidUpdates === true) {
-          window.TongpinNative?.postMessage(JSON.stringify({ type: 'TONGPIN_APP_UPDATE_CHECK', version: 1 }));
-        } else location.assign(ANDROID_DOWNLOAD_URL);
-      },
-    });
-    offlineDialog.querySelector('.icon-button').addEventListener('click', () => void dismissDialog(offlineDialog));
-    offlineDialog.addEventListener('close', () => {
-      offlineLibrary.close();
-      releaseOnlineAudio?.();
-      releaseOnlineAudio = null;
-      if (state) updateAndroidMediaState();
-    });
-    document.body.append(offlineDialog);
-  }
-  if (offlineDialog.open) return;
-  openSlidingDialog(offlineDialog, 'up');
-  releaseOnlineAudio = audio?.silenceForPreview();
-  clearAndroidMediaState();
-  void offlineLibrary.open();
-}
-
 function accountInviteText() {
   if (!pendingRoomInvite?.code) return '';
   return pendingRoomInvite.name ? '登录后即可加入「' + pendingRoomInvite.name + '」。' : '登录后即可加入邀请的房间。';
@@ -540,7 +498,7 @@ function renderLogin(account = {}){
       <p class="login-note" id="register-note">每台设备每 24 小时可以注册一个名字。</p>
     </form>`;
   const download = legacyAndroidUpdate ? `<a class="login-apk-download" href="${ANDROID_DOWNLOAD_URL}">下载新版 APK</a>` : '';
-  const panelContents = `${panel}${deviceMusicButton()}${download}<span class="login-footer">同频 · 因为音乐，所以靠近。</span>`;
+  const panelContents = `${panel}${download}<span class="login-footer">同频 · 因为音乐，所以靠近。</span>`;
   const loginPanel = iosShell ? panelContents : `<div class="login-panel-content">${panelContents}</div>`;
   $('#app').innerHTML=`<main class="login-layout"><section class="login-art"><a class="brand" href="${homePath}">${brand}<div><div class="brand-name">同频</div><p class="brand-sub">TOGETHER IN TUNE</p></div></a><div class="login-art-copy"><span class="label">GOOD MUSIC, GOOD COMPANY.</span><h1>把耳机里的世界，<br>分你一半。</h1><p>一个房间，几位朋友。<br>让喜欢的歌，陪我们待一会儿。</p><div class="login-platforms">${badge('netease')}${badge('qq')}</div></div><div class="login-record" aria-hidden="true"><span>同频<br><small>SIDE A · TOGETHER</small></span></div><span class="login-art-footer">A LITTLE MUSIC, A LITTLE CLOSER.</span></section><section class="login-panel">${loginPanel}</section></main>`;
 }
@@ -585,7 +543,7 @@ async function openBrowserRoom() {
 
 function renderBrowserConnectionError() {
   $('#app').innerHTML = `<main class="boot-screen"><section><p role="status">暂时无法连接房间，请稍后重试。</p>
-    <button type="button" class="button primary">重试连接</button> ${deviceMusicButton()}</section></main>`;
+    <button type="button" class="button primary">重试连接</button></section></main>`;
   $('.boot-screen button').addEventListener('click', openBrowserRoom, { once: true });
 }
 
@@ -595,7 +553,6 @@ function renderAndroidConnection(failed = false) {
   $('#app').innerHTML = `<main id="android-room-connection"><section aria-labelledby="android-connection-title">
     <span aria-hidden="true">${brand}</span><h1 id="android-connection-title">${title}</h1><p role="status">${detail}</p>
     ${failed ? '<button type="button" class="button primary" data-connection-retry>重试连接</button>' : '<p><progress aria-label="正在连接"></progress></p>'}
-    ${deviceMusicButton()}
   </section></main>`;
   $('#android-room-connection [data-connection-retry]')?.addEventListener('click', openAndroidRoom, { once: true });
 }
@@ -719,7 +676,6 @@ async function startSession(){
   });
   audioStatus=audio.getStatus();
   audio.audio.id='client-audio';audio.audio.hidden=true;$('#app').append(audio.audio);
-  if (offlineDialog?.open) releaseOnlineAudio = audio.silenceForPreview();
   unsubscribe=store.subscribe(render);render(state);
   showPendingRoomInvite();
   void loadRecommendations(client);
@@ -731,7 +687,7 @@ async function startSession(){
 }
 function openInviteInAppButton() {
   if (!pendingRoomInvite?.code || androidShell || !/Android/i.test(navigator.userAgent)) return '';
-  if (!['otisuki.xyz', 'music-direct.otisuki.xyz'].includes(location.hostname)) return '';
+  if (!['otisuki.xyz', 'music-direct.otisuki.xyz', 'music.otisuki.xyz'].includes(location.hostname)) return '';
   return `<a class="button outline" href="${esc(inviteAppIntent(pendingRoomInvite))}">用安卓应用打开</a>`;
 }
 
@@ -1280,7 +1236,7 @@ function androidArtworkURL(cover) {
 }
 
 function updateAndroidMediaState() {
-  if (!androidShell || offlineDialog?.open) return;
+  if (!androidShell) return;
   const track=state.current;
   if (!track || !audio || state.soloNeedsTakeover) { clearAndroidMediaState(); return; }
   const sameTrack=audioStatus.currentId===track.id;
@@ -1382,7 +1338,6 @@ function mountMobileShell() {
     onView:(view, options)=>store.setView(view, options),
     onSearch:openSearch,
     onImport:openImport,
-    onOfflineLibrary:openDeviceMusic,
     onCreatePlaylist:openCreatePlaylist,
     onOrganizePlaylist:openPlaylistOrganizer,
     onCopyImportedPlaylist:openCopyImportedPlaylist,
@@ -2162,7 +2117,6 @@ if (androidShell) {
 }
 
 document.addEventListener('click',async event=>{
-  if(event.target.closest('[data-offline-library]')){openDeviceMusic();return;}
   const button=event.target.closest('button[data-action]');
   if(!button||button.disabled||!store)return;
   const {action,id}=button.dataset;
