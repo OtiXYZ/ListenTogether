@@ -21,7 +21,7 @@ import { MAX_BATCH_BYTES, PLAYBACK_FEEDBACK_PATH } from './client-diagnostics.js
 import { LEGACY_ROOM_ID } from './playback-spaces.js';
 
 const WEB_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
-const PRIVATE_CONFIG_KEYS = ['ALLOWED_USERNAMES', 'NETEASE_MUSIC_COOKIE', 'QQ_MUSIC_COOKIE', 'NETEASE_LOGIN_TRANSPORT', 'PUBLIC_ORIGIN', 'PUBLIC_DIRECT_ORIGIN', 'COOKIE_PATH', 'SESSION_COOKIE_NAME', 'HOMEPAGE', 'LISTEN_TOGETHER_XENO_TOKEN', 'LISTEN_TOGETHER_XENO_ROOM_ID'];
+const PRIVATE_CONFIG_KEYS = ['ALLOWED_USERNAMES', 'NETEASE_MUSIC_COOKIE', 'QQ_MUSIC_COOKIE', 'NETEASE_LOGIN_TRANSPORT', 'PUBLIC_ORIGIN', 'PUBLIC_DIRECT_ORIGIN', 'PUBLIC_MUSIC_ORIGIN', 'COOKIE_PATH', 'SESSION_COOKIE_NAME', 'HOMEPAGE', 'LISTEN_TOGETHER_XENO_TOKEN', 'LISTEN_TOGETHER_XENO_ROOM_ID'];
 
 /** Local operator configuration, never part of public/ or an API response. */
 export function localMusicEnvironment({ configPath = join(WEB_ROOT, '.local/music.env'), environment = process.env } = {}) {
@@ -94,9 +94,9 @@ function publicOrigin(value, key = 'PUBLIC_ORIGIN') {
   const invalid = () => new Error(`Invalid ${key}`);
   let url;
   try { url = new URL(value); } catch { throw invalid(); }
-  const protocols = key === 'PUBLIC_DIRECT_ORIGIN' ? ['https:'] : ['http:', 'https:'];
+  const protocols = key === 'PUBLIC_ORIGIN' ? ['http:', 'https:'] : ['https:'];
   if (!protocols.includes(url.protocol) || url.username || url.password || url.pathname !== '/' || url.search || url.hash) throw invalid();
-  if (key === 'PUBLIC_DIRECT_ORIGIN' && value !== url.origin && value !== `${url.origin}/`) throw invalid();
+  if (key !== 'PUBLIC_ORIGIN' && value !== url.origin && value !== `${url.origin}/`) throw invalid();
   return url;
 }
 
@@ -112,8 +112,8 @@ function requestURL(request, publicHosts) {
   const host = request.headers.host || 'localhost';
   const configuredOrigin = publicHosts.get(host.toLowerCase());
   if (publicHosts.size && !configuredOrigin) throw errorResponse(400, 'invalid-host', '请求主机无效。');
-  // The public scheme and host come from operator configuration. nginx strips
-  // /music/ and sets Host before reaching the loopback service.
+  // The public scheme and host come from operator configuration. nginx keeps
+  // Host and strips the legacy /music/ mount before reaching the loopback.
   let base;
   try { base = configuredOrigin || new URL(`http://${host}`); }
   catch { throw errorResponse(400, 'invalid-host', '请求地址无效。'); }
@@ -191,7 +191,11 @@ export function createLocalServer({
   const canonicalOrigin = publicOrigin(extraEnv.PUBLIC_ORIGIN);
   const directOrigin = publicOrigin(extraEnv.PUBLIC_DIRECT_ORIGIN, 'PUBLIC_DIRECT_ORIGIN');
   if (directOrigin && (!canonicalOrigin || canonicalOrigin.host === directOrigin.host)) throw new Error('Invalid PUBLIC_DIRECT_ORIGIN');
-  const publicHosts = new Map([canonicalOrigin, directOrigin].filter(Boolean).map(origin => [origin.host, origin]));
+  const musicOrigin = publicOrigin(extraEnv.PUBLIC_MUSIC_ORIGIN, 'PUBLIC_MUSIC_ORIGIN');
+  if (musicOrigin && (!canonicalOrigin || [canonicalOrigin.host, directOrigin?.host].includes(musicOrigin.host))) {
+    throw new Error('Invalid PUBLIC_MUSIC_ORIGIN');
+  }
+  const publicHosts = new Map([canonicalOrigin, directOrigin, musicOrigin].filter(Boolean).map(origin => [origin.host, origin]));
   const homepage = extraEnv.HOMEPAGE || 'local.html';
   if (!['local.html', 'music.html'].includes(homepage)) throw new Error('Invalid HOMEPAGE');
   const db = database || createWorkerDatabase({ dbPath });
@@ -200,6 +204,7 @@ export function createLocalServer({
   const databasePath = db.path && db.path !== ':memory:' ? db.path : join(WEB_ROOT, '.local', 'tongpin.sqlite');
   const diagnosticLog = extraEnv.CLIENT_DIAGNOSTICS || createDiagnosticLog({ directory: diagnosticsDirectory || join(dirname(databasePath), 'diagnostics') });
   const env = { ...extraEnv, DB: db, SESSION_CACHE: sessionCache, CLIENT_DIAGNOSTICS: diagnosticLog, PRESENCE: extraEnv.PRESENCE || new MemoryPresence(), PLAYLIST_IMPORT_JOBS: typeof handler.startPlaylistImports === 'function' };
+  const musicEnv = musicOrigin ? { ...env, COOKIE_PATH: '/' } : null;
   const connections = new Set();
   const connectionsBySpace = new Map();
   const pendingSpaces = new Set();
@@ -242,7 +247,8 @@ export function createLocalServer({
   async function dispatch(request, options) {
     activeHandlers++;
     try {
-      return await handler(request, env, options);
+      const requestEnv = musicEnv && new URL(request.url).origin === musicOrigin.origin ? musicEnv : env;
+      return await handler(request, requestEnv, options);
     } finally {
       if (--activeHandlers === 0) handlersDrained?.();
     }

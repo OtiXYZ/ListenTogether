@@ -298,12 +298,12 @@ test('a mounted HTTPS proxy preserves CSRF, Secure scoped cookies, the main UI a
   assert.match(logout.response.headers.get('set-cookie'), /^tongpin_music_sid=; Path=\/music\/; HttpOnly; SameSite=Lax; Max-Age=0; Secure$/);
 });
 
-test('canonical and direct hosts use one room with separate login cookies and exact origins', async t => {
+test('dedicated and legacy hosts use one room with separate login cookies and exact origins', async t => {
   const canonicalOrigin = 'https://otisuki.xyz';
   const directOrigin = 'https://music-direct.otisuki.xyz';
   const f = await fixture(t, {
     handler: createHandler({ requireAccountDevice: false }),
-    env: { PUBLIC_ORIGIN: canonicalOrigin, PUBLIC_DIRECT_ORIGIN: directOrigin, COOKIE_PATH: '/music/', SESSION_COOKIE_NAME: 'tongpin_music_sid' },
+    env: { PUBLIC_ORIGIN: canonicalOrigin, PUBLIC_DIRECT_ORIGIN: directOrigin, PUBLIC_MUSIC_ORIGIN: 'https://music.otisuki.xyz', COOKIE_PATH: '/music/', SESSION_COOKIE_NAME: 'tongpin_music_sid' },
   });
   const proxy = createServer((incoming, outgoing) => {
     const { 'x-test-host': host, ...headers } = incoming.headers;
@@ -331,18 +331,27 @@ test('canonical and direct hosts use one room with separate login cookies and ex
     assert.match(cookie, /^tongpin_music_sid=[a-f0-9]{64}; Path=\/music\/; HttpOnly; SameSite=Lax; Max-Age=\d+; Secure$/);
     return cookie.split(';')[0];
   };
+  const musicOrigin = 'https://music.otisuki.xyz';
+  const newLogin = await send(musicOrigin, '/api/login', { data: { username: '柠檬' } });
+  assert.equal(newLogin.status, 200);
+  assert.match(newLogin.headers.get('set-cookie'), /^tongpin_music_sid=[a-f0-9]{64}; Path=\/; HttpOnly; SameSite=Lax; Max-Age=\d+; Secure$/);
+  const musicCookie = newLogin.headers.get('set-cookie').split(';')[0];
   const canonicalCookie = await login(canonicalOrigin);
+  assert.notEqual(musicCookie, canonicalCookie);
   assert.equal((await (await send(directOrigin, '/api/session')).json()).user, null);
   const directCookie = await login(directOrigin);
   assert.notEqual(canonicalCookie, directCookie);
   const stream = await events(t, `${proxyOrigin}/api/room/events`, directCookie, headersFor(directOrigin));
-  const name = '两个入口的同一个房间';
+  const name = '不同入口的同一个房间';
   const update = await send(canonicalOrigin, '/api/room', { cookie: canonicalCookie, data: { action: 'rename', name } });
   assert.equal(update.status, 200);
   const updatedRoom = (await update.json()).room;
   assert.equal((await stream.next(event => event.data.room?.roomName === name)).data.room.revision, updatedRoom.revision);
   assert.equal((await (await send(directOrigin, '/api/bootstrap', { cookie: directCookie })).json()).room.revision, updatedRoom.revision);
 
+  assert.equal((await (await send(musicOrigin, '/api/bootstrap', { cookie: musicCookie })).json()).room.revision, updatedRoom.revision);
+  const musicLogout = await send(musicOrigin, '/api/logout', { cookie: musicCookie, data: {} });
+  assert.match(musicLogout.headers.get('set-cookie'), /^tongpin_music_sid=; Path=\/; HttpOnly; SameSite=Lax; Max-Age=0; Secure$/);
   const crossOrigin = { Origin: canonicalOrigin, 'X-Forwarded-Host': new URL(canonicalOrigin).host };
   const rejectedMutation = await send(directOrigin, '/api/room', { cookie: directCookie, data: { action: 'rename', name: '拒绝' }, headers: crossOrigin });
   assert.equal(rejectedMutation.status, 403);

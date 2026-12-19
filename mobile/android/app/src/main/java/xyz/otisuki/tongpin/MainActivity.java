@@ -172,9 +172,11 @@ public final class MainActivity extends Activity {
         if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction())) return;
         Uri uri = intent.getData();
         if (uri == null || !uri.isHierarchical()) return;
-        boolean webLink = (TrustedWebClient.httpsHost(uri, "otisuki.xyz")
-            || TrustedWebClient.httpsHost(uri, "music-direct.otisuki.xyz"))
-            && "/music/join.html".equals(uri.getEncodedPath());
+        String path = uri.getEncodedPath();
+        boolean legacyInvite = "/music/join.html".equals(path)
+            && (TrustedWebClient.httpsHost(uri, "otisuki.xyz") || TrustedWebClient.httpsHost(uri, "music-direct.otisuki.xyz"));
+        boolean musicInvite = "/join.html".equals(path) && TrustedWebClient.httpsHost(uri, "music.otisuki.xyz");
+        boolean webLink = legacyInvite || musicInvite;
         boolean appLink = "tongpin".equals(uri.getScheme()) && "room".equals(uri.getEncodedAuthority())
             && (uri.getPath() == null || uri.getPath().isEmpty());
         if (!webLink && !appLink) return;
