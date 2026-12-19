@@ -31,3 +31,11 @@ test('query-only, missing and malformed invitations remain distinct while fragme
   assert.equal(readRoomInvite(new URL(base + '#code=' + encodeURIComponent(decomposed))).code, 'Café');
   assert.deepEqual(readRoomInvite(new URL(base + '?code=abcd')), { code: 'abcd', id: '', name: '' });
 });
+
+test('production room invites use the music domain and preserve the invite fragment', () => {
+  for (const base of ['https://otisuki.xyz/music/', 'https://music-direct.otisuki.xyz/music/', 'https://music.otisuki.xyz/']) {
+    const url = new URL(inviteLink(base, invite));
+    assert.equal(url.origin + url.pathname, 'https://music.otisuki.xyz/join.html');
+    assert.deepEqual(readRoomInvite(url), invite);
+  }
+});

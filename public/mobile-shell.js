@@ -11,7 +11,7 @@ import { VoteProgress, voteProgressMarkup } from './vote-progress.js';
 import { homeDailyVisible, homeMusicSections, homeMusicTitle, listeningSearch, placeTrackMenu, renderHomeMusicPage, renderListeningHome, renderPrivateRoomGate, renderTrackMenu } from './listening-home.js';
 import { appearanceChange, canUseAppearanceOptions, experimentEnabled, interfaceExperiments, setExperiment } from './theme.js';
 
-export const TONGPIN_VERSION = '1.4.1';
+export const TONGPIN_VERSION = '1.4.2';
 export const ANDROID_DOWNLOAD_URL = 'https://music-direct.otisuki.xyz/music/downloads/Tongpin-Android-latest.apk';
 
 const GLYPHS = {
@@ -1249,10 +1249,6 @@ export class MobileShell {
                   <span class="ms-shortcut-icon ms-shortcut-history">${icon('clock')}</span>
                   <span class="ms-shortcut-copy"><strong>最近播放</strong><small>${state.history.length} 首</small></span>
                 </button>
-                <button type="button" data-ms-action="offline-library">
-                  <span class="ms-shortcut-icon ms-shortcut-local">${icon('music')}</span>
-                  <span class="ms-shortcut-copy"><strong>本地音乐</strong><small>离线播放</small></span>
-                </button>
               </div>
             </div>
             ${savedPlaylists.map(playlist => this.playlistCard(playlist)).join('')}
@@ -2070,7 +2066,7 @@ export class MobileShell {
       this.callbacks.onHomeMusicLoad?.(id);
       return;
     }
-    if (['search', 'import', 'create-playlist', 'settings', 'info', 'accounts', 'quality', 'theme', 'playback-page', 'rename', 'usage', 'offline-library'].includes(action)) {
+    if (['search', 'import', 'create-playlist', 'settings', 'info', 'accounts', 'quality', 'theme', 'playback-page', 'rename', 'usage'].includes(action)) {
       if (action === 'search') this.callbacks.onSearch?.({
         scope: button.dataset.msSearchScope || 'global',
         playlistId: button.dataset.msPlaylistId || null,
@@ -2083,7 +2079,7 @@ export class MobileShell {
         import: 'onImport', 'create-playlist': 'onCreatePlaylist', settings: 'onSettings', info: 'onInfo',
         accounts: 'onAccounts', quality: 'onQuality', theme: 'onTheme',
         'playback-page': 'onPlaybackPage',
-        rename: 'onRename', usage: 'onUsage', 'offline-library': 'onOfflineLibrary',
+        rename: 'onRename', usage: 'onUsage',
       }[action]]?.();
       return;
     }
