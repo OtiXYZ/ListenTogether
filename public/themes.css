@@ -14,7 +14,7 @@
   --theme-overlay: #20242865;
 }
 
-:root,
+:root[data-theme="green"],
 [data-theme-swatch="green"] {
   --theme-canvas: #f8faf6;
   --theme-panel: #fcfdfb;
@@ -37,7 +37,7 @@
   --theme-record-label: var(--theme-art);
 }
 
-:root[data-theme="blue"],
+:root,
 [data-theme-swatch="blue"] {
   --theme-canvas: #f5f8fb;
   --theme-panel: #fcfdff;

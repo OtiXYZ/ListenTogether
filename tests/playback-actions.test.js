@@ -300,13 +300,11 @@ test('stationary audio offers a local pause on both players without changing roo
   assert.deepEqual(commands, ['local', 'shared']);
 });
 
-test('a manual transfer labels replay only for a known natural end', () => {
-  const remote = { connected: true, soloNeedsTakeover: true, playing: false };
-  assert.equal(playbackControl(remote).label, '在这台继续听');
-  const ended = { ...remote, soloFinishedNaturally: true };
-  assert.deepEqual(playbackControl(ended), { label: '在这台重播', disabled: false, showPause: false });
-  assert.equal(playbackControl({ ...ended, connected: false }).disabled, true);
-  assert.equal(playbackControl({ ...ended, soloNeedsTakeover: false }).label, '播放');
+test('remote playback never enables the local play button', () => {
+  const remote = { connected: true, soloNeedsTakeover: true, playing: true };
+  for (const soloFinishedNaturally of [false, true]) {
+    assert.deepEqual(playbackControl({ ...remote, soloFinishedNaturally }), { label: '播放', disabled: true, showPause: false });
+  }
 });
 
 test('a pending source retry has one local cancel action even after the sync grace ends', () => {

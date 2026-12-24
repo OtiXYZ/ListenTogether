@@ -44,7 +44,7 @@ function fixture(environment = {}, handlerOptions = {}, requestOrigin = 'https:/
     return result.data.playlist;
   };
   const action = (cookie, data) => request('/api/room', { method: 'POST', cookie, data });
-  return { DB, request, login, importOwn, action, advance: milliseconds => { time += milliseconds; }, calls: () => ({ importCalls, resolveCalls }), resolveOptions: () => resolveOptions };
+  return { DB, request, login, importOwn, action, cleanup: () => handle.cleanupPlaybackSpaces({ DB }), advance: milliseconds => { time += milliseconds; }, calls: () => ({ importCalls, resolveCalls }), resolveOptions: () => resolveOptions };
 }
 
 test('only a polling-only host opts out of event streams during bootstrap', async t => {
@@ -57,6 +57,58 @@ test('only a polling-only host opts out of event streams during bootstrap', asyn
     assert.equal(result.data.roomEvents, options.roomEvents);
     assert.ok(Number.isFinite(result.data.room.revision));
   }
+});
+
+test('independent solo players share the library but never resume or interrupt another login', async () => {
+  const f = fixture();
+  const first = await f.login('柠檬');
+  const second = await f.login('柠檬');
+  const pathA = `/api/room?space=solo&independent=1&device=${'a'.repeat(32)}`;
+  const pathB = `/api/room?space=solo&independent=1&device=${'b'.repeat(32)}`;
+  await f.importOwn(first);
+  const action = (path, cookie, data) => f.request(path, { method: 'POST', cookie, data });
+  const selected = await action(pathA, first, { action: 'select', trackId: 'netease:1' });
+  assert.equal(selected.data.room.soloOutput, 'local');
+  assert.equal((await action(pathA, first, { action: 'enqueue', trackId: 'netease:2' })).status, 200);
+  assert.equal((await action(pathA, first, { action: 'seek', position: 40 })).status, 200);
+  assert.equal((await action(pathA, first, { action: 'play' })).status, 200);
+  f.advance(1200);
+  const phone = await f.request(pathB, { cookie: second });
+  assert.equal(phone.status, 200);
+  assert.equal(phone.data.room.current, null);
+  assert.deepEqual(phone.data.room.queue, []);
+  assert.equal(phone.data.room.playing, false);
+  assert.equal(phone.data.room.position, 0);
+  const pick = await action(pathB, second, { action: 'select', trackId: 'netease:2' });
+  assert.equal(pick.status, 200);
+  assert.equal(pick.data.room.position, 0);
+  assert.equal(pick.data.room.soloOutput, 'local');
+  const computer = await f.request(pathA, { cookie: first });
+  assert.equal(computer.data.room.current.id, 'netease:1');
+  assert.equal(computer.data.room.playing, true);
+  assert.equal(computer.data.room.soloOutput, 'local');
+  assert.deepEqual(computer.data.room.queue.map(song => song.id), ['netease:2']);
+  const saved = await f.request('/api/playlists', { cookie: first, method: 'POST',
+    data: { name: '本机待播', source: { kind: 'queue', revision: computer.data.room.revision } } });
+  assert.equal(saved.status, 201);
+  assert.deepEqual(saved.data.playlist.tracks.map(song => song.id), ['netease:2']);
+  const library = await f.request(pathB.replace('/room?', '/bootstrap?'), { cookie: second });
+  assert.ok(library.data.playlists.some(list => list.id === saved.data.playlist.id));
+  const reopened = await f.request(pathB, { cookie: first });
+  const room = reopened.data.room;
+  assert.equal(room.soloOutput, 'remote');
+  const blocked = await action(pathB, first, { action: 'takeover', currentId: room.current.id, playbackVersion: room.playbackVersion });
+  assert.equal(blocked.data.error.code, 'solo-transfer-disabled');
+  const fresh = await action(pathB, first, { action: 'select', startFresh: true, trackId: room.current.id,
+    currentId: room.current.id, playbackVersion: room.playbackVersion });
+  assert.equal(fresh.status, 200);
+  assert.equal(fresh.data.room.position, 0);
+  assert.equal(fresh.data.room.playing, false);
+  await f.request('/api/logout', { method: 'POST', cookie: first });
+  await f.cleanup();
+  const remaining = await f.DB.prepare("SELECT count(*) AS count FROM room WHERE id GLOB 'solo:session:*'").first();
+  assert.equal(remaining.count, 1);
+  assert.equal((await f.request(pathB, { cookie: second })).data.room.current.id, 'netease:2');
 });
 
 test('personal playback transfer fences old commands and preserves the playhead and queue', async () => {
@@ -909,7 +961,7 @@ test('a finished solo output replays only on an explicit transfer of the same en
         assert.equal(sameDevice.data.error.code, 'stale-playback');
         const add = await act({ action: 'enqueue', trackId: 'netease:2' }, false);
         assert.equal(add.data.error.code, 'solo-output-remote');
-        assert.match(add.data.error.message, /已播完.*在这台重播/);
+        assert.doesNotMatch(add.data.error.message, /在这台重播|在这台继续听/);
       }
       if (mode === 'changed') assert.equal((await act({ action: 'play' })).status, 200);
       if (mode === 'near-end') f.advance(300);
