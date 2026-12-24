@@ -875,16 +875,22 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  --queue-gap: 6px;
+  gap: var(--queue-gap);
   margin: 0 17px 10px;
   flex-shrink: 0;
 }
+.ms-queue-order > button {
+  /* Three playback modes, then split the remaining row between the available tools. */
+  flex: 1 0 calc((100% - 2 * var(--queue-gap)) / 3);
+}
 :is(.ms-sheet, .ms-queue-rail) .ms-queue-order button {
   display: inline-flex;
+  justify-content: center;
   align-items: center;
   gap: 5px;
   min-height: 44px;
-  padding: 0 9px;
+  padding: 0 4px;
   border-radius: 9px;
   background: var(--theme-soft);
   color: var(--theme-muted);
@@ -898,7 +904,6 @@
   background: var(--theme-tint);
 }
 :is(.ms-sheet, .ms-queue-rail) .ms-queue-order [data-ms-action="clear-solo-queue"] {
-  margin-inline-start: auto;
   color: var(--theme-danger-ink);
 }
 :is(.ms-sheet, .ms-queue-rail) .ms-queue-current { display: flex; align-items: center; gap: 11px; text-align: left; margin: 0 17px 8px; background: var(--theme-line); padding: 11px 13px; border-radius: 10px; flex-shrink: 0; }
@@ -1495,7 +1500,6 @@
   background: var(--tg-soft, var(--theme-soft));
 }
 :is(.ms-sheet, .ms-queue-rail) .tg-queue-modes > button {
-  justify-content: center;
   min-height: 40px;
   padding-inline: 3px;
   border-radius: 13px;
@@ -1508,8 +1512,9 @@
   opacity: 0;
 }
 .tg-queue-tools {
-  display: flex;
-  justify-content: space-between;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   gap: 8px;
 }
 :is(.ms-sheet, .ms-queue-rail) .tg-queue-tools > button {

@@ -13,6 +13,7 @@ import { mountPlaylistOrganizer, playlistOrganizerMarkup } from './playlist-orga
 import { LyricsPage } from './lyrics-page.js';
 import { createPlaybackSettingsScreen } from './playback-effects.js';
 import { PlatformAuth } from './platform-auth.js';
+import { queueWelcomeGuide, consumeWelcomeGuide, showWelcomeGuide } from './welcome-guide.js';
 import { hasPlaybackFailure, protectPlaybackToggle, roomPreparationLabel, toggleRoomPlayback } from './playback-actions.js';
 import { androidTransportStatus, WebMediaSession } from './media-session.js';
 import { SleepTimer, SLEEP_TIMER_MINUTES } from './sleep-timer.js';
@@ -677,6 +678,14 @@ async function startSession(){
   audio.audio.id='client-audio';audio.audio.hidden=true;$('#app').append(audio.audio);
   unsubscribe=store.subscribe(render);render(state);
   showPendingRoomInvite();
+  if (consumeWelcomeGuide(state.user.username)) {
+    // Let new listeners respond to a shared room link before choosing a music provider.
+    const welcome = () => {
+      if (store === client && !usageExiting && !document.querySelector('dialog[open]')) showWelcomeGuide(platformAuth);
+    };
+    if (inviteDialog?.open) inviteDialog.addEventListener('close', welcome, { once: true });
+    else welcome();
+  }
   void loadRecommendations(client);
   void client.watchPlaylistImports();
   if (androidShell) {
@@ -1355,6 +1364,7 @@ function mountMobileShell() {
     sourceSharingPanel: () => sourceSharingPanel('mobile'),
     onSourceSharingRender: updateSourceSharingPanel,
     onQuality:openQuality,
+    onGuide:()=>showWelcomeGuide(platformAuth),
     onTheme:openThemePicker,
     onPlaybackPage:playbackSettingsScreen.open,
     onDefaultVolume:value=>store.setDefaultVolume(value),
@@ -1850,10 +1860,10 @@ function openThemePicker() {
   const materials = canUseAppearanceOptions() ? `<fieldset class="theme-materials" data-tp-glass-ignore>
     <legend>界面材质</legend>
     <label><input type="radio" name="tongpin-material" value="classic" ${material === 'classic' ? 'checked' : ''}>经典</label>
-    <label><input type="radio" name="tongpin-material" value="glass" ${material === 'glass' ? 'checked' : ''}>Liquid Glass</label>
+    <label><input type="radio" name="tongpin-material" value="glass" ${material === 'glass' ? 'checked' : ''}>Liquid Glass <small>未完善</small></label>
   </fieldset>
   <div class="theme-material-fallback" data-tp-glass-ignore>
-    <p role="status">Liquid Glass 暂不可用，当前使用经典材质。</p>
+    <p role="status">Liquid Glass 尚未完善，当前不可用，已使用经典材质。</p>
     <button type="button" class="button ghost" data-theme-retry>重试</button>
   </div>` : '';
   const options = themes.map(({ id, name }) => `<label class="theme-option" data-theme-swatch="${id}">
@@ -2270,6 +2280,7 @@ async function submitPasswordForm(form) {
   try {
     if (mode === 'register') {
       await startupRequest('/api/register?space=solo', { method: 'POST', body: { username, password, confirmPassword } }, 12000);
+      queueWelcomeGuide(username);
       readyToLogin = true;
     } else if (mode === 'setup') {
       const result = await startupRequest('/api/account/password', { method: 'POST', body: { username, password, confirmPassword } }, 12000);
@@ -2330,6 +2341,7 @@ document.addEventListener('submit',async event=>{
       const name=$('#register-name').value.trim();
       button.textContent='正在注册…';
       await startupRequest('/api/register?space=solo', { method: 'POST', body: { username: name } }, 10000);
+      queueWelcomeGuide(name);
       $('#username').value=name;
       $('#register-name').value='';
       $('#register-note').textContent='注册成功。请用当前浏览器或 App 登录。';
