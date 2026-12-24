@@ -105,15 +105,23 @@ def publish(stage, root, previous_apk, manifest_sha256, previous_sha256):
         return {"versionCode": code, "versionName": manifest["versionName"], "sha256": sha, "active": str(destination)}
 
 
+def private_stage(path):
+    root = Path(os.environ.get("TONGPIN_STAGE_ROOT", "/root/release-staging"))
+    if Path("/root") not in root.parents or root.resolve(strict=True) != root:
+        raise ValueError("TONGPIN_STAGE_ROOT must be a real subdirectory of /root")
+    directory = Path(path).resolve(strict=True)
+    if root not in directory.parents or not directory.is_dir():
+        raise ValueError("Use a private stage below TONGPIN_STAGE_ROOT")
+    return directory
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage", type=Path, required=True)
     parser.add_argument("--manifest-sha256", required=True)
     parser.add_argument("--previous-sha256", required=True)
     args = parser.parse_args()
-    stage = args.stage.resolve(strict=True)
-    if not stage.is_relative_to(Path("/root/release-staging")):
-        parser.error("Use a private stage in /root/release-staging")
+    stage = private_stage(args.stage)
     os.umask(0o022)
     result = publish(stage, Path("/opt/listentogether/android-updates"),
                      Path("/opt/listentogether/current/public/downloads") / LATEST,

@@ -5,23 +5,59 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
 import shutil
 import subprocess
 import tarfile
 import time
 import urllib.request
 
+
+if not __debug__:
+    raise RuntimeError("Deployment requires Python assertion checks")
+
+
+def private_stage(path):
+    root = Path(os.environ.get('TONGPIN_STAGE_ROOT', '/root/release-staging'))
+    if Path('/root') not in root.parents or root.resolve(strict=True) != root:
+        raise ValueError('TONGPIN_STAGE_ROOT must be a real subdirectory of /root')
+    directory = (root / path).resolve(strict=True)
+    if root not in directory.parents or not directory.is_dir():
+        raise ValueError('Use a private stage below TONGPIN_STAGE_ROOT')
+    return directory
+
+
+def deployment_file(key, default=''):
+    raw = os.environ.get(key, default)
+    path = Path(raw)
+    if (not re.fullmatch(r'/(?!/)[A-Za-z0-9_./-]+', raw) or '..' in path.parts
+            or str(path) != raw or path.is_symlink() or not path.is_file()):
+        raise ValueError(f'{key} must name an existing regular file by absolute path')
+    return path
+
+
+VHOST = deployment_file('TONGPIN_NGINX_VHOST')
+ANCHOR_ROUTE = deployment_file('TONGPIN_NGINX_ANCHOR')
+PROTECTED = [deployment_file('TONGPIN_PROTECTED_ROUTE_1'),
+             deployment_file('TONGPIN_PROTECTED_ROUTE_2'), ANCHOR_ROUTE]
+MUSIC_ROUTE = Path('/etc/listentogether/nginx-music.conf')
+NGINX = deployment_file('TONGPIN_NGINX_BIN', '/usr/sbin/nginx')
+if not os.access(NGINX, os.X_OK):
+    raise ValueError('TONGPIN_NGINX_BIN must be executable')
+routes = [VHOST, *PROTECTED, NGINX]
+if MUSIC_ROUTE.exists():
+    routes.append(MUSIC_ROUTE)
+if any(path.samefile(other) for i, path in enumerate(routes) for other in routes[:i]):
+    raise ValueError('Deployment files must be distinct')
+
 RELEASE = 'listentogether-20261105-music-r002'
 ARCHIVE_SHA256 = '98157b11f433be6920c0c123dc212514b2dcfeedb58a10c86b7281f768291d5b'
 DATA_SHA256 = '3b1e93f59ebc9532a39cb76f551e507185084ebaa877aef3a338472334d774a8'
-STAGE = Path('/root/release-staging/20261105-music-r002')
-VHOST = Path('/etc/nginx/sites-enabled/music.conf')
-NGINX = '/usr/sbin/nginx'
+STAGE = private_stage('20261105-music-r002')
 ROOT = Path('/opt/listentogether')
 STATE = Path('/var/lib/listentogether')
 CONFIG = Path('/etc/listentogether')
 UNIT = Path('/etc/systemd/system/listentogether.service')
-PROTECTED = [Path(p) for p in ['/etc/nginx/snippets/service-a.conf', '/etc/nginx/snippets/service-b.conf', '/etc/nginx/snippets/site.conf']]
 
 
 def sha(path):
@@ -50,8 +86,9 @@ assert sha(source_data) == DATA_SHA256, 'Data checksum mismatch'
 assert not ROOT.exists() and not STATE.exists() and not UNIT.exists(), 'Existing music deployment requires an upgrade plan'
 before = VHOST.read_bytes()
 vhost_mode = VHOST.stat().st_mode & 0o777
-anchor = b'    include /etc/nginx/snippets/site.conf;\n'
-assert before.count(anchor) == 1 and b'LISTENTOGETHER-MUSIC' not in before, 'Unexpected vhost configuration'
+anchor = f'    include {ANCHOR_ROUTE};\n'.encode()
+assert (before.count(anchor) == 1 and anchor in before.splitlines(keepends=True)
+        and b'LISTENTOGETHER-MUSIC' not in before), 'Unexpected vhost configuration'
 protected_hashes = {str(path): sha(path) for path in PROTECTED}
 backup = STAGE / 'before'
 backup.mkdir(mode=0o700)
@@ -136,6 +173,7 @@ if not healthy:
     command(['systemctl', 'stop', 'listentogether.service'])
     raise RuntimeError('New service was not healthy; public routing was not changed')
 include = b'    #LISTENTOGETHER-MUSIC-START\n    include /etc/listentogether/nginx-music.conf;\n    #LISTENTOGETHER-MUSIC-END\n'
+assert all(sha(Path(path)) == digest for path, digest in protected_hashes.items()), 'An existing application route changed'
 assert VHOST.read_bytes() == before, 'Vhost changed concurrently; public routing was not changed'
 atomic(VHOST, before.replace(anchor, anchor + include), vhost_mode)
 try:

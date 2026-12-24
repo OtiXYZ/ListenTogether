@@ -3,13 +3,14 @@ import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createArchive } from './package-archive.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const rootPath = await realpath(root);
 const output = join(root, 'public/listentogether-source.tar.gz');
 const addedSources = [
   'LICENSE', 'public/AGPL-3.0.txt', 'public/folia-lyrics.js', 'public/open-source.html',
-  'scripts/build-folia.mjs', 'scripts/package-source.mjs',
+  'scripts/build-folia.mjs', 'scripts/package-archive.mjs', 'scripts/package-source.mjs',
   'vendor/folia/TONGPIN-UPSTREAM.json', 'vendor/folia/index.html', 'vendor/folia/cadenza-word-bounds.patch',
   'vendor/folia/cappella-motion.patch', 'vendor/folia/cappella-presentation.patch',
   'vendor/folia/hanabi-lyric-collage.patch',
@@ -56,9 +57,7 @@ try {
   }
   await writeFile(join(temp, archiveBase, manifestName), `${JSON.stringify(included, null, 2)}\n`);
   const archive = join(temp, `${archiveBase}.tar.gz`);
-  execFileSync('tar', ['-czf', archive, '-C', temp, archiveBase], {
-    env: { ...process.env, COPYFILE_DISABLE: '1' },
-  });
+  createArchive(archive, temp, archiveBase);
   const stagedOutput = `${output}.${process.pid}.next`;
   try {
     await writeFile(stagedOutput, await readFile(archive), { flag: 'wx', mode: 0o644 });

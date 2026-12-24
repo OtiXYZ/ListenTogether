@@ -13,6 +13,30 @@ import tarfile
 import time
 import urllib.request
 
+
+if not __debug__:
+    raise RuntimeError("Deployment requires Python assertion checks")
+
+
+def private_stage(path):
+    root = Path(os.environ.get('TONGPIN_STAGE_ROOT', '/root/release-staging'))
+    if Path('/root') not in root.parents or root.resolve(strict=True) != root:
+        raise ValueError('TONGPIN_STAGE_ROOT must be a real subdirectory of /root')
+    directory = Path(path).resolve(strict=True)
+    if root not in directory.parents or not directory.is_dir():
+        raise ValueError('Use a private stage below TONGPIN_STAGE_ROOT')
+    return directory
+
+
+def deployment_file(key, default=''):
+    raw = os.environ.get(key, default)
+    path = Path(raw)
+    if (not re.fullmatch(r'/(?!/)[A-Za-z0-9_./-]+', raw) or '..' in path.parts
+            or str(path) != raw or path.is_symlink() or not path.is_file()):
+        raise ValueError(f'{key} must name an existing regular file by absolute path')
+    return path
+
+
 parser = argparse.ArgumentParser()
 parser.add_argument('--release', required=True)
 parser.add_argument('--sha256', required=True)
@@ -20,8 +44,17 @@ parser.add_argument('--stage', required=True)
 args = parser.parse_args()
 assert re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,79}', args.release)
 assert re.fullmatch(r'[a-f0-9]{64}', args.sha256)
-stage = Path(args.stage).resolve()
-assert str(stage).startswith('/root/release-staging/')
+stage = private_stage(args.stage)
+
+VHOST = deployment_file('TONGPIN_NGINX_VHOST')
+ANCHOR_ROUTE = deployment_file('TONGPIN_NGINX_ANCHOR')
+PROTECTED = [deployment_file('TONGPIN_PROTECTED_ROUTE_1'),
+             deployment_file('TONGPIN_PROTECTED_ROUTE_2'), ANCHOR_ROUTE]
+MUSIC_ROUTE = Path('/etc/listentogether/nginx-music.conf')
+protected_paths = [VHOST, MUSIC_ROUTE, *PROTECTED]
+if any(path.samefile(other) for i, path in enumerate(protected_paths) for other in protected_paths[:i]):
+    raise ValueError('Deployment files must be distinct')
+
 root = Path('/opt/listentogether')
 state = Path('/var/lib/listentogether')
 old = (root / 'current').resolve()
@@ -54,6 +87,7 @@ def healthy():
     return False
 
 
+protected = {path: sha(path) for path in protected_paths}
 archive = stage / f'{args.release}.tar.gz'
 assert sha(archive) == args.sha256
 manifest = json.loads((stage / f'{args.release}.manifest.json').read_text())
@@ -73,8 +107,6 @@ with tarfile.open(archive, 'r:gz') as bundle:
             path.chmod(0o644)
 assert {str(p.relative_to(release)) for p in release.rglob('*') if p.is_file()} == {f['path'] for f in manifest['files']}
 assert all(sha(release / f['path']) == f['sha256'] for f in manifest['files'])
-protected_paths = ['/etc/nginx/sites-enabled/music.conf', '/etc/listentogether/nginx-music.conf', '/etc/nginx/snippets/service-a.conf', '/etc/nginx/snippets/service-b.conf', '/etc/nginx/snippets/site.conf']
-protected = {path: sha(path) for path in protected_paths}
 backup = stage / 'private-backup'
 backup.mkdir(mode=0o700)
 source = sqlite3.connect('file:' + str(state / 'tongpin.sqlite') + '?mode=ro', uri=True)
@@ -88,6 +120,7 @@ if accounts.exists():
     shutil.copytree(accounts, backup / 'music-accounts')
 shutil.copy2('/etc/listentogether/listentogether.env', backup / 'listentogether.env')
 (backup / 'listentogether.env').chmod(0o600)
+assert all(sha(path) == value for path, value in protected.items()), 'A route changed concurrently'
 next_link = root / '.current-next'
 next_link.symlink_to(release)
 os.replace(next_link, root / 'current')

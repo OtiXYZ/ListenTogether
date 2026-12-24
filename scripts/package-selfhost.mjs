@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { createArchive } from './package-archive.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -117,6 +118,8 @@ async function enhancedBundle() {
   const result = await build({
     absWorkingDir: root, entryPoints: [enhancedEntry], bundle: true, write: false,
     platform: 'node', format: 'esm', target: 'node22', metafile: true,
+    // Keep esbuild's module labels relative when a worktree links node_modules elsewhere.
+    preserveSymlinks: true,
     banner: { js: "import { createRequire } from 'node:module'; import { fileURLToPath } from 'node:url'; import { dirname } from 'node:path'; const require = createRequire(import.meta.url); const __dirname = dirname(fileURLToPath(import.meta.url));" },
     plugins: [{
       name: 'netease-enhanced-supported-endpoints',
@@ -178,8 +181,7 @@ try {
     try { await lstat(path); throw new Error(`Refusing to overwrite ${path}`); } catch (error) { if (error.code !== 'ENOENT') throw error; }
   }
   const temporaryArchive = join(stage, 'release.tar.gz');
-  // BSD tar otherwise adds AppleDouble files that Linux does not need.
-  execFileSync('tar', ['-czf', temporaryArchive, '-C', stage, name], { stdio: 'pipe', env: { ...process.env, COPYFILE_DISABLE: '1' } });
+  createArchive(temporaryArchive, stage, name);
   const members = execFileSync('tar', ['-tzf', temporaryArchive], { encoding: 'utf8' }).trim().split('\n');
   if (members.some(path => path.split('/').some(part => part.startsWith('._')))) throw new Error('Archive contains unexpected macOS metadata');
   const archiveBytes = await readFile(temporaryArchive);

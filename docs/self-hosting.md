@@ -2,7 +2,7 @@
 
 入口是 `https://otisuki.xyz/music/`。Node 仅监听 `127.0.0.1:4188`；现有 Nginx TLS 站点转发 `/music/`，移除此前缀后交给 Node。其他站点路由与证书保持现有配置。
 
-2026-11-05 已实际部署，当前版本为 `listentogether-20261106-quality-r014`（2026-11-06升级，R013保留回滚），`listentogether.service` 已启用开机启动并以独立用户运行。首次发布记录见项目 `output/selfhost/installed.json`、`verified.json`；后续升级回执位于服务器对应的 `/root/release-staging/<stage>/upgraded.json`；下文保留后续维护步骤。运行时需要 Node >=22.13.0（含 `node:sqlite`），服务器已实测 `/usr/local/bin/node` v24.18.0；无需 `npm install`、Vinext、Wrangler 或构建框架依赖。
+2026-11-05 已实际部署，当前版本为 `listentogether-20261106-quality-r014`（2026-11-06升级，R013保留回滚），`listentogether.service` 已启用开机启动并以独立用户运行。首次发布记录见项目 `output/selfhost/installed.json`、`verified.json`；后续升级回执位于服务器对应的 `$TONGPIN_STAGE_ROOT/<stage>/upgraded.json`；下文保留后续维护步骤。运行时需要 Node >=22.13.0（含 `node:sqlite`），服务器已实测 `/usr/local/bin/node` v24.18.0；无需 `npm install`、Vinext、Wrangler 或构建框架依赖。
 
 首次上线验收：159 项测试、24 项公网只读检查通过；HTTPS 登录、迁移歌单、两身份投票与 SSE 更新、QQ 浏览器直连实际播放通过。原首页、Xeno 认证入口和序列工作台保持原有响应。迁移了 3 份个人歌单、4 份音乐库及共享房间，没有迁移本机会话或平台凭据；验证后恢复原曲和暂停 40.434 秒的进度，临时歌单/测试会话已清理。
 
@@ -86,12 +86,26 @@ Xeno 的 `/正在播放` 和 `/playing` 通过 `GET /api/xeno/playing` 读取当
 
 `proxy_pass` 末尾 `/` 用于去除 `/music/`；页面资源与 API 必须使用 `/music/` 外部前缀。模板禁用代理缓存、缓冲和上游压缩，保证 SSE 流式响应，并转发原始 Host 与 HTTPS 协议。Node 的可信反代设置必须与这个监听地址配套；只有 Nginx 应能访问该 loopback 端口。
 
-```sh
-sudo /usr/sbin/nginx -t
-sudo /usr/sbin/nginx -s reload
-```
+### 部署脚本的本机配置
 
-当前服务器由宝塔路径下的 Nginx 进程承载站点；`nginx.service` 在部署前已显示 failed，不能据此重启整台站点服务。本次仅向现有 master 发 reload。实际站点文件是 `/etc/nginx/sites-enabled/music.conf`，新增一条 include 指向 `/etc/listentogether/nginx-music.conf`；部署前备份在 `/root/release-staging/20261105-music-r003/vhost-before.conf`。
+在服务器上用仅限管理员读取的私有文件设置下列环境变量，权限设为 `600`。运行脚本前在同一个管理员 shell 中加载该文件。下表中的站点及路由变量须填写实际配置文件的绝对路径，不要提交到仓库。站点文件名如含服务器 IP，直接填写完整路径。
+
+| 环境变量 | 用途 |
+| --- | --- |
+| `TONGPIN_STAGE_ROOT` | 五个发布脚本共用的私有暂存根目录，默认 `/root/release-staging`。必须是 `/root` 下已存在的独立目录。每次发布使用其子目录，禁止将根目录本身或解析后越界的路径作为发布目录。 |
+| `TONGPIN_NGINX_BIN` | 首次安装和首次切换使用的 Nginx 可执行文件，默认 `/usr/sbin/nginx`。应与当前运行的 Nginx 一致。 |
+| `TONGPIN_NGINX_VHOST` | 必填，承载现有 TLS 站点的配置文件。 |
+| `TONGPIN_NGINX_ANCHOR` | 必填，现有站点中作为插入位置的 include 文件路径。首次安装与首次切换要求该行恰好出现一次，格式为四个空格、`include`、空格、文件绝对路径、分号和换行。 |
+| `TONGPIN_PROTECTED_ROUTE_1`、`TONGPIN_PROTECTED_ROUTE_2` | 均必填，另两个需保护的现有路由配置文件。 |
+
+三个 `*-selfhost.py` 脚本均要求上述站点与三份路由配置为不同的现有普通文件，不接受符号链接。首次安装和切换只在锚点后插入 `/etc/listentogether/nginx-music.conf`，变更前复查站点内容，并对三份既有路由核对摘要。日常升级另保护站点文件及同频的配置，合计核对五份文件。两个 Android 发布脚本只使用暂存根目录变量。
+
+确认配置正确后，先检查配置，再让当前 Nginx 主进程平滑重载。
+
+```sh
+nginx_bin="${TONGPIN_NGINX_BIN-/usr/sbin/nginx}"
+sudo "$nginx_bin" -t && sudo "$nginx_bin" -s reload
+```
 
 ### 可选的直连 HTTPS 入口
 
@@ -125,8 +139,9 @@ node scripts/prepare-android-update.mjs NEW.apk PUBLISHED.apk output/mobile/upda
 `PUBLISHED.apk` 是目前线上分发的安装包。准备脚本读取 APK 中的版本与最低 Android 要求，核验两包的签名及新包的直连渠道。将输出目录中的清单、APK 和 `deploy/publish-android-update.py` 上传到服务器的私有发布目录，再使用准备回执中的 `manifestSha256` 和 `previousSha256` 执行发布。
 
 ```sh
-python3 /root/release-staging/android-update-next/publish-android-update.py \
-  --stage /root/release-staging/android-update-next \
+stage="${TONGPIN_STAGE_ROOT-/root/release-staging}/android-update-next"
+python3 "$stage/publish-android-update.py" \
+  --stage "$stage" \
   --manifest-sha256 MANIFEST_SHA256 \
   --previous-sha256 PREVIOUS_APK_SHA256
 ```

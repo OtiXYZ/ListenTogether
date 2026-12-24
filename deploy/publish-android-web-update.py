@@ -166,15 +166,23 @@ def publish(stage, root, compatibility_narrowing_reason=None):
         return release
 
 
+def private_stage(path):
+    root = Path(os.environ.get("TONGPIN_STAGE_ROOT", "/root/release-staging"))
+    if Path("/root") not in root.parents or root.resolve(strict=True) != root:
+        raise ValueError("TONGPIN_STAGE_ROOT must be a real subdirectory of /root")
+    directory = Path(path).resolve(strict=True)
+    if root not in directory.parents or not directory.is_dir():
+        raise ValueError("Use a private stage below TONGPIN_STAGE_ROOT")
+    return directory
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage", type=Path, required=True)
     parser.add_argument("--allow-compatibility-narrowing", metavar="REASON",
                         help="Explicitly allow dropping previously supported APK versions, with a reason")
     arguments = parser.parse_args()
-    stage = arguments.stage.resolve(strict=True)
-    if not stage.is_relative_to(Path("/root/release-staging")):
-        parser.error("Use a private stage in /root/release-staging")
+    stage = private_stage(arguments.stage)
     os.umask(0o022)
     print(json.dumps(publish(stage, Path("/opt/listentogether/android-web-updates"),
                              arguments.allow_compatibility_narrowing), ensure_ascii=False))
