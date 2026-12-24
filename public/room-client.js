@@ -423,14 +423,19 @@ export class RoomClient {
   }
 
   getState() {
-    const room = this._room;
+    // Keep the server snapshot for version checks, but only show this device's player.
+    const observing = this._needsSoloTakeover();
+    const room = observing ? {
+      ...this._room, current: null, queue: [], playing: false, transition: null, startAt: null,
+      playbackOrder: null, sleepAfterTrack: false, soloFinishedNaturally: false,
+    } : this._room;
     const transport = this._transportBatch();
     const serverNow = this._serverClock.now();
     const startAt = Number.isFinite(room.startAt) ? room.startAt : null;
     const startInMs = startAt === null ? 0 : Math.max(0, startAt - serverNow);
-    const expectedPosition = this.getExpectedPosition();
+    const expectedPosition = observing ? 0 : this.getExpectedPosition();
     const sample = this._audioPosition;
-    const elapsed = !this._needsSoloTakeover() && !room.transition && !startInMs && sample && room.current?.id && sample.trackId === room.current.id && sample.active
+    const elapsed = !observing && !room.transition && !startInMs && sample && room.current?.id && sample.trackId === room.current.id && sample.active
       ? sample.seconds : expectedPosition;
     return clone({
       currentId: room.current?.id ?? null,
@@ -444,7 +449,7 @@ export class RoomClient {
       elapsed,
       // The shared clock remains authoritative for sync and future seeks.
       // UI progress stays at the last sample actually observed on this output.
-      outputElapsed: this._needsSoloTakeover() ? expectedPosition
+      outputElapsed: observing ? 0
         : room.transition || startInMs || sample?.trackId !== room.current?.id ? 0 : sample?.observed ?? 0,
       expectedPosition,
       volume: this._volume,
@@ -484,7 +489,7 @@ export class RoomClient {
       pausePending: Boolean(transport?.pause),
       playbackScope: this._soloFirst && !this._joinedRoom ? 'solo' : 'room',
       soloOutput: room.soloOutput || 'idle',
-      soloNeedsTakeover: this._needsSoloTakeover(),
+      soloNeedsTakeover: observing,
       joinedRoom: this._joinedRoom,
       roomJoined: !this._soloFirst || this._joinedRoom !== null,
       scopeChanging: this._scopeChanging,
@@ -622,7 +627,10 @@ export class RoomClient {
     if (this._joinedRoom) search.set('roomId', this._joinedRoom.id);
     else {
       search.delete('roomId');
-      if (this._deviceId) search.set('device', this._deviceId);
+      if (this._deviceId) {
+        search.set('device', this._deviceId);
+        search.set('independent', '1');
+      }
     }
     return `${pathname}?${search}`;
   }
@@ -1391,7 +1399,10 @@ export class RoomClient {
     if (['play', 'seek'].includes(action.action) && (this._room.transition || this._room.startAt > this._serverClock.now())) {
       throw new ApiError('下一首正在准备，请稍候。', { code: 'ROOM_PREPARING' });
     }
-    if (['play', 'pause', 'seek', 'ended', 'next', 'previous', 'play-next', 'play-list', 'playback-order', 'sleep-after-track', 'replace-source', 'takeover', 'room-playlist-start', 'solo-autoplay', 'play-catalog', 'radio-continue'].includes(action.action)) action = {
+    if (this._needsSoloTakeover() && ['select', 'play-list', 'play-catalog'].includes(action.action)) {
+      action = { ...action, startFresh: true, currentId: this._room.current?.id ?? null, playbackVersion: this._room.playbackVersion };
+    }
+    if (['play', 'pause', 'seek', 'ended', 'next', 'previous', 'play-next', 'play-list', 'playback-order', 'sleep-after-track', 'replace-source', 'room-playlist-start', 'solo-autoplay', 'play-catalog', 'radio-continue'].includes(action.action)) action = {
       currentId: this._room.current?.id ?? null,
       ...(Number.isFinite(this._room.playbackVersion) ? { playbackVersion: this._room.playbackVersion } : {}),
       ...action,
@@ -1441,10 +1452,6 @@ export class RoomClient {
       && this._room.transition && !this._visibilityTarget?.hidden && this._serverClock.trusted
       && this._fastSoloReads.length === 2 && this._monotonicClock() - this._fastSoloReads[0] <= SOLO_READY_SAMPLE_AGE_MS;
     return this._roomAction({ action: 'ready', currentId, playbackVersion, ...(fastSolo ? { fastSolo: true } : {}) });
-  }
-  takeOverSoloOutput() {
-    const replay = this._needsSoloTakeover() && this._room.soloFinishedNaturally === true;
-    return this._roomAction(replay ? { action: 'takeover', replayFinished: true } : { action: 'takeover' });
   }
   replaceSoloSource(trackId, quality) { return this._roomAction({ action: 'replace-source', trackId, quality }); }
   async songVersions(trackId, { quality = 'auto', signal, candidates = [] } = {}) {

@@ -15,7 +15,7 @@ import { MAX_SAVED_PLAYLISTS, createPlaylistImportJobs } from './playlist-import
 import { createClientDiagnostics, MAX_BATCH_BYTES, PLAYBACK_FEEDBACK_PATH, playbackFeedback } from './client-diagnostics.js';
 import { BILIBILI_SOURCE_ID, bilibiliVideoURL, readBilibiliTrack, readBilibiliVideo, streamBilibiliAudio } from './bilibili.js';
 
-import { createPlaybackSpaces, LEGACY_ROOM_ID } from './playback-spaces.js';
+import { createPlaybackSpaces, sessionSoloId, LEGACY_ROOM_ID } from './playback-spaces.js';
 import { changeRoomMode, prepareRoomDraw, randomRoom, roomPlayback, roomPool, ROOM_POOL_LIMIT } from './room-playback.js';
 import { createTrackDiscovery, STARTER_TRACKS } from './recommendations.js';
 import { createHomeRecommendations, readSimilarTracks } from './home-recommendations.js';
@@ -593,8 +593,7 @@ function finishedSolo(state) {
 
 function assertSoloOutput(state, sidHash, device) {
   if (state.soloDevice && !ownsSoloOutput(state.soloDevice, sidHash, device)) {
-    bad('solo-output-remote', finishedSolo(state) ? '另一台设备已播完，请先选择「在这台重播」。'
-      : '正在另一台设备收听，请先选择「在这台继续听」。', 409);
+    bad('solo-output-remote', '请先在本机选择歌曲。', 409);
   }
 }
 
@@ -842,11 +841,11 @@ function playlistCreationSource(source) {
   bad('invalid-playlist-source', '请选择一张导入歌单或个人待播列表。');
 }
 
-async function snapshotPlaylistTracks(db, username, source, time) {
+async function snapshotPlaylistTracks(db, username, source, time, soloId) {
   if (!source) return [];
   let rows;
   if (source.kind === 'queue') {
-    const row = await roomRow(db, time, { id: `solo:${username}`, initialize: false });
+    const row = await roomRow(db, time, { id: soloId, initialize: false });
     if (source.revision !== undefined && source.revision !== row.revision) {
       bad('playlist-queue-changed', '个人待播列表已更新，请重新打开保存窗口。', 409);
     }
@@ -867,7 +866,7 @@ async function snapshotPlaylistTracks(db, username, source, time) {
   return tracks;
 }
 
-async function createCustomPlaylist(db, session, data, time) {
+async function createCustomPlaylist(db, session, data, time, soloId) {
   const name = typeof data.name === 'string' ? data.name.trim() : '';
   if (!name || [...name].length > PLAYLIST_NAME_MAX || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(name)) {
     bad('invalid-playlist-name', `歌单名称需要 1 到 ${PLAYLIST_NAME_MAX} 个字。`);
@@ -892,7 +891,7 @@ async function createCustomPlaylist(db, session, data, time) {
   // even if the source queue or imported playlist has changed meanwhile.
   const existing = await savedCreation();
   if (existing) return existing;
-  const tracks = await snapshotPlaylistTracks(db, username, data.source, time);
+  const tracks = await snapshotPlaylistTracks(db, username, data.source, time, soloId);
   const playlist = { id: crypto.randomUUID(), platform: 'custom', sourceId, name, tracks, total: tracks.length, updatedAt: time,
     ...(creationSource ? { creationSource } : {}) };
   const saved = await db.prepare(`
@@ -1460,9 +1459,21 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
       continue;
     }
     if (PLAYBACK_INTENT_ACTIONS.has(data.action)) assertPlaybackIntent(data, state);
+    const independent = solo && space.id === sessionSoloId(sidHash);
+    if (independent && data.action === 'takeover') bad('solo-transfer-disabled', '请在本机选择歌曲。', 409);
     if (solo && data.action !== 'takeover') {
-      assertSoloOutput(state, sidHash, device);
-      if (device && !state.soloDevice) state.soloDevice = { sidHash, device };
+      // Reopening a tab can change the output identifier within one login.
+      // Only an explicit song or list selection may start a new local output.
+      if (independent && device && data.startFresh === true && ['select', 'play-list', 'play-catalog'].includes(data.action)
+          && Number.isSafeInteger(data.playbackVersion) && Object.hasOwn(data, 'currentId')) {
+        assertPlaybackIntent(data, state);
+        delete state.soloPlayback.sleepAfter;
+        delete state.soloPlayback.decoderEnds;
+        state.soloDevice = { sidHash, device };
+      } else {
+        assertSoloOutput(state, sidHash, device);
+        if (device && !state.soloDevice) state.soloDevice = { sidHash, device };
+      }
     }
     const active = new Set(online.members.map(member => member.id));
     state.votes = state.votes.filter(name => active.has(name));
@@ -1930,8 +1941,8 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
   }
 
   async function pauseSoleSoloSession(env, session, time, device) {
-    const id = `solo:${session.username}`;
-    if (spaces.activeSpace(env, session.sidHash) !== id) return null;
+    const id = spaces.activeSpace(env, session.sidHash);
+    if (!id?.startsWith('solo:')) return null;
     const solo = spaces.existing(env, id);
     const { revision, state } = await roomRow(env.DB, time, { id, initialize: false });
     const timerOwned = state.soloPlayback?.sleepAfter?.sidHash === session.sidHash;
@@ -2286,9 +2297,11 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         if (isolatedSignup) {
           // Unscoped catalog and account calls follow the current player. Old
           // transport calls still use the room the session joined.
-          const inSolo = !serializedPlayback && spaces.activeSpace(env, owner.sidHash) === `solo:${owner.username}`;
+          const active = spaces.activeSpace(env, owner.sidHash);
+          const inSolo = !serializedPlayback && active?.startsWith('solo:');
           const room = inSolo ? null : await spaces.current(env.DB, owner, time);
           params = new URLSearchParams(room ? { space: 'room', roomId: room.id } : { space: 'solo' });
+          if (!room && active === sessionSoloId(owner.sidHash)) params.set('independent', '1');
         }
         return spaces.scope(env, owner, params, time, {
           passivePresence: passivePresence || (path === '/api/room' && (request.method === 'POST' || url.searchParams.get('observe') === '1')),
@@ -2715,7 +2728,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
               recordXenoVotes: space.kind !== 'solo' && xenoBridgeConfigured(env) && space.id === xenoBridgeRoomId(env),
             });
           }
-          try { onPlaybackChange?.({ kind: space.kind, id: space.id, username: currentSession.username }); }
+          try { onPlaybackChange?.({ kind: space.kind, id: space.kind === 'solo' ? `solo:${currentSession.username}` : space.id, username: currentSession.username }); }
           catch { /* Refresh failures do not undo a committed room operation. */ }
           return { ...result, ...playbackScopeReceipt(space), room: withSharing(result.room, space, currentSession), serverTime: currentTime };
         });
@@ -2723,7 +2736,9 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
       }
       if (path === '/api/playlists' && request.method === 'GET') return timedJson({ playlists: (await listPlaylists(env.DB, username)).map(withPlaylistTrackVip) });
       if (path === '/api/playlists' && request.method === 'POST') {
-        const result = await createCustomPlaylist(env.DB, session, await body(request), now());
+        const active = spaces.activeSpace(env, session.sidHash);
+        const soloId = active === sessionSoloId(session.sidHash) ? active : `solo:${username}`;
+        const result = await createCustomPlaylist(env.DB, session, await body(request), now(), soloId);
         return timedJson({ playlist: withPlaylistTrackVip(result.playlist) }, result.created ? 201 : 200);
       }
       if (path === '/api/playlists/import' && request.method === 'GET') {

@@ -9,7 +9,7 @@ const badge = () => '';
 const track = { id: 'netease:19', title: '今日歌曲', artist: '示例歌手', platform: 'netease' };
 
 function home(feeds) {
-  return renderListeningHome({ tracks: [track], continuation: null, takeover: false, discoveries: {}, feeds,
+  return renderListeningHome({ tracks: [track], continuation: null, discoveries: {}, feeds,
     image, icon, badge, currentId: null, queue: [], connected: true, scope: 'mobile', inRoom: true });
 }
 
@@ -81,16 +81,11 @@ for (const inRoom of [false, true]) {
   });
 }
 
-test('both homepage layouts distinguish a completed remote track from a live handoff', () => {
+test('neither homepage layout offers remote playback', () => {
   for (const coverLayout of [false, true]) {
-    for (const soloFinishedNaturally of [false, true]) {
-      const html = renderListeningHome({ tracks: [track], takeover: true, remoteTrack: track,
-        image, icon, badge, currentId: track.id, queue: [], connected: true,
-        scope: 'mobile', inRoom: false, coverLayout, soloFinishedNaturally });
-      assert.match(html, /data-ms-action="play"/);
-      assert.match(html, soloFinishedNaturally ? /在这台重播/ : /在这台继续听/);
-      assert.doesNotMatch(html, soloFinishedNaturally ? /在这台继续听/ : /在这台重播/);
-      if (soloFinishedNaturally) assert.match(html, /已播完/);
-    }
+    const html = renderListeningHome({ tracks: [track], image, icon, badge,
+      currentId: null, queue: [], connected: true, scope: 'mobile', coverLayout });
+    assert.doesNotMatch(html, /data-ms-action="play"|在这台重播|在这台继续听/);
+    assert.match(html, /data-ms-action="solo-play"/);
   }
 });

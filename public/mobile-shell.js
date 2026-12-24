@@ -11,7 +11,7 @@ import { VoteProgress, voteProgressMarkup } from './vote-progress.js';
 import { homeDailyVisible, homeMusicSections, homeMusicTitle, listeningSearch, placeTrackMenu, renderHomeMusicPage, renderListeningHome, renderPrivateRoomGate, renderTrackMenu } from './listening-home.js';
 import { appearanceChange, canUseAppearanceOptions, experimentEnabled, interfaceExperiments, setExperiment } from './theme.js';
 
-export const TONGPIN_VERSION = '1.4.2';
+export const TONGPIN_VERSION = '2.0.0';
 export const ANDROID_DOWNLOAD_URL = 'https://music-direct.otisuki.xyz/music/downloads/Tongpin-Android-latest.apk';
 
 const GLYPHS = {
@@ -642,7 +642,6 @@ export class MobileShell {
         homeLayout, recommendations: this.recommendations, discoveries: this.discoveries,
         continuation: [this.continuation?.track?.id, state.playing ? null : Math.floor(this.continuation?.elapsed || 0)],
         currentId: state.currentId, queue: state.queue, roomPlayback: state.roomPlayback, connected: state.connected,
-        takeover: state.soloNeedsTakeover, soloFinishedNaturally: state.soloFinishedNaturally,
       } : {
         room: state.roomName, current: state.current, queue: state.queue, roomPlayback: state.roomPlayback, queueVip: state.queueVip, liked: state.liked, connected: state.connected,
         history: state.history, members: state.members,
@@ -999,7 +998,6 @@ export class MobileShell {
       <main class="ms-main ms-home-page">${renderListeningHome({
         tracks: this.recommendations, image: track => this.trackImage(track), icon, badge,
         continuation: this.inRoom ? null : this.continuation, discoveries: this.discoveries,
-        takeover: this.state.soloNeedsTakeover, remoteTrack: this.state.current, soloFinishedNaturally: this.state.soloFinishedNaturally,
         feeds: this.homeMusic?.feeds,
         currentId, queue, connected, scope: 'mobile', inRoom: this.inRoom, saveTrack: !this.inRoom && Boolean(this.callbacks.onSaveTrack),
         coverLayout, headerSearch: coverLayout,
@@ -1527,9 +1525,7 @@ export class MobileShell {
     const feedback = this.root.querySelector('.ms-playback-feedback');
     if (feedback) feedback.hidden = !failed;
     const notice = playbackNotice(state, this.status, true);
-    const subtitle = state.soloNeedsTakeover
-      ? (state.soloFinishedNaturally ? '已播完' : '另一台设备 · 在这台继续听')
-      : preparationLabel || notice || (failed ? '失败 · 点播放重试' : this.status.state === 'blocked' ? '点播放开始听'
+    const subtitle = preparationLabel || notice || (failed ? '失败 · 点播放重试' : this.status.state === 'blocked' ? '点播放开始听'
         : this.status.state === 'loading' ? '正在获取音源…' : isPlayingSharedAudio(state, this.status) ? '正在使用会员增益' : track?.artist || '');
     const subtitleNode = mini.querySelector('.ms-mini-subtitle');
     if (subtitleNode.textContent !== subtitle) subtitleNode.textContent = subtitle;
