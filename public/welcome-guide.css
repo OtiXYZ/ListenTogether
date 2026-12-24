@@ -1,0 +1,125 @@
+dialog.welcome-guide {
+  --wg-gutter: clamp(18px, 5vw, 30px);
+  width: min(456px, calc(100vw - 32px));
+  max-height: calc(100dvh - 44px);
+  padding: 0;
+  border: 1px solid var(--theme-line);
+  border-radius: 24px;
+  color: var(--theme-ink);
+  background: linear-gradient(155deg, var(--theme-hero), transparent 42%), var(--theme-panel);
+  overflow: hidden;
+}
+.welcome-guide[open] { display: flex; flex-direction: column; }
+.welcome-guide header, .welcome-guide footer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-inline: var(--wg-gutter);
+}
+.welcome-guide header { padding-block: 12px 2px; }
+.wg-progress { display: flex; gap: 5px; }
+.wg-progress i { width: 24px; height: 4px; border-radius: 4px; background: var(--theme-border); }
+.welcome-guide:not([data-appearance-step]) .wg-progress i:first-child,
+.welcome-guide[data-appearance-step] .wg-progress i:last-child { background: var(--theme-accent); }
+.welcome-guide [data-wg-exit] {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-right: -10px;
+  border-radius: 50%;
+  color: var(--theme-muted);
+}
+.welcome-guide svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.welcome-guide [data-wg-exit]:hover { background: var(--theme-tint); }
+.wg-body { overflow: auto; overscroll-behavior: contain; padding: 0 var(--wg-gutter) 6px; }
+.welcome-guide h2 { margin: 0; font-size: 24px; letter-spacing: .02em; outline: 0; line-height: 1.4; }
+.welcome-guide p { margin: 8px 0 20px; color: var(--theme-muted); font-size: 14px; line-height: 1.7; }
+.welcome-guide .wg-tip { font-size: 12px; margin: 15px 0 0; color: var(--theme-subtle); }
+.wg-platforms { display: grid; gap: 10px; }
+.wg-platforms button {
+  display: flex;
+  align-items: center;
+  text-align: left;
+  background: var(--theme-panel);
+  border: 1px solid var(--theme-line);
+  border-radius: 15px;
+  padding: 13px 15px;
+  gap: 14px;
+}
+.wg-platforms button:hover { border-color: var(--theme-accent); background: var(--theme-soft); }
+.wg-platforms button svg { margin-left: auto; flex: none; color: var(--theme-subtle); }
+.wg-platform-mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  font-size: 20px;
+  font-weight: 700;
+  color: #277854;
+  background: #def4e8;
+}
+[data-guide-platform="netease"] .wg-platform-mark { color: #b33742; background: #ffe5e6; }
+[data-guide-platform="bilibili"] .wg-platform-mark { color: #a73e72; background: #fce3ee; }
+.wg-platforms strong { font-size: 15px; font-weight: 600; }
+.wg-platforms small { display: block; color: var(--theme-muted); font-size: 12px; margin-top: 4px; }
+.welcome-guide h3, .wg-colors legend { font-size: 14px; font-weight: 600; padding: 0; margin: 0 0 10px; }
+.wg-colors { margin: 0 0 18px; padding: 0; border: 0; display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; min-width: 0; }
+.wg-colors label { cursor: pointer; display: grid; justify-items: center; gap: 6px; font-size: 12px; }
+.wg-colors input {
+  appearance: none;
+  margin: 0;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--theme-tint) 50%, var(--theme-accent) 50%);
+  box-shadow: inset 0 0 0 1px var(--theme-line);
+  cursor: pointer;
+}
+.wg-colors input:checked { outline: 2px solid var(--theme-accent); outline-offset: 2px; }
+.wg-colors input:checked + span { font-weight: 700; }
+.wg-colors input:focus-visible { outline: 2px dashed var(--theme-ink); outline-offset: 3px; }
+.welcome-guide .playback-effects-options { grid-template-columns: repeat(3,minmax(0,1fr)); gap: 7px; }
+.welcome-guide .playback-effects-options label > span { justify-content: center; padding-inline: 2px; gap: 4px; }
+.welcome-guide .playback-effects-options strong { font-size: 12px; }
+.welcome-guide footer { gap: 10px; padding-block: 18px 24px; }
+.welcome-guide footer .button { min-height: 44px; font-size: 14px; border-radius: 12px; }
+.welcome-guide footer [data-wg-next].primary {
+  flex: 1;
+  color: var(--theme-on-accent, #fff);
+  background-color: var(--theme-accent);
+  transition: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .welcome-guide footer [data-wg-next].primary,
+  .welcome-guide .wg-progress i,
+  .welcome-guide [data-wg-back] {
+    transition: background-color 320ms ease-in-out, color 320ms ease-in-out;
+  }
+}
+.welcome-guide [data-wg-back] { padding-inline: 8px; color: var(--theme-muted); }
+.theme-materials label small {
+  display: inline-block;
+  white-space: nowrap;
+  font-size: 11px;
+  background: var(--theme-warning-bg);
+  color: var(--theme-warning-ink);
+  padding: 2px 5px;
+  border-radius: 5px;
+}
+.theme-materials label { flex-wrap: wrap; }
+@media (max-width: 380px) {
+  .welcome-guide .playback-effects-options input { width: 12px; }
+  .welcome-guide .playback-effects-options strong { font-size: 11px; }
+}

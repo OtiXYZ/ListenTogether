@@ -65,17 +65,26 @@ const effectChoices = [
   ...foliaModes.map(([mode, label]) => [`folia:${mode}`, label, `folia-${mode}`]),
 ];
 
-export const playbackEffectsOptions = `
+function playbackStylePicker(choices = effectChoices) {
+  return `
   <fieldset class="playback-effects-options">
     <legend class="lp-sr">播放动效样式</legend>
-    ${effectChoices.map(([value, label, preview]) => `
+    ${choices.map(([value, label, preview]) => `
       <label>
         <img src="${new URL(`./playback-previews/${preview}.webp`, import.meta.url)}" alt="" loading="lazy" decoding="async">
         <span><input type="radio" name="playback-effects" value="${value}"><strong>${label}</strong></span>
       </label>`).join('')}
   </fieldset>`;
+}
 
-export function bindPlaybackEffectsPicker(container) {
+export const playbackEffectsOptions = playbackStylePicker();
+export const welcomePlaybackOptions = playbackStylePicker([
+  ['classic', '经典', 'classic'],
+  ['kinetic', '立体运镜', 'kinetic'],
+  ['folia:tempera', '凝彩', 'folia-tempera'],
+]);
+
+export function bindPlaybackEffectsPicker(container, { focus = true } = {}) {
   const effects = readPlaybackEffects();
   const choice = effects.style === 'folia' ? `folia:${effects.foliaMode}` : effects.style;
   for (const radio of container.querySelectorAll('[name="playback-effects"]')) {
@@ -87,7 +96,7 @@ export function bindPlaybackEffectsPicker(container) {
     const [style, foliaMode = saved.foliaMode] = target.value.split(':');
     savePlaybackEffects({ ...saved, style, foliaMode });
   };
-  container.querySelector('[name="playback-effects"]:checked')?.focus({ preventScroll: true });
+  if (focus) container.querySelector('[name="playback-effects"]:checked')?.focus({ preventScroll: true });
 }
 
 const isPendolo = (style, mode) => style === 'folia' && mode === 'pendolo';
