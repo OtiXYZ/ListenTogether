@@ -1,6 +1,6 @@
 const paletteKey = 'tongpin-theme';
 const appearanceKey = 'tongpin-interface';
-const defaultTheme = 'green';
+const defaultTheme = 'blue';
 let initialized = false;
 let preferences = {};
 
@@ -8,7 +8,7 @@ export const appearanceChange = 'tongpin:appearance-change';
 export const appearanceRetry = 'tongpin:retry-glass';
 export const interfaceExperiments = [
   { id: 'progress-bar', label: '常规播放器进度条' },
-  { id: 'home-layout', label: '封面卡片式首页' },
+  { id: 'home-layout', label: '封面卡片式首页', defaultEnabled: true },
   { id: 'queue-layout', label: '待播列表分组控制' },
   { id: 'mini-layout', label: '桌面迷你播放器居中控件' },
   { id: 'lyrics-layout', label: '桌面沉浸播放器居中布局' },
@@ -50,8 +50,8 @@ function readPreferences() {
 function applyPreferences(value) {
   const root = document.documentElement;
   preferences = { material: value.material === 'glass' ? 'glass' : 'classic' };
-  for (const { id } of interfaceExperiments) {
-    preferences[id] = value[id] === true;
+  for (const { id, defaultEnabled = false } of interfaceExperiments) {
+    preferences[id] = typeof value[id] === 'boolean' ? value[id] : defaultEnabled;
     root.toggleAttribute(`data-tongpin-${id}`, experimentEnabled(id));
   }
   document.dispatchEvent(new Event(appearanceChange));

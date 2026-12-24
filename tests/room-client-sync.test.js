@@ -638,13 +638,13 @@ test('a finishing decoder permits one bounded read and never a second ended writ
   });
 });
 
-test('the receiving device asks for replay only after seeing a natural ending', async t => {
+test('a new player hides the remote song and starts only an explicit local selection', async t => {
   for (const ended of [false, true]) {
     let sent;
     const client = new RoomClient({ ...clientOptions, soloFirst: true, deviceId: 'a'.repeat(32),
       fetchImpl: async (path, options) => {
         const body = options?.body && JSON.parse(options.body);
-        if (body?.action === 'takeover') sent = body;
+        if (body?.action) sent = body;
         return json(envelope({ playbackScope: 'solo', room: room({
           playing: false, position: ended ? 200 : 34, soloOutput: 'remote', soloFinishedNaturally: ended,
         }) }));
@@ -652,10 +652,18 @@ test('the receiving device asks for replay only after seeing a natural ending', 
     t.after(() => client.disconnect());
     await client.connect();
     assert.equal(sent, undefined);
-    await client.takeOverSoloOutput();
+    const state = client.getState();
+    assert.equal(state.currentId, null);
+    assert.equal(state.current, null);
+    assert.equal(state.elapsed, 0);
+    assert.equal(state.playing, false);
+    assert.deepEqual(state.queue, []);
+    assert.equal(new URL(client.playbackPath('/api/room'), 'http://localhost').searchParams.get('independent'), '1');
+    await client.selectSoloTrack(track.id);
+    assert.equal(sent.action, 'select');
+    assert.equal(sent.startFresh, true);
     assert.equal(sent.currentId, track.id);
     assert.equal(sent.playbackVersion, 1);
-    assert.equal(sent.replayFinished, ended || undefined);
     client.disconnect();
   }
 });

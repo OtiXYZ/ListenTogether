@@ -7,8 +7,8 @@ export const foliaModes = [
   ['lumiere', '绘光'], ['hanabi', '花火'], ['machi', '町景'], ['nebbia', '雾笺'], ['still', '静止'],
 ];
 const defaultEffects = {
-  style: 'folia', foliaMode: 'tempera', showTranslation: false,
-  floatCover: false, classicBeat: false, blurControls: false,
+  style: 'classic', foliaMode: 'tempera', showTranslation: true,
+  floatCover: false, classicBeat: true, blurControls: true,
   pendoloSmooth: true, pendoloDensity: 50,
   cappellaStickers: false,
 };
@@ -16,18 +16,19 @@ let currentEffects;
 
 function normalizeEffects(value) {
   const pendoloDensity = value?.pendoloDensity;
+  const toggle = key => typeof value?.[key] === 'boolean' ? value[key] : defaultEffects[key];
   return {
     style: ['classic', 'kinetic', 'folia'].includes(value?.style) ? value.style : defaultEffects.style,
     foliaMode: foliaModes.some(([mode]) => mode === value?.foliaMode) ? value.foliaMode : defaultEffects.foliaMode,
-    showTranslation: value?.showTranslation === true,
-    floatCover: value?.floatCover === true,
-    classicBeat: value?.classicBeat === true,
-    blurControls: value?.blurControls === true,
-    pendoloSmooth: value?.pendoloSmooth !== false,
+    showTranslation: toggle('showTranslation'),
+    floatCover: toggle('floatCover'),
+    classicBeat: toggle('classicBeat'),
+    blurControls: toggle('blurControls'),
+    pendoloSmooth: toggle('pendoloSmooth'),
     pendoloDensity: Number.isFinite(pendoloDensity)
       ? Math.min(100, Math.max(0, Math.round(pendoloDensity)))
       : defaultEffects.pendoloDensity,
-    cappellaStickers: value?.cappellaStickers === true,
+    cappellaStickers: toggle('cappellaStickers'),
   };
 }
 
