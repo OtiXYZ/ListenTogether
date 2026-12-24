@@ -1490,6 +1490,7 @@ export class MobileShell {
             ${profileOption('quality', '本机播放音质', 'music')}
             ${settingsSwitch('ms-show-volume-slider', '显示播放器音量条', showVolumeSlider)}
             ${defaultVolumeSetting('ms-default-volume', defaultVolume)}
+            ${profileOption('guide', '新手导览', 'wave')}
             ${profileOption('info', '播放与音源说明', 'info')}
           </div>
         </section>
@@ -2062,7 +2063,7 @@ export class MobileShell {
       this.callbacks.onHomeMusicLoad?.(id);
       return;
     }
-    if (['search', 'import', 'create-playlist', 'settings', 'info', 'accounts', 'quality', 'theme', 'playback-page', 'rename', 'usage'].includes(action)) {
+    if (['search', 'import', 'create-playlist', 'settings', 'info', 'guide', 'accounts', 'quality', 'theme', 'playback-page', 'rename', 'usage'].includes(action)) {
       if (action === 'search') this.callbacks.onSearch?.({
         scope: button.dataset.msSearchScope || 'global',
         playlistId: button.dataset.msPlaylistId || null,
@@ -2072,7 +2073,7 @@ export class MobileShell {
         opener: button,
       });
       else this.callbacks[{
-        import: 'onImport', 'create-playlist': 'onCreatePlaylist', settings: 'onSettings', info: 'onInfo',
+        import: 'onImport', 'create-playlist': 'onCreatePlaylist', settings: 'onSettings', info: 'onInfo', guide: 'onGuide',
         accounts: 'onAccounts', quality: 'onQuality', theme: 'onTheme',
         'playback-page': 'onPlaybackPage',
         rename: 'onRename', usage: 'onUsage',

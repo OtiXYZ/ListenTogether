@@ -713,6 +713,10 @@ export class PlatformAuth {
       this.qrCache.clear();
       this.qqRecommendationPanel.querySelector('form')?.reset();
       this.manager.close({ preserveQQPoll: true });
+      const afterClose = this.afterClose;
+      this.afterClose = null;
+      this.preferredPlatform = null;
+      afterClose?.();
     };
     this.dialog.addEventListener('click', this.onClick);
     this.dialog.addEventListener('submit', this.onRecommendationSubmit);
@@ -722,8 +726,10 @@ export class PlatformAuth {
     this.render(this.manager.getState());
   }
 
-  async open() {
+  async open({ preferredPlatform, afterClose } = {}) {
     if (this.destroyed) return;
+    this.preferredPlatform = preferredPlatform;
+    this.afterClose = afterClose;
     this.onPageAvailability();
     if (!this.dialog.open) {
       const mobile = this.dialog.ownerDocument.body.classList.contains('compact-music-ui');
@@ -857,7 +863,10 @@ export class PlatformAuth {
       : null;
     const focusAction = focus?.dataset.paAction;
     const focusPlatform = focus?.dataset.paPlatform || focus?.dataset.paFocusPlatform;
-    content.innerHTML = `<p class="pa-intro">网易云请用<span>网易云音乐 App</span>，QQ 音乐请用<span>QQ App</span>，B 站请用<span>哔哩哔哩 App</span>扫码，并在手机官方页面确认。</p><p class="pa-privacy">确认后，登录态由同频服务端加密保存；退出同频后清除。<br>仅用于当前这次同频登录，同名重新登录不会继承。</p>${state.loadError ? `<div class="pa-load-error" role="alert">${escape(state.loadError)}<button type="button" class="pa-text-button" data-pa-action="refresh">重试</button></div>` : ''}<div class="pa-cards">${PLATFORMS.map(platform => this.card(platform, state)).join('')}</div><p class="pa-footer">连接账号不会自动确认会员或最高音质，实际播放音质以平台返回为准。</p>`;
+    const platforms = PLATFORMS.includes(this.preferredPlatform)
+      ? [this.preferredPlatform, ...PLATFORMS.filter(id => id !== this.preferredPlatform)]
+      : PLATFORMS;
+    content.innerHTML = `<p class="pa-intro">网易云请用<span>网易云音乐 App</span>，QQ 音乐请用<span>QQ App</span>，B 站请用<span>哔哩哔哩 App</span>扫码，并在手机官方页面确认。</p><p class="pa-privacy">确认后，登录态由同频服务端加密保存；退出同频后清除。<br>仅用于当前这次同频登录，同名重新登录不会继承。</p>${state.loadError ? `<div class="pa-load-error" role="alert">${escape(state.loadError)}<button type="button" class="pa-text-button" data-pa-action="refresh">重试</button></div>` : ''}<div class="pa-cards">${platforms.map(platform => this.card(platform, state)).join('')}</div><p class="pa-footer">连接账号不会自动确认会员或最高音质，实际播放音质以平台返回为准。</p>`;
     if (focus) {
       const available = [...content.querySelectorAll('[data-pa-action]:not(:disabled)')];
       const same = available.find(node => node.dataset.paAction === focusAction && node.dataset.paPlatform === focusPlatform);
