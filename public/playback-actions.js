@@ -74,17 +74,13 @@ function needsLocalPause(state, status) {
     && ['loading', 'recovering-source'].includes(status?.state);
 }
 
-export function soloTransferLabel(finished) {
-  return finished ? '在这台重播' : '在这台继续听';
-}
-
 export function playbackControl(state, status = {}) {
   const room = state.playbackScope === 'room' || state.solo === false;
   const preparation = state.preparationLabel || roomPreparationLabel(state);
   const control = (label, showPause = false, disabled = false) => ({ label, showPause, disabled });
   if (needsLocalPause(state, status)) return control(automaticResumePending(status) ? '取消自动接续' : '仅暂停本机', true);
   if (state.connected === false) return control('等待重连', false, true);
-  if (state.soloNeedsTakeover) return control(soloTransferLabel(state.soloFinishedNaturally));
+  if (state.soloNeedsTakeover) return control('播放', false, true);
   if (preparation) return control(preparation, false, true);
   if (state.localRoomPaused) return control('跟回房间');
   if (state.localSoloPaused) return control('播放');

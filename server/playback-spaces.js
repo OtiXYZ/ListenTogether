@@ -18,6 +18,10 @@ const CAN_RENEW_ACTIVITY = `(last_active_at > ? OR EXISTS (
   SELECT 1 FROM room WHERE room.id = private_rooms.id AND json_extract(room.state_json, '$.fixedRoom') = 1
 ))`;
 
+// Scope independent players to the authenticated login. Never accept a session key from the client.
+const SESSION_SOLO_PREFIX = 'solo:session:';
+export const sessionSoloId = sidHash => SESSION_SOLO_PREFIX + sidHash;
+
 export function createPlaybackSpaces({ bad, initialRoom }) {
   const instances = new WeakMap();
   function instance(db) {
@@ -132,7 +136,8 @@ export function createPlaybackSpaces({ bad, initialRoom }) {
       return { kind: 'legacy', id: LEGACY_ROOM_ID, key: env.DB, env };
     }
     if (kinds.length === 1 && kinds[0] === 'solo' && !ids.length) {
-      const value = { kind: 'solo', id: `solo:${session.username}` };
+      const id = params.get('independent') === '1' ? sessionSoloId(session.sidHash) : `solo:${session.username}`;
+      const value = { kind: 'solo', id };
       if (passivePresence) ensureActive(env, session, value.id);
       else if (touchPresence) await persistDeparture(env, session, time, value.id);
       return touchPresence ? touch(env, value, session, time, passivePresence) : value;
@@ -154,6 +159,8 @@ export function createPlaybackSpaces({ bad, initialRoom }) {
     const state = instance(db);
     if (!force && state.cleanedAt > time - PRESENCE_WRITE_INTERVAL) return;
     state.cleanedAt = time;
+    await db.prepare(`DELETE FROM room WHERE id GLOB '${SESSION_SOLO_PREFIX}*'
+      AND NOT EXISTS (SELECT 1 FROM sessions WHERE sid_hash = substr(room.id, ${SESSION_SOLO_PREFIX.length + 1}) AND expires_at > ?)`).bind(time).run();
     const cutoff = time - ROOM_ABSENCE_LIMIT;
     const expired = await db.prepare(`SELECT p.id FROM private_rooms AS p JOIN room AS r ON r.id = p.id
       WHERE p.last_active_at <= ? AND json_extract(r.state_json, '$.fixedRoom') IS NOT 1 LIMIT 1`).bind(cutoff).first();

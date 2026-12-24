@@ -7,7 +7,7 @@ export const metadata = {
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
-  return <html lang="zh-CN"><head><meta name="theme-color" content="#f8faf6" />
+  return <html lang="zh-CN"><head><meta name="theme-color" content="#f5f8fb" />
   <link rel="stylesheet" href="/themes.css" />
   <link rel="stylesheet" href="/styles.css" />
   <link rel="stylesheet" href="/playlist-import-status.css" />
