@@ -183,7 +183,6 @@ const whitelist = env => {
 const CLIENT_COOKIE = 'tongpin_client';
 const NAME_MAX = 16;
 const NAME_WINDOW = 24 * 60 * 60 * 1000;
-const MAX_ACCOUNTS = 30;
 const cleanName = value => {
   if (typeof value !== 'string') return '';
   const name = value.trim();
@@ -2057,7 +2056,6 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
           if (whitelist(env).includes(wanted) || registered.has(wanted) || retired.has(wanted)) {
             bad('username-taken', '这个名字已经有人用了，换一个吧。', 409);
           }
-          if (registered.size >= MAX_ACCOUNTS) bad('registry-full', '可注册的名字已满，请联系房间主人。', 409);
           const throttle = await env.DB.prepare('SELECT last_registered_at FROM registration_throttle WHERE client_hash = ?').bind(clientHash).first();
           if (throttle && time - Number(throttle.last_registered_at) < NAME_WINDOW) {
             bad('register-rate-limited', `这台设备 24 小时内只能注册一次，约 ${hoursUntil(time, Number(throttle.last_registered_at))} 小时后再试。`, 429);
