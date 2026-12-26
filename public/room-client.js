@@ -592,6 +592,24 @@ export class RoomClient {
     if (this._pendingListeningSeconds >= 15) this._saveListeningTime();
   }
 
+  async readQQBadges(ids, signal) {
+    const { tracks } = await this._request('/api/qq/track-vip', { method: 'POST', body: { ids }, signal }, 6000);
+    if (!Array.isArray(tracks) || signal?.aborted) return [];
+    const corrections = new Set(tracks.filter(row => row?.vip === true && ids.includes(row.id)).map(row => row.id));
+    if (corrections.size) {
+      // CATALOG is rebuilt on room updates. Correct the source copies as well,
+      // including the same song saved in favorites or a second playlist.
+      const mark = list => {
+        for (const track of list) if (track?.platform === 'qq' && corrections.has(track.id)) track.vip = true;
+      };
+      mark(CATALOG);
+      mark(this._library.favorites);
+      mark(this._library.history);
+      for (const playlist of this._library.playlists) mark(playlist.tracks || []);
+    }
+    return tracks;
+  }
+
   _rebuildCatalog() {
     // Imported/favorite copies can be older than the room's current requester metadata.
     const tracks = [...this._searchTracks.values(), ...this._library.favorites, ...this._library.history,
@@ -600,7 +618,9 @@ export class RoomClient {
     const unique = new Map();
     for (const track of tracks) {
       if (typeof track.id !== 'string') continue;
-      const vip = track.vip ?? unique.get(track.id)?.vip;
+      // A stale playlist/room copy must not erase an explicit QQ membership label.
+      const previousVip = unique.get(track.id)?.vip;
+      const vip = track.platform === 'qq' && previousVip === true ? true : track.vip ?? previousVip;
       unique.set(track.id, clone(typeof vip === 'boolean' ? { ...track, vip } : track));
     }
     CATALOG.splice(0, CATALOG.length, ...unique.values());

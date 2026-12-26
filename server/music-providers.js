@@ -291,10 +291,40 @@ function neteaseTrackVip(fee) {
 }
 
 function qqTrackVip(pay) {
-  const playback = pay?.pay_play ?? pay?.payplay;
-  const subscription = pay?.pay_month ?? pay?.paytrackmouth;
+  // Some playlist payloads stringify the two flags. This is display metadata
+  // only. Never coerce fields on a playback authorization.
+  const flag = value => value === '1' ? 1 : value === '0' ? 0 : value;
+  const playback = flag(pay?.pay_play ?? pay?.payplay);
+  const subscription = flag(pay?.pay_month ?? pay?.paytrackmouth);
   if (playback === 0 || subscription === 0) return false;
   if (playback === 1 && subscription === 1) return true;
+}
+
+// Refresh an old playlist by exact recording ID. The public track-info call
+// contains no account or playback material and never resolves an audio URL.
+export async function qqTrackBadges(ids, { signal, fetchImpl } = {}) {
+  const mids = ids.map(id => id.slice(3));
+  const timeout = AbortSignal.timeout(4500);
+  const result = await jsonRequest('https://u.y.qq.com/cgi-bin/musicu.fcg', {
+    fetchImpl, signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    method: 'POST', maxBytes: 1024 * 1024,
+    headers: { Referer: 'https://y.qq.com/', 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      comm: { ct: 24, cv: 0 },
+      req_0: { module: 'music.trackInfo.UniformRuleCtrl', method: 'CgiGetTrackInfo',
+        param: { mids, types: mids.map(() => 0) } },
+    }),
+  });
+  const rows = result?.req_0?.data?.tracks;
+  const flags = new Map();
+  if (result?.code !== 0 || result.req_0?.code !== 0 || !Array.isArray(rows)) return flags;
+  for (const row of rows) {
+    if (!mids.includes(row?.mid)) continue;
+    const vip = qqTrackVip(row.pay);
+    const id = `qq:${row.mid}`;
+    if (typeof vip === 'boolean' && flags.get(id) !== true) flags.set(id, vip);
+  }
+  return flags;
 }
 
 export function normalizeQQTrack(raw) {
@@ -302,7 +332,8 @@ export function normalizeQQTrack(raw) {
   const sourceId = song?.songmid || song?.mid;
   if (!qqSongId(sourceId)) return null;
   const album = song.album || {};
-  const vip = qqTrackVip(song.pay);
+  const outerMid = raw?.songmid || raw?.mid;
+  const vip = qqTrackVip(song.pay) ?? (!outerMid || outerMid === sourceId ? qqTrackVip(raw?.pay) : undefined);
   const albumMid = song.albummid || album.mid;
   const cover = qqAlbumCover(albumMid);
   return {
@@ -320,8 +351,14 @@ export function normalizeQQTrack(raw) {
 }
 
 function uniqueTracks(tracks) {
-  const seen = new Set();
-  return tracks.filter(track => track && !seen.has(track.id) && seen.add(track.id));
+  const seen = new Map();
+  for (const track of tracks) {
+    if (!track) continue;
+    const previous = seen.get(track.id);
+    if (!previous) seen.set(track.id, track);
+    else if (track.platform === 'qq' && track.vip === true) previous.vip = true;
+  }
+  return [...seen.values()];
 }
 
 async function fillNetEaseDetails(missing, byId, options) {
@@ -377,7 +414,7 @@ async function readQQPlaylistPages(id, prefix, total, options) {
   const tracks = [...prefix];
   const disstid = Number(id);
   if (!Number.isSafeInteger(disstid)) return { tracks, total };
-  const seen = new Set(tracks.map(track => track.id));
+  const seen = new Map(tracks.map(track => [track.id, track]));
   // Overlap each page by one track to detect a changed playlist or ignored offset.
   let anchor = tracks.at(-1);
   let offset = Math.max(0, tracks.length - 1);
@@ -411,10 +448,17 @@ async function readQQPlaylistPages(id, prefix, total, options) {
     const hasMore = data.hasmore === 1 || data.hasmore === true;
     const end = offset + songs.length;
     total = Math.max(total, number(data.total_song_num ?? data.dirinfo?.songnum), end + Number(hasMore));
-    const additions = songs.filter(track => track && !seen.has(track.id) && seen.add(track.id));
-    tracks.push(...additions);
+    const previousLength = tracks.length;
+    for (const track of songs) {
+      if (!track) continue;
+      const previous = seen.get(track.id);
+      if (!previous) {
+        seen.set(track.id, track);
+        tracks.push(track);
+      } else if (track.vip === true) previous.vip = true;
+    }
     anchor = songs.at(-1);
-    if (!additions.length || !anchor || data.hasmore === 0 || data.hasmore === false || (!hasMore && end >= total)) break;
+    if (tracks.length === previousLength || !anchor || data.hasmore === 0 || data.hasmore === false || (!hasMore && end >= total)) break;
     offset = end - 1;
   }
   return { detail, tracks, total };
@@ -1041,7 +1085,8 @@ async function resolveQQTrack(sourceId, options) {
   if (metadata?.code !== 0 || metadata.req_0?.code !== 0 || song?.mid !== sourceId) {
     throw unavailable('track-details', 'QQ 音乐暂时没有返回这首歌的资料。请稍后重试。');
   }
-  options.onTrackVip?.(qqTrackVip(song.pay));
+  const vip = qqTrackVip(song.pay);
+  options.onTrackVip?.(vip);
   const file = song.file ?? {};
   const membershipTrack = auth.hasMusicLogin && song.pay?.pay_play === 1 && song.pay?.pay_month === 1;
   const quality = (level, label, format, lossless, bitrate = null, bitDepth = null, sampleRate = null) => ({ level, label, format, lossless, bitrate, bitDepth, sampleRate });
@@ -1128,5 +1173,7 @@ async function resolveQQTrack(sourceId, options) {
   const loginMessage = platformLogin === 'missing' ? '这次播放未使用 QQ 音乐账号，可连接后重试。'
     : platformLogin === 'incomplete' ? '这次播放缺少完整的 QQ 音乐登录信息，请检查账号连接。'
       : '这次请求已带上 QQ 音乐登录信息。';
-  throw unavailable('audio-url', sourceMessage + loginMessage);
+  const vipMessage = allowLossyFallback && vip === true
+    ? 'QQ 音乐将这首歌标为 VIP，本次未取得完整音源。' : sourceMessage;
+  throw unavailable('audio-url', vipMessage + loginMessage);
 }

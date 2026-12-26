@@ -1344,6 +1344,7 @@ function mountMobileShell() {
   mobileShell=new MobileShell({
     getTrack:trackById,
     getCatalog:()=>CATALOG,
+    readQQBadges:(ids,signal)=>store.readQQBadges(ids,signal),
     getMembers:()=>MEMBERS,
     getRecommendations:recommendations,
     getDiscoveries:()=>discovery,

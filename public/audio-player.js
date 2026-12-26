@@ -127,6 +127,7 @@ const STANDARD_RESERVE = 6;
 const LOSSLESS_RESERVE = 8;
 const RECOVERY_RESERVE = 3;
 const SOURCE_RECOVERY_TIMEOUT = 9_000;
+const ZERO_DURATION_GRACE_MS = 2_500;
 const TIMELINE_TOLERANCE = 3;
 const differentTimeline = (actual, expected) => Number.isFinite(actual) && expected > 0
   && (actual <= 0 || Math.abs(actual - expected) > TIMELINE_TOLERANCE);
@@ -258,6 +259,7 @@ export class AudioPlayer {
     this._roomStart = null;
     this._startTimeout = Math.min(10_000, Math.max(1, Number(startTimeout) || 10_000));
     this._sourceRecovery = null;
+    this._durationWait = null;
     this._resumeSourceOnSync = null;
     this._sourceRecoveryUsed = false;
     this._ending = false;
@@ -296,15 +298,16 @@ export class AudioPlayer {
     this._autoStart = null;
     this._listeningSample = null;
     this._handlers = {
-      loadedmetadata: () => this._metadataReady(true),
+      loadedmetadata: () => this._durationWait ? this._checkDurationWait() : this._metadataReady(true),
       durationchange: () => {
+        if (this._durationWait) return this._checkDurationWait();
         // WebViews can refine their initial estimate after loadedmetadata.
         // This event alone must never promote an unverified public source.
         if (this._kind === 'full' && this.audio.readyState >= 1 && Number.isFinite(this.audio.duration)) {
           this._validateTimeline(this._readPlaybackState());
         }
       },
-      canplay: () => this._canPlay(),
+      canplay: () => this._durationWait ? this._checkDurationWait() : this._canPlay(),
       timeupdate: () => this._observeTime(),
       progress: () => {
         // WebKit sometimes reports seeked before receiving the target bytes.
@@ -362,6 +365,7 @@ export class AudioPlayer {
         if (this.audio.ended && !state.playing && state.soloFinishedNaturally) void this._handleEnded();
       },
       playing: () => {
+        if (this._durationWait) return this._checkDurationWait();
         if (this._kind !== 'full' || ['error', 'blocked'].includes(this._status.state)) { this._pause('playback-guard'); return; }
         if (this.audio.paused) return;
         const seek = this._seekWait;
@@ -437,7 +441,7 @@ export class AudioPlayer {
       playbackRate: this.audio.playbackRate, paused: Boolean(this.audio.paused),
       playing: Boolean(state.playing), connected: state.connected !== false,
       ...(data.code === 'AUDIO_TIMELINE_MISMATCH' ? {
-        duration: positiveNumber(this.audio.duration) ?? undefined,
+        duration: this.audio.duration === 0 ? 0 : positiveNumber(this.audio.duration) ?? undefined,
         expectedDuration: positiveNumber(state.current?.duration) ?? undefined,
       } : {}),
       shared: this._shared, ...data,
@@ -537,7 +541,7 @@ export class AudioPlayer {
     const release = () => {
       if (this._previewRelease !== release || this._destroyed) return;
       this._previewRelease = null;
-      this.audio.muted = Boolean(this._readPlaybackState().muted);
+      this.audio.muted = Boolean(this._readPlaybackState().muted || this._durationWait);
     };
     this._previewRelease = release;
     this._finishAudioFade();
@@ -788,7 +792,7 @@ export class AudioPlayer {
     if (this._intentSeek?.awaitingRange || (this._seekWait?.suppressUntil && this._intentSeek)) this._settleSeek();
     if (this._seekWait?.suppressUntil && !this._waitingForSeek()) this._endSeekWait();
     const state = this._readPlaybackState();
-    const active = this._kind === 'full' && this.audio.readyState >= 1 && Boolean(this._url)
+    const active = !this._durationWait && this._kind === 'full' && this.audio.readyState >= 1 && Boolean(this._url)
       && (state.connected !== false || this._canHoldRoomAudio(state)) && ['playing', 'paused', 'ready'].includes(this._status.state);
     this.client.setAudioPosition?.(this.currentTime, { trackId: this._currentId, active });
     if (active && this._status.state === 'playing' && !this.audio.paused && !this.audio.ended && !this.audio.seeking
@@ -1278,7 +1282,7 @@ export class AudioPlayer {
     if (this._destroyed) return;
     const starting = this.isRoomStartPending(this._roomStart);
     const volume = deviceVolume(state);
-    const muted = Boolean(state.muted || this._previewRelease);
+    const muted = Boolean(state.muted || this._previewRelease || this._durationWait);
     if (this._audioFade && (!state.playing || state.connected === false || muted
       || state.currentId !== this._currentId || this.audio.paused)) this._finishAudioFade();
     if (this._audioFade) this._audioFade.level = volume;
@@ -1357,6 +1361,7 @@ export class AudioPlayer {
     if (this._alternate && (this._alternate.playbackKey !== key || !state.playing
       || this._visibilityTarget?.hidden || state.localRoomPaused || sharingChanged)) this._discardAlternate();
     if (state.currentId !== this._currentId || (state.currentId?.startsWith('apple:') && state.scopeVersion !== this._appleScope)) {
+      this._finishDurationWait(false);
       this._appleScope = state.scopeVersion;
       this._appleChoice = 'auto';
       this._appleUnavailable = false;
@@ -1431,6 +1436,11 @@ export class AudioPlayer {
         this._setStatus('ready');
         this._correctDrift(true);
       }
+    }
+    if (this._durationWait) {
+      if (!state.playing && !starting && !this.audio.paused) this._pause('playback-guard');
+      this._checkDurationWait();
+      return;
     }
     if (!state.currentId || this._loading || this._sourceRecovery || this._ending) return;
     if (state.localRoomPaused) {
@@ -1572,6 +1582,7 @@ export class AudioPlayer {
   }
 
   async _loadTrack(trackId, nextSource = null, quality = this._startingQuality(trackId, this._codecFallback), { recovery = null, fresh = recovery?.fresh } = {}) {
+    this._finishDurationWait(false);
     this._restoreOrdinaryAudio();
     this._resolvedPlatform = null;
     this._sourceReason = '';
@@ -1657,7 +1668,10 @@ export class AudioPlayer {
         return;
       }
       this.audio.load();
-      if (generation !== this._generation || this._status.state === 'error') return;
+      if (generation !== this._generation || this._status.state === 'error' || this._durationWait) return;
+      // A cached decoder can already expose zero before its metadata event.
+      // Don't publish ready and consume a pending solo selection in this gap.
+      if (this.audio.readyState >= 1 && this.audio.duration === 0 && !this._validateTimeline(this._readPlaybackState())) return;
       if (recovery) {
         if (this.audio.readyState >= 1 && !this._validateTimeline(this._readPlaybackState())) return;
         if (this.audio.readyState >= 3) this._canPlay();
@@ -1689,6 +1703,56 @@ export class AudioPlayer {
     }
   }
 
+  // Some mobile decoders initially report 0 even at HAVE_METADATA. Keep the
+  // current source and any gesture-backed play() alive, but silent and not
+  // ready, until the actual duration is known. Duplicate events never extend
+  // the deadline or spend the single fresh-source retry.
+  _waitForDuration() {
+    if (this._durationWait) return;
+    const wait = { media: this.audio, generation: this._generation, url: this._url };
+    wait.done = new Promise(resolve => { wait.resolve = resolve; });
+    this._durationWait = wait;
+    wait.timer = setTimeout(() => {
+      if (this._durationWait === wait) this._checkDurationWait(true);
+    }, ZERO_DURATION_GRACE_MS);
+    wait.timer.unref?.();
+    this.audio.muted = true;
+    this.audio.preload = 'auto';
+    this._needsAlignment = true;
+    if (!this._sourceRecovery && !this.blocked) this._setStatus('loading');
+    this._observeTime();
+  }
+
+  _finishDurationWait(valid) {
+    const wait = this._durationWait;
+    if (!wait) return;
+    this._durationWait = null;
+    clearTimeout(wait.timer);
+    if (!valid && !wait.media.paused) wait.media.pause();
+    wait.media.muted = Boolean(this._readPlaybackState().muted || this._previewRelease);
+    wait.resolve(valid);
+  }
+
+  _checkDurationWait(expired = false) {
+    const wait = this._durationWait;
+    const state = this._readPlaybackState();
+    if (wait.media !== this.audio || wait.generation !== this._generation || wait.url !== this._url
+      || this._destroyed || state.currentId !== this._currentId || state.scopeChanging) {
+      this._finishDurationWait(false);
+      return;
+    }
+    const current = this.audio.readyState >= 1 && (!this.audio.currentSrc || this.audio.currentSrc === this._url);
+    if (!current || !Number.isFinite(this.audio.duration) || this.audio.duration === 0) {
+      if (!expired) return;
+      this._finishDurationWait(false);
+      this._rejectTimeline(state, 0, Number(state.current?.duration));
+      return;
+    }
+    if (!this._validateTimeline(state)) return;
+    this._finishDurationWait(true);
+    this._canPlay();
+  }
+
   _validateTimeline(state) {
     if (this._destroyed || !this._url || this.audio.readyState < 1 || this._ending || this._status.state === 'error'
       || state.currentId !== this._currentId || state.scopeChanging
@@ -1696,18 +1760,26 @@ export class AudioPlayer {
     const actual = Number(this.audio.duration);
     const expected = Number(state.current?.duration);
     const strict = this._publicOuter || isCatalogPlayback(this._source) || state.current?.platform === 'apple';
+    if (actual === 0 && expected > 0 && !strict && this._kind === 'full' && /^(netease|qq):/.test(this._currentId)) {
+      this._waitForDuration();
+      return false;
+    }
     const missingDuration = (strict && !Number.isFinite(actual))
       || (this._source === 'kugou' && (!Number.isFinite(expected) || expected <= 0));
     if (!missingDuration && !differentTimeline(actual, expected)) return true;
+    return this._rejectTimeline(state, actual, expected);
+  }
+
+  _rejectTimeline(state, actual, expected) {
     if (this._tryOtherRoomPlatform()) return false;
     const target = state.playbackScope === 'solo' ? '歌曲' : '房间';
-    const message = Number.isFinite(actual) && expected > 0
+    const message = Number.isFinite(actual) && actual > 0 && expected > 0
       ? `本机音源 ${formatTime(actual)}，${target}时长 ${formatTime(expected)}。时长不符，请换音质或版本重试。`
       : '无法确认音源完整时长，请换版本重试。';
     const error = Object.assign(new Error(message), { code: 'AUDIO_TIMELINE_MISMATCH' });
     // Only a provider-confirmed full track may be re-resolved. Preserve the
     // user's preference and use the existing single, cancellable recovery.
-    if (!strict && this._kind === 'full' && /^(netease|qq|bilibili):/.test(this._currentId)) {
+    if (!this._publicOuter && !isCatalogPlayback(this._source) && this._kind === 'full' && /^(netease|qq|bilibili):/.test(this._currentId)) {
       const quality = this._quality?.lossless ? 'high' : 'standard';
       if (this._beginSourceRecovery(error, { stage: 'timeline', quality, fresh: true })) return false;
     }
@@ -1846,6 +1918,7 @@ export class AudioPlayer {
   }
 
   _correctDrift(force = false, completedSeek = null) {
+    if (this._durationWait) return;
     if (this.isRoomStartPending(this._roomStart)) return;
     if (force) this._needsAlignment = true;
     const state = this._readPlaybackState();
@@ -1959,13 +2032,14 @@ export class AudioPlayer {
   }
 
   _tryPlay() {
-    if (this._readPlaybackState().localRoomPaused) return null;
+    if (this._durationWait || this._readPlaybackState().localRoomPaused) return null;
     // The element can reach its end before the queued pause/ended events.
     // Calling play() in that window replays the OLD song from zero. A real
     // replay, seek or repeat first aligns the decoder to the new position.
     if (this.audio.ended && (!Number.isFinite(this.audio.duration) || this.currentTime >= this.audio.duration - .25)) return null;
     if (this._destroyed || this._ending || this._sourceRecovery || !this._url || this._kind !== 'full' || this._playPromise || this._readPlaybackState().connected === false || ['blocked', 'error'].includes(this._status.state)) return this._playPromise;
-    if (this._source === 'kugou' && !this._validateTimeline(this._readPlaybackState())) return null;
+    if ((this._source === 'kugou' || (this.audio.readyState >= 1 && this.audio.duration === 0))
+      && !this._validateTimeline(this._readPlaybackState())) return null;
     if (this._holdForRoomStart(this._readPlaybackState())) return null;
     if (!this.audio.paused && !this.audio.ended) { if (!this._buffering) this._setStatus('playing'); return Promise.resolve(true); }
     if (this._awaitingForeground && this._visibilityTarget?.hidden) {
@@ -1994,8 +2068,10 @@ export class AudioPlayer {
     let attempt;
     try { attempt = this.audio.play(); }
     catch (error) { return this._playRejected(error, generation); }
-    const promise = Promise.resolve(attempt).then(() => {
+    const promise = Promise.resolve(attempt).then(async () => {
       if (this._destroyed || generation !== this._generation) return false;
+      if (this._durationWait && !await this._durationWait.done) return false;
+      if (this._destroyed || generation !== this._generation || this._status.state === 'error') return false;
       const state = this._readPlaybackState();
       if (!state.playing || state.localRoomPaused || (state.connected === false && !this._canHoldRoomAudio(state))) {
         this._pause('playback-guard');
@@ -2083,18 +2159,21 @@ export class AudioPlayer {
       return Promise.resolve(false);
     }
     if (!this._url || this._kind !== 'full') return Promise.resolve(false);
-    if (this._source === 'kugou' && !this._validateTimeline(this._readPlaybackState())) return Promise.resolve(false);
+    if ((this._source === 'kugou' || (this.audio.readyState >= 1 && this.audio.duration === 0))
+      && !this._validateTimeline(this._readPlaybackState()) && !this._durationWait) return Promise.resolve(false);
     // Directly invoke play while transient user activation is still available.
     this._awaitingForeground = false;
     this._autoStart = null;
-    this._setStatus('ready');
+    if (!this._durationWait) this._setStatus('ready');
     this._correctDrift(true);
     const generation = this._generation;
     let attempt;
     try { attempt = this.audio.play(); }
     catch (error) { return Promise.resolve(this._playRejected(error, generation)); }
-    const started = Promise.resolve(attempt).then(() => {
+    const started = Promise.resolve(attempt).then(async () => {
       if (this._destroyed || generation !== this._generation) return false;
+      if (this._durationWait && !await this._durationWait.done) return false;
+      if (this._destroyed || generation !== this._generation || this._status.state === 'error') return false;
       if (roomStart && !this.isRoomStartPending(roomStart)) {
         const state = this._readPlaybackState();
         // A late native completion belongs to the cancelled gesture. Do not
@@ -2118,7 +2197,7 @@ export class AudioPlayer {
   }
 
   async _handleEnded() {
-    if (this._destroyed || this._ending || !this._url || this._sourceRecovery || this._status.state === 'error'
+    if (this._destroyed || this._ending || !this._url || this._sourceRecovery || this._durationWait || this._status.state === 'error'
       || !this._currentId || this._readPlaybackState().localRoomPaused || this._readPlaybackState().connected === false) return;
     this.finishRoomStart(this._roomStart);
     const state = this._readPlaybackState();
@@ -2178,6 +2257,7 @@ export class AudioPlayer {
     if (this._sourceRecoveryUsed || !state.currentId || state.currentId !== this._currentId || state.scopeChanging
       || state.connected === false && !state.recoveringSync) return false;
     this._sourceRecoveryUsed = true;
+    this._finishDurationWait(false);
     const trackId = state.currentId;
     const generation = ++this._generation;
     this._abort?.abort();
@@ -2303,6 +2383,7 @@ export class AudioPlayer {
 
   _fail(error, extra = {}) {
     if (this._status.state === 'error') return;
+    this._finishDurationWait(false);
     // Some native players echo the entire temporary address in their error.
     if (this._source === 'kugou' && this._url && String(error?.message).includes(this._url)) {
       error = Object.assign(new Error('酷狗音乐暂时无法播放，请重试。'), { code: 'MEDIA_UNAVAILABLE' });
@@ -2345,6 +2426,7 @@ export class AudioPlayer {
 
   destroy() {
     this._destroyed = true;
+    this._finishDurationWait(false);
     this._resumeSourceOnSync = null;
     this._finishSourceRecovery();
     this._clearScheduledStart();

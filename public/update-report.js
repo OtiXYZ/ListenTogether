@@ -1,7 +1,7 @@
 import { dismissDialog, openSlidingDialog } from './dialog-slide.js';
 
 // Web releases can change without changing the installed Android version.
-const edition = '2026-12-26.1';
+const edition = '2026-12-26.2';
 const shown = new Set();
 
 export function showUpdateReport(state, icon, { review = false, newcomer = false } = {}) {
@@ -20,6 +20,7 @@ export function showUpdateReport(state, icon, { review = false, newcomer = false
     report.setAttribute('data-tp-glass-ignore', '');
     report.setAttribute('aria-labelledby', 'update-title');
     const items = [
+      ['music', '补齐 QQ 音乐 VIP 标识', '打开已保存的歌单，就会自动核对屏幕附近的歌曲，无需重新导入。推荐、榜单和专辑页也会显示会员标识。'],
       ['music', '酷狗音乐和波点音乐', state.kugouDiscovery
         ? '扫码连接酷狗，听歌、看歌词、导入歌单。搜索时也能选择波点音乐。'
         : '可以搜索酷狗和波点音乐，也能导入酷狗公开歌单。'],
@@ -31,13 +32,13 @@ export function showUpdateReport(state, icon, { review = false, newcomer = false
         : '「音乐账号」已新增入口，本站暂未开放登录和播放。'],
     ];
     report.innerHTML = `<header>
-      <div class="update-date"><span class="tiny-wave" aria-hidden="true"><i></i><i></i><i></i></span>2.1.0 更新报告 · 12 月 26 日</div>
+      <div class="update-date"><span class="tiny-wave" aria-hidden="true"><i></i><i></i><i></i></span>2.1.1 更新报告 · 12 月 26 日</div>
       <h2 id="update-title" tabindex="-1" autofocus>同频，更新啦！</h2>
       <button type="button" class="icon-button" aria-label="关闭更新报告">${icon('close')}</button>
     </header>
     <section tabindex="0" aria-label="本次更新">
       ${items.map(([glyph, title, detail]) => `<div class="update-item">${icon(glyph)}<div><h3>${title}</h3><p>${detail}</p></div></div>`).join('')}
-      <p class="update-polish">歌曲菜单更紧凑，一起听时的时长误报也更少了。</p>
+      <p class="update-polish">手机浏览器暂时读到 0 秒时，播放器会稍等片刻再核对时长，减少误报。</p>
     </section>
     <footer><button type="button" class="button primary">知道了</button></footer>`;
     report.addEventListener('close', () => report.remove(), { once: true });

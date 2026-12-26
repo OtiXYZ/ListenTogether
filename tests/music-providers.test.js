@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  parsePlaylistLink, resolvePlaylistInput, importPlaylist, resolveTrack,
+  parsePlaylistLink, resolvePlaylistInput, importPlaylist, resolveTrack, qqTrackBadges,
   normalizeNetEaseTrack, normalizeQQTrack, validateAudioUrl, ProviderError, MAX_QQ_IMPORT_TRACKS,
 } from '../server/music-providers.js';
 
@@ -285,6 +285,7 @@ test('QQ source refusal distinguishes attached login and unavailable metadata fr
       assert.equal(error.status, 422);
       assert.equal(error.code, 'AUDIO_UNAVAILABLE');
       assert.deepEqual(error.playback, { ...playback, requestedQuality: 'standard' });
+      assert.equal(error.publicMessage.includes('VIP'), playback.resolveStage === 'audio-url');
       assert.match(error.publicMessage, message);
       assert.doesNotMatch(JSON.stringify(error), /fixture-secret|会员|地区/);
       return true;
@@ -311,4 +312,34 @@ test('platform restriction or malformed metadata returns a structured failure', 
   await assert.rejects(() => resolveTrack({platform:'netease',sourceId:'123'}, {fetchImpl:async()=>json({data:[{id:123,url:null,code:404}]})}), error => error.code === 'AUDIO_UNAVAILABLE' && error.status === 422);
   await assert.rejects(() => importPlaylist('netease:3778678', {fetchImpl:async()=>new Response('<html>blocked</html>')}), error => error.code === 'PROVIDER_INVALID_RESPONSE');
   await assert.rejects(() => importPlaylist('qq:9026021335', {fetchImpl:async()=>json({code:1000})}), error => error.code === 'PLAYLIST_UNAVAILABLE');
+});
+
+test('QQ legacy pages merge only explicit same-recording VIP flags, including the overlap', async () => {
+  const songs = qqSongs(3);
+  const pay = { payplay: '1', paytrackmouth: '1' };
+  const result = await importPlaylist('qq:9026021335', { fetchImpl: async url => url.startsWith('https://c.y.qq.com/')
+    ? qqLegacyPlaylist([{ ...songs[0], pay }, songs[1]], 3)
+    : qqPlaylistPage([{ songInfo: songs[1], pay }, { ...songs[2], pay: { ...pay, payplay: '0' } }], 3, 0) });
+  assert.deepEqual(result.tracks.map(t => t.vip), [true, true, false]);
+  assert.equal(normalizeQQTrack({ songInfo: songs[0], mid: songs[1].songmid, pay }).vip, undefined);
+  assert.equal(normalizeQQTrack({ ...songs[2], pay: { payplay: true, paytrackmouth: 1 } }).vip, undefined);
+});
+
+test('public QQ badge lookup never associates a returned row by position or treats a paid download as VIP playback', async () => {
+  const mids = ['0008rnAh3oSbcW', '003qMC8008jjsf', '001JDpFf3n8gui', '003kQ9MH3qpikS', 'missing000001'];
+  const ids = mids.map(id => 'qq:' + id);
+  const flags = await qqTrackBadges(ids, { fetchImpl: async (url, init) => {
+    assert.equal(url, 'https://u.y.qq.com/cgi-bin/musicu.fcg');
+    const request = JSON.parse(init.body).req_0;
+    assert.equal(request.method, 'CgiGetTrackInfo');
+    assert.deepEqual(request.param.mids, mids);
+    assert.equal(new Headers(init.headers).has('cookie'), false);
+    const pay = { pay_play: 1, pay_month: 1, pay_down: 1 };
+    return json({ code: 0, req_0: { code: 0, data: { tracks: [
+      { mid: mids[3], pay: { ...pay, pay_play: 0 } }, { mid: 'other0000000', pay },
+      { mid: mids[4], pay: { pay_down: 1 } }, ...mids.slice(0, 3).toReversed().map(mid => ({ mid, pay })),
+    ] } } });
+  } });
+  assert.deepEqual(ids.map(id => flags.get(id)), [true, true, true, false, undefined]);
+  assert.equal(flags.size, 4);
 });

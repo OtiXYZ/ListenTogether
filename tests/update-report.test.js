@@ -26,6 +26,9 @@ test('report is scoped to the listener, remembers the edition and can be reviewe
   const show = fixture(t);
   localStorage.setItem('tongpin-update-report:旧用户', 'previous');
   const first = show('旧用户');
+  assert.match(first.textContent, /2\.1\.1 更新报告/);
+  assert.match(first.textContent, /QQ 音乐 VIP 标识/);
+  assert.match(first.textContent, /0 秒/);
   assert.match(first.textContent, /暂未开放/);
   assert.match(first.textContent, /2,000/);
   assert.equal(show('旧用户', { review: true }), first);

@@ -1,6 +1,7 @@
 import { dismissDialog, openSlidingDialog } from './dialog-slide.js';
 import { kugouSongURL, kugouDiscoveryCover } from './catalog-sources.js';
 import { soloKugouLookup } from './song-versions.js';
+import { trackVipBadge } from './vip-badges.js';
 
 const labels = { artist: '歌手', album: '专辑', radio: '单曲电台', chart: '榜单' };
 const sources = { netease: '网易云', qq: 'QQ 音乐', kugou: '酷狗音乐', bodian: '波点音乐', bilibili: 'B 站', apple: 'Apple Music' };
@@ -103,7 +104,7 @@ export class MusicPagePanel {
     const state = this.client.getState();
     const solo = state.playbackScope === 'solo';
     const trackInfo = track => {
-      const info = `<strong>${esc(track.title)}</strong><span>${esc(track.artist)} · ${esc(sources[track.platform])}</span>`;
+      const info = `<strong class="track-vip-title"><bdi>${esc(track.title)}</bdi>${trackVipBadge(track)}</strong><span>${esc(track.artist)} · ${esc(sources[track.platform])}</span>`;
       if (!this.onCatalogVersions || !soloKugouLookup(track, state)) return `<div>${info}</div>`;
       return `<button class="catalog-find" type="button" data-music-page="versions" data-id="${esc(track.id)}"
         aria-label="查找${esc(track.title)}的同版本" aria-haspopup="dialog" ${state.connected === false ? 'disabled' : ''}>
