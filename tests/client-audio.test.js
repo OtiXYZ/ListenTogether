@@ -695,6 +695,140 @@ test('late zero metadata keeps a live gesture silent until validation and respec
   });
 });
 
+test('the mini player accepts cancel while the start is still in flight, but ignores a duplicate play', async () => {
+  const attrs = new Map();
+  const button = {
+    dataset: { msAction: 'play' }, setAttribute: (k, v) => attrs.set(k, v), removeAttribute: k => attrs.delete(k),
+    closest: selector => selector === '[data-ms-action]' ? button : null,
+  };
+  const event = { target: button, stopPropagation() {} };
+  let calls = 0, finish;
+  const opening = new Promise(resolve => { finish = resolve; });
+  const shell = Object.assign(Object.create(MobileShell.prototype), {
+    state: { currentId: track.id, playing: false, connected: true },
+    status: { currentId: track.id, state: 'paused' }, pending: new Set(),
+    sheet: { contains: () => false },
+    callbacks: { onPlay: () => { if (++calls === 1) return opening; }, onError: assert.fail },
+  });
+  const first = shell.handleClick(event);
+  await shell.handleClick(event);
+  assert.equal(calls, 1);
+  shell.status = { currentId: track.id, state: 'recovering-source', pendingStart: true };
+  await shell.handleClick(event);
+  assert.equal(calls, 2);
+  assert.equal(attrs.get('aria-busy'), 'true');
+  finish();
+  await first;
+  assert.equal(attrs.has('aria-busy'), false);
+});
+
+test('a new start is cancellable even if the media status did not change after the last cancel', async t => {
+  const client = new FakeClient({ user: { username: 'test' }, connected: true, playbackScope: 'solo' });
+  const audio = Object.assign(new FakeAudio(), { duration: 0, readyState: 4 });
+  let rendered;
+  const player = new AudioPlayer(client, { audio, syncInterval: 0, onStatus: status => { rendered = status; } });
+  t.after(() => player.destroy());
+  await flush();
+  for (let i = 0; i < 2; ++i) {
+    const attempt = player.unlock(player.beginRoomStart());
+    assert.equal(rendered.pendingStart, true);
+    assert.equal(rendered.state, 'loading');
+    assert.equal(player.cancelRoomStart(), true);
+    assert.equal(await attempt, false);
+    assert.equal(rendered.pendingStart, false);
+  }
+  audio.duration = 100;
+  audio.dispatchEvent(new Event('durationchange'));
+  await flush();
+  assert.equal(audio.paused, true);
+  assert.equal(audio.muted, false);
+});
+
+test('an explicit start survives one zero-duration recovery only on the same live intent', async t => {
+  for (const mode of ['solo', 'room', 'old-rejection', 'cancel', 'change', 'seek', 'offline', 'expire', 'blocked', 'short']) {
+    await t.test(mode, async t => {
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const client = new FakeClient({ user: { username: 'test' }, connected: true, playbackVersion: 4, scopeVersion: 3,
+        playbackScope: mode === 'room' ? 'room' : 'solo', expectedPosition: 0 });
+      const audio = Object.assign(new FakeAudio(), { duration: NaN, readyState: 0 });
+      let rejectOld;
+      if (mode === 'old-rejection') audio.play = () => {
+        audio.paused = false;
+        return ++audio.plays === 1 ? new Promise((_, reject) => { rejectOld = reject; }) : Promise.resolve();
+      };
+      const player = new AudioPlayer(client, { audio, syncInterval: 0, storage: null });
+      t.after(() => player.destroy());
+      await flush();
+      const start = player.beginRoomStart();
+      const ready = player.unlock(start);
+      Object.assign(audio, { duration: 0, currentSrc: audio.src, readyState: 4 });
+      audio.dispatchEvent(new Event('loadedmetadata'));
+      await flush();
+      t.mock.timers.tick(2500);
+      await flush();
+      assert.equal(client.calls.length, 2);
+      assert.equal(audio.paused, true);
+      assert.equal(client.state.playing, false);
+      rejectOld?.(new DOMException('old decoder', 'NotAllowedError'));
+      if (mode === 'cancel') player.cancelRoomStart();
+      if (mode === 'change') client.emit({ current: track2, currentId: track2.id });
+      if (mode === 'seek') client.emit({ playbackVersion: 5, expectedPosition: 31 });
+      if (mode === 'offline') client.emit({ connected: false });
+      if (mode === 'expire') {
+        Object.assign(audio, { duration: 100, readyState: 1 });
+        audio.dispatchEvent(new Event('durationchange'));
+        t.mock.timers.tick(8000);
+        audio.readyState = 4;
+      }
+      if (mode === 'blocked') audio.rejectPlay = new DOMException('gesture required', 'NotAllowedError');
+      audio.duration = mode === 'short' ? 30 : 100;
+      audio.dispatchEvent(new Event('durationchange'));
+      audio.dispatchEvent(new Event('canplay'));
+      await flush();
+      const ok = ['solo', 'room', 'old-rejection'].includes(mode);
+      assert.equal(await ready, ok);
+      assert.equal(audio.plays, ok || mode === 'blocked' ? 2 : 1);
+      assert.equal(audio.paused, !ok);
+      assert.equal(audio.muted, false);
+      if (ok) {
+        assert.equal(player.isRoomStartPending(start), true);
+        client.emit({ playing: true, playbackVersion: 5 });
+        assert.equal(player.getStatus().state, 'playing');
+      }
+      if (mode === 'blocked') assert.equal(player.getStatus().state, 'blocked');
+      if (mode === 'short') assert.equal(player.getStatus().code, 'AUDIO_TIMELINE_MISMATCH');
+    });
+  }
+});
+
+test('a download or codec failure before the first play can recover without a second click', async t => {
+  for (const type of ['download', 'codec']) await t.test(type, async t => {
+    const client = new FakeClient({ user: { username: 'test' }, connected: true, playbackScope: 'solo' });
+    const audio = Object.assign(new FakeAudio(), { readyState: 4 });
+    audio.play = () => {
+      if (++audio.plays === 1) return type === 'codec'
+        ? Promise.reject(new DOMException('unsupported', 'NotSupportedError')) : new Promise(() => {});
+      audio.paused = false;
+      return Promise.resolve();
+    };
+    const player = new AudioPlayer(client, { audio, syncInterval: 0 });
+    t.after(() => player.destroy());
+    await flush();
+    const start = player.beginRoomStart();
+    const ready = player.unlock(start);
+    if (type === 'download') {
+      audio.error = { code: 2 };
+      audio.dispatchEvent(new Event('error'));
+      audio.error = null;
+    }
+    await flush();
+    assert.equal(client.calls.length, 2);
+    assert.equal(audio.plays, 2);
+    assert.equal(await ready, true);
+    assert.equal(player.isRoomStartPending(start), true);
+  });
+});
+
 test('room transition readiness waits for a real duration and playable data', async t => {
   const client = new FakeClient({ joinedRoomId: 'room', playbackScope: 'room', connected: true,
     transition: { total: 2 }, expectedPosition: 0, playbackVersion: 4 });
@@ -2422,6 +2556,113 @@ const publicCandidate = (changes = {}) => ({
   url: 'https://music.163.com/song/media/outer/url?id=1.mp3',
   quality: null, requestedQuality: 'auto', qualityLimited: true,
   fallbackReason: '改由本机验证网易云公开外链；平台未提供可选音质和参数。', ...changes,
+});
+
+test('a missing public metadata event cannot leave selection spinning or start an unchecked source', async t => {
+  for (const playing of [false, true]) await t.test(playing ? 'room' : 'solo', async t => {
+    let now = 0;
+    const client = new FakeClient({ playing, connected: true, playbackScope: playing ? 'room' : 'solo' });
+    client.resolve = async () => publicCandidate();
+    const audio = Object.assign(new FakeAudio(), { readyState: 0, duration: NaN, networkState: 2 });
+    const player = new AudioPlayer(client, { audio, syncInterval: 0, monotonicNow: () => now });
+    t.after(() => player.destroy());
+    await flush();
+    now = 14000;
+    audio.dispatchEvent(new Event('progress'));
+    player._checkStall();
+    assert.equal(player.getStatus().state, 'loading');
+    now = 16000;
+    player._checkStall();
+    assert.equal(player.getStatus().code, 'PUBLIC_AUDIO_UNAVAILABLE');
+    Object.assign(audio, { readyState: 4, duration: 100, currentSrc: audio.src });
+    audio.dispatchEvent(new Event('loadedmetadata'));
+    assert.equal(player.getStatus().state, 'error');
+    assert.equal(audio.plays, 0);
+    assert.equal(client.calls.length, 1);
+    await player.unlock();
+    audio.dispatchEvent(new Event('loadedmetadata'));
+    await flush();
+    assert.equal(audio.plays, playing ? 1 : 0);
+    assert.equal(client.calls.length, 2);
+  });
+});
+
+test('public zero metadata while loading needs a matching fresh event and verified duration before playing', async t => {
+  for (const outcome of ['full', 'cached', 'short', 'missing', 'wrong-source', 'switch']) await t.test(outcome, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const client = new FakeClient({ playing: true, connected: true });
+    client.resolve = async id => id === track.id ? publicCandidate() : { kind: 'full', url: 'https://test.invalid/next.mp3' };
+    const audio = Object.assign(new FakeAudio(), { readyState: 0, duration: NaN, networkState: 2 });
+    const player = new AudioPlayer(client, { audio, syncInterval: 0 });
+    t.after(() => player.destroy());
+    await flush();
+    Object.assign(audio, { currentSrc: audio.src, readyState: 1, duration: 0 });
+    if (outcome === 'cached') audio.networkState = 1;
+    audio.dispatchEvent(new Event('loadedmetadata'));
+    assert.equal(player.getStatus().state, 'loading');
+    assert.equal(player.getStatus().kind, 'client-check');
+    assert.equal(client.sample.active, false);
+    assert.equal(audio.plays, 0);
+    t.mock.timers.tick(2400);
+    if (outcome === 'wrong-source') audio.currentSrc = '';
+    if (outcome === 'switch') {
+      audio.currentSrc = '';
+      audio.duration = 100;
+      client.emit({ currentId: track2.id, current: track2 });
+      await flush();
+    }
+    audio.duration = outcome === 'short' ? 30 : outcome === 'missing' ? 0 : 100;
+    audio.dispatchEvent(new Event('durationchange'));
+    t.mock.timers.tick(100);
+    await flush();
+    const ok = ['full', 'cached', 'switch'].includes(outcome);
+    assert.equal(audio.plays, ok ? 1 : 0);
+    assert.equal(player.getStatus().state, ok ? 'playing' : 'error');
+    assert.equal(player.getStatus().currentId, outcome === 'switch' ? track2.id : track.id);
+    assert.equal(client.calls.length, outcome === 'switch' ? 2 : 1);
+  });
+});
+
+test('an abandoned native play promise cannot block resume or reject a newer play', async t => {
+  for (const mode of ['pause', 'local', 'disconnect']) await t.test(mode, async t => {
+    const client = new FakeClient({ connected: true, playing: true, joinedRoomId: 'some-room' });
+    const audio = new FakeAudio();
+    let reject;
+    const first = new Promise((_, fail) => { reject = fail; });
+    audio.play = () => { audio.paused = false; return ++audio.plays === 1 ? first : Promise.resolve(); };
+    const player = new AudioPlayer(client, { audio, syncInterval: 0 });
+    t.after(() => player.destroy());
+    await flush();
+    client.emit(mode === 'pause' ? { playing: false } : mode === 'local' ? { localRoomPaused: true } : { connected: false });
+    assert.equal(audio.paused, true);
+    client.emit({ playing: true, connected: true, localRoomPaused: false });
+    await flush();
+    reject(new DOMException('obsolete', 'NotAllowedError'));
+    await flush();
+    assert.equal(audio.plays, 2);
+    assert.equal(player.getStatus().state, 'playing');
+    assert.equal(audio.paused, false);
+    assert.equal(client.calls.length, 1);
+  });
+});
+
+test('a late automatic start cannot pause a newer gesture waiting for its room acknowledgement', async t => {
+  const client = new FakeClient({ user: { username: 'test' }, connected: true, playing: true, playbackScope: 'room' });
+  const audio = new FakeAudio();
+  let release;
+  const first = new Promise(resolve => { release = resolve; });
+  audio.play = () => { audio.paused = false; return ++audio.plays === 1 ? first : Promise.resolve(); };
+  const player = new AudioPlayer(client, { audio, syncInterval: 0 });
+  t.after(() => player.destroy());
+  await flush();
+  client.emit({ playing: false });
+  const second = player.beginRoomStart();
+  assert.equal(await player.unlock(second), true);
+  release();
+  await flush();
+  assert.equal(player.isRoomStartPending(second), true);
+  assert.equal(audio.paused, false);
+  assert.equal(audio.plays, 2);
 });
 
 test('a native public-source lookup resolves on the device and still holds for complete duration', async () => {

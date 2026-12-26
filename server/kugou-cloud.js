@@ -3,7 +3,7 @@ import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { byteRange } from './catalog-library.js';
-import { KUGOU_SOURCE_ID, normalizeKugouTrack, searchKugou } from './kugou.js';
+import { KUGOU_SOURCE_ID, kugouPartial, normalizeKugouTrack, searchKugou } from './kugou.js';
 
 const fail = (status = 502) => new Response(null, { status, headers: { 'cache-control': 'no-store' } });
 const hashOf = value => typeof value === 'string' && KUGOU_SOURCE_ID.test(value.toUpperCase()) ? value.toUpperCase() : '';
@@ -66,9 +66,11 @@ function upload(row) {
 }
 
 function cloudURL(body, hash) {
-  if (!body || Number(body.error_code ?? 0) || (body.status != null && Number(body.status) !== 1)) return null;
+  if (!body) return null;
   const data = body.data ?? body;
-  if ((data.hash && hashOf(data.hash) !== hash) || data.preview || data.is_trial) return null;
+  if ([body, data].some(row => (row.status != null && ![1, '1'].includes(row.status))
+    || [row.errcode, row.error_code].some(code => code != null && ![0, '0'].includes(code))
+    || (row.hash && hashOf(row.hash) !== hash) || kugouPartial(row))) return null;
   const urls = data.url ?? data.urls;
   for (const value of Array.isArray(urls) ? urls : [urls]) {
     if (typeof value !== 'string' || value.length > 4096) continue;

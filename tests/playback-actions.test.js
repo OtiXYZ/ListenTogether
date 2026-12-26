@@ -158,6 +158,22 @@ test('gesture starts audio immediately but the shared clock waits for successful
   assert.deepEqual(f.calls, ['unlock', 'play']);
 });
 
+test('cancel a pending decoder retry without sending a playback command to peers', async () => {
+  for (const state of ['ready', 'loading', 'recovering-source']) {
+    const f = fixture({ playbackScope: 'room' });
+    const pending = deferred();
+    f.setUnlock(() => pending.promise);
+    const first = toggleRoomPlayback(f.client, f.player);
+    const status = { state, currentId: f.state.currentId, pendingStart: true };
+    f.player.getStatus = () => status;
+    f.player.cancelRoomStart = () => { pending.resolve(false); return true; };
+    assert.deepEqual(playbackControl(f.state, status), { label: '取消播放', showPause: true, disabled: false });
+    assert.equal((await toggleRoomPlayback(f.client, f.player, { fromControl: true })).action, 'cancel-start');
+    assert.equal((await first).reason, 'superseded');
+    assert.deepEqual(f.calls, ['unlock']);
+  }
+});
+
 test('a healthy playing room can still be paused without another audio start', async () => {
   const f = fixture({ playing: true }, { state: 'playing' });
   const result = await toggleRoomPlayback(f.client, f.player);

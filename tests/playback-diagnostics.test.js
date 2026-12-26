@@ -427,3 +427,17 @@ test('an upload settling past its next deadline resumes automatic scheduling wit
     assert.equal(calls, 2);
   } finally { f.reporter.stop(); }
 });
+
+test('failed Kugou requests before resolve identify the platform without the private page or recording', async () => {
+  const events = [];
+  const client = new RoomClient({ diagnostics: { record: (type, data) => events.push({ type, data }) },
+    storage: null, visibilityTarget: null, pollInterval: 0, eventSourceFactory: null,
+    fetchImpl: async () => Response.json({ error: { code: 'KUGOU_VERIFICATION_REQUIRED', message: '请验证。' } }, { status: 409 }) });
+  const body = { action: 'play-catalog', trackId: 'kugou:' + 'AB'.repeat(16), pageId: 'private-page' };
+  await assert.rejects(client._request('/api/room', { method: 'POST', body }), { code: 'KUGOU_VERIFICATION_REQUIRED' });
+  const { data } = events.find(e => e.type === 'http-result');
+  assert.equal(data.action, 'kugou-play');
+  assert.equal(data.code, 'KUGOU_VERIFICATION_REQUIRED');
+  assert.equal(data.status, 409);
+  assert.doesNotMatch(JSON.stringify(events), /private-page|ABAB|trackId/);
+});

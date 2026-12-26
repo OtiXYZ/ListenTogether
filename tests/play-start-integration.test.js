@@ -211,10 +211,17 @@ test('cached readyState 4 audio starts during the gesture and commits once witho
 });
 
 test('native rejection releases the start and leaves the room paused', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   for (const name of ['NotAllowedError', 'NotSupportedError']) {
     const f = await fixture(t);
     const start = toggleRoomPlayback(f.client, f.player);
     f.audio.rejectPlay(new DOMException('Native start failed', name));
+    await flush();
+    if (name === 'NotSupportedError') {
+      assert.equal(f.player.getStatus().state, 'recovering-source');
+      t.mock.timers.tick(9000);
+      assert.equal(f.player.getStatus().code, 'SOURCE_RECOVERY_TIMEOUT');
+    }
     assert.equal((await start).ready, false);
     assert.equal(f.actions.length, 0);
     assert.equal(f.audio.paused, true);
@@ -302,6 +309,18 @@ test('a second gesture supersedes only its older pending start and commits once'
   assert.equal((await latest).action, 'play');
   assert.equal(f.actions.length, 1);
   assert.equal(f.player.getStatus().pendingStart, false);
+});
+
+test('a second tap on the visible cancel button stops buffering before a room write', async t => {
+  const f = await fixture(t);
+  const first = toggleRoomPlayback(f.client, f.player, { fromControl: true });
+  const second = await toggleRoomPlayback(f.client, f.player, { fromControl: true });
+  assert.equal(second.action, 'cancel-start');
+  assert.equal((await first).reason, 'superseded');
+  assert.equal(f.player.getStatus().pendingStart, false);
+  assert.equal(f.audio.paused, true);
+  assert.equal(f.audio.playCalls, 1);
+  assert.equal(f.actions.length, 0);
 });
 
 test('a different listener starting the room does not get paused by local cancellation', async t => {

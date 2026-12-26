@@ -24,17 +24,18 @@ function fixture(t) {
 
 test('report is scoped to the listener, remembers the edition and can be reviewed', t => {
   const show = fixture(t);
-  localStorage.setItem('tongpin-update-report:旧用户', 'previous');
+  localStorage.setItem('tongpin-update-report:旧用户', '2026-12-26.2');
   const first = show('旧用户');
-  assert.match(first.textContent, /2\.1\.1 更新报告/);
+  assert.match(first.textContent, /2\.1\.2 更新报告/);
   assert.match(first.textContent, /QQ 音乐 VIP 标识/);
   assert.match(first.textContent, /0 秒/);
   assert.match(first.textContent, /暂未开放/);
-  assert.match(first.textContent, /2,000/);
+  assert.match(first.textContent, /加载时也能取消播放/);
+  assert.match(first.textContent, /房间播放更稳定/);
   assert.equal(show('旧用户', { review: true }), first);
   first.querySelector('footer button').click();
   assert.equal(show('旧用户'), null);
-  assert.notEqual(localStorage.getItem('tongpin-update-report:旧用户'), 'previous');
+  assert.equal(localStorage.getItem('tongpin-update-report:旧用户'), '2026-12-27.1');
   const other = show('其他听众', {}, { appleMusicConfigured: true, kugouDiscovery: true });
   assert.match(other.textContent, /自己的订阅/);
   assert.match(other.textContent, /扫码连接酷狗/);

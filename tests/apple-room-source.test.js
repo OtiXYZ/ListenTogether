@@ -3,6 +3,8 @@ import test from 'node:test';
 import { createHandler } from '../server/api.js';
 import { LocalDatabase } from '../server/local-db.js';
 import { MemoryPresence } from '../server/memory-presence.js';
+import { checkedKugouURL, RoomClient } from '../public/room-client.js';
+import { ProviderError } from '../server/music-providers.js';
 import { sameRecording } from '../public/song-versions.js';
 
 const song = { id: 'apple:42', sourceId: '42', platform: 'apple', title: '春日', artist: '甲 / 乙', album: '四季', duration: 210 };
@@ -13,16 +15,25 @@ const full = (track, quality) => ({
   url: track.platform === 'qq' ? 'https://aqqmusic.tc.qq.com/sample' : 'https://m10.music.126.net/sample',
 });
 
-async function fixture(t, { tracks = [netease, qq], resolveTrack, searchTracks, accounts = {} }) {
+async function fixture(t, { tracks = [netease, qq], resolveTrack, searchTracks, accounts = {}, callKugou, resolveKugou }) {
   const DB = new LocalDatabase({ dbPath: ':memory:' });
   t.after(() => DB.close());
   const env = {
     DB, PRESENCE: new MemoryPresence(), ALLOWED_USERNAMES: '一,二',
-    MUSIC_ACCOUNTS: { cookie: (owner, platform) => accounts[owner.username]?.[platform] },
+    MUSIC_ACCOUNTS: {
+      cookie: (owner, platform) => accounts[owner.username]?.[platform],
+      supports: key => key === 'kugou' && !!callKugou,
+      expireKugou(owner, cookie) {
+        if (!cookie || accounts[owner.username]?.kugou !== cookie) return false;
+        delete accounts[owner.username].kugou;
+        return true;
+      },
+    },
   };
   const searches = [];
   const handler = createHandler({
-    checkMembership: async () => true, resolveTrack,
+    checkMembership: async () => true, resolveTrack, callKugou, resolveKugou,
+    parseKugouCookie: cookie => cookie && { token: cookie },
     searchTracks: async (query, options) => {
       searches.push([query, options.platform]);
       if (searchTracks) return searchTracks(query, options);
@@ -213,5 +224,164 @@ test('Apple source lookup drops late grants after account rotation or leaving th
     const result = await pending;
     assert.equal(result.status, 409);
     assert.equal(result.data.url, undefined);
+  }
+});
+
+const hash = 'AD'.repeat(16);
+const kg = { ...song, platform: 'kugou', sourceId: hash, id: 'kugou:' + hash, kugouMixId: '74', kugouFileSize: 3360000 };
+const kgURL = 'https://sharefs.kugou.com/209912312359/' + 'a'.repeat(32) + '/v3/' + 'b'.repeat(32) + '/yp/full/test.mp3';
+const kgGrant = { kind: 'full', source: 'kugou', trackId: kg.id, url: kgURL, quality: { bitrate: 128000 } };
+const kgMember = { status: 1, hash: 'EF'.repeat(16), std_hash: hash, album_audio_id: 74, fileSize: 26250000,
+  timeLength: 210, extName: 'flac', bitRate: 1000, url: [kgURL.replace('.mp3', '.flac')] };
+
+test('Apple room matches Kugou for capable listeners only, honors their individual grants and preserves the Apple clock', async t => {
+  const calls = [];
+  const f = await fixture(t, {
+    accounts: { 一: { kugou: 'alice-private' } },
+    tracks: [netease, qq, { ...kg, kugouRestricted: true }],
+    resolveTrack: async track => full(track, { bitrate: track.platform === 'qq' ? 320000 : 128000 }),
+    resolveKugou: () => assert.fail('Cannot use anonymous playback for a restricted recording'),
+    callKugou(method, params, { account }) {
+      calls.push([method, params.quality, account.token]);
+      return kgMember;
+    },
+  });
+  f.env.CATALOG_LIBRARY = { has: () => assert.fail('No site or cloud library for Apple playback') };
+  const before = (await f.request('/api/bootstrap' + f.query, f.alice)).data;
+  assert.equal(before.appleRoomKugou, true);
+  const legacy = await f.resolve(f.alice);
+  assert.equal(legacy.data.resolvedPlatform, 'qq');
+  assert.equal(f.searches.length, 2);
+  const [a, b] = await Promise.all([f.resolve(f.alice, '&kugou=1'), f.resolve(f.bob, '&source=kugou')]);
+  assert.deepEqual(calls, [['song_url', 'flac', 'alice-private']]);
+  assert.equal(a.data.source, 'kugou');
+  assert.equal(a.data.resolvedTrackId, kg.id);
+  assert.equal(a.data.resolvedPlatform, 'kugou');
+  assert.equal(a.data.accountSource, true);
+  assert.equal(a.data.quality.lossless, true);
+  assert.equal(checkedKugouURL(a.data, song.id), kgMember.url[0]);
+  assert.equal(b.data.resolvedPlatform, 'qq');
+  assert.match(b.data.sourceReason, /酷狗.*改用QQ/);
+  assert.doesNotMatch(JSON.stringify([a.data,b.data]), /alice-private|kugouMixId|cookie|sidHash/);
+  const after = (await f.request('/api/room' + f.query, f.bob)).data.room;
+  assert.equal(after.current.id, song.id);
+  assert.equal(after.playbackVersion, before.room.playbackVersion);
+  assert.equal(after.position, before.room.position);
+  assert.doesNotMatch(JSON.stringify(after), /sharefs|alice-private|kugou:/);
+  delete f.accounts.一.kugou;
+  assert.equal((await f.resolve(f.alice, '&kugou=1')).data.resolvedPlatform, 'qq');
+});
+
+test('manual Kugou starts without waiting for an unrelated catalog and skips all excluded decoders on retry', async t => {
+  const delayed = Promise.withResolvers();
+  const f = await fixture(t, {
+    callKugou() {}, resolveKugou: async () => kgGrant,
+    searchTracks: async (_, { platform }) => {
+      if (platform !== 'kugou') await delayed.promise;
+      return { tracks: [kg, qq, netease] };
+    },
+    resolveTrack: async track => full(track, { bitrate: track.platform === 'qq' ? 320000 : 192000 }),
+  });
+  const first = await f.resolve(f.alice, '&source=kugou');
+  delayed.resolve();
+  assert.equal(checkedKugouURL(first.data, song.id), kgURL);
+  assert.equal(first.data.accountSource, false);
+  assert.match(first.data.sourceReason, /选择.*酷狗/);
+  assert.equal((await f.resolve(f.alice, '&kugou=1&exclude=kugou')).data.resolvedPlatform, 'qq');
+  assert.equal((await f.resolve(f.alice, '&kugou=1&exclude=kugou,qq')).data.resolvedPlatform, 'netease');
+  for (const extra of ['&source=kugou&exclude=kugou','&exclude=qq,netease,kugou','&exclude=qq,qq','&exclude=other',
+    '&exclude=qq&exclude=netease', '&kugou=0']) {
+    assert.equal((await f.resolve(f.alice, '&kugou=1' + extra)).status, 400);
+  }
+});
+
+test('Kugou fallback rejects conflicting IDs, unverified media, short timelines and late grants from a replaced account', async t => {
+  for (const invalid of [{ trackId: 'kugou:' + 'F'.repeat(32) }, { url: kgURL + '?x=1' }, { preview: true }, { kind: 'unknown' }]) {
+    const f = await fixture(t, { callKugou() {}, tracks: [kg], resolveKugou: async () => ({ ...kgGrant, ...invalid }) });
+    assert.equal((await f.resolve(f.alice, '&source=kugou')).status, 422);
+  }
+  let calls = 0;
+  const f = await fixture(t, {
+    callKugou() {}, tracks: [{ ...kg, duration: 206 }, { ...kg, artist: '甲' }, { ...kg, title: '春日 (Live)' }],
+    resolveKugou: async () => { calls++; return kgGrant; },
+  });
+  assert.equal((await f.resolve(f.alice, '&source=kugou')).status, 422);
+  assert.equal(calls, 0);
+  const accounts = { 一: { kugou: 'before' } };
+  const switched = await fixture(t, { accounts, tracks: [kg], callKugou() {
+    accounts.一.kugou = 'after';
+    return kgMember;
+  } });
+  const late = await switched.resolve(switched.alice, '&source=kugou');
+  assert.equal(late.status, 409);
+  assert.equal(late.data.url, undefined);
+});
+
+test('a rejected Kugou session never reuses an earlier grant when an alternate is still available', async t => {
+  const other = { ...kg, sourceId: 'AA'.repeat(16), id: 'kugou:' + 'AA'.repeat(16) };
+  const f = await fixture(t, {
+    tracks: [kg, other, netease], accounts: { 一: { kugou: 'expired' } },
+    callKugou(method, params) {
+      if (params.hash === hash) return kgMember;
+      throw new ProviderError('KUGOU_LOGIN_EXPIRED', '酷狗登录已失效。', 410);
+    },
+    resolveTrack: async track => full(track, { bitrate: 128000 }),
+  });
+  const result = await f.resolve(f.alice, '&source=kugou');
+  assert.equal(result.status, 200);
+  assert.equal(result.data.resolvedPlatform, 'netease');
+  assert.equal(f.accounts.一.kugou, undefined);
+});
+
+test('RoomClient removes Apple tracking data and validates both identities before playing a Kugou alternative', async t => {
+  let result;
+  const calls = [];
+  const client = new RoomClient({
+    storage: null, pollInterval: 0, heartbeatInterval: 0, requestTimeout: 0,
+    eventSourceFactory: null, eventTarget: null, visibilityTarget: null,
+    fetchImpl: async path => {
+      const url = new URL(path, 'https://listen.test');
+      calls.push(url);
+      if (url.pathname === '/api/search') return Response.json({ platforms: [], tracks: [song, { ...song, id: 'apple:99', sourceId: '99' }] });
+      if (url.pathname === '/api/resolve') return Response.json(result);
+      return Response.json({ user: { username: '听众' }, appleRoomKugou: true,
+        room: { revision: 1, playbackVersion: 1, current: song, queue: [], playing: false, position: 0, votes: [], members: [] },
+        playlists: [], favorites: [], history: [], serverTime: Date.now() });
+    },
+  });
+  t.after(() => client.disconnect());
+  await client.connect();
+  const data = await client.searchTracks('私人分享\nhttps://music.apple.com/us/album/abc/15?i=42&at=' + 'tracking'.repeat(16), { storefront: 'hk' });
+  assert.deepEqual(data.tracks, [song]);
+  assert.deepEqual(Object.fromEntries(calls.at(-1).searchParams), { q: 'apple:42', platform: 'apple', storefront: 'hk' });
+  const count = calls.length;
+  await assert.rejects(client.searchTracks('https://music.apple.com/cn/album/123'), { code: 'INVALID_APPLE_MUSIC_LINK' });
+  assert.equal(calls.length, count);
+  const valid = { ...kgGrant, trackId: song.id, resolvedPlatform: 'kugou', resolvedTrackId: kg.id };
+  result = valid;
+  assert.equal((await client.resolveTrack(song.id, { exclude: ['qq', 'netease'] })).url, kgURL);
+  assert.equal(calls.at(-1).searchParams.get('kugou'), '1');
+  assert.equal(calls.at(-1).searchParams.get('exclude'), 'qq,netease');
+  for (result of [{ ...valid, trackId: kg.id }, { ...valid, trackId: 'apple:512' }, { ...valid, resolvedPlatform: 'qq' },
+    { ...valid, resolvedTrackId: 'kugou:ABC' }, { ...valid, source: undefined }, { ...valid, preview: true }]) {
+    await assert.rejects(client.resolveTrack(song.id), { code: 'INVALID_AUDIO_URL' });
+  }
+});
+
+test('Kugou verification stops further attempts for the listener and leaves other Apple matches available', async t => {
+  for (const available of [true, false]) {
+    let attempts = 0;
+    const other = { ...kg, sourceId: 'AA'.repeat(16), id: 'kugou:' + 'AA'.repeat(16) };
+    const f = await fixture(t, { tracks: [kg, other, ...(available ? [netease] : [])],
+      accounts: { 一: { kugou: 'connected' } },
+      callKugou() { attempts++; throw new ProviderError('KUGOU_VERIFICATION_REQUIRED', '请验证。', 409); },
+      resolveTrack: async track => full(track, { bitrate: 128000 }),
+    });
+    const result = await f.resolve(f.alice, '&source=kugou');
+    assert.equal(attempts, 1);
+    assert.equal(result.status, available ? 200 : 409);
+    if (available) assert.equal(result.data.resolvedPlatform, 'netease');
+    else assert.equal(result.data.error.code, 'KUGOU_VERIFICATION_REQUIRED');
+    assert.equal(f.accounts.一.kugou, 'connected');
   }
 });

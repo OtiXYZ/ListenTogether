@@ -90,7 +90,16 @@ export class AccountVault {
     const next = accountProfile('kugou', profile);
     if (['nickname', 'avatar', 'member'].every(field => entry[field] === next[field])) return;
     // A profile check never renews the platform authorization or room session.
-    this._write({ ...this.entries, [id]: { cookie, ...next, connectedAt: entry.connectedAt, expiresAt: entry.expiresAt } });
+    this._write({ ...this.entries, [id]: { cookie, ...next, connectedAt: entry.connectedAt, expiresAt: entry.expiresAt,
+      ...(entry.dfid && { dfid: entry.dfid }) } });
+  }
+
+  setKugouDevice(owner, cookie, dfid) {
+    const id = this._id(owner, 'kugou');
+    const entry = this.get(owner, 'kugou');
+    if (!entry || entry.cookie !== cookie || typeof dfid !== 'string' || !/^[A-Za-z0-9_-]{8,128}$/.test(dfid)) return false;
+    this._write({ ...this.entries, [id]: { ...entry, dfid } });
+    return true;
   }
 
   remove(owner, ...platforms) {

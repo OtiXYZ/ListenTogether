@@ -121,6 +121,70 @@ test('MusicKit failure can retry, and a late login never reopens a signed-out se
   assert.equal(stored.size, 0);
 });
 
+test('a revoked Apple session cannot silently reconnect to the next MusicKit account', async () => {
+  const { music, client, stored } = fixture();
+  await client.authorize();
+  const media = client.createMedia('123', 210);
+  await media.play();
+  await music.unauthorize();
+  assert.equal(media.src, '');
+  assert.equal(music.volume, 0);
+  assert.equal(client.isAuthorized, false);
+  assert.equal(stored.size, 0);
+  await music.authorize();
+  await client.prepare();
+  assert.equal(client.isAuthorized, false);
+  assert.throws(() => client.createMedia('123', 210), /登录/);
+  await client.authorize();
+  assert.equal(client.isAuthorized, true);
+  client.destroy();
+});
+
+test('logout detaches locally even if MusicKit rejects pause and never finishes revoking', { timeout: 3000 }, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { music, client, stored } = fixture();
+  await client.authorize();
+  const media = client.createMedia('123', 210);
+  await media.play();
+  music.pause = () => { throw new Error('revoked'); };
+  music.unauthorize = () => new Promise(() => {});
+  const logout = assert.rejects(client.unauthorize(), /已断开本机连接/);
+  assert.equal(media.src, '');
+  assert.equal(music.volume, 0);
+  assert.equal(stored.size, 0);
+  t.mock.timers.tick(15000);
+  await logout;
+  await client.prepare();
+  assert.equal(client.isAuthorized, false);
+  client.destroy();
+});
+
+test('a late Apple login cannot replace a connection changed in another tab', async t => {
+  const events = new EventTarget();
+  for (const name of ['addEventListener', 'removeEventListener']) {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, name);
+    globalThis[name] = events[name].bind(events);
+    t.after(() => {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    });
+  }
+  const { music, client, stored } = fixture();
+  await client.prepare();
+  const popup = Promise.withResolvers();
+  music.authorize = () => popup.promise;
+  const login = client.authorize();
+  const key = 'tongpin.apple-music.connection.v1';
+  stored.set(key, 'other');
+  events.dispatchEvent(Object.assign(new Event('storage'), { key, newValue: 'other' }));
+  music.isAuthorized = true;
+  popup.resolve();
+  await assert.rejects(login, { name: 'AbortError' });
+  assert.equal(client.isAuthorized, false);
+  assert.equal(stored.get(key), 'other');
+  client.destroy();
+});
+
 test('Apple decoder follows seek, volume, pause, replay, media end and logout without sending the token', async () => {
   const { music, client, states } = fixture();
   await client.authorize();
@@ -202,6 +266,99 @@ test('Apple waits for duration before audible output and honors a user gesture a
   music.emit('playbackDurationDidChange');
   await pending;
   assert.equal(music.volume, 1);
+  client.destroy();
+});
+
+test('Apple keeps a resumed song muted until its duration and identity have been checked again', async () => {
+  const { music, client } = fixture();
+  await client.authorize();
+  const media = client.createMedia('123', 210);
+  await media.play();
+  media.pause();
+  music.currentPlaybackDuration = NaN;
+  music.queue.currentItem = {};
+  const pending = media.play();
+  assert.equal(music.volume, 0);
+  music.currentPlaybackDuration = 210;
+  music.emit('playbackDurationDidChange');
+  assert.equal(music.volume, 0);
+  music.nowPlayingItem = music.queue.currentItem = { id: '123' };
+  music.emit('playbackTimeDidChange');
+  await pending;
+  assert.equal(music.volume, 1);
+  client.destroy();
+});
+
+test('Apple stops if playback silently switches to a preview, a different recording or a revoked account', async () => {
+  for (const change of [
+    { previewOnly: true }, { currentPlaybackDuration: 30 }, { nowPlayingItem: { id: '999' } }, { isAuthorized: false },
+  ]) {
+    const { music, client } = fixture();
+    await client.authorize();
+    const media = client.createMedia('123', 210);
+    await media.play();
+    Object.assign(music, change);
+    music.emit('playbackTimeDidChange');
+    assert.equal(music.volume, 0);
+    assert.equal(music.isPlaying, false);
+    assert.equal(media.error?.appleCode, 'APPLE_PLAYBACK_UNAVAILABLE');
+    client.destroy();
+  }
+});
+
+test('stuck MusicKit queue and seek commands time out and allow a later song to start', { timeout: 3000 }, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const method of ['setQueue', 'seekToTime']) {
+    const { music, client } = fixture();
+    await client.authorize();
+    const original = music[method];
+    const entered = Promise.withResolvers();
+    music[method] = () => {
+      entered.resolve();
+      return new Promise(() => {});
+    };
+    const media = client.createMedia('123', 210);
+    media.currentTime = 65;
+    const failed = assert.rejects(media.play(), { name: 'AbortError' });
+    await entered.promise;
+    t.mock.timers.tick(15000);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(media.error?.appleCode, 'APPLE_PLAYBACK_UNAVAILABLE');
+    await failed;
+    music[method] = original;
+    const next = client.createMedia('456', 210);
+    await next.play();
+    assert.equal(music.nowPlayingItem.id, '456');
+    assert.equal(music.volume, 1);
+    client.destroy();
+  }
+});
+
+test('replacing an unresponsive MusicKit queue keeps the ordering deadline and rejects late changes', { timeout: 3000 }, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { music, client } = fixture();
+  await client.authorize();
+  const original = music.setQueue;
+  const stalled = Promise.withResolvers();
+  music.setQueue = async function (options) {
+    if (options.song === '123') await stalled.promise;
+    return original.call(this, options);
+  };
+  const old = client.createMedia('123', 210);
+  const abandoned = assert.rejects(old.play(), { name: 'AbortError' });
+  await Promise.resolve();
+  const replacement = client.createMedia('456', 210);
+  const play = replacement.play();
+  t.mock.timers.tick(15000);
+  await Promise.all([abandoned, play]);
+  assert.equal(old.error, null);
+  assert.equal(music.nowPlayingItem.id, '456');
+  assert.equal(music.volume, 1);
+  stalled.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  music.emit('nowPlayingItemDidChange');
+  assert.equal(music.volume, 0);
+  assert.equal(replacement.error?.appleCode, 'APPLE_PLAYBACK_UNAVAILABLE');
   client.destroy();
 });
 

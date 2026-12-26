@@ -16,6 +16,8 @@
 .pa-card { padding: 20px 17px 17px; border: 1px solid var(--theme-line, #e0e5d7); border-radius: 12px; background: var(--theme-canvas, #fffef9); min-width: 0; }
 .pa-card-header { display: flex; align-items: center; gap: 11px; }
 .apple-source-list { display: grid; gap: 8px; margin: 14px 0; }
+#versions-dialog [data-apple-track] .dialog-note { font-size: 12px; line-height: 1.6; }
+#versions-dialog [data-apple-track] [data-action="apple-connect"] { margin-top: 12px; }
 .apple-source-list button { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 58px; text-align: left; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--theme-line); }
 .apple-source-list button[aria-pressed="true"] { color: var(--theme-accent); border-color: var(--theme-accent); background: var(--theme-tint); }
 .apple-source-list strong { font-size: 14px; font-weight: 600; }

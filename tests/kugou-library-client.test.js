@@ -38,6 +38,7 @@ async function fixture(t, options = {}) {
   await openKugouLibrary({
     request: (path, init) => apiRequest(path, { ...init, fetchImpl }),
     refresh: async () => hooks.push('refresh'),
+    room: options.room, play: options.play,
     notify: text => notices.push(text),
     connect: async () => hooks.push('connect'),
     openDialog: (id, html) => {
@@ -160,4 +161,34 @@ test('incomplete Kugou playlists display visible counts and offer no remote muta
   assert.match(f.get('[role=status]').textContent, /无法编辑/);
   assert.equal(f.get('[data-kg=add]'), null);
   assert.equal(f.get('[data-kg=remove]'), null);
+});
+
+test('Kugou library plays or requests only explicit candidates and never submits an import for playback', async t => {
+  for (const room of [false, true]) {
+    const plays = [];
+    const f = await fixture(t, { room, play: (...args) => plays.push(args),
+      respond: () => Response.json({ pageId: 'page', tracks: [{ ...alpha, playable: true }, { ...beta, playable: false }] }) });
+    await f.click('[data-tab=daily]');
+    assert.deepEqual(plays, []);
+    assert.equal(f.get('[data-kg=play][data-index="1"]'), null);
+    assert.match(f.dialog.textContent, /仅曲目信息/);
+    assert.equal(f.get('[data-kg=play]').textContent, room ? '点歌' : '播放');
+    await f.click('[data-kg=play]');
+    assert.deepEqual(plays, [['page', alpha.id]]);
+    assert.deepEqual(f.requests, [{ action: 'view', listId: 'daily' }]);
+    assert.deepEqual(f.hooks, ['close']);
+  }
+});
+
+test('Kugou library expiry hides stale songs and offers login without retrying a pending mutation', async t => {
+  const f = await fixture(t, { respond: body => body.action === 'view' ? Response.json({ tracks: [alpha] })
+    : Response.json({ error: { code: 'KUGOU_LOGIN_EXPIRED', message: '请重新扫码。' } }, { status: 410 }) });
+  await f.click('[data-kg=view][data-index="1"]');
+  await f.click('[data-kg=remove]');
+  await f.click('[data-kg=confirm]');
+  assert.doesNotMatch(f.dialog.textContent, /测试项目|移除/);
+  assert.match(f.dialog.textContent, /重新扫码/);
+  await f.click('[data-kg=connect]');
+  assert.deepEqual(f.hooks, ['close', 'connect']);
+  assert.deepEqual(f.requests.map(r => r.action), ['view', 'remove']);
 });

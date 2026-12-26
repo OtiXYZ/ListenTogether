@@ -66,12 +66,13 @@ export function catalogTrackLabel(track) {
   return track.catalogOnly === false ? '授权曲库' : '';
 }
 
-// Only complete tracks on the two observed Kugou playback hosts. Never accept
+// Only complete tracks on observed Kugou playback hosts. Never accept
 // preview paths, non-HTTPS links, credentials, arbitrary ports or query data.
-export function kugouStreamURL(value, { lossless = false } = {}) {
+export function kugouStreamURL(value, { lossless = false, account = false } = {}) {
   if (lossless && typeof value === 'string' && value.endsWith('.flac') && value.length < 512) {
-    return kugouStreamURL(value.slice(0, -5) + '.mp3') ? value : '';
+    return kugouStreamURL(value.slice(0, -5) + '.mp3', { account }) ? value : '';
   }
-  return typeof value === 'string' && value.length < 512 &&
-    /^https:\/\/sharefs(?:\.tx)?\.kugou\.com\/[A-Za-z0-9_-]{12}\/[A-Za-z0-9_-]{32}\/v3\/[A-Za-z0-9_-]{32}\/yp\/full\/[A-Za-z0-9_-]{1,180}\.mp3$/.test(value) ? value : '';
+  if (typeof value !== 'string' || value.length >= 512) return '';
+  const match = /^https:\/\/(sharefs(?:\.tx)?|fsandroid|fsmobile\.tx)\.kugou\.com\/[A-Za-z0-9_-]{12}\/[A-Za-z0-9_-]{32}\/v3\/[A-Za-z0-9_-]{32}\/yp\/full\/[A-Za-z0-9_-]{1,180}\.mp3$/.exec(value);
+  return match && (account || match[1].startsWith('sharefs')) ? value : '';
 }

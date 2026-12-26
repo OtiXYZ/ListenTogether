@@ -37,14 +37,31 @@ async function run({ method, params, account }) {
     const addPath = method === 'playlist_tracks_add' && options.url === '/cloudlist.service/v6/add_song';
     if ((!addPath && !/^\/[a-zA-Z_0-9/-]+$/.test(options.url)) || options.url.startsWith('//')) throw Error();
     return createRequest(options);
-  });
-  const { body, status } = response;
-  if (status !== 200 || !body || typeof body !== 'object' || Number(body.error_code ?? 0) !== 0
+  }).catch(error => ({ status: 502, body: error?.body, headers: error?.headers }));
+  const { body, status, headers } = response;
+  // The SDK rejects some API errors and resolves others. Only pass an
+  // allowlisted error code across IPC, never the challenge or SDK payload.
+  const codes = [body?.error_code, body?.errcode];
+  const song = method === 'song_url';
+  if (song) codes.push(body?.data?.error_code, body?.data?.errcode);
+  if (body?.ssaCode || (song && body?.data?.ssaCode)
+      || Object.entries(headers || {}).some(([key, value]) => key.toLowerCase() === 'ssa-code' && value)
+      || codes.some(code => [20028, 34139, '20028', '34139'].includes(code))) {
+    return { code: 'KUGOU_VERIFICATION_REQUIRED' };
+  }
+  if (account && codes.some(code => [20017, 20018, '20017', '20018'].includes(code))) {
+    return { code: 'KUGOU_LOGIN_EXPIRED' };
+  }
+  if (song && codes.some(code => code === 20030 || code === '20030')) return { code: 'KUGOU_PLAY_LIMIT_REACHED' };
+  if (song && [body?.status, body?.data?.status].some(value => [2, 3, '2', '3'].includes(value))) {
+    return { code: 'AUDIO_UNAVAILABLE' };
+  }
+  if (status !== 200 || !body || typeof body !== 'object' || codes.some(code => Number(code ?? 0) !== 0)
       || (body.status != null && Number(body.status) !== 1 && !(['lyric','search_lyric'].includes(method) && Number(body.status) === 200))) return null;
   let result = ['lyric', 'search_lyric','song_url','playlist_tracks_add','playlist_tracks_del'].includes(method) ? body : body.data ?? body;
   if (['user_history','user_playlist','playlist_track_all_new'].includes(method) && body.data != null) {
-    const { bp, has_more, total, total_count } = body;
-    result = { bp, has_more, total, total_count, ...(Array.isArray(body.data) ? { list: body.data } : body.data) };
+    const { bp, has_more, total, total_count, count, begin_idx, list_info } = body;
+    result = { bp, has_more, total, total_count, count, begin_idx, list_info, ...(Array.isArray(body.data) ? { list: body.data } : body.data) };
   }
   if (Buffer.byteLength(JSON.stringify(result)) > maxBytes) return null;
   return { result };

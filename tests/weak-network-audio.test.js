@@ -3,6 +3,13 @@ import assert from 'node:assert/strict';
 import { AudioPlayer, WEAK_NETWORK_STORAGE_KEY } from '../public/audio-player.js';
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
+// The switch is queued only after play() resolves. A wall-clock sleep can
+// expire before that task is queued when other test workers are busy.
+async function waitForHandoff(complete) {
+  const deadline = performance.now() + 1500;
+  while (!complete() && performance.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.ok(complete(), 'the replacement decoder did not complete its handoff');
+}
 const standard = { format: 'mp3', bitrate: 128000, level: 'standard' };
 const lossless = { format: 'flac', bitrate: 1024000, level: 'lossless', lossless: true };
 const track = { id: 'qq:first', platform: 'qq', duration: 90 };
@@ -104,13 +111,13 @@ test('FLAC upgrades only after it is buffered and playing at the standard track 
     assert.equal(active.paused, false);
     assert.equal(player.getStatus().quality.format, 'mp3');
     start();
-    await new Promise(resolve => setTimeout(resolve, 8));
+    await waitForHandoff(() => player.audio === spare);
     assert.equal(client.getState().playbackVersion, 1);
     assert.equal(player.audio, spare);
     assert.equal(player.currentTime, 12);
     assert.equal(player.getStatus().quality.format, 'flac');
     assert.equal(events.filter(type => type === 'quality-handoff').length, 1);
-    await new Promise(resolve => setTimeout(resolve, 110));
+    await waitForHandoff(() => active.paused);
     assert.equal(active.paused, true);
     assert.equal(active.src, '');
     assert.equal(spare.volume, .65);
@@ -198,7 +205,7 @@ test('manual quality is silent until a buffered, aligned replacement is actually
     spare.currentTime = 25;
     spare.end = 45;
     update();
-    await new Promise(resolve => setTimeout(resolve, 120));
+    await waitForHandoff(() => player.audio === spare && active.paused);
     assert.equal(player.audio, spare);
     assert.equal(player.getStatus().qualityChange, undefined);
     assert.equal(player.getStatus().quality.level, 'standard');
@@ -337,7 +344,7 @@ test('another tab preparing lossless never blocks requested audio or queues a st
         spare.currentTime = 15;
         spare.end = 40;
         update();
-        await new Promise(resolve => setTimeout(resolve, 12));
+        await waitForHandoff(() => player.audio === spare);
         assert.equal(player.audio, spare);
       } else if (outcome === 'cancel') update({ playing: false, playbackVersion: 2 });
       else player.destroy();

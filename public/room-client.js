@@ -1,4 +1,5 @@
 import { catalogSource, KUGOU_SOURCE_ID, kugouStreamURL, kugouLinkHash } from './catalog-sources.js';
+import { appleMusicLinkId, isAppleMusicLink } from './apple-music-link.js';
 import { appPath, appURL } from './app-path.js';
 import { PlaybackDiagnostics } from './playback-diagnostics.js';
 import { ServerClock } from './playback-sync.js';
@@ -152,11 +153,16 @@ export class ApiError extends Error {
 
 // A preload belongs to the requested queue entry, which may not yet be current.
 export function checkedKugouURL(resolved, trackId) {
-  const url = kugouStreamURL(resolved?.url, { lossless: resolved?.accountSource === true
+  // In a room, bind the grant to both the shared Apple song and the
+  // matched Kugou recording. A direct request still requires its exact hash.
+  const apple = typeof trackId === 'string' && /^apple:[1-9]\d{0,19}$/.test(trackId);
+  const recordingId = apple ? resolved?.resolvedTrackId : trackId;
+  const url = kugouStreamURL(resolved?.url, { account: resolved?.accountSource === true, lossless: resolved?.accountSource === true
     && resolved.quality?.format === 'flac' && resolved.quality.lossless === true });
   if (!url || resolved.source !== 'kugou' || resolved.kind !== 'full' || resolved.preview
-    || Object.hasOwn(resolved, 'mediaPath') || typeof trackId !== 'string'
-    || !trackId.startsWith('kugou:') || !KUGOU_SOURCE_ID.test(trackId.slice('kugou:'.length))
+    || Object.hasOwn(resolved, 'mediaPath') || typeof recordingId !== 'string'
+    || !recordingId.startsWith('kugou:') || !KUGOU_SOURCE_ID.test(recordingId.slice('kugou:'.length))
+    || (apple && resolved.resolvedPlatform !== 'kugou')
     || resolved.trackId !== trackId) {
     throw new ApiError('酷狗音乐未返回这首歌的有效完整音源。', { code: 'INVALID_AUDIO_URL' });
   }
@@ -268,6 +274,7 @@ export class RoomClient {
     this._audioPosition = null;
     this._connected = false;
     this._lastRoomConfirmation = -Infinity;
+    this._roomConfirmations = 0;
     this._syncDeadline = 0;
     this._syncTimer = null;
     this._lastPollError = '';
@@ -405,6 +412,7 @@ export class RoomClient {
     const observing = this._needsSoloTakeover();
     const startAt = Number.isFinite(room.startAt) ? room.startAt : null;
     return clone({
+      appleRoomKugou: this._appleRoomKugou === true,
       currentId: observing ? null : room.current?.id ?? null,
       playbackScope: this._soloFirst && !this._joinedRoom ? 'solo' : 'room',
       initialPosition: observing ? null : room.position,
@@ -454,6 +462,7 @@ export class RoomClient {
       ? sample.seconds : expectedPosition;
     return clone({
       kugouDiscovery: this._kugouDiscovery === true,
+      appleRoomKugou: this._appleRoomKugou === true,
       appleMusicConfigured: this._appleMusicConfigured === true,
       currentId: room.current?.id ?? null,
       current: room.current,
@@ -646,7 +655,11 @@ export class RoomClient {
     const trackChanged = room.current?.id !== this._room.current?.id || room.playbackVersion !== this._room.playbackVersion;
     if (room.revision !== this._room.revision || trackChanged || room.playing !== this._room.playing) this.reportDiagnostic('room-state', { trackId: room.current?.id, playing: Boolean(room.playing), revision: room.revision, playbackVersion: room.playbackVersion, startAt: room.startAt, expectedPosition: room.position });
     this._room = clone({ ...room, queue: room.queue || [], members: room.members || [], votes: room.votes || [] });
-    if (room.soloOutput !== 'local' || (!room.playing && !room.transition)) this._localSoloPaused = false;
+    // An unrelated read can still show paused while this output is starting.
+    // Do not release a local interruption before the play response arrives.
+    if (room.soloOutput !== 'local' || (!room.playing && !room.transition && !this._transportBatch()?.play)) {
+      this._localSoloPaused = false;
+    }
     const ownMember = this._room.members.find(member => member.id === this._user?.username);
     if (ownMember) { this._avatar = ownMember.avatar || null; if (this._user) this._user.avatar = this._avatar; }
     if (Number.isFinite(serverTime)) this._roomServerTime = serverTime;
@@ -711,6 +724,7 @@ export class RoomClient {
   async _request(path, options, timeout = this._requestTimeout) {
     const generation = this._generation;
     const scoped = this._soloFirst && (scopedPlaybackRequest.test(path)
+      || (path === '/api/kugou/library' && options?.body?.action === 'view')
       || (path.startsWith('/api/playlists') && options?.body?.trackId));
     const scopeGeneration = this._scopeGeneration;
     const current = () => generation === this._generation && (!scoped || scopeGeneration === this._scopeGeneration);
@@ -792,8 +806,14 @@ export class RoomClient {
       if (!this._joinedRoom && path === '/api/room') this._fastSoloReads = [];
       const error = timedOut ? new ApiError('连接超时，请稍后重试。', { code: 'NETWORK_ERROR', cause }) : cause;
       if (error?.name !== 'AbortError') {
+        // Failed preflight never reaches /resolve. Label the platform without
+        // recording the requested track, private page or the previous song.
+        const kugouPlay = path === '/api/room' && typeof options?.body?.trackId === 'string'
+          && options.body.trackId.startsWith('kugou:')
+          && ['play-catalog', 'play-list', 'enqueue', 'select', 'replace-source'].includes(options.body.action);
         this.reportDiagnostic('http-result', {
-          action, ...playbackRequest, ...resolveFields, status: error.status || 0, code: error.code,
+          action: kugouPlay ? 'kugou-play' : action, ...playbackRequest, ...resolveFields,
+          status: error.status || 0, code: error.code,
           resolveStage: error.playback?.resolveStage, platformLogin: error.playback?.platformLogin,
           rtt: this._monotonicClock() - sent.monotonicTime,
         });
@@ -903,7 +923,7 @@ export class RoomClient {
 
   pauseLocalOutput() {
     if (!this._active || !this._user || this._scopeChanging || this._scopeSuspended
-      || !(this._room.playing || this._transportBatch()?.play)) return false;
+      || !(this._room.playing || this._room.transition || this._transportBatch()?.play)) return false;
     if (this._joinedRoom) return this.pauseLocalRoom();
     if (!this._soloFirst || this._room.soloOutput !== 'local' || this._localSoloPaused) return false;
     this._localSoloPaused = true;
@@ -923,10 +943,10 @@ export class RoomClient {
   async followRoom() {
     if (!this._active || !this._localRoomPaused || !this._joinedRoom || this._scopeChanging) return false;
     const scope = this._scopeGeneration;
-    const lastConfirmation = this._lastRoomConfirmation;
+    const lastConfirmation = this._roomConfirmations;
     await this.refresh();
     if (!this._active || scope !== this._scopeGeneration || !this._localRoomPaused) return false;
-    if (!this._connected || this._lastRoomConfirmation <= lastConfirmation) {
+    if (!this._connected || this._roomConfirmations === lastConfirmation) {
       throw new ApiError('暂时读不到房间最新进度，连接恢复后再跟回。', { code: 'ROOM_OFFLINE' });
     }
     this.clearLocalRoomPause();
@@ -1116,8 +1136,17 @@ export class RoomClient {
     this._resetRoomSync();
     this._connected = true;
     this._lastRoomConfirmation = this._monotonicClock();
+    // Use the timestamp for timeouts only. Distinct responses can arrive
+    // within the same clock tick, especially on a throttled background tab.
+    this._roomConfirmations++;
     this._lastPollError = '';
     if (recovered) this._reportRoomSync('restored');
+  }
+
+  _supersededSyncFailure(error, confirmationAtStart) {
+    return this._connected && this._roomConfirmations !== confirmationAtStart
+      && transientSyncFailure(error) && !inactivePlaybackSpace(error) && !unavailableRoom(error)
+      && error.status !== 401 && error.status !== 403;
   }
 
   _acceptRoomSnapshot(data, { stream = false } = {}) {
@@ -1143,6 +1172,7 @@ export class RoomClient {
     if (!data?.user?.username || !Number.isFinite(data?.room?.revision)) throw new ApiError('服务器没有返回可用的房间状态。', { code: 'INVALID_RESPONSE' });
     // Older servers omit this flag. Only skip SSE on a declared polling-only host.
     this._kugouDiscovery = data.kugouDiscovery === true;
+    this._appleRoomKugou = data.appleRoomKugou === true;
     this._appleMusicConfigured = data.appleMusicConfigured === true;
     this._roomEventsSupported = data.roomEvents !== false;
     this._diagnostics?.setFeedbackOwner?.(data.user.username);
@@ -1375,7 +1405,7 @@ export class RoomClient {
     const controller = this._pollController = new AbortController();
     const { signal } = controller;
     const current = () => !signal.aborted && generation === this._generation && scopeGeneration === this._scopeGeneration;
-    const confirmationAtStart = this._lastRoomConfirmation;
+    const confirmationAtStart = this._roomConfirmations;
     const operation = (async () => {
       try {
         const bootstrap = !this._user;
@@ -1389,8 +1419,7 @@ export class RoomClient {
       } catch (error) {
         // A later SSE snapshot or acknowledged write can overtake this read.
         // Never let an old transport error undo it. Access errors still apply.
-        if (current() && !(this._connected && this._lastRoomConfirmation > confirmationAtStart
-          && transientSyncFailure(error))) this._handleFailure(error);
+        if (current() && !this._supersededSyncFailure(error, confirmationAtStart)) this._handleFailure(error);
       }
       return this.getState();
     })();
@@ -1467,6 +1496,10 @@ export class RoomClient {
     };
     const scope = this._scopeGeneration;
     const session = this._generation;
+    const confirmationAtStart = this._roomConfirmations;
+    // An explicit selection can release an existing hold, never one requested
+    // after the command left this device (for example, headphones unplugged).
+    const resumeSolo = this._localSoloPaused && ['select', 'next', 'previous', 'play-list', 'play-catalog'].includes(action.action);
     try {
       const body = this._soloFirst && !this._joinedRoom && this._deviceId && action.action !== 'ready'
         ? { ...action, decoderEnd: true } : action;
@@ -1475,22 +1508,24 @@ export class RoomClient {
         throw new ApiError('登录或播放环境已更新，请重试。', { code: 'SESSION_CHANGED' });
       }
       this._acceptRoomSnapshot(data);
-      if (this._localSoloPaused && ['select', 'next', 'previous', 'play-list', 'play-catalog'].includes(action.action)
-        && data.room?.playbackVersion === this._room.playbackVersion) this._localSoloPaused = false;
+      if (resumeSolo && data.room?.playbackVersion === this._room.playbackVersion) this._localSoloPaused = false;
       this._emit();
       return { ok: true, ...data };
     } catch (error) {
+      if (scope !== this._scopeGeneration || session !== this._generation) throw error;
       // Finishing a buffer load can race with a vote or the shared start.
       // A failed provider probe is handled in the source picker and must not interrupt current audio.
       if (action.action === 'replace-source') {
         if (error.status === 401 || inactivePlaybackSpace(error)) this._handleFailure(error);
-      } else if (action.action !== 'ready' || error.status !== 409) this._handleFailure(error);
-      // A pause queued behind a failed play/seek must survive the next
-      // snapshot even though sending a shared write is no longer safe.
-      const pausing = action.action === 'pause' || (['play', 'seek'].includes(action.action) && this._transportBatch()?.pause);
-      if (pausing && transientSyncFailure(error) && scope === this._scopeGeneration
-        && session === this._generation && action.currentId === this._room.current?.id
-        && action.playbackVersion === this._room.playbackVersion) this.pauseDuringSync();
+      } else if ((action.action !== 'ready' || error.status !== 409)
+        && !this._supersededSyncFailure(error, confirmationAtStart)) this._handleFailure(error);
+      // SSE may have advanced the pending play/seek by one version before
+      // its HTTP response was lost. Keep a queued pause on this output only.
+      const batch = this._transportBatch();
+      const queuedPause = batch?.pause && batch.version === action.playbackVersion && ['play', 'seek'].includes(action.action);
+      const directPause = action.action === 'pause' && action.playbackVersion === this._room.playbackVersion;
+      if ((directPause || queuedPause) && action.currentId === this._room.current?.id
+        && transientSyncFailure(error)) this.pauseLocalOutput();
       if (error.status === 409) this.refresh();
       throw error;
     }
@@ -1650,6 +1685,13 @@ export class RoomClient {
   /** Full-platform song search; local playlist filtering stays entirely in the UI. */
   async searchTracks(query, { platform = 'all', storefront, signal } = {}) {
     if (!this._active || !this._user) throw new ApiError('请先进入房间再搜索歌曲。', { code: 'ROOM_OFFLINE' });
+    const appleId = ['all', 'apple'].includes(platform) && appleMusicLinkId(query);
+    if (appleId) {
+      query = 'apple:' + appleId;
+      platform = 'apple';
+    } else if (isAppleMusicLink(query)) {
+      throw new ApiError('请在综合或 Apple Music 中粘贴一条有效的 Apple Music 单曲链接。', { code: 'INVALID_APPLE_MUSIC_LINK' });
+    }
     const songHash = this._kugouDiscovery && ['all', 'kugou'].includes(platform) && kugouLinkHash(query);
     if (typeof query !== 'string' || !query.trim() || (!songHash && [...query.trim()].length > 80) || /[\u0000-\u001f\u007f-\u009f]/u.test(query)) throw new ApiError('请输入1到80个字的歌名、歌手或专辑。', { code: 'INVALID_SEARCH_QUERY' });
     if (songHash) {
@@ -1670,7 +1712,7 @@ export class RoomClient {
       if (controller.signal.aborted || sequence !== this._searchSequence) throw new DOMException('搜索已取消。', 'AbortError');
       if (!data || !Array.isArray(data.tracks) || !Array.isArray(data.platforms)) throw new ApiError('平台暂时没有返回有效搜索结果。', { code: 'INVALID_RESPONSE' });
       const sourcePatterns = { kugou: catalogSource('kugou').id, bodian: catalogSource('bodian').id, netease: /^\d{1,24}$/, qq: /^[a-zA-Z0-9]{1,40}$/, apple: /^[1-9]\d{0,19}$/, bilibili: /^BV[A-Za-z0-9]{10}(?:-p[2-9]|-p[1-9]\d{1,3})?$/ };
-      const tracks = data.tracks.filter(track => track && (!songHash || track.sourceId === songHash)
+      const tracks = data.tracks.filter(track => track && (!songHash || track.sourceId === songHash) && (!appleId || track.sourceId === appleId)
         && Object.hasOwn(sourcePatterns, track.platform) && sourcePatterns[track.platform].test(String(track.sourceId || ''))
         && typeof track.id === 'string' && track.id === `${track.platform}:${track.sourceId}` && (platform === 'all' || track.platform === platform)).slice(0, 60);
       for (const track of tracks) {
@@ -2005,7 +2047,7 @@ export class RoomClient {
     await this.refreshLibrary();
     return { ok: true, ...data };
   }
-  async resolveTrack(trackId, { signal, quality = 'auto', preview = false, fresh = false, source = 'auto' } = {}) {
+  async resolveTrack(trackId, { signal, quality = 'auto', preview = false, fresh = false, source = 'auto', exclude = [] } = {}) {
     const generation = this._generation;
     const scopeGeneration = this._scopeGeneration;
     const username = this._user?.username;
@@ -2022,9 +2064,16 @@ export class RoomClient {
       && this._room.current?.id === trackId;
     try {
       try {
-        const choice = trackId.startsWith('apple:') ? `&source=${encodeURIComponent(source)}` : '';
+        const apple = trackId.startsWith('apple:');
+        const choice = apple ? `&source=${encodeURIComponent(source)}` + (this._appleRoomKugou ? '&kugou=1' : '')
+          + (exclude.length ? '&exclude=' + encodeURIComponent(exclude.join(',')) : '') : '';
         const resolved = await this._request(`/api/resolve?trackId=${encodeURIComponent(trackId)}&quality=${encodeURIComponent(quality)}${choice}${preview ? '&preview=1' : ''}${fresh ? '&refresh=1' : ''}`, { signal: controller.signal });
-        if (resolved?.source === 'kugou') return { ...resolved, url: checkedKugouURL(resolved, trackId) };
+        if (resolved?.source === 'kugou' || resolved?.resolvedPlatform === 'kugou') {
+          if (apple && (!this._appleRoomKugou || !valid() || (this._soloFirst && !this._joinedRoom) || exclude.includes('kugou'))) {
+            throw new ApiError('本机音源已更改，请重新加载。', { code: 'INVALID_AUDIO_SOURCE' });
+          }
+          return { ...resolved, url: checkedKugouURL(resolved, trackId) };
+        }
         const catalog = catalogSource(trackId.split(':', 1)[0]);
         if (catalog || resolved?.source === 'catalog-media') {
           if (!catalog?.id.test(trackId.slice(trackId.indexOf(':') + 1)) || resolved?.source !== 'catalog-media' || resolved.kind !== 'full'

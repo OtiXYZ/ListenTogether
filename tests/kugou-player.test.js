@@ -56,8 +56,10 @@ class FakeMedia extends EventTarget {
   removeAttribute(key) { if (key === 'src') this.src = ''; }
 }
 
-async function fixture(t, { duration = 100, readyState = 4, weak = false, playback = grant, rejectPlay = false, solo = false } = {}) {
+async function fixture(t, { duration = 100, readyState = 4, weak = false, playback = grant, rejectPlay = false,
+  solo = false, networkState, monotonicNow } = {}) {
   const audio = new FakeMedia(duration, readyState);
+  audio.networkState = networkState;
   if (rejectPlay) audio.play = async () => { throw new Error('Media unavailable ' + audio.src); };
   const next = new FakeMedia(100, 4);
   const calls = [], diagnostics = [];
@@ -75,7 +77,7 @@ async function fixture(t, { duration = 100, readyState = 4, weak = false, playba
     reportDiagnostic(...data) { diagnostics.push(data); },
   };
   const storage = { getItem: key => weak && key === WEAK_NETWORK_STORAGE_KEY ? '1' : null, setItem() {} };
-  const player = new AudioPlayer(client, { audio, storage, syncInterval: 0, createPreloadAudio: () => next });
+  const player = new AudioPlayer(client, { audio, storage, syncInterval: 0, monotonicNow, createPreloadAudio: () => next });
   t.after(() => player.destroy());
   await flush();
   return { audio, next, player, calls, diagnostics, emit: changes => update(Object.assign(state, changes)) };
@@ -131,6 +133,55 @@ test('a paused solo selection stays loading across snapshots until the first ver
   player.finishRoomStart(start);
 });
 
+test('Kugou metadata cannot spin indefinitely or let a gesture start unchecked audio', async t => {
+  for (const scenario of ['no-event', 'cached', 'loading', 'short', 'persistent']) await t.test(scenario, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let now = 0;
+    const noEvent = scenario === 'no-event';
+    const { player, audio, calls } = await fixture(t, { duration: 0, readyState: noEvent ? 0 : 4,
+      networkState: scenario === 'cached' ? 1 : 2, monotonicNow: () => now });
+    assert.equal(player.getStatus().state, 'loading');
+    assert.equal(await player.unlock(), false);
+    assert.equal(audio.plays, 0);
+    if (noEvent) {
+      now = 16000;
+      player._checkStall();
+      assert.equal(player.getStatus().code, 'MEDIA_STALLED');
+    } else {
+      t.mock.timers.tick(2400);
+      audio.duration = scenario === 'persistent' ? 0 : scenario === 'short' ? 30 : 100;
+      audio.dispatchEvent(new Event('durationchange'));
+      t.mock.timers.tick(100);
+    }
+    await flush();
+    const valid = ['cached', 'loading'].includes(scenario);
+    assert.equal(player.getStatus().state, valid ? 'playing' : 'error');
+    assert.equal(audio.plays, valid ? 1 : 0);
+    assert.equal(calls.length, 1);
+  });
+});
+
+test('a solo Kugou click during verification waits for the matching full recording and remains cancellable', async t => {
+  for (const mode of ['fresh', 'zero', 'cancel', 'short']) await t.test(mode, async t => {
+    const { player, audio, calls } = await fixture(t, {
+      readyState: mode === 'zero' ? 4 : 0, duration: 0, networkState: 2, solo: true,
+    });
+    const start = player.beginRoomStart();
+    const pending = player.unlock(start);
+    assert.equal(player.getStatus().state, 'loading');
+    assert.equal(audio.plays, 0);
+    if (mode === 'cancel') player.cancelRoomStart();
+    Object.assign(audio, { readyState: 4, duration: mode === 'short' ? 30 : 100, currentSrc: audio.src });
+    audio.dispatchEvent(new Event(mode === 'zero' ? 'durationchange' : 'loadedmetadata'));
+    audio.dispatchEvent(new Event('canplay'));
+    const ok = mode === 'zero' || mode === 'fresh';
+    assert.equal(await pending, ok);
+    assert.equal(audio.plays, ok ? 1 : 0);
+    assert.equal(audio.paused, !ok);
+    assert.equal(calls.length, 1);
+  });
+});
+
 test('player validates queued Kugou media again before use and rejects wrong IDs', async t => {
   const invalid = await fixture(t, { playback: { ...grant, trackId: nextId } });
   assert.equal(invalid.audio.plays, 0);
@@ -145,4 +196,42 @@ test('player validates queued Kugou media again before use and rejects wrong IDs
   await flush();
   assert.equal(player.getStatus().currentId, nextId);
   assert.deepEqual(calls, [[id, 'auto'], [nextId, 'auto']]);
+});
+
+test('Apple room rejects a short Kugou stream before playback, makes bounded local retries and clears exclusions on manual choice', async t => {
+  const shared = { id: 'apple:21', sourceId: '21', platform: 'apple', duration: 100 };
+  const state = { current: shared, currentId: shared.id, scopeVersion: 1, playbackVersion: 5, playing: true,
+    playbackScope: 'room', appleRoomKugou: true, volume: .5, connected: true };
+  const audio = new FakeMedia(100, 4);
+  const calls = [];
+  const client = {
+    getState: () => state, getExpectedPosition: () => 37, subscribe() {},
+    async resolveTrack(trackId, { source, exclude = [] }) {
+      calls.push([source, exclude]);
+      if (calls.length === 1 || source === 'kugou') {
+        audio.duration = calls.length === 1 ? 30 : 100;
+        return { ...grant, trackId, resolvedPlatform: 'kugou', resolvedTrackId: id };
+      }
+      audio.duration = 100;
+      const platform = exclude.includes('qq') ? 'netease' : 'qq';
+      return { kind: 'full', url: 'https://test.invalid/' + platform, resolvedPlatform: platform };
+    },
+  };
+  const player = new AudioPlayer(client, { audio, syncInterval: 0 });
+  t.after(() => player.destroy());
+  await flush();
+  assert.equal(audio.plays, 1);
+  assert.equal(player.getStatus().resolvedPlatform, 'qq');
+  audio.error = { code: 2 };
+  audio.dispatchEvent(new Event('error'));
+  await flush();
+  assert.equal(player.getStatus().resolvedPlatform, 'netease');
+  assert.equal(audio.currentTime, 37);
+  assert.equal(await player.chooseAppleRoomSource('kugou'), true);
+  await flush();
+  assert.equal(player.getStatus().resolvedPlatform, 'kugou');
+  assert.equal(player.getStatus().sourceChoice, 'kugou');
+  assert.equal(player.getStatus().currentId, shared.id);
+  assert.equal(state.playbackVersion, 5);
+  assert.deepEqual(calls, [['auto', []], ['auto', ['kugou']], ['auto', ['kugou', 'qq']], ['kugou', []]]);
 });

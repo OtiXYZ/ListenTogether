@@ -8,7 +8,7 @@ import { AccountVault } from '../server/account-vault.js';
 import { MusicAccountService } from '../server/music-account-service.js';
 import {
   checkKugouMembership, createKugouLogin, isKugouLoginURL, kugouAvatar, KugouLoginError,
-  kugouLoginAvailable, parseKugouCookie, pollKugouLogin, refreshKugouLogin,
+  kugouLoginAvailable, parseKugouCookie, pollKugouLogin, refreshKugouLogin, registerKugouDevice,
 } from '../server/kugou-login.js';
 import { PlatformAuth, PlatformAuthSession, officialLoginURL } from '../public/platform-auth.js';
 import adapter from '../tools/kugou-cloud/account.cjs';
@@ -142,6 +142,24 @@ test('Kugou persistence is session-specific, encrypted and revocable without pub
   await assert.rejects(service.poll(alice, 'kugou', flow.flowId), { status: 404 });
 });
 
+test('direct Kugou expiry is session scoped and cannot revoke a replacement login or pending QR flow', async t => {
+  const { service, vault } = await fixture(t);
+  const alice = owner(), bob = owner('b');
+  const expired = JSON.stringify({ ...cookie, token: 'old-fixture' });
+  vault.set(alice, 'kugou', expired, profile);
+  vault.set(bob, 'kugou', expired, profile);
+  vault.set(alice, 'qq', 'unrelated');
+  const flow = await service.start(alice, 'kugou');
+  assert.equal(service.expireKugou(alice, expired), true);
+  assert.equal(service.cookie(alice, 'kugou'), undefined);
+  assert.equal(service.cookie(bob, 'kugou'), expired);
+  assert.equal(service.cookie(alice, 'qq'), 'unrelated');
+  assert.equal((await service.poll(alice, 'kugou', flow.flowId)).state, 'authorized');
+  assert.equal(service.expireKugou(alice, expired), false);
+  assert.equal(service.expireKugou(alice, undefined), false);
+  assert.equal(parseKugouCookie(service.cookie(alice, 'kugou')).token, cookie.token);
+});
+
 test('Kugou check coalesces per owner, never extends expiry, handles missing membership and expires only invalid sessions', async t => {
   let count = 0;
   const { service, vault, advance } = await fixture(t, async () => {
@@ -254,4 +272,48 @@ test('installed SDK uses only its official HTTPS account endpoints with isolated
     ['https://gateway.kugou.com/v3/get_my_info', 0, false, cookie.userid, cookie.token],
     ['https://kugouvip.kugou.com/v1/get_union_vip', 0, false, cookie.userid, cookie.token],
   ]);
+});
+
+test('Kugou registers a private playback device with only the QR session identifiers', async () => {
+  const dfid = 'DeviceKey'.padEnd(24, 'A');
+  const enroll = async result => registerKugouDevice(JSON.stringify(cookie), {
+    call(message) {
+      assert.deepEqual(message, { action: 'register', cookie: device });
+      return adapter.run(message, { register: params => {
+        assert.deepEqual(params.cookie, device);
+        assert.equal(params.device, 'Node.js');
+        assert.equal(params.imei, 'unknown');
+        assert.equal(params.uuid, 'unknown');
+        return result;
+      } });
+    },
+  });
+  assert.equal(await enroll(response({ dfid, token: 'never-forward' })), dfid);
+  for (const invalid of [undefined, 12345678, [], 'bad/value', 'X'.repeat(129)]) {
+    await assert.rejects(enroll(response({ dfid: invalid })), { code: 'KUGOU_LOGIN_UNAVAILABLE' });
+  }
+  for (const code of [20028, '34139']) {
+    await assert.rejects(enroll({ status: 502, body: { status: 2, errcode: code } }), { code: 'KUGOU_LOGIN_VERIFICATION_REQUIRED' });
+  }
+  await assert.rejects(registerKugouDevice('invalid', { call: () => assert.fail('no SDK call') }), { code: 'KUGOU_LOGIN_EXPIRED' });
+});
+
+test('only an empty successful device response retries once with the same client identifiers', async () => {
+  const dfid = 'A'.repeat(24);
+  const register = replies => {
+    const seen = [];
+    const operation = registerKugouDevice(JSON.stringify(cookie), { call: message => adapter.run(message, {
+      register: params => { seen.push(params.cookie); return replies.shift(); },
+    }) });
+    return { seen, operation };
+  };
+  const recovered = register([response([]), response({ dfid })]);
+  assert.equal(await recovered.operation, dfid);
+  assert.deepEqual(recovered.seen, [device, device]);
+  for (const [reply, count] of [[response([]), 2], [{ ...response([]), headers: { 'ssa-code': 'required' } }, 1],
+    [{ status: 200, body: { status: 1, error_code: 20028, data: [] } }, 1], [{ ...response([]), status: 502 }, 1]]) {
+    const failed = register([reply, reply, response({ dfid })]);
+    await assert.rejects(failed.operation);
+    assert.equal(failed.seen.length, count);
+  }
 });

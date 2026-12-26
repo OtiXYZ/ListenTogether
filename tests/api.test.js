@@ -169,8 +169,12 @@ test('recording switch filters distinct takes and verifies the new source before
   ]);
   assert.equal(choices.data.tracks.some(track => track.url), false);
   await f.request('/api/search?platform=all&q=歌曲', { cookie });
+  const queued = await act({ action: 'play-next', trackId: alternate.id });
+  assert.equal(queued.status, 200, JSON.stringify(queued.data));
+  assert.deepEqual(queued.data.room.queue.map(track => track.id), [alternate.id, 'netease:2']);
   assert.equal((await act({ action: 'replace-source', trackId: live.id, ...intent })).status, 409);
   assert.equal((await act({ action: 'replace-source', trackId: unavailable.id, ...intent })).status, 422);
+  assert.deepEqual((await f.request(path, { cookie })).data.room.queue.map(track => track.id), [alternate.id, 'netease:2']);
   const switched = await act({ action: 'replace-source', trackId: alternate.id, ...intent });
   assert.equal(switched.status, 200, JSON.stringify(switched.data));
   assert.equal(switched.data.room.current.id, alternate.id);

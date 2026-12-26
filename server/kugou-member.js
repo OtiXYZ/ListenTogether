@@ -1,34 +1,57 @@
 import { kugouStreamURL } from '../public/catalog-sources.js';
 import { ProviderError } from './music-providers.js';
-import { kugouCandidate } from './kugou.js';
+import { kugouCandidate, kugouPartial, matchesKugouMix } from './kugou.js';
 
 const unavailable = () => new ProviderError('AUDIO_UNAVAILABLE', '当前酷狗账号未取得可播放的完整版本，可尝试其他音质或查找同版。', 422);
-const partial = row => ['preview','trial','is_trial','free_part','is_free_part','is_preview','hash_offset','en_url','en_hash','en_ekey',
-  'is_encrypted','fail_process'].some(key => row[key] && row[key] !== '0');
+export function kugouProviderError(code) {
+  switch (code) {
+    case 'KUGOU_VERIFICATION_REQUIRED': return new ProviderError(code, '请在酷狗音乐 App 完成安全验证，稍后再试。', 409);
+    case 'KUGOU_PLAY_LIMIT_REACHED': return new ProviderError(code, '酷狗播放次数已达上限，请稍后再试。', 409);
+    case 'KUGOU_LOGIN_EXPIRED': return new ProviderError(code, '酷狗登录已失效，请重新扫码。', 410);
+    case 'AUDIO_UNAVAILABLE': return unavailable();
+    default: return new ProviderError('KUGOU_UNAVAILABLE', '酷狗暂时没有返回有效数据，请稍后重试。', 502);
+  }
+}
+
+// A custom provider can return the raw envelope instead of the Node worker's
+// typed errors. A verification challenge or account limit covers all tiers.
+function checkGrantStatus(response, data) {
+  const codes = [response?.errcode, response?.error_code, data?.errcode, data?.error_code];
+  if (response?.ssaCode || data?.ssaCode || codes.some(code => [20028, 34139, '20028', '34139'].includes(code))) {
+    throw kugouProviderError('KUGOU_VERIFICATION_REQUIRED');
+  }
+  if (codes.some(code => [20017, 20018, '20017', '20018'].includes(code))) throw kugouProviderError('KUGOU_LOGIN_EXPIRED');
+  if (codes.some(code => code === 20030 || code === '20030')) throw kugouProviderError('KUGOU_PLAY_LIMIT_REACHED');
+  if ([response?.status, data?.status].some(value => [2, 3, '2', '3'].includes(value))) throw unavailable();
+  if (![1, '1'].includes(response?.status) || (data?.status != null && ![1, '1'].includes(data.status))
+      || codes.some(code => code != null && ![0, '0'].includes(code))) throw kugouProviderError();
+}
 
 // Accept only an explicit full grant for this recording. No media download,
 // decryption, privilege overrides or reuse of another listener's session.
 function grant(response, track, requestedQuality, now) {
   const data = response?.data && !Array.isArray(response.data) ? response.data : response;
-  if (!data || Number(response.status) !== 1 || Number(response.error_code ?? response.errcode ?? 0) !== 0
-    || Number(data.errcode ?? data.error_code ?? 0) !== 0 || (data.status != null && Number(data.status) !== 1)
-    || partial(response) || partial(data) || data.trans_param?.hash_offset) throw unavailable();
-  const hash = String(data.hash || '').toUpperCase();
-  const original = String(data.req_hash || data.request_hash || '').toUpperCase();
-  const mix = String(data.album_audio_id ?? data.mixsongid ?? data.mixsong_id ?? '');
+  checkGrantStatus(response, data);
+  if (kugouPartial(response) || kugouPartial(data)) throw unavailable();
+  const hash = typeof data.hash === 'string' ? data.hash.toUpperCase() : '';
+  const originals = [data.req_hash, data.request_hash, data.std_hash].filter(value => value != null && value !== '');
   const size = Number(data.fileSize ?? data.file_size ?? data.filesize);
   const length = Number(data.timeLength ?? data.time_length ?? data.timelength ?? data.duration);
   const duration = length > track.duration * 100 ? length / 1000 : length;
-  if (!/^[0-9A-F]{32}$/.test(hash) || (original && original !== track.sourceId) || (mix && mix !== track.kugouMixId)
-      || (hash !== track.sourceId && (original !== track.sourceId || mix !== track.kugouMixId))
+  if (!/^[0-9A-F]{32}$/.test(hash) || originals.some(value => typeof value !== 'string' || value.toUpperCase() !== track.sourceId)
+      || !matchesKugouMix(data, track.kugouMixId, hash !== track.sourceId) || (hash !== track.sourceId && !originals.length)
       || !Number.isSafeInteger(size) || size <= 0 || size >= 2 ** 31 || (hash === track.sourceId && size !== track.kugouFileSize)
       || !(duration > 0) || Math.abs(duration - track.duration) > 3) throw unavailable();
   const format = String(data.extName || data.extname || data.ext_name || '').toLowerCase();
   const lossless = format === 'flac';
-  const urls = Array.isArray(data.url) ? data.url : [data.url];
-  const url = urls.find(value => kugouStreamURL(value, { lossless }) && value.endsWith('.' + format));
+  // The mobile SDK sometimes advertises HTTP on these TLS-enabled hosts.
+  // Upgrade the scheme before validation. Never request or forward plaintext.
+  const urls = [data.url, data.backupUrl].flat().filter(value => typeof value === 'string');
+  const url = urls.map(value => value.replace(/^http:(?=\/\/(?:fsandroid|fsmobile\.tx)\.kugou\.com\/)/, 'https:'))
+    .find(value => kugouStreamURL(value, { lossless, account: true }) && value.endsWith('.' + format));
   if (!url || !['flac','mp3'].includes(format)) throw unavailable();
-  const kbps = Number(data.bitRate ?? data.bitrate ?? data.bit_rate);
+  const rate = Number(data.bitRate ?? data.bitrate ?? data.bit_rate);
+  const kbps = rate > 10000 ? rate / 1000 : rate;
   const average = size * 8 / duration / 1000;
   const bitrate = kbps > 0 && Math.abs(kbps - average) < kbps * 0.2 ? Math.round(kbps * 1000) : undefined;
   const level = lossless ? 'lossless' : bitrate >= 256000 ? 'high' : 'standard';
@@ -49,7 +72,7 @@ export async function resolveKugouMember(track, { callKugou, account, quality, s
         quality: level, free_part: false }, { signal, account });
       return grant(result, track, quality, now);
     } catch (error) {
-      if (signal?.aborted || ![422,502].includes(error?.status)) throw error;
+      if (signal?.aborted || error?.code !== 'AUDIO_UNAVAILABLE' || error.status !== 422) throw error;
     }
   }
   throw unavailable();

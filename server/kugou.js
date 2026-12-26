@@ -17,6 +17,18 @@ export const openForListening = value => [0, 4, 8, 12].includes(value);
 const validSize = size => Number.isSafeInteger(size) && size > 0 && size < 2 ** 31;
 const validMix = id => typeof id === 'string' && /^[1-9]\d{0,19}$/.test(id);
 
+export const kugouPartial = row => row.trans_param?.hash_offset || ['preview','trial','is_trial','free_part','is_free_part','is_preview',
+  'hash_offset','en_url','en_hash','en_ekey','en_extname','en_filesize','is_encrypted','fail_process']
+  .some(key => row[key] && row[key] !== '0' && !(key === 'fail_process' && Array.isArray(row[key]) && !row[key].length));
+
+// Different provider endpoints use different names. Do not trust a matching
+// first field when another field identifies a different recording.
+export function matchesKugouMix(data, expected, required) {
+  const ids = [data.album_audio_id, data.mixsongid, data.mixsong_id].filter(id => id != null && id !== '');
+  return (!required || ids.length > 0)
+    && ids.every(id => (Number.isSafeInteger(id) ? String(id) : id) === expected);
+}
+
 export function kugouCandidate(track, { account = false } = {}) {
   return track?.platform === 'kugou' && (!track.kugouRestricted || (account === true && track.kugouRestricted === true))
     && typeof track.sourceId === 'string' && KUGOU_SOURCE_ID.test(track.sourceId)
@@ -94,14 +106,12 @@ export async function resolveKugou(track, { signal, fetchImpl = fetch, now = Dat
     throw new ProviderError('PROVIDER_UNREACHABLE', '酷狗暂时无法连接，请稍后重试。', 502);
   }
   const sameHash = value => typeof value === 'string' && value.toUpperCase() === track.sourceId;
-  const mixId = Number.isSafeInteger(data.album_audio_id) ? String(data.album_audio_id) : data.album_audio_id;
   const url = kugouStreamURL(data.url);
   if (!url || data.status !== 1 || data.errcode !== 0 || (data.error_code ?? 0) !== 0
     || data.pay_type !== 0 || data.fail_process !== 0 || !openForListening(data.privilege)
-    || !openForListening(data['128privilege']) || data.preview || data.is_trial || data.is_free_part
-    || data.free_part || data.is_preview || data.trial || data.hash_offset || data.en_url || data.en_hash
-    || data.en_ekey || data.extName !== 'mp3'
-    || !sameHash(data.hash) || !sameHash(data.req_hash) || mixId !== track.kugouMixId
+    || !openForListening(data['128privilege']) || kugouPartial(data) || data.extName !== 'mp3'
+    || !sameHash(data.hash) || !sameHash(data.req_hash)
+    || !data.album_audio_id || !matchesKugouMix(data, track.kugouMixId, true)
     || data.fileSize !== track.kugouFileSize || !Number.isSafeInteger(data.timeLength)
     || data.timeLength < 1 || Math.abs(data.timeLength - track.duration) > 3) throw unavailableRecording();
 

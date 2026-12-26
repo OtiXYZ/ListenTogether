@@ -775,6 +775,8 @@ async function requestNetEaseSong(sourceId, level, { neteaseSongUrl, cookie, fet
   return platformRequest;
 }
 
+const matchesNetEaseId = (id, sourceId) => id === sourceId || (Number.isSafeInteger(id) && String(id) === sourceId);
+
 /** Confirm the public/free recording separately from a failed player's defaults. */
 async function neteasePublicCandidate(track, sourceId, requestedQuality, options) {
   if (options.allowClientFallback === false || options.allowLossyFallback === false || requestedQuality === 'standard'
@@ -788,9 +790,10 @@ async function neteasePublicCandidate(track, sourceId, requestedQuality, options
       fetchImpl: options.fetchImpl, signal: options.signal, headers: { Referer: 'https://music.163.com/' },
     });
     const song = Array.isArray(detail.songs) && detail.songs.length === 1 ? detail.songs[0] : null;
-    if (detail.code === 200 && String(song?.id) === sourceId) options.onTrackVip?.(neteaseTrackVip(song.fee));
+    if (detail.code !== 200 || !matchesNetEaseId(song?.id, sourceId)) return null;
+    options.onTrackVip?.(neteaseTrackVip(song.fee));
     // fee8 permits free low-quality playback; it is not proof of VIP audio.
-    if (detail.code !== 200 || String(song?.id) !== sourceId || ![0, 8].includes(song?.fee)
+    if (![0, 8].includes(song.fee)
       || typeof song.dt !== 'number' || !Number.isFinite(song.dt) || song.dt <= 0 || song.dt > 86_400_000
       || Math.abs(song.dt / 1000 - track.duration) > 3) return null;
     // This is a fixed official public route, not a guessed CDN file. The
@@ -815,6 +818,10 @@ async function neteasePublicCandidate(track, sourceId, requestedQuality, options
   }
 }
 
+// Do not coerce null, booleans or arrays into proof of payment.
+const paid = value => (Number.isSafeInteger(value) && value > 0)
+  || (typeof value === 'string' && /^[1-9]\d*$/.test(value));
+
 /** Request the highest source; report the actual platform-issued format. */
 export async function resolveTrack(track, options = {}) {
   const requestedQuality = parseRequestedQuality(options.quality);
@@ -825,27 +832,43 @@ export async function resolveTrack(track, options = {}) {
     if (!numericId(sourceId)) throw new ProviderError('INVALID_TRACK', '网易云歌曲标识无效。', 400);
     if (options.cookie && (typeof options.cookie !== 'string' || options.cookie.length > 16384 || /[\r\n\0]/.test(options.cookie))) throw new ProviderError('INVALID_PLATFORM_AUTH', '网易云授权配置无效，请重新配置。', 500);
     const ranks = { jymaster: 3, hires: 2, lossless: 1 };
-    let best, bestScore = -Infinity;
+    let best, invalidUrl, bestScore = -Infinity;
     let publicCheckPossible = false, sawTrial = false;
     // Some accounts are entitled to SQ but not master/Hi-Res. A denied higher
     // request must not hide a lower lossless tier that the platform does permit.
     const choices = { auto: ['jymaster', 'hires', 'lossless', 'exhigh', 'standard'], hires: ['hires', 'lossless', 'exhigh', 'standard'], lossless: ['lossless', 'exhigh', 'standard'], high: ['exhigh', 'standard'], standard: ['standard'] };
     const levels = choices[requestedQuality].filter(level => options.allowLossyFallback !== false || !['exhigh', 'standard'].includes(level));
     for (const level of levels) {
-      const data = await requestNetEaseSong(sourceId, level, options);
-      const song = data.data?.find(row => String(row.id) === sourceId);
+      let data;
+      try { data = await requestNetEaseSong(sourceId, level, options); }
+      catch (error) {
+        // A later quality probe is optional once this listener has an intact,
+        // unexpired full grant. Never turn cancellation into successful playback.
+        if (options.signal?.aborted || !(error instanceof ProviderError) || error.status !== 502
+          || best?.kind !== 'full' || (best.expiresAt != null && best.expiresAt <= Date.now())) throw error;
+        break;
+      }
+      if (data?.code !== 200 || !Array.isArray(data.data)) continue;
+      const song = data.data.find(row => matchesNetEaseId(row?.id, sourceId));
       if (song) {
         // The player may report default fee 0 for unavailable recordings.
-        if (data.code === 200 && song.fee === 1) options.onTrackVip?.(true);
+        if (song.fee === 1) options.onTrackVip?.(true);
         if (song.freeTrialInfo) sawTrial = true;
         if (song.code === 404 && song.fee === 0 && !song.freeTrialInfo
           && typeof song.payed === 'number' && Number.isFinite(song.payed) && song.payed >= 0) publicCheckPossible = true;
       }
       if (!song?.url || song.code !== 200) continue;
-      const kind = song.freeTrialInfo ? 'preview' : [0, 8].includes(Number(song.fee)) || number(song.payed) > 0 ? 'full' : 'unknown';
+      const kind = song.freeTrialInfo ? 'preview' : [0, 8, '0', '8'].includes(song.fee) || paid(song.payed) ? 'full' : 'unknown';
+      let url;
+      try { url = validateAudioUrl(song.url, 'netease'); }
+      catch (error) {
+        if (error?.code !== 'INVALID_AUDIO_URL') throw error;
+        invalidUrl = error;
+        continue;
+      }
       const quality = neteaseQuality(song);
       const candidate = {
-        url: validateAudioUrl(song.url, 'netease'), kind,
+        url, kind,
         quality,
         ...(loudnessGain(song.gain) === null ? {} : { loudnessGainDb: song.gain }),
         expiresAt: sourceExpiry(song.expi),
@@ -856,6 +879,7 @@ export async function resolveTrack(track, options = {}) {
       if (kind === 'full' && ((quality.lossless && (ranks[quality.level] || 0) >= (ranks[level] || 1)) || (level === 'exhigh' && quality.bitrate >= 256000) || level === 'standard')) break;
     }
     if (!best) {
+      if (invalidUrl) throw invalidUrl;
       if (publicCheckPossible && !sawTrial) {
         const candidate = await neteasePublicCandidate(track, sourceId, requestedQuality, options);
         if (candidate) return candidate;
@@ -1063,7 +1087,8 @@ export async function checkMusicMembership(platform, cookie, { signal, fetchImpl
 
 async function resolveQQTrack(sourceId, options) {
   if (!qqSongId(sourceId)) throw new ProviderError('INVALID_TRACK', 'QQ 音乐歌曲标识无效。', 400);
-  const auth = qqAuthorization(options.cookie);
+  // Apple room fallbacks explicitly pass null to avoid a deployment-wide account.
+  const auth = qqAuthorization(options.cookie ?? undefined);
   const allowLossyFallback = options.allowLossyFallback !== false;
   const requestedQuality = parseRequestedQuality(options.quality);
   let platformLogin = auth.hasMusicLogin ? 'attached' : options.cookie ? 'incomplete' : 'missing';
@@ -1124,42 +1149,43 @@ async function resolveQQTrack(sourceId, options) {
       row && (row.songmid === undefined ? row.mid : row.songmid) === sourceId && row.filename === filename,
     );
     refusedAudio ||= exactFiles.some(row => row.result === 104003 && row.purl === '');
-    const info = exactFiles.find(row => typeof row.purl === 'string' && row.purl);
-    if (!info || (info.result !== undefined && Number(info.result) !== 0)) continue;
-    let direct;
-    for (const sip of Array.isArray(detail.sip) ? detail.sip : []) {
-      try {
-        const proposed = new URL(info.purl, sip);
-        if (proposed.pathname.split('/').pop() !== filename) continue;
-        direct = validateAudioUrl(proposed.href, 'qq');
-        break;
-      } catch { /* Try only the next official CDN returned for this file. */ }
+    for (const info of exactFiles) {
+      if (!info.purl || typeof info.purl !== 'string' || ![undefined, 0, '0'].includes(info.result)) continue;
+      let direct;
+      for (const sip of Array.isArray(detail.sip) ? detail.sip : []) {
+        try {
+          const proposed = new URL(info.purl, sip);
+          if (proposed.pathname.split('/').pop() !== filename) continue;
+          direct = validateAudioUrl(proposed.href, 'qq');
+          break;
+        } catch { /* Try only the next official CDN returned for this file. */ }
+      }
+      if (!direct) continue;
+      const preview = info.freeTrialInfo || info.preview;
+      const trial = Boolean(preview || number(info.is_preview) || number(info.isPreview) || number(info.try_play));
+      const permissionUnclear = [info.pneedbuy, info.pneed, info.is_preview, info.isPreview, info.try_play]
+        .some(flag => ![undefined, null, false, 0, '0'].includes(flag));
+      // Subscribers may have no individual purchase flags. For ordinary audio,
+      // require a signed grant for this exact file and both payment flags cleared.
+      const membershipPlayback = membershipTrack && ['F000', 'M800', 'M500', 'C400'].includes(candidate.prefix)
+        && info.result === 0 && info.pneed === 0 && info.pneedbuy === 0
+        && Boolean(new URL(direct).searchParams.get('vkey'));
+      const fullAllowed = membershipPlayback || song.pay?.pay_play === 0 || paid(song.pay?.pay_status)
+        || paid(info.isbuy) || paid(info.hisbuy);
+      const kind = trial ? 'preview' : !permissionUnclear && fullAllowed ? 'full' : 'unknown';
+      const playback = {
+        url: direct, kind,
+        expiresAt: sourceExpiry(detail.expiration),
+        quality: candidate.quality,
+        ...(loudnessGain(song.volume?.gain) === null ? {} : { loudnessGainDb: song.volume.gain }),
+        ...(preview ? { preview: { start: number(preview.start), end: number(preview.end) } } : {}),
+      };
+      const described = requestedPlayback(playback, requestedQuality, requestedQuality === 'auto' && advertisedHiRes ? 4 : targetRank(requestedQuality));
+      if (kind === 'full') return described;
+      // A higher-quality trial must not hide an authorized full lower-quality
+      // stream. Keep the best honest refusal when no full resource is issued.
+      limitedPlayback ||= described;
     }
-    if (!direct) continue;
-    const preview = info.freeTrialInfo || info.preview;
-    const trial = Boolean(preview || number(info.is_preview) || number(info.isPreview) || number(info.try_play));
-    const permissionUnclear = number(info.pneedbuy) > 0 || number(info.pneed) > 0;
-    // Subscribers may have no individual purchase flags. For ordinary audio,
-    // require a signed grant for this exact file and both payment flags cleared.
-    const membershipPlayback = membershipTrack && ['F000', 'M800', 'M500', 'C400'].includes(candidate.prefix)
-      && info.result === 0 && info.pneed === 0 && info.pneedbuy === 0
-      && [info.is_preview, info.isPreview, info.try_play].every(flag => [undefined, null, false, 0, '0'].includes(flag))
-      && Boolean(new URL(direct).searchParams.get('vkey'));
-    const fullAllowed = membershipPlayback || song.pay?.pay_play === 0 || number(song.pay?.pay_status) > 0
-      || number(info.isbuy) > 0 || number(info.hisbuy) > 0;
-    const kind = trial ? 'preview' : !permissionUnclear && fullAllowed ? 'full' : 'unknown';
-    const playback = {
-      url: direct, kind,
-      expiresAt: sourceExpiry(detail.expiration),
-      quality: candidate.quality,
-      ...(loudnessGain(song.volume?.gain) === null ? {} : { loudnessGainDb: song.volume.gain }),
-      ...(preview ? { preview: { start: number(preview.start), end: number(preview.end) } } : {}),
-    };
-    const described = requestedPlayback(playback, requestedQuality, requestedQuality === 'auto' && advertisedHiRes ? 4 : targetRank(requestedQuality));
-    if (kind === 'full') return described;
-    // A higher-quality trial must not hide an authorized full lower-quality
-    // stream. Keep the best honest refusal when no full resource is issued.
-    limitedPlayback ||= described;
   }
   if (limitedPlayback) return limitedPlayback;
   // File refusal also occurs for track-specific restrictions. Only the

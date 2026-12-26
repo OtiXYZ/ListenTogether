@@ -74,6 +74,11 @@ function needsLocalPause(state, status) {
     && ['loading', 'recovering-source'].includes(status?.state);
 }
 
+function canCancelStart(state, status) {
+  return !state.playing && status?.pendingStart && status.currentId === (state.currentId ?? state.track?.id)
+    && ['ready', 'loading', 'recovering-source'].includes(status.state);
+}
+
 export function playbackControl(state, status = {}) {
   const room = state.playbackScope === 'room' || state.solo === false;
   const preparation = state.preparationLabel || roomPreparationLabel(state);
@@ -86,6 +91,7 @@ export function playbackControl(state, status = {}) {
   if (state.localSoloPaused) return control('播放');
   if (state.pausePending) return control('正在暂停', false, true);
   if (state.playPending) return control(room ? '共享暂停' : '暂停', true);
+  if (canCancelStart(state, status)) return control('取消播放', true);
   if (hasPlaybackFailure(state.currentId ?? state.track?.id, status)) return control('重试播放');
   if (status.state === 'blocked') return control('开始本机收听');
   if (state.playing) return control(room ? '共享暂停' : '暂停', true);
@@ -184,7 +190,7 @@ export function protectPlaybackToggle(button, read) {
  * before any HTTP await. A failed local start never starts the room's clock.
  * A retry on a device that cannot hear an already-playing room is local only.
  */
-export async function toggleRoomPlayback(client, player) {
+export async function toggleRoomPlayback(client, player, { fromControl = false } = {}) {
   if (!client?.getState || !client?.togglePlay) return none('no-track');
   const sequence = (attempts.get(client) || 0) + 1;
   attempts.set(client, sequence);
@@ -198,6 +204,11 @@ export async function toggleRoomPlayback(client, player) {
   if (initial.localRoomPaused) return none('locally-paused');
   if (initial.playPending || initial.pausePending) {
     return { action: 'pause', ready: true, response: await client.togglePlay() };
+  }
+  // Only a control that actually offers cancellation can turn a second tap
+  // into Cancel. An explicit Play from a system key is still a play request.
+  if (fromControl && canCancelStart(initial, status)) {
+    return { action: 'cancel-start', ready: player.cancelRoomStart?.() === true };
   }
   if (needsLocalPause(initial, status)) {
     return { action: 'local-pause', ready: client.pauseLocalRoom?.() === true };

@@ -43,7 +43,11 @@ async function query(path, parameters, { fetchImpl = fetch, signal, cookie } = {
       if (response.status === 412) return { code: -412 };
       throw error('PROVIDER_HTTP_ERROR', 'B 站暂时拒绝了这次请求，请稍后重试。', 502);
     }
-    try { return JSON.parse(await responseText(response, { signal, maxBytes: 2 * 1024 * 1024 })); }
+    try {
+      const result = JSON.parse(await responseText(response, { signal, maxBytes: 2 * 1024 * 1024 }));
+      if (!result || typeof result !== 'object' || Array.isArray(result)) throw new TypeError();
+      return result;
+    }
     catch (cause) {
       if (cause instanceof ProviderError) throw cause;
       throw error('PROVIDER_INVALID_RESPONSE', 'B 站返回了无法识别的数据，请稍后重试。', 502);
@@ -119,7 +123,9 @@ async function videoDetails(id, part, options) {
   const page = pages.find(entry => entry?.page === part);
   const title = pages.length > 1 && clean(page?.part) ? clean(raw.title) + ' · ' + clean(page.part) : raw?.title;
   const track = trackFrom(raw, part, page?.duration, title, raw?.owner?.name, raw?.pic);
-  if (data.code !== 0 || !track || !numberIn(page?.cid, 1, Number.MAX_SAFE_INTEGER)) {
+  const mismatched = id.startsWith('BV') ? raw?.bvid !== id
+    : raw?.aid != null && raw.aid !== id.slice(2) && !(Number.isSafeInteger(raw.aid) && String(raw.aid) === id.slice(2));
+  if (data.code !== 0 || !track || mismatched || !numberIn(page?.cid, 1, Number.MAX_SAFE_INTEGER)) {
     throw error('BILIBILI_VIDEO_UNAVAILABLE', '该 B 站视频或分 P 暂不可用，请确认链接和播放权限。');
   }
   return { track, cid: page.cid };
@@ -240,25 +246,36 @@ export async function resolveBilibiliTrack(sourceId, options) {
   const { track, cid } = await videoDetails(bvid, Number(part), options);
   const { code, data } = await query('/x/player/playurl', { bvid, cid, qn: '127', fnval: '4048', fourk: '1' }, options);
   const unavailable = () => error('AUDIO_UNAVAILABLE', 'B 站未返回完整音源，视频可能需要登录、已下架或受地区限制。');
-  if (code !== 0 || data?.is_preview || !data?.dash || !(Number(data.dash.duration) > 0) || Number(data.dash.duration) + 3 < track.duration) throw unavailable();
+  const rawDuration = data?.dash?.duration;
+  const duration = typeof rawDuration === 'string' ? Number(rawDuration) : rawDuration;
+  if (code !== 0 || data?.is_preview || (data?.cid != null && data.cid !== cid && data.cid !== String(cid))
+    || !Number.isFinite(duration)
+    || !(duration > 0) || Math.abs(duration - track.duration) > 3) throw unavailable();
   for (const stream of availableAudio(data.dash, quality)) {
-    let url;
+    let url, expires;
     const backups = stream.backupUrl ?? stream.backup_url;
     for (const candidate of [stream.baseUrl ?? stream.base_url, ...(Array.isArray(backups) ? backups.slice(0, 3) : [])]) {
-      try { url = validateAudioUrl(candidate, 'bilibili'); break; } catch { /* Try a provider-issued backup. */ }
+      try {
+        const direct = validateAudioUrl(candidate, 'bilibili');
+        const deadline = new URL(direct).searchParams.get('deadline');
+        expires = deadline == null ? null : Number(deadline) * 1000;
+        if (expires !== null && (!Number.isSafeInteger(expires) || expires <= Date.now())) continue;
+        url = direct;
+        break;
+      } catch { /* Try a provider-issued backup. */ }
     }
     if (!url) continue;
     const lossless = /^flac$/i.test(stream.codecs);
     if (!lossless && options.allowLossyFallback === false) break;
     const parameters = await probeAudio(stream, url, track.sourceUrl, options);
+    if (options.signal?.aborted) throw error('REQUEST_ABORTED', '请求已取消。', 499);
     const bitrate = numberIn(stream.bandwidth, 1, 10_000_000) ? stream.bandwidth : null;
     const hires = lossless && (parameters.bitDepth > 16 || parameters.sampleRate > 48_000);
     const limited = quality === 'hires' ? !hires : ['auto', 'lossless'].includes(quality) ? !lossless
       : quality === 'high' ? (bitrate || 0) < 128_000 : false;
-    const expires = Number(new URL(url).searchParams.get('deadline')) * 1000;
-    if (expires > 0 && expires <= Date.now()) continue;
+    if (expires !== null && expires <= Date.now()) continue;
     return { url, kind: 'full', source: 'bilibili-dash', requestedQuality: quality, qualityLimited: limited,
-      expiresAt: expires || null, quality: { level: hires ? 'hires' : lossless ? 'lossless' : 'aac', format: lossless ? 'flac' : 'aac',
+      expiresAt: expires, quality: { level: hires ? 'hires' : lossless ? 'lossless' : 'aac', format: lossless ? 'flac' : 'aac',
         lossless, bitrate, ...parameters },
       fallbackReason: limited ? '当前可用的 B 站音源未达到所选音质，已播放平台提供的可用完整音源。' : null };
   }
@@ -318,6 +335,19 @@ export async function pollBilibiliLogin(flow, { fetchImpl, signal } = {}) {
   return { state: 'authorized', cookie, profile: account };
 }
 
+// The CDN can cap an open-ended request to a smaller chunk. A different
+// starting offset, however, would make the browser seek in the wrong audio.
+function matchesAudioRange(range, contentRange, length) {
+  const requested = /^bytes=(\d*)-(\d*)$/.exec(range);
+  const part = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(contentRange);
+  if (!requested || !part) return false;
+  const [, start, end, total] = part.map(Number);
+  if (!Number.isSafeInteger(total) || !(start <= end && end < total)) return false;
+  const offset = requested[1] ? Number(requested[1]) : Math.max(0, total - Number(requested[2]));
+  return start === offset && (!requested[1] || !requested[2] || end <= Number(requested[2]))
+    && (length === null || (/^\d+$/.test(length) && Number(length) === end - start + 1));
+}
+
 /** Stream only a platform-issued DASH audio URL with its required video referrer. */
 export async function streamBilibiliAudio(source, request, fetchImpl = fetch) {
   const url = validateAudioUrl(source.url, 'bilibili');
@@ -343,7 +373,7 @@ export async function streamBilibiliAudio(source, request, fetchImpl = fetch) {
   const contentRange = upstream.headers.get('content-range');
   const type = upstream.headers.get('content-type')?.split(';')[0];
   const acceptableType = ['application/octet-stream', 'audio/mp4', 'video/mp4'].includes(type);
-  const validRange = upstream.status !== 206 || /^bytes \d+-\d+\/\d+$/.test(contentRange || '');
+  const validRange = upstream.status === 206 ? matchesAudioRange(range, contentRange, length) : contentRange === null;
   if (![200, 206].includes(upstream.status) || !acceptableType || !validRange || (encoding && encoding !== 'identity')) {
     await upstream.body?.cancel().catch(() => {});
     if (upstream.status === 416) return new Response(null, { status: 416, headers: /^bytes \*\/\d+$/.test(contentRange || '') ? { 'content-range': contentRange } : {} });
