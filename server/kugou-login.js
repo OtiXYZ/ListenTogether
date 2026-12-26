@@ -56,6 +56,14 @@ export function parseKugouCookie(cookie) {
   try { return account(JSON.parse(cookie)); } catch { return null; }
 }
 
+export async function registerKugouDevice(cookie, { signal, call = invoke } = {}) {
+  const ids = device(parseKugouCookie(cookie));
+  if (!ids) throw new KugouLoginError('KUGOU_LOGIN_EXPIRED');
+  const result = await call({ action: 'register', cookie: ids }, signal);
+  if (typeof result?.dfid !== 'string' || !/^[A-Za-z0-9_-]{8,128}$/.test(result.dfid)) throw new KugouLoginError();
+  return result.dfid;
+}
+
 export function kugouAvatar(value) {
   if (typeof value !== 'string' || value.length > 512) return '';
   const url = value.replace(/^http:/, 'https:').replace('{size}', '120');

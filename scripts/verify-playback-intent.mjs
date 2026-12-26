@@ -228,7 +228,7 @@ try {
     assert.equal(result.after.version, result.peer.version);
   });
 
-  await run('another-device-takes-over', {}, async (create, result) => {
+  await run('another-login-plays-independently', {}, async (create, result) => {
     const original = await create();
     await queue(original, 2);
     await start(original);
@@ -236,14 +236,28 @@ try {
     const next = await create('classic', '中断巡检0', false);
     await offline(original);
     result.before = await snapshot(original);
+    // Two logins share a library, but the current web client has independent solo queues.
+    const initial = await snapshot(next);
+    assert.equal(initial.track, null);
+    assert.equal(initial.paused, true);
+    await next.evaluate(async () => {
+      const { store } = window.listeningQA();
+      const { tracks } = await store.searchTracks('fixture', { platform: 'bilibili' });
+      await store.addTrack(tracks[1].id);
+    });
     await next.locator('.ms-mini-play').click();
-    await playing(next);
+    await playing(next, 1);
     await online(original);
+    await playing(original, 0);
     result.after = await snapshot(original);
     result.peer = await snapshot(next);
-    assert.equal(result.after.paused, true);
+    assert.equal(result.after.track, result.before.track);
+    assert.notEqual(result.after.track, result.peer.track);
+    assert.equal(result.after.paused, false);
     assert.equal(result.peer.paused, false);
-    assert.equal(result.after.label, '在这台继续听');
+    await next.locator('.ms-mini-play').click();
+    await next.waitForFunction(() => window.listeningQA().audio.audio.paused);
+    await playing(original, 0);
   });
 } finally { await browser.close(); }
 if (results.some(r => !r.passed)) process.exitCode = 1;

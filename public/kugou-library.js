@@ -7,7 +7,7 @@ const asTracks = value => Array.isArray(value) ? value.filter(row => typeof row?
 const coverURL = url => typeof url === 'string' && /^https:\/\/(?:imge\.kugou\.com\/soft\/collection|c[1-4]\.kgimg\.com\/custom)\/\d{1,4}\/\d{8}\/\d{1,40}\.(?:jpg|png)$/.test(url)
   ? url : kugouCover(url);
 
-export async function openKugouLibrary({ request, refresh, notify, connect, openDialog, dialogHeader, closeDialog, esc, icon }) {
+export async function openKugouLibrary({ request, refresh, notify, connect, play, room, openDialog, dialogHeader, closeDialog, esc, icon }) {
   const dialog = openDialog('kugou-library', dialogHeader('kugou-library', '酷狗音乐库') + `
     <section class="dialog-body kg-library">
       <p class="kg-status" role="status"></p>
@@ -30,6 +30,17 @@ export async function openKugouLibrary({ request, refresh, notify, connect, open
     status.classList.toggle('kg-error', error);
   }
 
+  function needsLogin(error) {
+    return ['KUGOU_LOGIN_EXPIRED', 'KUGOU_NOT_CONNECTED'].includes(error?.code);
+  }
+
+  function showLogin() {
+    selected.clear();
+    lists = choices = tracks = available = [];
+    current = pendingRemoval = null;
+    panel.innerHTML = '<button type="button" class="button primary" data-kg="connect">登录酷狗音乐</button>';
+  }
+
   async function work(label, action) {
     if (panel.disabled || !active()) return;
     panel.disabled = true;
@@ -37,7 +48,10 @@ export async function openKugouLibrary({ request, refresh, notify, connect, open
     try {
       await action();
     } catch (error) {
-      if (active()) message(error?.message || '酷狗音乐库暂时无法连接，请稍后重试。', true);
+      if (active()) {
+        if (needsLogin(error)) showLogin();
+        message(error?.message || '酷狗音乐库暂时无法连接，请稍后重试。', true);
+      }
     } finally {
       panel.disabled = false;
     }
@@ -92,6 +106,7 @@ export async function openKugouLibrary({ request, refresh, notify, connect, open
   function renderDetail() {
     pendingRemoval = null;
     const editable = current.editable === true && !current.partial && tab === 'lists';
+    const action = room ? '点歌' : '播放';
     const ids = new Set(tracks.map(row => row.id));
     available = editable ? choices.filter(row => !ids.has(row.id)) : [];
     panel.innerHTML = navigation() + `
@@ -107,9 +122,11 @@ export async function openKugouLibrary({ request, refresh, notify, connect, open
         </select>
         <button type="button" class="button primary" data-kg="add" disabled>添加到酷狗</button>
       </div>` : editable ? '<p>同频收藏中暂无可添加的酷狗歌曲。</p>' : ''}
+      ${current.changed ? '<button type="button" class="button outline" data-kg="reload">刷新歌曲列表</button>' : ''}
       ${tracks.length ? `<ul class="kg-items" aria-label="歌单歌曲">${tracks.map((song, index) =>
         `<li class="kg-row">
-          <span class="kg-caption"><strong>${esc(song.title)}</strong><small>${esc(song.artist)}</small></span>
+          <span class="kg-caption"><strong>${esc(song.title)}</strong><small>${esc(song.artist)}${song.playable === false ? ' · 仅曲目信息' : ''}</small></span>
+          ${play && current.pageId && song.playable === true ? `<button type="button" class="button outline" data-kg="play" data-index="${index}" aria-label="${action}：${esc(song.title)}">${action}</button>` : ''}
           ${editable ? `<button type="button" class="button outline" data-kg="remove" data-index="${index}" aria-label="从酷狗移除${esc(song.title)}">移除</button>` : ''}
         </li>`).join('')}</ul>` : '<p>这里还没有歌曲。</p>'}`;
   }
@@ -118,29 +135,30 @@ export async function openKugouLibrary({ request, refresh, notify, connect, open
     const result = await request(endpoint);
     if (!active()) return;
     if (!result.connected) {
-      panel.innerHTML = '<button type="button" class="button primary" data-kg="connect">登录酷狗音乐</button>';
-      message('登录后可导入歌单、每日推荐和最近播放。');
+      showLogin();
+      message('登录后可播放或导入歌单、每日推荐和最近播放。');
       return;
     }
     lists = Array.isArray(result.lists) ? result.lists.filter(list => list?.id != null && list.name) : [];
     choices = asTracks(result.choices);
     renderLists();
-    message('导入后保存在同频的个人歌单中。点歌单名查看明细。');
+    message('点歌单名查看歌曲。可以直接播放，也可以导入同频。');
   }
 
   async function view(list, nextTab) {
     const result = await post('view', list.id);
     if (!active()) return;
-    current = { ...list, partial: result.partial === true };
+    current = { ...list, partial: result.partial === true, pageId: result.pageId, changed: false };
     tab = nextTab;
     tracks = asTracks(result.tracks ?? result.playlist?.tracks);
     renderDetail();
-    message(current.partial ? '只读到部分歌曲，暂时无法编辑原歌单。'
-      : list.editable ? '添加和移除会修改酷狗原歌单。导入只更新同频。' : '导入会将歌单保存到同频。');
+    const hint = play && current.pageId ? room ? '点歌只把所选歌曲加入当前房间。' : '从所选歌曲开始播放，替换独听待播列表。' : '';
+    message(hint + (current.partial ? '只读到部分歌曲，暂时无法编辑原歌单。'
+      : list.editable ? '添加和移除会修改酷狗原歌单。' : '导入会将歌单保存到同频。'));
   }
 
   async function importLists(entries, favorites = false) {
-    let completed = 0, added = 0, skipped = 0, partial = 0, failure = '';
+    let completed = 0, added = 0, skipped = 0, partial = 0, failure = '', expired = false;
     for (const list of entries) {
       if (!active()) break;
       message(`正在${favorites ? '同步' : '导入'}「${list.name}」 · ${completed + 1} / ${entries.length}`);
@@ -152,6 +170,7 @@ export async function openKugouLibrary({ request, refresh, notify, connect, open
         if (result.partial || result.playlist?.partial) partial++;
         if (!favorites) selected.delete(lists.findIndex(item => item.id === list.id));
       } catch (error) {
+        expired = needsLogin(error);
         failure = error?.message || '导入失败，请重试。';
         break;
       }
@@ -161,7 +180,8 @@ export async function openKugouLibrary({ request, refresh, notify, connect, open
       catch { failure ||= '保存成功，请稍后刷新同频歌单。'; }
     }
     if (!active()) return;
-    if (!current) renderLists();
+    if (expired) showLogin();
+    else if (!current) renderLists();
     let summary = favorites ? `本地喜欢新增 ${added} 首。` : `已导入或更新 ${completed} 个歌单。`;
     if (skipped) summary += `本地喜欢最多 500 首，另有 ${skipped} 首未添加。`;
     if (partial) summary += `${partial} 个列表只读到部分歌曲。`;
@@ -191,6 +211,8 @@ export async function openKugouLibrary({ request, refresh, notify, connect, open
     tracks = action === 'add' ? [...tracks, song] : tracks.filter(row => row.id !== song.id);
     const item = lists.find(row => row.id === current.id);
     if (item) item.count = tracks.length;
+    current.changed = Boolean(current.pageId) || current.changed;
+    current.pageId = null;
     renderDetail();
     message(action === 'add' ? '已添加到酷狗原歌单。' : '已从酷狗原歌单移除。');
   }
@@ -214,6 +236,23 @@ export async function openKugouLibrary({ request, refresh, notify, connect, open
     const list = current || lists[index];
     if (action === 'retry') return void work('正在读取酷狗音乐库…', load);
     if (action === 'connect') return void work('正在打开登录…', async () => { await closeDialog(dialog); await connect(); });
+    if (action === 'reload' && current) return void work('正在读取歌曲…', () => view(current, tab));
+    if (action === 'play' && play && current?.pageId && tracks[index]?.playable === true) {
+      const song = tracks[index];
+      return void work(room ? '正在点歌…' : '正在检查播放权限…', async () => {
+        try {
+          await play(current.pageId, song.id);
+          if (active()) await closeDialog(dialog);
+        } catch (error) {
+          if (active() && current && error.code === 'music-page-expired') {
+            current.pageId = null;
+            current.changed = true;
+            renderDetail();
+          }
+          throw error;
+        }
+      });
+    }
     if (action === 'back' || (action === 'tab' && nextTab === 'lists')) {
       renderLists();
       message('点歌单名查看明细。');

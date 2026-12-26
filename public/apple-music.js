@@ -9,6 +9,16 @@ function requiresGesture(error) {
   return error?.name === 'NotAllowedError' || error?.code === 'USER_INTERACTION_REQUIRED';
 }
 
+async function boundedOperation(operation) {
+  let timer;
+  try {
+    const timeout = new Promise((_, reject) => { timer = setTimeout(reject, 15000); });
+    return await Promise.race([operation, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function loadMusicKit() {
   if (globalThis.MusicKit) return Promise.resolve(globalThis.MusicKit);
   if (loadingSDK) return loadingSDK;
@@ -63,6 +73,8 @@ export function createAppleMusic({ getToken, loadSDK = loadMusicKit, storage = l
   }
 
   function notify() {
+    // An SDK logout must not bind the next Apple account to this session.
+    if (authorized && !music?.isAuthorized && saved === connectionId) remember(null);
     const connected = Boolean(music?.isAuthorized && connectionId && saved === connectionId);
     const country = String(music?.storefrontCountryCode || music?.storefrontId).toLowerCase();
     const next = connected && /^[a-z]{2}$/.test(country) ? country : 'cn';
@@ -75,6 +87,7 @@ export function createAppleMusic({ getToken, loadSDK = loadMusicKit, storage = l
 
   function onStorage(event) {
     if (event.key !== CONNECTION && event.key !== null) return;
+    ++revision; // A pending login popup no longer owns the connection.
     saved = event.newValue;
     notify();
   }
@@ -86,19 +99,16 @@ export function createAppleMusic({ getToken, loadSDK = loadMusicKit, storage = l
     if (destroyed) throw cancelled();
     const sdk = await loadSDK();
     if (destroyed) throw cancelled();
-    let instance, timer;
+    let instance;
     try {
       const configuring = sdk.configure({
         developerToken,
         app: { name: '同频 ListenTogether' },
         bitrate: sdk.PlaybackBitrate?.HIGH,
       });
-      const timeout = new Promise((_, reject) => { timer = setTimeout(reject, 15000); });
-      instance = await Promise.race([configuring, timeout]) || sdk.getInstance();
+      instance = await boundedOperation(configuring) || sdk.getInstance();
     } catch {
       throw new Error('Apple Music 初始化失败，请检查站点配置后重试。');
-    } finally {
-      clearTimeout(timer);
     }
     if (destroyed) throw cancelled();
     if (instance !== music) {
@@ -139,7 +149,7 @@ export function createAppleMusic({ getToken, loadSDK = loadMusicKit, storage = l
       // Invoke from the click handler when preconfigured, before yielding to a new task.
       try {
         // Never silently bind another session's still-authorized Apple account.
-        if (music.isAuthorized && saved !== connectionId) await music.unauthorize();
+        if (music.isAuthorized && saved !== connectionId) await boundedOperation(music.unauthorize());
         if (destroyed || request !== revision) throw cancelled();
         await music.authorize();
       } catch {
@@ -157,7 +167,7 @@ export function createAppleMusic({ getToken, loadSDK = loadMusicKit, storage = l
       remember(null);
       notify();
       if (revoke) {
-        try { await music.unauthorize(); }
+        try { await boundedOperation(music.unauthorize()); }
         catch { throw new Error('已断开本机连接，Apple Music 端退出未完成。'); }
       }
     },
@@ -178,8 +188,8 @@ export function createAppleMusic({ getToken, loadSDK = loadMusicKit, storage = l
   };
 }
 
-// setQueue cannot be aborted. Serialize writes across rapid track changes, even
-// if the app recreates its local session while MusicKit still has work queued.
+// setQueue and seekToTime cannot be aborted. Serialize and bound the writes
+// themselves so a detached decoder cannot block every subsequent song.
 const pendingQueues = new WeakMap();
 
 class AppleMedia extends EventTarget {
@@ -218,7 +228,7 @@ class AppleMedia extends EventTarget {
 
   _applyVolume() {
     if (!this.src || !this.readyState) return;
-    const value = this._muted || !this._verified || this.paused ? 0 : this._volume;
+    const value = this._muted || !this._verified || this.paused || !this._fullPlayback() ? 0 : this._volume;
     if (value !== this.music.volume) this.music.volume = value;
   }
 
@@ -236,7 +246,7 @@ class AppleMedia extends EventTarget {
     this._emit('seeking');
     const last = pendingQueues.get(this.music) || Promise.resolve();
     const seek = last.then(() => {
-      if (this.src && this._seek === seek) return this.music.seekToTime(this._position);
+      if (this.src && this._seek === seek) return boundedOperation(this.music.seekToTime(this._position));
     });
     this._seek = seek;
     const settled = seek.then(() => {
@@ -263,7 +273,6 @@ class AppleMedia extends EventTarget {
   load() {
     if (!this.src || this._loading) return;
     this.networkState = 2;
-    this._loadTimer = setTimeout(() => this._fail(), 15000);
     const last = pendingQueues.get(this.music) || Promise.resolve();
     this._loading = last.then(async () => {
       if (!this.src || this.error) return;
@@ -276,20 +285,19 @@ class AppleMedia extends EventTarget {
         if (this._started && requiresGesture(error)) this._started(error);
         else this._fail();
       });
-      const queue = await music.setQueue({
+      const queue = await boundedOperation(music.setQueue({
         song: this.songId, startPlaying: false, repeatMode: this.kit.PlayerRepeatMode?.none,
-      });
+      }));
       if (!this.src || this.error) return;
       const item = queue?.currentItem || music.queue?.currentItem;
       if (queue?.isEmpty || (item?.id && String(item.id) !== this.songId)) return this._fail();
       this._listen('playbackStateDidChange', event => this._state(event.state));
       this._listen('playbackTimeDidChange', () => {
-        if (!this.paused && !this._verified) this._checkPlayback();
-        if (this._verified) this._emit('timeupdate');
+        this._checkPlayback();
+        if (this._verified && !this.error) this._emit('timeupdate');
       });
-      this._listen('playbackDurationDidChange', () => {
-        if (!this.paused) this._checkPlayback();
-      });
+      this._listen('playbackDurationDidChange', () => this._checkPlayback());
+      this._listen('nowPlayingItemDidChange', () => this._checkPlayback());
       this._listen('mediaCanPlay', () => {
         if (this.error) return;
         this.readyState = 3;
@@ -300,30 +308,35 @@ class AppleMedia extends EventTarget {
       this.playbackRate = this._rate;
       this._emit('loadedmetadata');
       if (this._position && !this.seeking) this.currentTime = this._position;
-    }).catch(() => this._fail()).finally(() => clearTimeout(this._loadTimer));
+    }).catch(() => this._fail());
     pendingQueues.set(this.music, this._loading);
   }
 
-  // Authorization alone does not prove full playback. Keep the decoder silent
-  // until MusicKit confirms the expected recording and full playback duration.
-  _checkPlayback() {
+  // A late setQueue may have changed the queue while nowPlayingItem is still
+  // stale. Reject conflicting metadata and stay muted while it is incomplete.
+  _fullPlayback() {
     const music = this.music;
-    const item = music.nowPlayingItem || music.queue?.currentItem;
+    const current = music.nowPlayingItem?.id;
+    const queued = music.queue?.currentItem?.id;
     const duration = Number(music.currentPlaybackDuration);
-    if (!music.isAuthorized || music.previewOnly || (item?.id && String(item.id) !== this.songId)
-      || (duration > 0 && this.expectedDuration > 0 && Math.abs(duration - this.expectedDuration) > 3)) {
-      this._fail();
-      return;
-    }
-    if (duration > 0 && Number.isFinite(duration) && this._playing) {
-      this.duration = duration;
-      this._verified = true;
-      this._applyVolume();
-      if (this._started) {
-        this._started();
-        this._started = null;
-        this._emit('playing');
-      }
+    if (!music.isAuthorized || music.previewOnly || (current && String(current) !== this.songId)
+      || (queued && String(queued) !== this.songId) || !Number.isFinite(this.expectedDuration)
+      || this.expectedDuration <= 0 || (duration > 0 && Math.abs(duration - this.expectedDuration) > 3)) return false;
+    return (current || queued) && duration > 0 ? true : null;
+  }
+
+  _checkPlayback() {
+    if (!this._playing || this.paused || this.error || !this.src) return;
+    const full = this._fullPlayback();
+    if (full === false) return this._fail();
+    if (!full) return this._applyVolume();
+    this.duration = Number(this.music.currentPlaybackDuration);
+    this._verified = true;
+    this._applyVolume();
+    if (this._started) {
+      this._started();
+      this._started = null;
+      this._emit('playing');
     }
   }
 
@@ -331,7 +344,7 @@ class AppleMedia extends EventTarget {
     if (this.error || !this.src) return;
     const states = this.kit.PlaybackStates;
     if (state === states.playing) {
-      if (this.paused) { this.music.pause(); return; }
+      if (this.paused) { void this._pauseMusic(); return; }
       this.readyState = 4;
       this._playing = true;
       const resuming = !this._started;
@@ -365,9 +378,15 @@ class AppleMedia extends EventTarget {
     if (!this.readyState) await this._loading;
     while (this.seeking && this.src && id === this._playId) await this._seek.catch(() => {});
     if (id !== this._playId || !this.src || this.error) throw cancelled();
+    if (!this.music.isAuthorized || this.music.previewOnly) {
+      this._fail();
+      throw cancelled();
+    }
     this._started?.();
     const started = new Promise(resolve => { this._started = resolve; });
     const timeout = setTimeout(() => this._fail(), 15000);
+    this._verified = false;
+    this._playing = false;
     this.paused = false;
     this.ended = false;
     this._applyVolume();
@@ -392,6 +411,11 @@ class AppleMedia extends EventTarget {
     if (id !== this._playId || !this.src || this.error) throw cancelled();
   }
 
+  async _pauseMusic() {
+    try { await this.music.pause(); }
+    catch { /* The muted decoder may already have lost authorization. */ }
+  }
+
   pause() {
     ++this._playId;
     this._started?.();
@@ -400,7 +424,7 @@ class AppleMedia extends EventTarget {
     if (!this.src || this.paused) return;
     this.paused = true;
     this._applyVolume();
-    this.music.pause();
+    void this._pauseMusic();
     this._emit('pause');
   }
 
@@ -418,7 +442,6 @@ class AppleMedia extends EventTarget {
   destroy() {
     if (!this.src) return;
     this.pause();
-    clearTimeout(this._loadTimer);
     this.src = '';
     this.readyState = 0;
     for (const [event, callback] of this._listeners) this.music.removeEventListener(event, callback);

@@ -1,7 +1,7 @@
 import { dismissDialog, openSlidingDialog } from './dialog-slide.js';
 
 // Web releases can change without changing the installed Android version.
-const edition = '2026-12-26.2';
+const edition = '2026-12-27.1';
 const shown = new Set();
 
 export function showUpdateReport(state, icon, { review = false, newcomer = false } = {}) {
@@ -20,19 +20,18 @@ export function showUpdateReport(state, icon, { review = false, newcomer = false
     report.setAttribute('data-tp-glass-ignore', '');
     report.setAttribute('aria-labelledby', 'update-title');
     const items = [
-      ['music', '补齐 QQ 音乐 VIP 标识', '打开已保存的歌单，就会自动核对屏幕附近的歌曲，无需重新导入。推荐、榜单和专辑页也会显示会员标识。'],
-      ['music', '酷狗音乐和波点音乐', state.kugouDiscovery
-        ? '扫码连接酷狗，听歌、看歌词、导入歌单。搜索时也能选择波点音乐。'
-        : '可以搜索酷狗和波点音乐，也能导入酷狗公开歌单。'],
-      ['users', '一起听有大厅了', '在大厅查看房间和在线人数，点进房间一起听。建房时也可以设置口令。'],
-      ['clock', '从上次那首歌接着听', '点首页卡片，直接回到最近歌单里的那首歌。没有歌单时，就打开上次听的歌。'],
-      ['list', '网易云歌单最多能导入 2,000 首', '之前只导入了 500 首的歌单，更新或重新导入就能补上后面的歌。'],
+      ['music', '加载时也能取消播放', '点播放后，即使音源还在加载，也能随时取消。切歌或暂停后，上一首不会因为加载完成又突然响起。'],
+      ['users', '房间播放更稳定', '遇到网络延迟时，先前的请求不再把房间切回旧歌。独听时，切换随机播放也会保留你重新加到队尾的歌。'],
+      ['list', '酷狗音乐', state.kugouDiscovery
+        ? '扫码连接酷狗，可以直接从个人音乐库选歌。获取不到整曲时，提示会说明是需要重新连接，还是当前账号没有播放权限。'
+        : '改进了酷狗音源的时长和试听检查，避免把不完整的版本当成整首歌。'],
       ['room', 'Apple Music', state.appleMusicConfigured
-        ? '在「音乐账号」连接自己的订阅。一起听时，每个人都能为这首歌选择可用的音源。'
-        : '「音乐账号」已新增入口，本站暂未开放登录和播放。'],
+        ? '连接自己的订阅后，可以粘贴单曲链接选歌。一起听时，也可以为自己选择可用的酷狗音源。'
+        : '本站暂未开放 Apple Music 登录和播放。'],
+      ['music', 'QQ 音乐和网易云音乐', '保留 QQ 音乐 VIP 标识，修复部分歌曲已有可用音源却仍提示无法播放的问题。'],
     ];
     report.innerHTML = `<header>
-      <div class="update-date"><span class="tiny-wave" aria-hidden="true"><i></i><i></i><i></i></span>2.1.1 更新报告 · 12 月 26 日</div>
+      <div class="update-date"><span class="tiny-wave" aria-hidden="true"><i></i><i></i><i></i></span>2.1.2 更新报告 · 12 月 27 日</div>
       <h2 id="update-title" tabindex="-1" autofocus>同频，更新啦！</h2>
       <button type="button" class="icon-button" aria-label="关闭更新报告">${icon('close')}</button>
     </header>

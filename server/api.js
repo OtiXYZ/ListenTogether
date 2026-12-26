@@ -12,11 +12,12 @@ import { kugouDiscovery, readKugouPage } from './kugou-discovery.js';
 import { kugouLibrary } from './kugou-library.js';
 import { resolveKugouMember } from './kugou-member.js';
 import { catalogSource, kugouLinkHash, kugouStreamURL } from '../public/catalog-sources.js';
+import { appleMusicLinkId, isAppleMusicLink } from '../public/apple-music-link.js';
 import { kugouCandidate, resolveKugou as providerKugou } from './kugou.js';
 import { ResolverCache } from './resolver-cache.js';
 import { appleArtworkURL, appleMusicConfigured, appleDeveloperToken, appleTokenExpiresAt, searchAppleMusic } from './apple-music.js';
 import { createAppleRoomResolver } from './apple-room-source.js';
-import { MAX_IMPORT_TRACKS, MAX_MUSIC_PAGE_TRACKS, normalizePlaylistImportInput, parseRequestedQuality, qqTrackBadges, validateAudioUrl } from './music-providers.js';
+import { MAX_IMPORT_TRACKS, MAX_MUSIC_PAGE_TRACKS, ProviderError, normalizePlaylistImportInput, parseRequestedQuality, qqTrackBadges, validateAudioUrl } from './music-providers.js';
 import { canRemovePlaylistDuplicates } from '../public/playlist-organization.js';
 import { MAX_SAVED_PLAYLISTS, createPlaylistImportJobs } from './playlist-import-jobs.js';
 import { createClientDiagnostics, MAX_BATCH_BYTES, PLAYBACK_FEEDBACK_PATH, playbackFeedback } from './client-diagnostics.js';
@@ -1491,7 +1492,8 @@ function needsTrackLookup(data, kind) {
 const hasRoomDuration = track => Number.isFinite(track?.duration) && track.duration > 0 && track.duration <= 86400;
 
 async function mutateRoom(db, username, online, data, now, searchedTrack, readiness, withTrackVip, {
-  bridge, sidHash, device, verifiedReplacement, verifiedKugou, kugouConnected, catalogSelection, suggestedTrack, random = Math.random, recordXenoVotes = false, space = { kind: 'legacy', id: ROOM_ID, key: db },
+  bridge, sidHash, device, verifiedReplacement, verifiedKugou, kugouConnected, catalogSelection, suggestedTrack, libraryTrack,
+  random = Math.random, recordXenoVotes = false, space = { kind: 'legacy', id: ROOM_ID, key: db },
 } = {}) {
   const solo = space.kind === 'solo';
   const soloAction = SOLO_ACTIONS.has(data.action);
@@ -1508,7 +1510,7 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
         || !Number.isSafeInteger(data.playbackVersion))) {
     bad('missing-playback-intent', '请先同步最新播放状态。');
   }
-  let track = suggestedTrack ?? (bridge ? bridge.track
+  let track = libraryTrack ?? suggestedTrack ?? (bridge ? bridge.track
     : data.action === 'enqueue' && data.recapSequence !== undefined ? await recapTrack(db, space, data, bad)
     : data.action === 'replace-source' ? verifiedReplacement
     : needsTrackLookup(data, space.kind)
@@ -1628,6 +1630,9 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
       }
       const active = state.playing || state.transitionStartedAt != null;
       state.position = Math.min(elapsed(state, now), track.duration);
+      // Switching to a queued recording consumes its pending slot, just like selecting it.
+      state.queue = state.queue.filter(item => item.id !== track.id);
+      forgetSoloQueueTrack(state.soloPlayback, track.id);
       state.current = { ...withTrackVip(track), requestedBy: state.current.requestedBy ?? username };
       state.playing = active && state.position < track.duration;
       state.updatedAt = state.playing ? now + TRANSITION_LEAD_MS : now;
@@ -1789,6 +1794,23 @@ export function createHandler({ readQQBadges = qqTrackBadges, importPlaylist = p
     const receipt = receipts.get(id);
     return receipt?.sidHash === sidHash && receipt.spaceId === spaceId && receipt.expires > now() ? receipt : null;
   }
+
+  // Store only a short-lived snapshot for the private library currently open
+  // in this session. The receipt is not a playback grant.
+  function clearKugouPage(sidHash) {
+    for (const [id, row] of musicPageReceipts) {
+      if (row.kugouBinding && (row.sidHash === sidHash || row.expires <= now())) musicPageReceipts.delete(id);
+    }
+  }
+  async function playbackPage(env, owner, spaceId, pageId) {
+    const page = catalogReceipt(musicPageReceipts, pageId, owner.sidHash, spaceId);
+    if (!page?.kugouBinding) return page;
+    const cookie = kgCookie(env, owner);
+    if (!cookie || page.kugouBinding !== await tokenHash(cookie) || cookie !== kgCookie(env, owner)) {
+      bad('RESOLVE_AUTH_CHANGED', '酷狗账号已更改，请重新打开音乐库。', 409);
+    }
+    return page;
+  }
   const qqDailyWrites = new Map();
   // Stored playlists and account-specific replies can predate the public
   // classification. Keep public checks fresh without pinning a badge forever.
@@ -1817,6 +1839,14 @@ export function createHandler({ readQQBadges = qqTrackBadges, importPlaylist = p
     : platform === 'netease' ? env.NETEASE_MUSIC_COOKIE : platform === 'qq' ? env.QQ_MUSIC_COOKIE : undefined;
 
   const resolveAppleRoom = createAppleRoomResolver({ searchTracks, normalizeTrack, now });
+  function handleKugouError(env, owner, cookie, error) {
+    if (error?.code === 'KUGOU_LOGIN_EXPIRED' && env.MUSIC_ACCOUNTS?.expireKugou?.(owner, cookie)) {
+      clearKugouPage(owner.sidHash);
+      resolverCache.invalidate(owner.sidHash, 'kugou');
+    }
+    throw error;
+  }
+
   // Never share a listener's CDN grant or serialize it in room / library data.
   async function kugouAudio(env, owner, track, quality, signal, refresh = false) {
     const cookie = kgCookie(env, owner);
@@ -1827,20 +1857,32 @@ export function createHandler({ readQQBadges = qqTrackBadges, importPlaylist = p
       sidHash: owner.sidHash, platform: 'kugou', trackId: track.id, duration: track.duration, quality: account ? quality : 'standard',
       authFingerprint, signal, refresh,
     }, async ({ signal }) => {
+      const memberAudio = async () => {
+        let dfid;
+        try { dfid = await env.MUSIC_ACCOUNTS?.kugouPlaybackDevice?.(owner, cookie); }
+        catch (error) {
+          // ResolverCache only forwards typed provider errors.
+          if (error?.name !== 'MusicAccountError') throw error;
+          throw new ProviderError(error.code, error.publicMessage, error.status);
+        }
+        if (signal?.aborted) throw new ProviderError('REQUEST_ABORTED', '请求已取消。', 499);
+        if (cookie !== kgCookie(env, owner)) throw new ProviderError('RESOLVE_AUTH_CHANGED', '酷狗账号已更改，请重新加载音源。', 409);
+        return resolveKugouMember(track, { callKugou, account: dfid ? { ...account, dfid } : account, signal, quality, now });
+      };
       if (account && (track.kugouRestricted || quality !== 'standard')) {
-        try { return await resolveKugouMember(track, { callKugou, account, signal, quality, now }); }
-        catch (error) { if (signal?.aborted || track.kugouRestricted || ![422,502].includes(error?.status)) throw error; }
+        try { return await memberAudio(); }
+        catch (error) { if (signal?.aborted || track.kugouRestricted || error?.code !== 'AUDIO_UNAVAILABLE') throw error; }
       }
       try { return await resolveKugou(track, { signal, now }); }
       catch (error) {
         if (!account || signal?.aborted || quality !== 'standard' || ![422,502].includes(error?.status)) throw error;
-        return resolveKugouMember(track, { callKugou, account, signal, quality, now });
+        return memberAudio();
       }
-    });
+    }).catch(error => handleKugouError(env, owner, cookie, error));
     if (cookie !== kgCookie(env, owner)) bad('RESOLVE_AUTH_CHANGED', '酷狗账号已更改，请重新加载音源。', 409);
     const lossless = Boolean(account && playback?.accountSource && playback.quality?.format === 'flac' && playback.quality?.lossless);
     if (playback?.kind !== 'full' || playback.source !== 'kugou' || playback.trackId !== track.id ||
-        !kugouStreamURL(playback.url, { lossless }) || playback.preview || playback.mediaPath) {
+        !kugouStreamURL(playback.url, { lossless, account: Boolean(account && playback.accountSource === true) }) || playback.preview || playback.mediaPath) {
       bad('AUDIO_UNAVAILABLE', '酷狗未提供这版歌曲的完整播放权限。', 422);
     }
     if (account && playback.accountSource) return playback;
@@ -1937,7 +1979,8 @@ export function createHandler({ readQQBadges = qqTrackBadges, importPlaylist = p
       const listId = row.source_id.split('-').at(-1);
       if (account && row.source_id === await personalSource(session, account, listId)) {
         const signal = AbortSignal.any([callerSignal, AbortSignal.timeout(PLAYLIST_REFRESH_TIMEOUT_MS)]);
-        const read = await kugouLibrary({ action: 'import', listId }, { account, callKugou, signal }).catch(() => null);
+        const read = await kugouLibrary({ action: 'import', listId }, { account, callKugou, signal })
+          .catch(error => handleKugouError(env, session, cookie, error)).catch(() => null);
         if (read?.tracks.length && cookie === kgCookie(env, session)) imported = await personalPlaylist(session, account, listId, read);
       }
     } else {
@@ -2335,6 +2378,7 @@ export function createHandler({ readQQBadges = qqTrackBadges, importPlaylist = p
           stopSharing(legacyOffers, previousHash);
           spaces.forget(env, previousHash);
           resolverCache.invalidate(previousHash);
+          clearKugouPage(previousHash);
           searchCatalog.clear(previousHash);
           activeSearches.get(previousHash)?.abort();
           env.PRESENCE?.forget(previousHash);
@@ -2663,6 +2707,7 @@ export function createHandler({ readQQBadges = qqTrackBadges, importPlaylist = p
         stopSharing(offers, session.sidHash);
         resolverCache.invalidate(session.sidHash);
         searchCatalog.clear(session.sidHash);
+        clearKugouPage(session.sidHash);
         activeSearches.get(session.sidHash)?.abort();
         openMusicPages.get(session.sidHash)?.abort();
         await env.MUSIC_ACCOUNTS?.clearSession(session);
@@ -2692,8 +2737,23 @@ export function createHandler({ readQQBadges = qqTrackBadges, importPlaylist = p
           }
         }
         const favorites = reading || action === 'add' ? (await library(env.DB, username)).favorites : [];
-        const result = await kugouLibrary({ action, listId, trackId, favorites }, { callKugou, account, signal, recheck });
+        const result = await kugouLibrary({ action, listId, trackId, favorites }, { callKugou, account, signal, recheck })
+          .catch(error => handleKugouError(env, session, cookie, error));
         await recheck();
+        if (action === 'view') {
+          const kugouBinding = await tokenHash(cookie);
+          await recheckMediaScope();
+          await recheck();
+          const candidates = result.tracks.map(normalizeTrack).filter(track => kugouCandidate(track, { account: true }));
+          const ids = new Set(candidates.map(track => track.id));
+          clearKugouPage(session.sidHash);
+          const pageId = candidates.length ? saveCatalogReceipt(musicPageReceipts, {
+            view: 'kugou-library', sidHash: session.sidHash, spaceId: scope.id, kugouBinding, tracks: candidates,
+          }) : null;
+          return timedJson({ pageId, partial: result.partial, total: result.total,
+            tracks: result.tracks.map(({ id, artist, title }) => ({ id, title, artist, playable: ids.has(id) })) });
+        }
+        if (['add', 'remove'].includes(action)) clearKugouPage(session.sidHash);
         if (!['import', 'favorites'].includes(action)) return timedJson(result);
         if (!result.tracks.length) bad('empty-playlist', '酷狗歌单中没有可导入的歌曲。', 422);
         const imported = await personalPlaylist(session, account, listId, result);
@@ -2816,11 +2876,15 @@ export function createHandler({ readQQBadges = qqTrackBadges, importPlaylist = p
       }
       if (path === '/api/search' && request.method === 'GET') {
         for (const key of ['q', 'platform', 'limit', 'storefront']) if (url.searchParams.getAll(key).length > 1) bad('INVALID_SEARCH_QUERY', '搜索参数重复，请重新搜索。');
-        const query = (url.searchParams.get('q') || '').trim();
-        const kgLink = enableKugou && ['all','kugou'].includes(url.searchParams.get('platform') || 'all') && kugouLinkHash(query);
+        const input = (url.searchParams.get('q') || '').trim();
+        const requested = url.searchParams.get('platform') || 'all';
+        if (!catalogSource(requested) && !['all', 'apple', ...SEARCH_PLATFORMS].includes(requested)) bad('INVALID_SEARCH_PLATFORM', '请选择有效的搜索平台。');
+        const appleId = ['all', 'apple'].includes(requested) && appleMusicLinkId(input);
+        if (!appleId && isAppleMusicLink(input)) bad('INVALID_APPLE_MUSIC_LINK', '请在综合或 Apple Music 中粘贴一条有效的 Apple Music 单曲链接。');
+        const kgLink = enableKugou && ['all', 'kugou'].includes(requested) && kugouLinkHash(input);
+        const platform = appleId ? 'apple' : requested;
+        const query = appleId ? 'apple:' + appleId : input;
         if (!query || (!kgLink && [...query].length > 80) || /[\u0000-\u001f\u007f-\u009f]/u.test(query)) bad('INVALID_SEARCH_QUERY', '请输入1到80个字的歌名、歌手或专辑。');
-        const platform = url.searchParams.get('platform') || 'all';
-        if (!catalogSource(platform) && !['all', 'apple', ...SEARCH_PLATFORMS].includes(platform)) bad('INVALID_SEARCH_PLATFORM', '请选择有效的搜索平台。');
         const storefront = url.searchParams.get('storefront') ?? 'cn';
         if (!/^[a-z]{2}$/.test(storefront)) bad('INVALID_STOREFRONT', 'Apple Music 地区无效。');
         const includeApple = !kgLink && platform === 'all' && url.searchParams.has('storefront');
@@ -2928,12 +2992,14 @@ export function createHandler({ readQQBadges = qqTrackBadges, importPlaylist = p
           if (typeof data.flowId !== 'string' || !/^[a-f0-9-]{36}$/.test(data.flowId)) bad('invalid-music-login-flow', '登录二维码已失效，请重新连接。', 400);
           const result = await accounts[action](session, platform, data.flowId, options);
           if (action === 'poll' && result.state === 'authorized') {
+            if (platform === 'kugou') clearKugouPage(session.sidHash);
             stopSharing(offers, session.sidHash, platform);
             resolverCache.invalidate(session.sidHash, platform);
           }
           return timedJson(result);
         }
         if (request.method === 'DELETE' && !action) {
+          if (platform === 'kugou') clearKugouPage(session.sidHash);
           stopSharing(offers, session.sidHash, platform);
           resolverCache.invalidate(session.sidHash, platform);
           return timedJson(await accounts.disconnect(session, platform));
@@ -2954,7 +3020,7 @@ export function createHandler({ readQQBadges = qqTrackBadges, importPlaylist = p
         return timedJson({
           ...playbackScopeReceipt(space),
           ...(roomEvents ? {} : { roomEvents: false }),
-          ...(enableKugou && { kugouDiscovery: true }),
+          ...(enableKugou && { kugouDiscovery: true, appleRoomKugou: true }),
           ...(appleMusicConfigured(env) && { appleMusicConfigured: true }),
           user: {
             username: owner.username, avatar: profile ? parseJSON(profile.avatar_json, null) : null,
@@ -3025,7 +3091,8 @@ export function createHandler({ readQQBadges = qqTrackBadges, importPlaylist = p
           const space = await resolveSpace(time, session, { touchPresence: false, passivePresence: true });
           let chosen;
           if (data.pageId && (data.action === 'play-catalog' || needsTrackLookup(data, space.kind))) {
-            const receipt = catalogReceipt(musicPageReceipts, data.pageId, session.sidHash, space.id);
+            const receipt = await playbackPage(env, session, space.id, data.pageId);
+            if (!receipt && selectingKugou) bad('music-page-expired', '歌曲列表已更新，请重新打开页面。', 409);
             chosen = data.trackId === undefined ? receipt?.tracks[0] : receipt?.tracks.find(track => track.id === data.trackId);
           } else if (data.action === 'play-list' && space.kind === 'solo') {
             const selection = await soloPlaylistTracks(env.DB, username, data, kugouConnected);
@@ -3093,7 +3160,15 @@ export function createHandler({ readQQBadges = qqTrackBadges, importPlaylist = p
                 bad('room-suggestions-stale', '点歌建议已更新，请重新选择。', 409);
               }
             }
-            const receipt = data.pageId ? catalogReceipt(musicPageReceipts, data.pageId, currentSession.sidHash, space.id) : null;
+            const receipt = data.pageId ? await playbackPage(env, currentSession, space.id, data.pageId) : null;
+            if (data.pageId && selectingKugou && !receipt) bad('music-page-expired', '歌曲列表已更新，请重新打开页面。', 409);
+            // The verified private page owns this selection. A saved playlist
+            // may contain the same hash with missing or outdated metadata.
+            let libraryTrack;
+            if (receipt?.kugouBinding && data.action === 'enqueue') {
+              libraryTrack = receipt.tracks.find(track => track.id === data.trackId);
+              if (!libraryTrack || !needsTrackLookup(data, space.kind)) bad('invalid-track', '该歌曲已不在此列表中。');
+            }
             if (['play-catalog', 'radio-continue'].includes(data.action)) {
               if (!receipt?.tracks.length || (data.action === 'radio-continue' && receipt.view !== 'radio')) {
                 bad('music-page-expired', '歌曲列表已更新，请重新打开页面。', 409);
@@ -3109,7 +3184,7 @@ export function createHandler({ readQQBadges = qqTrackBadges, importPlaylist = p
               return candidate?.platform === 'bilibili' ? verifiedVideo?.track : candidate;
             };
             result = await mutateRoom(env.DB, currentSession.username, online, data, currentTime, selectedTrack, readinessByRoom, withTrackVip, {
-              space, random, sidHash: currentSession.sidHash, device, verifiedReplacement, verifiedKugou, kugouConnected, catalogSelection, suggestedTrack,
+              space, random, sidHash: currentSession.sidHash, device, verifiedReplacement, verifiedKugou, kugouConnected, catalogSelection, suggestedTrack, libraryTrack,
               recordXenoVotes: space.kind !== 'solo' && xenoBridgeConfigured(env) && space.id === xenoBridgeRoomId(env),
             });
           }
@@ -3264,16 +3339,29 @@ export function createHandler({ readQQBadges = qqTrackBadges, importPlaylist = p
         if (metadataOnly && track.platform !== 'bilibili') bad('INVALID_AUDIO_METADATA', '此音质查询仅适用于 B 站视频。');
         if (track.platform === 'apple') {
           if (scope.kind === 'solo') bad('APPLE_MUSIC_LOGIN_REQUIRED', '独自听请先在本机登录 Apple Music。', 403);
-          if (url.searchParams.getAll('source').length > 1) bad('INVALID_AUDIO_SOURCE', '请只选择一个音源。');
+          if (['source', 'kugou', 'exclude'].some(key => url.searchParams.getAll(key).length > 1)) bad('INVALID_AUDIO_SOURCE', '音源参数重复。');
+          const preferred = url.searchParams.get('source') ?? 'auto';
+          // Older clients can only validate NetEase and QQ alternatives.
+          const allowKugou = enableKugou && (preferred === 'kugou' || url.searchParams.get('kugou') === '1');
+          const exclude = url.searchParams.has('exclude') ? url.searchParams.get('exclude').split(',') : [];
           // No room donations or deployment-wide account for an Apple fallback.
           // Null explicitly requests the platform's anonymous grant.
-          const personalCookie = platform => env.MUSIC_ACCOUNTS?.cookie(session, platform) || null;
+          const personalCookie = platform => platform === 'kugou' ? kgCookie(env, session) : env.MUSIC_ACCOUNTS?.cookie(session, platform) || null;
           const cookies = { netease: personalCookie('netease'), qq: personalCookie('qq') };
+          if (allowKugou && !exclude.includes('kugou')) cookies.kugou = personalCookie('kugou');
           const playback = await resolveAppleRoom(track, {
-            preferred: url.searchParams.get('source') ?? 'auto', signal: request.signal,
-            resolve: (candidate, signal) => {
+            preferred, allowKugou, exclude, signal: request.signal,
+            resolve: async (candidate, signal) => {
               const cookie = cookies[candidate.platform];
               if (personalCookie(candidate.platform) !== cookie) bad('RESOLVE_AUTH_CHANGED', '音乐账号已更改，请重新加载音源。', 409);
+              if (candidate.platform === 'kugou') {
+                // Only this listener's direct grant, never a shared cloud file.
+                try { return await kugouAudio(env, session, candidate, quality, signal, refresh); }
+                catch (error) {
+                  if (error?.code === 'KUGOU_LOGIN_EXPIRED' && !personalCookie('kugou')) cookies.kugou = undefined;
+                  throw error;
+                }
+              }
               return versionAudio(env, session, candidate, quality, signal, cookie, refresh);
             },
           });
@@ -3289,10 +3377,15 @@ export function createHandler({ readQQBadges = qqTrackBadges, importPlaylist = p
           return timedJson(playback);
         }
         if (catalogSource(track.platform)) {
+          const kugouCookie = track.platform === 'kugou' ? kgCookie(env, session) : undefined;
           const playback = await versionAudio(env, session, track, quality, request.signal, undefined, refresh);
           const current = await authenticate(request, env, now(), { touchPresence: false });
           if (current.sidHash !== session.sidHash || request.signal.aborted) bad('RESOLVE_AUTH_CHANGED', '请重新加载音源。', 409);
           await recheckMediaScope();
+          if (playback.source === 'kugou' && kugouCookie !== kgCookie(env, session)) {
+            resolverCache.invalidate(session.sidHash);
+            bad('RESOLVE_AUTH_CHANGED', '酷狗账号已更改，请重新加载音源。', 409);
+          }
           return timedJson(playback.source === 'kugou' ? playback : issueMedia(playback, session, track, scope));
         }
         const shareAllowed = !metadataOnly && !preview;

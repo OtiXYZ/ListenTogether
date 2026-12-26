@@ -5,7 +5,7 @@ import { createNetEasePCLogin, pollNetEasePCLogin } from './netease-pc-login.js'
 import { createQQLogin, pollQQLogin } from './qq-login.js';
 import {
   createKugouLogin, isKugouLoginURL, kugouAvatar, kugouLoginAvailable,
-  KugouLoginError, pollKugouLogin, refreshKugouLogin,
+  KugouLoginError, pollKugouLogin, refreshKugouLogin, registerKugouDevice,
 } from './kugou-login.js';
 import { createBilibiliLogin, isBilibiliLoginURL, pollBilibiliLogin } from './bilibili.js';
 import { join } from 'node:path';
@@ -60,6 +60,7 @@ export class MusicAccountService {
     this.vault = vault; this.providers = providers; this.now = now;
     this.browserBridge = browserBridge;
     this.kugouChecks = new Map();
+    this.kugouRegistrations = new Map();
     this.flows = new Map(); this.lastStarted = new Map(); this.revoked = new Map(); this.closed = false;
   }
 
@@ -97,6 +98,53 @@ export class MusicAccountService {
 
   cookie(owner, platform) { this._check(owner, platform); return this.vault.get(owner, platform)?.cookie; }
 
+  // Existing QR sessions can enroll on first playback without changing their
+  // cookie, invalidating private pages or extending the session lifetime.
+  async kugouPlaybackDevice(owner, cookie) {
+    this._check(owner, 'kugou');
+    const id = owner.sidHash;
+    const entry = this.vault.get(owner, 'kugou');
+    const changed = () => new MusicAccountError('RESOLVE_AUTH_CHANGED', '酷狗账号已更改，请重新加载音源。', 409);
+    if (!cookie || entry?.cookie !== cookie) throw changed();
+    if (entry.dfid) return entry.dfid;
+    const pending = this.kugouRegistrations.get(id);
+    if (pending?.cookie === cookie) return pending.operation;
+    const registration = { cookie };
+    const current = () => !this.closed && this.kugouRegistrations.get(id) === registration
+      && this.vault.get(owner, 'kugou')?.cookie === cookie;
+    registration.operation = Promise.resolve().then(async () => {
+      if (!current()) throw changed();
+      let dfid;
+      try { dfid = await this.providers.kugou.registerDevice(cookie); }
+      catch (error) {
+        if (!current()) throw changed();
+        if (error?.code === 'KUGOU_LOGIN_VERIFICATION_REQUIRED') {
+          throw new MusicAccountError('KUGOU_VERIFICATION_REQUIRED', '酷狗要求安全验证，请在酷狗音乐 App 内完成验证后再试。', 409);
+        }
+        throw new MusicAccountError('KUGOU_DEVICE_UNAVAILABLE', '暂时无法向酷狗登记播放设备，请稍后重试。', 502);
+      }
+      if (!current() || !this.vault.setKugouDevice(owner, cookie, dfid)) throw changed();
+      return dfid;
+    }).finally(() => {
+      if (this.kugouRegistrations.get(id) === registration) this.kugouRegistrations.delete(id);
+    });
+    this.kugouRegistrations.set(id, registration);
+    return registration.operation;
+  }
+
+  _clearKugouState(owner) {
+    this.kugouChecks.delete(owner.sidHash);
+    this.kugouRegistrations.delete(owner.sidHash);
+  }
+
+  // A late provider response must not revoke a replacement account or a new QR flow.
+  expireKugou(owner, cookie) {
+    if (!cookie || this.cookie(owner, 'kugou') !== cookie) return false;
+    this.vault.remove(owner, 'kugou');
+    this._clearKugouState(owner);
+    return true;
+  }
+
   async refreshKugou(owner, { signal } = {}) {
     this._check(owner, 'kugou');
     const provider = this.providers.kugou;
@@ -117,8 +165,7 @@ export class MusicAccountService {
       catch (error) {
         if (!current()) return;
         if (error?.code === 'KUGOU_LOGIN_EXPIRED') {
-          this.vault.remove(owner, 'kugou');
-          this.kugouChecks.delete(id);
+          this.expireKugou(owner, account.cookie);
           return;
         }
         // Keep the account on transient failures, without claiming stale VIP status.
@@ -248,7 +295,7 @@ export class MusicAccountService {
           const nickname = normalizeNickname(result.profile?.nickname);
           const fields = kugouFields(platform, result.profile);
           this.vault.set(owner, platform, result.cookie, { nickname, ...fields });
-          if (platform === 'kugou') this.kugouChecks.delete(owner.sidHash);
+          if (platform === 'kugou') this._clearKugouState(owner);
           flow.private = null;
           flow.result = { state: 'authorized', ...(nickname ? { nickname } : {}), ...fields };
           flow.expiresAt = this.now() + 30_000;
@@ -301,7 +348,7 @@ export class MusicAccountService {
 
   disconnect(owner, platform) {
     this._check(owner, platform); this._cancelPlatform(owner, platform);
-    if (platform === 'kugou') this.kugouChecks.delete(owner.sidHash);
+    if (platform === 'kugou') this._clearKugouState(owner);
     this.vault.remove(owner, platform);
     return { ok: true };
   }
@@ -310,10 +357,10 @@ export class MusicAccountService {
     // Cover already-authenticated requests racing a logout. Network requests
     // are bounded well below this grace period; future requests fail DB auth.
     this.revoked.set(owner.sidHash, this.now() + 10 * 60_000);
-    this.kugouChecks.delete(owner.sidHash);
+    this._clearKugouState(owner);
     this._cancelPlatform(owner); this.vault.clearSession(owner);
   }
-  close() { this.closed = true; this.browserBridge?.close(); this.flows.clear(); this.lastStarted.clear(); this.revoked.clear(); this.kugouChecks.clear(); }
+  close() { this.closed = true; this.browserBridge?.close(); this.flows.clear(); this.lastStarted.clear(); this.revoked.clear(); this.kugouChecks.clear(); this.kugouRegistrations.clear(); }
 }
 
 export function createLocalMusicAccounts({ directory, providers, now = () => Date.now(), neteaseTransport = 'pc', browserBridgeEnabled = false, browserBridgeDirectOrigin }) {
@@ -335,6 +382,7 @@ export function createLocalMusicAccounts({ directory, providers, now = () => Dat
     netease: { ...defaultScan, webQR },
     qq: { create: createQQLogin, poll: pollQQLogin },
     bilibili: { create: createBilibiliLogin, poll: pollBilibiliLogin },
-    ...(kugouLoginAvailable() ? { kugou: { create: createKugouLogin, poll: pollKugouLogin, refresh: refreshKugouLogin } } : {}),
+    ...(kugouLoginAvailable() ? { kugou: { create: createKugouLogin, poll: pollKugouLogin, refresh: refreshKugouLogin,
+      registerDevice: registerKugouDevice } } : {}),
   } });
 }

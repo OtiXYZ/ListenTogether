@@ -719,7 +719,7 @@ export class LyricsPage {
     const versions = this.moreDialog.querySelector('[data-lp-more="versions"]');
     const appleRoom = !solo && !this.preview && track.platform === 'apple';
     versions.hidden = (!soloControls && !appleRoom) || !this.callbacks.onVersions;
-    const sourceName = { apple: 'Apple Music', netease: '网易云', qq: 'QQ 音乐' }[status.resolvedPlatform];
+    const sourceName = { apple: 'Apple Music', netease: '网易云', qq: 'QQ 音乐', kugou: '酷狗音乐' }[status.resolvedPlatform];
     const versionsLabel = appleRoom ? (sourceName ? `本机音源 · ${sourceName}` : '本机音源') : '切换音源';
     const versionText = this.moreDialog.querySelector('[data-lp-more="versions"] span');
     if (versionText.textContent !== versionsLabel) versionText.textContent = versionsLabel;
@@ -727,7 +727,7 @@ export class LyricsPage {
     this.moreDialog.querySelector('[data-lp-more="quality"]').hidden = this.preview || !this.callbacks.onQuality;
     this.updateLocalLyricsMenu(track);
     this.moreDialog.querySelector('[data-lp-more="accounts"]').hidden = this.preview || !this.callbacks.onAccounts
-      || !failed || (track.platform !== 'apple' && (status.code !== 'AUDIO_UNAVAILABLE' || status.resolveStage !== 'audio-url'
+      || !failed || (track.platform !== 'apple' && status.code !== 'KUGOU_LOGIN_EXPIRED' && (status.code !== 'AUDIO_UNAVAILABLE' || status.resolveStage !== 'audio-url'
       || !['missing', 'incomplete', 'rejected'].includes(status.platformLogin)));
     this.moreDialog.querySelector('[data-lp-more="feedback"]').hidden = this.preview || !this.callbacks.onFeedback
       || Boolean(preparationLabel) || !hasPlaybackFailure(track.id, status);

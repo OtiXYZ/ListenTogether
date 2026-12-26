@@ -13,7 +13,7 @@ import { VoteProgress, voteProgressMarkup } from './vote-progress.js';
 import { homeDailyVisible, homeMusicSections, homeMusicTitle, listeningSearch, placeTrackMenu, renderHomeMusicPage, renderListeningHome, renderRoomForm, renderRoomLobby, renderTrackMenu } from './listening-home.js';
 import { appearanceChange, canUseAppearanceOptions, experimentEnabled, interfaceExperiments, setExperiment } from './theme.js';
 
-export const TONGPIN_VERSION = '2.1.1';
+export const TONGPIN_VERSION = '2.1.2';
 export const ANDROID_DOWNLOAD_URL = 'https://music-direct.otisuki.xyz/music/downloads/Tongpin-Android-latest.apk';
 
 const GLYPHS = {
@@ -2123,7 +2123,9 @@ export class MobileShell {
     if (fromQueue && !this.sheet.classList.contains('dialog-slide-visible')) return;
     const action = button.dataset.msAction;
     const id = button.dataset.msId;
-    const key = `${action}:${id || ''}`;
+    // A user can cancel the start while its original play() is still pending.
+    const command = action === 'play' && playbackControl(this.state, this.status).showPause ? 'pause' : action;
+    const key = `${command}:${id || ''}`;
     if (this.pending.has(key)) return;
     if (action === 'tab' || action === 'library-tab') {
       void this.selectTab(action === 'library-tab' ? 'library' : button.dataset.msTab);
@@ -2279,6 +2281,9 @@ export class MobileShell {
       }
     }
     catch (error) { this.callbacks.onError?.(error); }
-    finally { this.pending.delete(key); button.removeAttribute('aria-busy'); }
+    finally {
+      this.pending.delete(key);
+      if (action !== 'play' || !(this.pending.has('play:') || this.pending.has('pause:'))) button.removeAttribute('aria-busy');
+    }
   }
 }

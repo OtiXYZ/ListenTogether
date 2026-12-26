@@ -35,8 +35,11 @@ export function updatePlaybackOrder(state, { shuffle, repeat }, random) {
   const solo = state.soloPlayback;
   if ((shuffle ?? solo.shuffle) === solo.shuffle && (repeat ?? solo.repeat) === solo.repeat) return false;
   if (shuffle === true && !solo.shuffle) {
-    solo.sequential = [...new Set([...solo.played.map(track => track.id),
-      ...(state.current ? [state.current.id] : []), ...state.queue.map(track => track.id)])];
+    // A replay added to the queue has a new position. Its old occurrence
+    // in the listening history must not move it ahead of the next songs.
+    const upcoming = new Set([...(state.current ? [state.current.id] : []), ...state.queue.map(track => track.id)]);
+    const history = new Set(solo.played.map(track => track.id).filter(id => !upcoming.has(id)));
+    solo.sequential = [...history, ...upcoming];
     const priority = new Set(solo.priority);
     const pending = state.queue.filter(track => priority.has(track.id));
     state.queue = pending.concat(shuffled(state.queue.filter(track => !priority.has(track.id)), random));

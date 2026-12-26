@@ -27,12 +27,12 @@ export const bodianNotices = new Map([
 const modulesPath = await realpath(join(root, 'node_modules'));
 const addedSources = [
   ...catalogSupportFiles, ...bodianNotices.keys(),
-  'public/apple-music.js', 'server/apple-music.js', 'server/apple-room-source.js',
+  'public/apple-music.js', 'public/apple-music-link.js', 'server/apple-music.js', 'server/apple-room-source.js',
   'tests/kugou-account-api.test.js', 'tests/kugou-cloud.test.js',
   'tests/kugou-connect.test.js', 'tests/kugou-discovery.test.js',
   'tests/kugou-library-client.test.js', 'tests/kugou-login.test.js',
   'tests/kugou-lyrics.test.js', 'tests/kugou-native-api.test.js',
-  'tests/kugou-player.test.js', 'tests/kugou-playlist-api.test.js',
+  'tests/kugou-player.test.js', 'tests/kugou-playback-device.test.js', 'tests/kugou-playlist-api.test.js',
   'tests/kugou-playlist-client.test.js', 'tests/kugou-playlist-node.test.js',
   'tests/kugou-playlist.test.js', 'tests/kugou.test.js',
   'public/catalog-sources.js', 'server/bodian-node.js', 'server/bodian.js', 'server/kugou-cloud.js',

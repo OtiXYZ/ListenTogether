@@ -1,4 +1,5 @@
-import { jsonRequest, ProviderError } from './music-providers.js';
+import { appleMusicLinkId, isAppleMusicLink } from '../public/apple-music-link.js';
+import { jsonRequest, ProviderError, responseText, timedFetch } from './music-providers.js';
 import { SEARCH_TIMEOUT_MS } from './music-search.js';
 
 const encoder = new TextEncoder();
@@ -112,9 +113,33 @@ function catalogTrack(row, storefront) {
   };
 }
 
+async function catalogSongs(base, songId, query, count, options) {
+  if (songId) {
+    const response = await timedFetch(`${base}/songs/${songId}`, options);
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => {});
+      // A valid link can be unavailable in the listener's storefront.
+      if (response.status === 404) return [];
+      throw new Error();
+    }
+    const rows = JSON.parse(await responseText(response, options))?.data;
+    if (!Array.isArray(rows)) throw new Error();
+    return rows.filter(row => row?.id === songId);
+  }
+  const params = new URLSearchParams({ term: query, types: 'songs', limit: String(count) });
+  const { results } = await jsonRequest(`${base}/search?${params}`, options);
+  if (!results || typeof results !== 'object' || Array.isArray(results) ||
+      (results.songs !== undefined && !Array.isArray(results.songs?.data))) throw new Error();
+  return results.songs?.data ?? [];
+}
+
 export async function searchAppleMusic(input, { env, storefront = 'cn', limit = 20, signal, fetchImpl = fetch } = {}) {
-  const query = typeof input === 'string' ? input.trim() : '';
-  if (!query || [...query].length > 80 || /[\u0000-\u001f\u007f-\u009f]/u.test(input)) {
+  const songId = appleMusicLinkId(input);
+  if (!songId && isAppleMusicLink(input)) {
+    throw new ProviderError('INVALID_APPLE_MUSIC_LINK', '请粘贴 Apple Music 单曲链接，或输入 apple:歌曲编号。', 400);
+  }
+  const query = songId ? 'apple:' + songId : typeof input === 'string' ? input.trim() : '';
+  if (!query || [...query].length > 80 || (!songId && /[\u0000-\u001f\u007f-\u009f]/u.test(input))) {
     throw new ProviderError('INVALID_SEARCH_QUERY', '请输入 1 到 80 个字的歌名、歌手或专辑。', 400);
   }
   if (typeof storefront !== 'string' || !/^[A-Za-z]{2}$/.test(storefront)) {
@@ -128,20 +153,17 @@ export async function searchAppleMusic(input, { env, storefront = 'cn', limit = 
   if (signal?.aborted) throw cancelled();
   const region = storefront.toLowerCase();
   const count = Math.min(limit, 25);
-  const params = new URLSearchParams({ term: query, types: 'songs', limit: String(count) });
-  const endpoint = `https://api.music.apple.com/v1/catalog/${region}/search?${params}`;
+  const base = `https://api.music.apple.com/v1/catalog/${region}`;
   const deadline = AbortSignal.timeout(SEARCH_TIMEOUT_MS);
   const platform = 'apple';
   try {
-    const result = await jsonRequest(endpoint, {
+    const rows = await catalogSongs(base, songId, query, count, {
       headers: { Authorization: 'Bearer ' + token }, maxBytes: 1024 * 1024, fetchImpl,
       signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
     });
-    const results = result?.results;
-    if (!results || typeof results !== 'object' || Array.isArray(results) ||
-        (results.songs !== undefined && !Array.isArray(results.songs?.data))) throw new Error();
+    if (signal?.aborted) throw cancelled();
     const tracks = new Map();
-    for (const row of (results.songs?.data ?? []).slice(0, count)) {
+    for (const row of rows.slice(0, count)) {
       const track = catalogTrack(row, region);
       if (track && !tracks.has(track.id)) tracks.set(track.id, track);
     }

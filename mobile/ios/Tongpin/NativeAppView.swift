@@ -101,6 +101,57 @@ enum NativeNetEasePublicAudio {
     }
 }
 
+enum NativePlaybackChecks {
+    // JSON numbers also bridge to Bool. Only an actual JSON boolean can
+    // authorize the mobile CDN hosts or FLAC format.
+    private static func flag(_ value: Any?) -> Bool? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
+        return number.boolValue
+    }
+
+    static func kugouURL(_ result: [String: Any], trackId: String) -> URL? {
+        let fields: Set<String> = ["source", "trackId", "kind", "url", "quality", "requestedQuality",
+                                   "qualityLimited", "fallbackReason", "expiresAt", "preview",
+                                   "serverReceivedAt", "serverTime", "accountSource"]
+        let account = flag(result["accountSource"])
+        guard trackId.range(of: #"\Akugou:[0-9A-F]{32}\z"#, options: .regularExpression) != nil,
+              result["source"] as? String == "kugou", result["trackId"] as? String == trackId,
+              result["kind"] as? String == "full", result.keys.allSatisfy(fields.contains),
+              result["preview"] == nil || flag(result["preview"]) == false,
+              result["accountSource"] == nil || account != nil,
+              let value = result["url"] as? String, value.utf8.count < 512,
+              value.range(of: #"\Ahttps://(?:sharefs(?:\.tx)?|fsandroid|fsmobile\.tx)\.kugou\.com/[A-Za-z0-9_-]{12}/[A-Za-z0-9_-]{32}/v3/[A-Za-z0-9_-]{32}/yp/full/[A-Za-z0-9_-]{1,180}\.(?:mp3|flac)\z"#,
+                          options: .regularExpression) != nil,
+              let url = URL(string: value), url.absoluteString == value,
+              account == true || url.host?.hasPrefix("sharefs") == true else { return nil }
+        if url.pathExtension == "flac" {
+            guard account == true, let quality = result["quality"] as? [String: Any],
+                  quality["format"] as? String == "flac", flag(quality["lossless"]) == true else { return nil }
+        }
+        return url
+    }
+
+    static func matchesDuration(_ actual: Double, expected: Double) -> Bool {
+        actual.isFinite && actual > 0 && (expected == 0 || abs(actual - expected) <= 3)
+    }
+
+    // AVPlayerItem can become ready before its duration is known. A nil
+    // sample means this item was replaced, not that metadata is pending.
+    @MainActor
+    static func waitForDuration(expected: Double, deadline: ContinuousClock.Instant?,
+                                sample: () -> Double?) async throws -> Bool {
+        let grace = ContinuousClock.now + .milliseconds(2500)
+        let limit = min(deadline ?? grace, grace)
+        while true {
+            try Task.checkCancellation()
+            guard let actual = sample() else { return false }
+            if actual.isFinite && actual != 0 { return matchesDuration(actual, expected: expected) }
+            guard ContinuousClock.now < limit else { return false }
+            try await Task.sleep(until: min(.now + .milliseconds(100), limit), clock: .continuous)
+        }
+    }
+}
+
 struct MusicTrack: Identifiable, Hashable {
     let id: String
     let title: String
@@ -472,12 +523,12 @@ final class NativeAppModel: ObservableObject {
                     return
                 }
                 guard self.player.currentItem === endedItem, self.isPlaying, !self.isWaitingForRoomStart,
-                      !self.localRoomPaused, !self.recoveringRoomSync, !self.roomConnectionLost else { return }
+                      !self.localRoomPaused, !self.recoveringRoomSync, !self.roomConnectionLost,
+                      let track = self.current, self.loadedTrackId == track.id,
+                      NativePlaybackChecks.matchesDuration(endedItem.duration.seconds, expected: track.duration) else { return }
                 let scope = self.scopeGeneration
                 let intent = self.currentIntent
-                if self.roomId == nil, !self.playsElsewhere, let track = self.current, let intent,
-                   self.loadedTrackId == track.id, endedItem.duration.seconds.isFinite,
-                   track.duration > 0, endedItem.duration.seconds + 3 >= track.duration {
+                if self.roomId == nil, !self.playsElsewhere, let intent, track.duration > 0 {
                     let path = self.scoped("/api/history")
                     let result = try? await self.request(path, method: "POST",
                         body: ["trackId": track.id, "playbackVersion": intent.version], timeout: 4)
@@ -1190,7 +1241,7 @@ final class NativeAppModel: ObservableObject {
               let item = player.currentItem, item.status == .readyToPlay else { return }
         let generation = playbackGeneration
         let duration = item.duration.seconds
-        guard duration.isFinite, duration > 0, duration + 3 >= (current?.duration ?? 0) else { return }
+        guard NativePlaybackChecks.matchesDuration(duration, expected: current?.duration ?? 0) else { return }
         readyTask = Task { [weak self] in
             guard let self else { return }
             defer {
@@ -1384,14 +1435,15 @@ final class NativeAppModel: ObservableObject {
             }
             guard generation == playbackGeneration else { return }
             guard item.status == .readyToPlay else { throw item.error ?? URLError(.cannotDecodeContentData) }
-            let verifyDuration = kind == "client-check" || track.catalogPage != nil
-            if verifyDuration || recovery != nil {
-                let duration = item.duration.seconds
-                guard generation == playbackGeneration else { return }
-                guard duration.isFinite, duration > 0, track.duration > 0,
-                      (verifyDuration ? abs(track.duration - duration) <= 3 : duration + 3 >= track.duration) else {
-                    throw URLError(.cannotDecodeContentData)
-                }
+            let matches = try await NativePlaybackChecks.waitForDuration(expected: track.duration, deadline: recovery?.deadline) {
+                guard generation == playbackGeneration, player.currentItem === item, item.status == .readyToPlay else { return nil }
+                return item.duration.seconds
+            }
+            guard !Task.isCancelled, generation == playbackGeneration, player.currentItem === item,
+                  current?.id == track.id else { return }
+            let requiresReference = kind == "client-check" || track.catalogPage != nil || recovery != nil
+            guard matches, !requiresReference || track.duration > 0 else {
+                throw URLError(.cannotDecodeContentData)
             }
             if announce, currentIntent == requested, !isWaitingForRoomStart, !isPlaying {
                 let target = playTime
@@ -1498,20 +1550,8 @@ final class NativeAppModel: ObservableObject {
 
     private func playbackURL(_ result: [String: Any], track: MusicTrack? = nil) -> URL? {
         if result["source"] as? String == "kugou" {
-            // A search result can be requested, but only /resolve can grant playback.
-            // Keep the direct response separate from both media handles and fallback URLs.
-            let fields: Set<String> = ["source", "trackId", "kind", "url", "quality", "requestedQuality",
-                                       "qualityLimited", "fallbackReason", "expiresAt", "preview",
-                                       "serverReceivedAt", "serverTime"]
-            guard let track, track.platform == "kugou", track.catalogPage != nil,
-                  result["trackId"] as? String == track.id, result["kind"] as? String == "full",
-                  result.keys.allSatisfy(fields.contains),
-                  result["preview"] == nil || result["preview"] as? Bool == false,
-                  let value = result["url"] as? String, value.utf8.count < 512,
-                  value.range(of: #"\Ahttps://sharefs(?:\.tx)?\.kugou\.com/[A-Za-z0-9_-]{12}/[A-Za-z0-9_-]{32}/v3/[A-Za-z0-9_-]{32}/yp/full/[A-Za-z0-9_-]{1,180}\.mp3\z"#,
-                              options: .regularExpression) != nil,
-                  let url = URL(string: value), url.absoluteString == value else { return nil }
-            return url
+            guard let track, track.platform == "kugou", track.catalogPage != nil else { return nil }
+            return NativePlaybackChecks.kugouURL(result, trackId: track.id)
         }
         if track?.catalogPage != nil {
             guard result["source"] as? String == "catalog-media", result["kind"] as? String == "full",

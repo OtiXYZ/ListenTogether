@@ -8,6 +8,7 @@ const endpoints = new Map([
   ['/v2/get_userinfo_qrcode', 'https://login-user.kugou.com'],
   ['/v3/get_my_info', 'https://gateway.kugou.com'],
   ['/v1/get_union_vip', 'https://kugouvip.kugou.com'],
+  ['/risk/v3/r_register_dev', 'https://userservice.kugou.com'],
 ]);
 
 function loadSDK() {
@@ -27,6 +28,7 @@ function loadSDK() {
   const call = method => params => method({ ...params, timestamp: Date.now() }, createRequest);
   return {
     mid: () => String(calculateMid(randomBytes(16).toString('hex'))),
+    register: call(require('kugoumusicapi/module/register_dev')),
     key: call(require('kugoumusicapi/module/login_qr_key')),
     qr: call(require('kugoumusicapi/module/login_qr_create')),
     poll: call(require('kugoumusicapi/module/login_qr_check')),
@@ -36,15 +38,22 @@ function loadSDK() {
 }
 
 const failure = code => Object.assign(new Error(), { code });
-async function data(call, params) {
+async function data(call, params, retryEmptyRegistration = false) {
   let result;
   try { result = await call(params); }
   catch (error) { result = error; }
   const body = result?.body;
   const codes = [body?.error_code, body?.errcode].filter(value => value !== undefined);
   if (codes.some(value => [20017, 20018, '20017', '20018'].includes(value))) throw failure('KUGOU_LOGIN_EXPIRED');
-  if (body?.msg?.message === 'KUGOU_VERIFICATION_REQUIRED' || body?.ssaCode || result?.headers?.['ssa-code']) {
+  if (body?.msg?.message === 'KUGOU_VERIFICATION_REQUIRED' || body?.ssaCode || result?.headers?.['ssa-code']
+    || codes.some(value => [20028, 34139, '20028', '34139'].includes(value))) {
     throw failure('KUGOU_LOGIN_VERIFICATION_REQUIRED');
+  }
+  // Some successful registration responses carry an empty array. Retry once
+  // with the same session, never on a challenge, transport error or denial.
+  if (retryEmptyRegistration && result?.status === 200 && body?.status === 1
+      && codes.every(code => code === 0 || code === '0') && Array.isArray(body.data) && !body.data.length) {
+    return data(call, params);
   }
   if (result?.status !== 200 || !body?.data || typeof body.data !== 'object' || Array.isArray(body.data)
     || codes.some(value => value !== 0 && value !== '0')
@@ -69,6 +78,16 @@ function membership(data) {
 }
 
 async function run({ action, cookie, key }, sdk = loadSDK()) {
+  if (action === 'register') {
+    // Only enroll this session's Node client. Never send user credentials,
+    // hardware identifiers or the SDK's default phone model and telemetry.
+    const { dfid } = await data(sdk.register, {
+      cookie: { KUGOU_API_MID: cookie.KUGOU_API_MID, KUGOU_API_DEV: cookie.KUGOU_API_DEV },
+      brand: 'Tongpin', device: 'Node.js', manufacturer: 'Tongpin', imei: 'unknown', uuid: 'unknown',
+      availableRamSize: -1, availableRomSize: -1, availableSDSize: -1, batteryLevel: -1, batteryStatus: -1,
+    }, true);
+    return { dfid };
+  }
   if (action === 'create') {
     const device = { KUGOU_API_MID: sdk.mid(), KUGOU_API_DEV: randomBytes(5).toString('hex').toUpperCase() };
     const first = await data(sdk.key, { cookie: { ...device } });

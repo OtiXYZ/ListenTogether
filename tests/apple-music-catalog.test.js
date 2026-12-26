@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, verify } from 'node:crypto';
 import test from 'node:test';
+import { appleMusicLinkId, isAppleMusicLink } from '../public/apple-music-link.js';
 import { createHandler } from '../server/api.js';
 import { LocalD1 } from '../server/local-db.js';
 import { localMusicEnvironment } from '../server/local-server.js';
@@ -86,6 +87,88 @@ test('catalog search uses only a server token, respects the storefront and exclu
     cover: 'https://is1-ssl.mzstatic.com/image/thumb/test/600x600bb.jpg',
     sourceUrl: 'https://music.apple.com/hk/song/123',
   }]);
+});
+
+test('Apple Music shares distinguish song IDs from album IDs and reject ambiguous or malformed links locally', async () => {
+  const root = 'https://music.apple.com/us/';
+  const single = root + 'song/123';
+  const album = root + 'album/456?i=123';
+  for (const input of [
+    'apple:123', ' APPLE:123 ', single, album, root + 'song/歌曲/123/?l=zh-Hans',
+    '分享给你（' + single + '）', '听听这首：' + album + '。', '曲名\r\n歌手\r\n' + album,
+    root + 'album/%E6%AD%8C/456?l=zh-Hans&i=123&at=abc#detail',
+  ]) {
+    assert.equal(isAppleMusicLink(input), true);
+    assert.equal(appleMusicLinkId(input), '123');
+  }
+  assert.equal(appleMusicLinkId('apple:12345678912345678901'), '12345678912345678901');
+  for (const input of [null, '123', 'Apple Music', 'An Apple']) {
+    assert.equal(isAppleMusicLink(input), false);
+    assert.equal(appleMusicLinkId(input), '');
+  }
+  let requests = 0;
+  for (const input of [
+    'apple:0', 'apple:0123', 'apple:123456789123456789012', 'apple:12a', 'apple:12\n3',
+    single + ' ' + album, single + '\nhttps://example.com/', single + '\n45', single + 'x',
+    single + '?i=789', album + '&i=456', album + '&%69=456', album + '\n&i=456',
+    root + 'album/456', root + 'album/456?i=0', root + 'playlist/456?i=123', root + 'artist/123',
+    root + 'song/../123', root + 'song/%2E%2e/123', root + 'song/12\\3', root + 'song/12\t3',
+    single.replace('https:', 'http:'), single.replace('music.', 'user@music.'),
+    single.replace('.com', '.com:8443'), single.replace('.com', '.com.evil.invalid'),
+    single.replace('.com', '.com@evil.invalid'), single.replace('apple', 'ap\nple'), single + '?ref=' + 'x'.repeat(1000),
+  ]) {
+    assert.equal(isAppleMusicLink(input), true, input);
+    assert.equal(appleMusicLinkId(input), '', input);
+    await assert.rejects(searchAppleMusic(input, { env, fetchImpl: () => requests++ }), { code: 'INVALID_APPLE_MUSIC_LINK' });
+  }
+  assert.equal(requests, 0);
+});
+
+test('direct lookup uses only the exact song and listener storefront on the fixed catalog endpoint', async () => {
+  const share = '私密分享文案\nhttps://music.apple.com/us/album/list/456?i=123&ref=' + 'tracking'.repeat(16);
+  for (const input of [share, 'apple:123']) {
+    const calls = [];
+    const result = await searchAppleMusic(input, { env, storefront: 'HK', fetchImpl: async (url, init) => {
+      calls.push({ url, init });
+      return Response.json({ data: [song('456'), song('123'), song('123')] });
+    } });
+    assert.equal(calls.length, 1);
+    const [{ url, init }] = calls;
+    assert.equal(url, 'https://api.music.apple.com/v1/catalog/hk/songs/123');
+    assert.equal(init.redirect, 'manual');
+    assert.match(init.headers.Authorization, /^Bearer /);
+    assert.equal(init.headers.Cookie, undefined);
+    assert.equal(init.headers['Music-User-Token'], undefined);
+    assert.equal(result.query, 'apple:123');
+    assert.equal(result.platforms[0].state, 'ok');
+    assert.deepEqual(result.tracks.map(track => track.id), ['apple:123']);
+    assert.equal(result.tracks[0].sourceUrl, 'https://music.apple.com/hk/song/123');
+    assert.doesNotMatch(JSON.stringify(result), /tracking|私密|preview|Bearer/);
+  }
+});
+
+test('Apple links never substitute a different recording or a preview, and distinguish missing songs from failures', async () => {
+  const run = response => searchAppleMusic('apple:123', { env, fetchImpl: async () => response });
+  for (const response of [
+    new Response('sensitive', { status: 404 }), Response.json({ data: [] }), Response.json({ data: [song('456')] }),
+    Response.json({ data: [song('123', { playParams: undefined })] }),
+    Response.json({ data: [song('123', { playParams: { kind: 'song', id: '456' } })] }),
+  ]) {
+    const result = await run(response);
+    assert.equal(result.platforms[0].state, 'ok');
+    assert.deepEqual(result.tracks, []);
+  }
+  for (const response of [
+    new Response('sensitive', { status: 401 }), Response.redirect('https://example.com/'),
+    Response.json({ data: {} }), new Response('sensitive', { headers: { 'content-length': String(2 ** 21) } }),
+  ]) {
+    const result = await run(response);
+    assert.equal(result.platforms[0].state, 'error');
+    assert.deepEqual(result.tracks, []);
+    assert.doesNotMatch(JSON.stringify(result), /sensitive|example\.com/);
+  }
+  await assert.rejects(searchAppleMusic('apple:123', { env: {} }), { code: 'APPLE_MUSIC_NOT_CONFIGURED' });
+  await assert.rejects(searchAppleMusic('apple:123', { env, signal: AbortSignal.abort() }), { code: 'REQUEST_ABORTED' });
 });
 
 test('artwork accepts Apple image hosts only and checks redirects again', async () => {
@@ -201,4 +284,59 @@ test('all-platform search includes Apple only with a storefront and preserves ot
   assert.equal(partial.platforms.find(item => item.platform === 'apple').state, 'error');
   assert.equal(searchTracks.mock.callCount(), 3);
   assert.equal(searchTracks.mock.calls.every(call => call.arguments[1].platform === 'all'), true);
+});
+
+test('the search API routes Apple shares exclusively to the listener catalog and returns only a canonical query', async t => {
+  const { request, login, searchTracks } = apiFixture(t);
+  const first = await login('木霖');
+  const second = await login('小野');
+  const apple = t.mock.method(globalThis, 'fetch', async () => Response.json({
+    data: [song('456'), song('123'), song('789', { playParams: undefined })],
+  }));
+  const share = '私人文案\r\nhttps://music.apple.com/us/album/private-title/456?i=123&at=' + 'tracking'.repeat(12);
+  for (const [session, q, suffix, region] of [
+    [first, share, '&platform=all&storefront=hk', 'hk'],
+    [second, share, '&platform=all', 'cn'],
+    [first, 'https://music.apple.com/us/song/private-title/123', '&platform=apple&storefront=jp', 'jp'],
+    [second, 'apple:123', '', 'cn'],
+  ]) {
+    const response = await request('search?q=' + encodeURIComponent(q) + suffix, session);
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.equal(result.platform, 'apple');
+    assert.equal(result.query, 'apple:123');
+    assert.deepEqual(result.platforms, [{ platform: 'apple', state: 'ok', total: null }]);
+    assert.deepEqual(result.tracks.map(track => track.id), ['apple:123']);
+    assert.equal(result.tracks[0].storefront, region);
+    assert.equal(apple.mock.calls.at(-1).arguments[0], 'https://api.music.apple.com/v1/catalog/' + region + '/songs/123');
+    assert.doesNotMatch(JSON.stringify(result), /私人文案|tracking|private-title|preview|Bearer|developerToken/);
+  }
+  assert.equal(apple.mock.callCount(), 4);
+  apple.mock.mockImplementation(async () => new Response(null, { status: 503 }));
+  const failed = await (await request('search?platform=all&storefront=hk&q=' + encodeURIComponent(share), first)).json();
+  assert.deepEqual(failed.tracks, []);
+  assert.equal(failed.platforms[0].state, 'error');
+  assert.equal(searchTracks.mock.callCount(), 0);
+});
+
+test('the search API rejects unsupported Apple shares and invalid storefronts without contacting any platform', async t => {
+  const { request, login, searchTracks } = apiFixture(t);
+  const session = await login('木霖');
+  const apple = t.mock.method(globalThis, 'fetch', async () => Response.json({}));
+  const album = 'https://music.apple.com/us/album/private-title/456';
+  const share = album + '?i=123&at=tracking';
+  assert.equal((await request('search?q=' + encodeURIComponent(share))).status, 401);
+  for (const [q, suffix, expected = 'INVALID_APPLE_MUSIC_LINK'] of [
+    [album, '&platform=all'], [share + '&i=789', '&platform=apple'], [share + '\n' + share, ''],
+    [share.replace('.com', '.com.invalid'), ''], [share, '&platform=kugou'], ['apple:0', '&platform=all'],
+    [share, '&storefront=../', 'INVALID_STOREFRONT'], [share, '&storefront=cn&storefront=us', 'INVALID_SEARCH_QUERY'],
+  ]) {
+    const response = await request('search?q=' + encodeURIComponent(q) + suffix, session);
+    assert.equal(response.status, 400);
+    const result = await response.json();
+    assert.equal(result.error.code, expected);
+    assert.doesNotMatch(JSON.stringify(result), /tracking|private-title/);
+  }
+  assert.equal(apple.mock.callCount(), 0);
+  assert.equal(searchTracks.mock.callCount(), 0);
 });

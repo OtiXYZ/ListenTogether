@@ -6,12 +6,17 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.graphics.Bitmap;
+import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.os.Binder;
+import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -51,6 +56,28 @@ public final class RoomMediaService extends Service {
     private int state;
     private long actions;
     private boolean foreground;
+    private boolean listeningForRouteLoss;
+    private final BroadcastReceiver routeLoss = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())) {
+                dispatch("pause-local", 0);
+            }
+        }
+    };
+
+    // WebView owns audio focus. Only watch for an output becoming noisy
+    // while this session is playing or about to start the next song.
+    private void listenForRouteLoss(boolean active) {
+        if (active == listeningForRouteLoss) return;
+        if (active) {
+            IntentFilter filter = new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(routeLoss, filter, Context.RECEIVER_NOT_EXPORTED);
+            else registerReceiver(routeLoss, filter);
+        } else {
+            unregisterReceiver(routeLoss);
+        }
+        listeningForRouteLoss = active;
+    }
 
     @Override public void onCreate() {
         super.onCreate();
@@ -100,6 +127,7 @@ public final class RoomMediaService extends Service {
         boolean refreshNotification = trackChanged || state != nextState || actions != nextActions;
         state = nextState;
         actions = nextActions;
+        listenForRouteLoss(isPlaying());
         if (trackChanged) {
             boolean artworkChanged = track == null || !nextTrack.artwork().equals(track.artwork());
             track = nextTrack;
@@ -203,7 +231,7 @@ public final class RoomMediaService extends Service {
                     mainThread.postDelayed(demote, 10_000);
                 }
             }
-            case "pause" -> { if (!isPlaying()) return; }
+            case "pause", "pause-local" -> { if (!isPlaying()) return; }
             case "next" -> { if ((actions & PlaybackState.ACTION_SKIP_TO_NEXT) == 0) return; }
             case "previous" -> { if ((actions & PlaybackState.ACTION_SKIP_TO_PREVIOUS) == 0) return; }
             case "seek" -> {
@@ -237,6 +265,7 @@ public final class RoomMediaService extends Service {
 
     void clear() {
         mainThread.removeCallbacks(demote);
+        listenForRouteLoss(false);
         clearArtwork();
         if (session != null) session.release();
         session = null;

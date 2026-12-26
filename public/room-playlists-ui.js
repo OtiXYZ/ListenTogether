@@ -28,9 +28,9 @@ export class RoomPlaylistsPanel {
         <section data-room-playlist-contents></section>
         <form data-form="search" class="music-library-form" hidden>
           <label class="sr-only" for="room-playlist-search">搜索要加入歌单的歌曲</label>
-          <input class="text-input" type="search" id="room-playlist-search" name="query" maxlength="80" required placeholder="搜索歌名或歌手">
+          <input class="text-input" type="search" id="room-playlist-search" name="query" maxlength="1000" required placeholder="搜索歌曲或粘贴单曲链接">
           <select name="platform" aria-label="搜索平台">
-            <option value="all">网易云和 QQ</option><option value="netease">网易云</option>
+            <option value="all">综合搜索</option><option value="netease">网易云</option>
             <option value="qq">QQ 音乐</option><option value="apple">Apple Music</option><option value="bilibili">B 站</option>
             <option value="kugou">酷狗音乐</option><option value="bodian">波点音乐</option>
           </select>
@@ -264,12 +264,12 @@ export class RoomPlaylistsPanel {
     this.render();
     try {
       const platform = values.get('platform');
-      const storefront = platform === 'apple' ? this.getStorefront?.() : undefined;
+      const storefront = ['all', 'apple'].includes(platform) ? this.getStorefront?.() : undefined;
       const data = await this.client.searchTracks(query, { platform, storefront, signal: request.signal });
       if (this.search === request && !request.signal.aborted) {
         this.rows = data.tracks;
         if (!this.rows.length) this.message(data.platforms?.find(item => item.state === 'error')?.message || '没有找到匹配的歌曲。');
-        else if (this.rows.some(track => track.catalogOnly)) this.message('只有授权曲库中的录音可加入房间歌单。');
+        else if (this.rows.some(track => track.catalogOnly)) this.message('仅有曲目信息的版本不能加入房间歌单。');
       }
     } catch (error) { if (!request.signal.aborted) this.message(error.message); }
     finally {
