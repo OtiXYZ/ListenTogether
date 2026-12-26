@@ -1,5 +1,6 @@
 import { dismissDialog, openSlidingDialog } from './dialog-slide.js';
 import { isRandomRoom, roomRequestIds } from './room-playback.js';
+import { trackVipBadge } from './vip-badges.js';
 
 const sessionDate = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai', year: 'numeric', month: 'numeric', day: 'numeric',
@@ -111,7 +112,7 @@ export class RoomRecapsPanel {
       return `<details class="music-library-manage" data-session="${id}" ${open ? 'open' : ''}>
         <summary>${sessionDate.format(entries[0].sessionStartedAt)} 开始</summary>
         <ol class="music-library-tracks">${entries.slice().reverse().map(({ ordinal, startedAt, sequence, track }) =>
-          `<li value="${ordinal}"><div><strong>${ordinal}. ${esc(track.title)}</strong>
+          `<li value="${ordinal}"><div><strong class="track-vip-title"><bdi>${ordinal}. ${esc(track.title)}</bdi>${trackVipBadge(track)}</strong>
             <span>${esc(track.artist)} · ${trackTime.format(startedAt)} · ${track.requestedBy ? esc(track.requestedBy) + ' 点歌' : '点歌人未记录'}</span></div>
             <button type="button" class="button outline" data-recap-sequence="${sequence}" data-track="${esc(track.id)}"></button></li>`).join('')}</ol>
         </details>`;

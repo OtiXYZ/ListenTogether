@@ -1,5 +1,6 @@
 import { catalogSource } from './catalog-sources.js';
 import { dismissDialog, openSlidingDialog } from './dialog-slide.js';
+import { trackVipBadge } from './vip-badges.js';
 
 const roomPlaylistOpener = '.ms-room-header [data-ms-action="room-playlists"]';
 
@@ -180,7 +181,7 @@ export class RoomPlaylistsPanel {
         </div>
         <p class="form-hint">${state.playing || state.transition ? '共享暂停后，可以从歌单第一首开始。' : '开播时从第一首开始，并替换本次待播。'}</p>
         ${tracks.length ? `<ol class="music-library-tracks">${tracks.map((track, index) => `
-          <li><div><strong>${esc(track.title)}</strong><span>${esc(track.artist)}</span></div>
+          <li><div><strong class="track-vip-title"><bdi>${esc(track.title)}</bdi>${trackVipBadge(track)}</strong><span>${esc(track.artist)}</span></div>
             <button type="button" class="music-library-icon" data-room-list="move" data-direction="-1" data-id="${esc(track.id)}" aria-label="上移 ${esc(track.title)}" ${disabled || index === 0 ? 'disabled' : ''}>↑</button>
             <button type="button" class="music-library-icon" data-room-list="move" data-direction="1" data-id="${esc(track.id)}" aria-label="下移 ${esc(track.title)}" ${disabled || index === tracks.length - 1 ? 'disabled' : ''}>↓</button>
             <button type="button" class="music-library-icon" data-room-list="remove" data-id="${esc(track.id)}" aria-label="移除 ${esc(track.title)}" ${disabled ? 'disabled' : ''}>×</button>
@@ -214,7 +215,7 @@ export class RoomPlaylistsPanel {
     if (results.dataset.content !== resultsKey) {
       results.dataset.content = resultsKey;
       results.innerHTML = this.searching ? '<p>正在找歌…</p>' : playlist && this.rows.length ? `<ul class="music-library-tracks">${this.rows.map(track => `
-        <li><div><strong>${esc(track.title)}</strong><span>${esc(track.artist)} · ${esc({ qq: 'QQ 音乐', netease: '网易云', apple: 'Apple Music', kugou: '酷狗音乐', bodian: '波点音乐', bilibili: 'B 站' }[track.platform])}</span></div>
+        <li><div><strong class="track-vip-title"><bdi>${esc(track.title)}</bdi>${trackVipBadge(track)}</strong><span>${esc(track.artist)} · ${esc({ qq: 'QQ 音乐', netease: '网易云', apple: 'Apple Music', kugou: '酷狗音乐', bodian: '波点音乐', bilibili: 'B 站' }[track.platform])}</span></div>
           ${track.catalogOnly && catalogSource(track.platform)
             ? `<a class="button outline" href="${esc(catalogSource(track.platform).link(track.sourceId))}" target="_blank" rel="noopener noreferrer">原曲页 ↗</a>`
             : `<button type="button" class="button outline" data-room-list="append" data-id="${esc(track.id)}" ${disabled || ids.includes(track.id) ? 'disabled' : ''}>${ids.includes(track.id) ? '已加入' : '加到歌单'}</button>`}</li>`).join('')}</ul>` : '';

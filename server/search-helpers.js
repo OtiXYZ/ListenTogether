@@ -67,8 +67,10 @@ export function tracksFrom(rows, normalize, limit) {
     const track = normalize(row);
     // Without a real title and duration, a result cannot safely join the room's
     // shared timeline. Never turn a suggestion or malformed row into a song.
-    if (track && track.duration > 0 && track.duration <= 86400 && track.title !== '未命名歌曲' && !byId.has(track.id)) byId.set(track.id, track);
-    if (byId.size >= limit) break;
+    if (!track || !(track.duration > 0 && track.duration <= 86400) || track.title === '未命名歌曲') continue;
+    const previous = byId.get(track.id);
+    if (previous && track.platform === 'qq' && track.vip === true) previous.vip = true;
+    else if (!previous && byId.size < limit) byId.set(track.id, track);
   }
   return [...byId.values()];
 }

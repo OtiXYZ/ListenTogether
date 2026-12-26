@@ -59,9 +59,10 @@ export async function readRoomRecaps(db, roomId, before, bad) {
     FROM room_recap_tracks WHERE room_id = ? AND sequence < ? ORDER BY sequence DESC LIMIT ?`)
     .bind(roomId, before === null ? Number.MAX_SAFE_INTEGER : Number(before), PAGE_SIZE + 1).all();
   const entries = results.slice(0, PAGE_SIZE).map(row => {
-    const { id, title, artist, requestedBy } = JSON.parse(row.track_json);
+    const { id, title, artist, requestedBy, platform, vip } = JSON.parse(row.track_json);
     return { sequence: row.sequence, sessionId: row.session_id, sessionStartedAt: row.session_started_at,
-      ordinal: row.ordinal, startedAt: row.started_at, track: { id, title, artist, requestedBy: requestedBy || null } };
+      ordinal: row.ordinal, startedAt: row.started_at, track: { id, title, artist, requestedBy: requestedBy || null,
+        ...(vip === true && ['qq', 'netease'].includes(platform) ? { platform, vip } : {}) } };
   });
   return { entries, before: results.length > PAGE_SIZE ? entries.at(-1).sequence : null };
 }

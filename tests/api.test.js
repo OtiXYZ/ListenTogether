@@ -1037,3 +1037,40 @@ test('web QR is an explicit NetEase-only login choice and the server owns the de
   assert.deepEqual(contexts, Array(2).fill({ ydDeviceToken, userAgent: 'BrowserFixture' }));
   assert.doesNotMatch(JSON.stringify([created.data, authorized.data]), /MUSIC_U|only-server-fixture|fixture-context-from-sdk/);
 });
+
+test('QQ badge repair updates old playlists from exact public IDs, with no music account or playback request', async t => {
+  const ids = ['0008rnAh3oSbcW', '003qMC8008jjsf', '001JDpFf3n8gui', '003kQ9MH3qpikS'];
+  const old = ids.map((id, i) => ({ ...sampleTrack(id, 'qq'), vip: i === 2 }));
+  const calls = [];
+  const f = fixture({}, {
+    importPlaylist: async () => ({ platform: 'qq', id: '123', title: '历史歌单', tracks: old, total: 4, partial: false, notes: [] }),
+    readQQBadges: async (requested, opts) => {
+      calls.push(requested);
+      assert.deepEqual(Object.keys(opts), ['signal']);
+      return new Map([...requested.map(id => [id, id !== old[3].id]), ['qq:unrequested01', true]]);
+    },
+  });
+  t.after(() => f.DB.close());
+  const cookie = await f.login('柠七');
+  const check = (auth, ids) => f.request('/api/qq/track-vip', { method: 'POST', cookie: auth, data: { ids } });
+  const all = old.map(row => row.id);
+  assert.equal((await check(undefined, all)).status, 401);
+  for (const input of [[], ['qq:short'], [null], ['netease:1'], Array(51).fill(all[0])]) {
+    assert.equal((await check(cookie, input)).status, 400);
+  }
+  assert.equal(calls.length, 0);
+  const saved = await f.importOwn(cookie, 'qq:123');
+  assert.deepEqual(saved.tracks.map(row => row.vip), [false, false, true, false]);
+  const result = await check(cookie, [...all, all[0]]);
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.data.tracks, all.map((id, i) => ({ id, vip: i !== 3 })));
+  await check(cookie, all);
+  assert.deepEqual(calls, [all]);
+  await f.importOwn(cookie, 'qq:123');
+  const { data } = await f.request('/api/playlists', { cookie });
+  assert.deepEqual(data.playlists[0].tracks.map(row => row.vip), [true, true, true, false]);
+  f.advance(31 * 60 * 1000);
+  await check(cookie, [all[1]]);
+  assert.equal(calls.length, 2);
+  assert.equal(f.calls().resolveCalls, 0);
+});

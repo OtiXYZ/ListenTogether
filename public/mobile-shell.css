@@ -1483,7 +1483,7 @@
 .mobile-shell .ms-room-history ol { margin: 0; padding: 0; list-style: none; }
 .mobile-shell .ms-room-history li { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .mobile-shell .ms-room-history li > div { min-width: 0; overflow-wrap: anywhere; }
-.mobile-shell .ms-room-history span { display: block; font-size: 12px; color: var(--theme-muted); }
+.mobile-shell .ms-room-history li > div > span { display: block; font-size: 12px; color: var(--theme-muted); }
 .mobile-shell .ms-room-history button { flex: none; }
 .mobile-shell .ms-room-history button:disabled { color: var(--theme-muted); }
 
@@ -1494,7 +1494,7 @@
 .ms-room-suggestions li + li { border-top: 1px solid var(--theme-line); }
 .ms-room-suggestions li > div { min-width: 0; overflow-wrap: anywhere; }
 .ms-room-suggestions strong { font-size: 13px; }
-.ms-room-suggestions span, .ms-room-suggestions small { display: block; color: var(--theme-muted); font-size: 11px; }
+.ms-room-suggestions li > div > span, .ms-room-suggestions small { display: block; color: var(--theme-muted); font-size: 11px; }
 .ms-room-suggestions button { flex: none; }
 :is(.ms-sheet, .ms-queue-rail) .ms-room-suggestions { padding: 12px 20px; min-height: 0; overflow: auto; }
 

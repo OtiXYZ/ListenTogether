@@ -16,7 +16,7 @@ import { kugouCandidate, resolveKugou as providerKugou } from './kugou.js';
 import { ResolverCache } from './resolver-cache.js';
 import { appleArtworkURL, appleMusicConfigured, appleDeveloperToken, appleTokenExpiresAt, searchAppleMusic } from './apple-music.js';
 import { createAppleRoomResolver } from './apple-room-source.js';
-import { MAX_IMPORT_TRACKS, MAX_MUSIC_PAGE_TRACKS, normalizePlaylistImportInput, parseRequestedQuality, validateAudioUrl } from './music-providers.js';
+import { MAX_IMPORT_TRACKS, MAX_MUSIC_PAGE_TRACKS, normalizePlaylistImportInput, parseRequestedQuality, qqTrackBadges, validateAudioUrl } from './music-providers.js';
 import { canRemovePlaylistDuplicates } from '../public/playlist-organization.js';
 import { MAX_SAVED_PLAYLISTS, createPlaylistImportJobs } from './playlist-import-jobs.js';
 import { createClientDiagnostics, MAX_BATCH_BYTES, PLAYBACK_FEEDBACK_PATH, playbackFeedback } from './client-diagnostics.js';
@@ -684,7 +684,8 @@ function snapshot(row, online, now, transition, roomId) {
       roomPlaylists: roomPlaylists(row.state).map(playlistSummary),
       ...(fixedRecapRoom(row.state) ? { recapRevision: recapMarker?.sequence || 0 } : {}),
       recentPlayed: (Array.isArray(recent) ? recent : []).filter(track => track?.id && track.id !== row.state.current?.id)
-        .slice(0, 15).map(({ id, title, artist }) => ({ id, title, artist })),
+        .slice(0, 15).map(({ id, title, artist, platform, vip }) => ({ id, title, artist,
+          ...(vip === true && MUSIC_PLATFORMS.includes(platform) ? { platform, vip } : {}) })),
     } : {}),
   };
 }
@@ -1764,7 +1765,7 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
   bad('room-busy', '房间正在更新，请稍后再试。', 409);
 }
 
-export function createHandler({ importPlaylist = providerImport, resolveTrack = providerResolve, resolveKugou = providerKugou, callKugou, parseKugouCookie = () => null, checkMembership = providerMembership, fetchLyrics = providerLyrics, fetchArtwork = providerArtwork, searchTracks = providerSearch, similarTracks = readSimilarTracks, readMusicPage = providerMusicPage, loadBilibiliLink = readBilibiliVideo, loadBilibiliTrack = readBilibiliTrack, fetchBilibiliAudio = streamBilibiliAudio, now = () => Date.now(), random = Math.random, resolverCache = new ResolverCache({ now }), homeCharts = createHomeCharts({ now }), homeDaily = createHomeDaily({ now }), requireAccountDevice, requireAccountPassword, roomEvents = true } = {}) {
+export function createHandler({ readQQBadges = qqTrackBadges, importPlaylist = providerImport, resolveTrack = providerResolve, resolveKugou = providerKugou, callKugou, parseKugouCookie = () => null, checkMembership = providerMembership, fetchLyrics = providerLyrics, fetchArtwork = providerArtwork, searchTracks = providerSearch, similarTracks = readSimilarTracks, readMusicPage = providerMusicPage, loadBilibiliLink = readBilibiliVideo, loadBilibiliTrack = readBilibiliTrack, fetchBilibiliAudio = streamBilibiliAudio, now = () => Date.now(), random = Math.random, resolverCache = new ResolverCache({ now }), homeCharts = createHomeCharts({ now }), homeDaily = createHomeDaily({ now }), requireAccountDevice, requireAccountPassword, roomEvents = true } = {}) {
   const enableKugou = typeof callKugou === 'function';
   const kgCookie = (env, owner) => enableKugou && env.MUSIC_ACCOUNTS?.supports?.('kugou')
     ? env.MUSIC_ACCOUNTS.cookie(owner, 'kugou') : undefined;
@@ -1789,19 +1790,28 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
     return receipt?.sidHash === sidHash && receipt.spaceId === spaceId && receipt.expires > now() ? receipt : null;
   }
   const qqDailyWrites = new Map();
-  // Older stored tracks can pick up authoritative metadata from normal use
-  // without a migration or background requests to the music platforms.
+  // Stored playlists and account-specific replies can predate the public
+  // classification. Keep public checks fresh without pinning a badge forever.
   const trackVip = new Map();
-  function rememberTrackVip(id, vip) {
+  const cachedVip = id => {
+    const entry = trackVip.get(id);
+    if (entry && entry.expires > now()) return entry;
+  };
+  function rememberTrackVip(id, vip, checked = false) {
     if (typeof vip !== 'boolean') return;
+    const previous = cachedVip(id);
+    if (id.startsWith('qq:') && !checked && !vip && previous?.vip) return;
+    if (!checked && previous?.checked && previous.vip === vip) return;
     trackVip.delete(id);
-    trackVip.set(id, vip);
+    trackVip.set(id, { vip, checked, expires: now() + 30 * 60 * 1000 });
     while (trackVip.size > TRACK_VIP_CACHE_LIMIT) trackVip.delete(trackVip.keys().next().value);
   }
   function withTrackVip(track) {
-    const vip = track && trackVip.get(track.id);
-    return typeof vip === 'boolean' && vip !== track.vip ? { ...track, vip } : track;
+    const entry = track && cachedVip(track.id);
+    if (!entry || entry.vip === track.vip || (track.platform === 'qq' && track.vip === true && !entry.checked)) return track;
+    return { ...track, vip: entry.vip };
   }
+  const pendingBadgeChecks = new Set();
   const versionCookie = (env, owner, platform) => catalogSource(platform) ? undefined : env.MUSIC_ACCOUNTS
     ? env.MUSIC_ACCOUNTS.cookie(owner, platform)
     : platform === 'netease' ? env.NETEASE_MUSIC_COOKIE : platform === 'qq' ? env.QQ_MUSIC_COOKIE : undefined;
@@ -2208,7 +2218,7 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
       const scopedRequest = url.searchParams.has('space') || url.searchParams.has('roomId');
       const device = scopedRequest || path === '/api/spaces' ? playbackDevice(url.searchParams) : null;
       const mediaRequest = path.match(/^\/api\/(bilibili|catalog)\/media\/(.*)$/);
-      const legacyPresence = !scopedRequest && !mediaRequest && path !== '/api/spaces' && path !== '/api/listening-stats' && !path.startsWith('/api/home-music');
+      const legacyPresence = !scopedRequest && !mediaRequest && path !== '/api/spaces' && path !== '/api/listening-stats' && path !== '/api/qq/track-vip' && !path.startsWith('/api/home-music');
       let isolatedSignup = false;
       const touchPresence = sidHash => legacyPresence && !isolatedSignup && !spaces.hasScopedSession(env, sidHash);
       if (isRegistration) {
@@ -2406,6 +2416,30 @@ export function createHandler({ importPlaylist = providerImport, resolveTrack = 
         } finally {
           if (qqDailyWrites.get(session.sidHash) === operation) qqDailyWrites.delete(session.sidHash);
         }
+      }
+      if (path === '/api/qq/track-vip' && request.method === 'POST') {
+        const { ids } = await body(request, 2048);
+        if (!Array.isArray(ids) || !ids.length || ids.length > 50 ||
+            ids.some(id => typeof id !== 'string' || !/^qq:[a-zA-Z0-9]{10,24}$/.test(id))) {
+          bad('invalid-track-ids', '请选择有效的 QQ 音乐歌曲。', 400);
+        }
+        const wanted = [...new Set(ids)];
+        const missing = wanted.filter(id => !cachedVip(id)?.checked);
+        if (missing.length) {
+          if (pendingBadgeChecks.size >= 16 || pendingBadgeChecks.has(session.sidHash)) {
+            bad('badge-check-busy', '正在更新歌曲标识，请稍后再试。', 429);
+          }
+          pendingBadgeChecks.add(session.sidHash);
+          try {
+            const flags = await readQQBadges(missing, { signal: request.signal });
+            for (const id of missing) rememberTrackVip(id, flags.get(id), true);
+          } finally { pendingBadgeChecks.delete(session.sidHash); }
+        }
+        const tracks = wanted.flatMap(id => {
+          const entry = cachedVip(id);
+          return entry?.checked ? [{ id, vip: entry.vip }] : [];
+        });
+        return timedJson({ tracks });
       }
       if (path === '/api/listening-stats' && request.method === 'GET') {
         return timedJson(await readAccountListening(env.DB, session.username));

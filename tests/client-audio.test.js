@@ -585,6 +585,135 @@ class FakeClient {
   async onEnded(id, revision) { this.calls.push(['ended', id, revision]); }
 }
 
+test('mobile zero metadata waits for the active full source without consuming the solo start or the source retry', async t => {
+  for (const event of ['durationchange', 'loadedmetadata', 'canplay']) await t.test(event, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const client = new FakeClient({ playbackScope: 'solo', connected: true, expectedPosition: 0 });
+    const audio = Object.assign(new FakeAudio(), { duration: 0, readyState: 4 });
+    const states = [];
+    const player = new AudioPlayer(client, { audio, syncInterval: 0, storage: null, onStatus: s => states.push(s.state) });
+    t.after(() => player.destroy());
+    await flush();
+    audio.currentSrc = audio.src;
+    audio.dispatchEvent(new Event('loadedmetadata'));
+    audio.dispatchEvent(new Event('canplay'));
+    client.emit({});
+    assert.deepEqual([...new Set(states)], ['loading']);
+    assert.equal(client.sample.active, false);
+    assert.equal(audio.plays, 0);
+    assert.equal(audio.preload, 'auto');
+    audio.duration = 100;
+    audio.currentSrc = 'https://test.invalid/old.mp3';
+    audio.dispatchEvent(new Event(event));
+    assert.equal(player.getStatus().state, 'loading');
+    audio.currentSrc = audio.src;
+    audio.dispatchEvent(new Event(event));
+    assert.equal(player.getStatus().state, 'paused');
+    client.emit({ playing: true });
+    await flush();
+    t.mock.timers.tick(12000);
+    assert.equal(audio.plays, 1);
+    assert.equal(audio.muted, false);
+    assert.equal(player.getStatus().state, 'playing');
+    assert.deepEqual(client.calls, [['resolve', track.id, 'auto']]);
+  });
+});
+
+test('a zero duration has a fixed grace period on both media loads, then recovers or fails with actual zero diagnostics', async t => {
+  for (const outcome of ['corrected', 'zero', 'short']) await t.test(outcome, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const client = new FakeClient({ connected: true, playing: true, joinedRoomId: 'room', playbackScope: 'room' });
+    const audio = Object.assign(new FakeAudio(), { readyState: 4, duration: 0 });
+    const diagnostics = [];
+    client.reportDiagnostic = (type, data) => {
+      if (data.code === 'AUDIO_TIMELINE_MISMATCH') diagnostics.push([type, data.duration, data.expectedDuration]);
+    };
+    const player = new AudioPlayer(client, { audio, storage: null, syncInterval: 0 });
+    t.after(() => player.destroy());
+    await flush();
+    t.mock.timers.tick(2400);
+    for (const name of ['loadedmetadata', 'durationchange', 'canplay', 'ended']) audio.dispatchEvent(new Event(name));
+    assert.equal(audio.plays, 0);
+    assert.equal(client.calls.length, 1);
+    t.mock.timers.tick(100);
+    await flush();
+    assert.deepEqual(client.calls, [['resolve', track.id, 'auto'], ['resolve', track.id, 'standard']]);
+    assert.equal(player.getStatus().state, 'recovering-source');
+    assert.deepEqual(diagnostics, [['source-recovery', 0, 100]]);
+    client.emit({ expectedPosition: 34 });
+    audio.duration = outcome === 'corrected' ? 100.1 : outcome === 'zero' ? 0 : 30;
+    audio.dispatchEvent(new Event('durationchange'));
+    await flush();
+    if (outcome === 'short') assert.equal(player.getStatus().state, 'error');
+    t.mock.timers.tick(12000);
+    if (outcome === 'corrected') {
+      assert.equal(player.getStatus().state, 'playing');
+      assert.equal(audio.currentTime, 34);
+      assert.equal(audio.plays, 1);
+    } else {
+      assert.equal(player.getStatus().code, 'AUDIO_TIMELINE_MISMATCH');
+      assert.deepEqual(diagnostics.at(-1), ['media-error', outcome === 'zero' ? 0 : 30, 100]);
+      audio.duration = 100;
+      audio.dispatchEvent(new Event('canplay'));
+      assert.equal(audio.plays, 0);
+    }
+    assert.equal(client.calls.length, 2);
+  });
+});
+
+test('late zero metadata keeps a live gesture silent until validation and respects cancellation', async t => {
+  for (const action of ['valid', 'cancel', 'change', 'destroy']) await t.test(action, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const client = new FakeClient({ user: { username: 'test' }, connected: true, playbackScope: 'solo', expectedPosition: 0 });
+    const audio = Object.assign(new FakeAudio(), { readyState: 0, duration: NaN });
+    const player = new AudioPlayer(client, { audio, syncInterval: 0, storage: null });
+    await flush();
+    const start = player.beginRoomStart();
+    const started = player.unlock(start);
+    assert.equal(audio.plays, 1, 'play is still called inside the gesture');
+    Object.assign(audio, { readyState: 4, duration: 0, currentSrc: audio.src });
+    audio.dispatchEvent(new Event('loadedmetadata'));
+    audio.dispatchEvent(new Event('playing'));
+    client.emit({});
+    await flush();
+    assert.ok(audio.muted);
+    assert.equal(player.getStatus().state, 'loading');
+    if (action === 'cancel') player.cancelRoomStart();
+    if (action === 'change') client.emit({ currentId: track2.id, current: track2 });
+    if (action === 'destroy') player.destroy();
+    audio.duration = 100;
+    audio.dispatchEvent(new Event('durationchange'));
+    assert.equal(await started, action === 'valid');
+    if (action === 'valid') client.emit({ playing: true });
+    await flush();
+    t.mock.timers.tick(12000);
+    assert.equal(audio.muted, false);
+    assert.equal(audio.paused, action !== 'valid');
+    assert.equal(audio.plays, 1);
+    assert.equal(client.calls.length, action === 'change' ? 2 : 1);
+    if (action !== 'destroy') player.destroy();
+  });
+});
+
+test('room transition readiness waits for a real duration and playable data', async t => {
+  const client = new FakeClient({ joinedRoomId: 'room', playbackScope: 'room', connected: true,
+    transition: { total: 2 }, expectedPosition: 0, playbackVersion: 4 });
+  client.reportReady = async () => client.calls.push(['ready']);
+  const audio = Object.assign(new FakeAudio(), { readyState: 1, duration: 0 });
+  const player = new AudioPlayer(client, { audio, storage: null, syncInterval: 0 });
+  t.after(() => player.destroy());
+  await flush();
+  client.emit({});
+  audio.duration = 100;
+  audio.dispatchEvent(new Event('durationchange'));
+  assert.equal(client.calls.length, 1);
+  audio.readyState = 4;
+  audio.dispatchEvent(new Event('canplay'));
+  client.emit({});
+  assert.deepEqual(client.calls, [['resolve', track.id, 'auto'], ['ready']]);
+  assert.equal(audio.plays, 0);
+});
+
 test('a mismatched full source gets one fresh same-song resolution and follows the latest room seek', async t => {
   for (const song of [track, track2]) await t.test(song.platform, async t => {
     const client = new FakeClient({ currentId: song.id, current: song, connected: true, playing: true,

@@ -1,3 +1,5 @@
+import { trackVipBadge } from './vip-badges.js';
+
 const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 }[char]));
@@ -135,6 +137,7 @@ function trackRows({ attr, image, icon, badge, currentId, queue = [], connected 
     return `<${tag} class="listening-tracks${ranked ? ' listening-ranked-tracks' : ''}${shelf ? ' tg-album-shelf' : ''}">${items.map((track, index) => {
     const id = escape(track.id);
     const title = escape(track.title);
+    const vip = trackVipBadge(track);
     const current = track.id === currentId;
     const added = current || queued.has(track.id);
     const reason = discovery && recommendationReason(track);
@@ -144,9 +147,9 @@ function trackRows({ attr, image, icon, badge, currentId, queue = [], connected 
     return `<li class="listening-track" data-listening-track="${id}">
       ${ranked ? `<span class="listening-track-rank" aria-label="第 ${index + 1} 名">${index + 1}</span>` : ''}
       <button type="button" class="listening-track-play" ${attr}-action="${inRoom ? 'add' : 'solo-play'}" ${attr}-id="${id}"
-        aria-label="${inRoom ? '点歌' : '播放'}：${title}" ${connected === false || (inRoom && added) ? 'disabled' : ''}>
+        aria-label="${inRoom ? '点歌' : '播放'}：${title}${vip ? ' · VIP' : ''}" ${connected === false || (inRoom && added) ? 'disabled' : ''}>
         <span class="listening-art">${image(track)}<span>${icon(current ? 'wave' : 'play')}</span></span>
-        <span class="listening-copy"><strong>${title}</strong><small><span class="listening-artist">${escape(track.artist)}</span>${badge(track.platform)}</small>${reason ? `<small>${escape(reason)}</small>` : ''}</span>
+        <span class="listening-copy"><strong>${title}</strong><small><span class="listening-artist">${escape(track.artist)}</span>${badge(track.platform)}${vip}</small>${reason ? `<small>${escape(reason)}</small>` : ''}</span>
       </button>
       ${menu}
     </li>`;
@@ -210,6 +213,7 @@ export function renderListeningHome({
   const attr = scope === 'mobile' ? 'data-ms' : 'data';
   const rows = trackRows({ attr, image, icon, badge, currentId, queue, connected, saveTrack, inRoom });
   const continuedTrack = continuation?.track;
+  const continuedVip = trackVipBadge(continuedTrack);
   const continuedSeconds = Number.isFinite(continuation?.elapsed) && continuation.elapsed > 0 ? Math.floor(continuation.elapsed) : 0;
   const continuedTime = `${Math.floor(continuedSeconds / 60)}:${String(continuedSeconds % 60).padStart(2, '0')}`;
   const discovered = discoveries.tracks || [];
@@ -243,10 +247,10 @@ export function renderListeningHome({
       ${continuedTrack ? `<section class="listening-recommendations" aria-labelledby="${scope}-continue-listening">
         <h2 id="${scope}-continue-listening">继续听</h2>
         <button type="button" class="listening-continue" ${attr}-action="continue"
-          aria-label="继续播放：${escape(continuedTrack.title)}" ${connected === false ? 'disabled' : ''}>
+          aria-label="继续播放：${escape(continuedTrack.title)}${continuedVip ? ' · VIP' : ''}" ${connected === false ? 'disabled' : ''}>
           <span class="listening-art">${image(continuedTrack)}</span>
           <span class="listening-copy"><strong>${escape(continuedTrack.title)}</strong>
-            <small>${escape(continuedTrack.artist)}${continuedSeconds ? ` · ${continuedTime}` : ''}</small></span>
+            <small><span class="listening-artist">${escape(continuedTrack.artist)}${continuedSeconds ? ` · ${continuedTime}` : ''}</span>${continuedVip}</small></span>
           <span class="listening-continue-icon">${icon('play')}</span>
         </button>
       </section>` : ''}

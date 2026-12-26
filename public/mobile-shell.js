@@ -5,7 +5,7 @@ import { catalogSource, catalogTrackLabel } from './catalog-sources.js';
 import { soloKugouLookup } from './song-versions.js';
 import { formatAudioQuality, isPlayingSharedAudio } from './audio-player.js';
 import { neteaseArtworkPath } from './track-artwork.js';
-import { memberVipBadges, renderTrackVip, trackVipBadge } from './vip-badges.js';
+import { memberVipBadges, QQCollectionBadges, renderTrackVip, trackVipBadge } from './vip-badges.js';
 import { guardTransportPress, hasPlaybackFailure, playbackControl, playbackNotice, roomPreparationLabel } from './playback-actions.js';
 import { formatRoomActivity, libraryPlaylists, canRefreshPlaylist, PLAYLIST_REFRESH_FALLBACK } from './room-client.js';
 import { dismissDialog, openSlidingDialog } from './dialog-slide.js';
@@ -13,7 +13,7 @@ import { VoteProgress, voteProgressMarkup } from './vote-progress.js';
 import { homeDailyVisible, homeMusicSections, homeMusicTitle, listeningSearch, placeTrackMenu, renderHomeMusicPage, renderListeningHome, renderRoomForm, renderRoomLobby, renderTrackMenu } from './listening-home.js';
 import { appearanceChange, canUseAppearanceOptions, experimentEnabled, interfaceExperiments, setExperiment } from './theme.js';
 
-export const TONGPIN_VERSION = '2.1.0';
+export const TONGPIN_VERSION = '2.1.1';
 export const ANDROID_DOWNLOAD_URL = 'https://music-direct.otisuki.xyz/music/downloads/Tongpin-Android-latest.apk';
 
 const GLYPHS = {
@@ -325,6 +325,7 @@ function animateDiscoveries(page, before) {
 export class MobileShell {
   constructor(callbacks = {}) {
     this.callbacks = callbacks;
+    this.qqBadges = new QQCollectionBadges(callbacks.readQQBadges);
     this.roomSuggestions = new RoomSuggestions(callbacks.loadRoomSuggestions, () => this.update(this.state, this.status));
     this.tab = 'home';
     this.roomTabs = document.documentElement.hasAttribute('data-tongpin-android');
@@ -554,6 +555,7 @@ export class MobileShell {
   }
 
   destroy() {
+    this.qqBadges.destroy();
     document.removeEventListener('visibilitychange', this.onLobbyVisibility);
     this.clearLobby();
     this.roomDialog?.close();
@@ -666,7 +668,7 @@ export class MobileShell {
       tab: this.tab, scope: state.playbackScope, scopeVersion: state.scopeVersion, roomTab: this.roomTab, mode: this.libraryMode, view: state.view, user: state.user.username,
       ...(gateVisible ? { connected: state.connected, rooms: this.lobby?.rooms, error: this.lobby?.error } : this.tab === 'home' ? {
         homeLayout, recent: this.recent, recommendations: this.recommendations, discoveries: this.discoveries,
-        continuation: [this.continuation?.track?.id, state.playing ? null : Math.floor(this.continuation?.elapsed || 0)],
+        continuation: [this.continuation?.track?.id, this.continuation?.track?.vip, state.playing ? null : Math.floor(this.continuation?.elapsed || 0)],
         currentId: state.currentId, queue: state.queue, roomPlayback: state.roomPlayback, connected: state.connected,
       } : {
         room: state.roomName, current: state.current, queue: state.queue, roomPlayback: state.roomPlayback, queueVip: state.queueVip, liked: state.liked, connected: state.connected,
@@ -763,6 +765,7 @@ export class MobileShell {
       }
       page.dataset.view = pageKey;
       this.applyCollectionFilter(page);
+      this.qqBadges?.observe(state.connected && page.querySelector('#ms-collection-results'));
       this.observeCurrentTitle(page, titleScrollTime);
       const nextSharing = page.querySelector('.room-source-sharing');
       if (nextSharing && sharing) {
@@ -1199,7 +1202,7 @@ export class MobileShell {
     return `${recap}<details class="ms-room-history">
       <summary>房间播放记录</summary>
       ${played.length ? `<ol>${played.map(track => `<li>
-        <div><strong>${escape(track.title)}</strong>${track.artist ? `<span>${escape(track.artist)}</span>` : ''}</div>
+        <div><strong class="track-vip-title"><bdi>${escape(track.title)}</bdi>${trackVipBadge(track)}</strong>${track.artist ? `<span>${escape(track.artist)}</span>` : ''}</div>
         <button type="button" class="ms-text-button" data-ms-action="add-room-history" data-ms-id="${escape(track.id)}"
           aria-label="把${escape(track.title)}加入${destination}"
           ${queued.has(track.id) || this.state.connected === false ? 'disabled' : ''}>${queued.has(track.id) ? `已在${destination}` : `加入${destination}`}</button>
@@ -1267,7 +1270,7 @@ export class MobileShell {
     if (!this.inRoom || !result) return '';
     return `<section class="ms-room-suggestions" aria-label="点歌建议">
       <h3>点歌建议</h3><ul>${result.tracks.map(track => `<li>
-        <div><strong>${escape(track.title)}</strong><span>${escape(track.artist)}</span><small>${escape(track.reason)}</small></div>
+        <div><strong class="track-vip-title"><bdi>${escape(track.title)}</bdi>${trackVipBadge(track)}</strong><span>${escape(track.artist)}</span><small>${escape(track.reason)}</small></div>
         <button type="button" class="ms-text-button" data-ms-action="add-room-suggestion" data-ms-id="${escape(track.id)}" data-suggestion-id="${escape(result.suggestionId)}" aria-label="点播${escape(track.title)}">点这首</button>
       </li>`).join('')}</ul></section>`;
   }

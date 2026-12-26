@@ -157,3 +157,10 @@ test('timeout bounds even an uncooperative fetch and a response body stalled aft
   assert.ok(result.platforms.every(p => p.state === 'error'));
   assert.deepEqual(result.tracks, []);
 });
+
+test('a later exact QQ duplicate supplies the missing VIP badge without changing rank or title', async () => {
+  const result = await searchTracks('样例', { platform: 'qq', limit: 1, fetchImpl: async () => json(qqResult([
+    qq(), { ...qq(), title: 'later', pay: { pay_month: 1, pay_play: 1 } },
+  ])) });
+  assert.deepEqual(result.tracks.map(t => [t.title, t.vip]), [['测试歌曲', true]]);
+});
