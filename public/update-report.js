@@ -31,7 +31,7 @@ export function showUpdateReport(state, icon, { review = false, newcomer = false
         : '「音乐账号」已新增入口，本站暂未开放登录和播放。'],
     ];
     report.innerHTML = `<header>
-      <div class="update-date"><span class="tiny-wave" aria-hidden="true"><i></i><i></i><i></i></span>更新报告 · 12 月 26 日</div>
+      <div class="update-date"><span class="tiny-wave" aria-hidden="true"><i></i><i></i><i></i></span>2.1.0 更新报告 · 12 月 26 日</div>
       <h2 id="update-title" tabindex="-1" autofocus>同频，更新啦！</h2>
       <button type="button" class="icon-button" aria-label="关闭更新报告">${icon('close')}</button>
     </header>
