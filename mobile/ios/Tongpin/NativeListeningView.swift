@@ -86,7 +86,7 @@ struct NativeAppView: View {
                     Text("同频").font(.title2.bold())
                 }
                 Text("把耳机里的世界，\n分你一半。").font(.system(size: 35, weight: .bold)).padding(.top, 38)
-                Text("从一首歌开始，慢慢听。用房间口令邀请朋友，在同一个此刻听同一首歌。")
+                Text("在一起听大厅找个房间，或邀请朋友一起听歌。")
                     .foregroundStyle(palette.muted).lineSpacing(7)
                 TextField("你的昵称", text: $model.loginName).textInputAutocapitalization(.never)
                     .autocorrectionDisabled().submitLabel(.go).padding(15)
@@ -300,27 +300,8 @@ struct NativeAppView: View {
     private var room: some View {
         VStack(spacing: 0) {
             if model.roomId == nil {
-                header("一起听")
-                ScrollView {
-                    VStack(spacing: 14) {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("加入房间").font(.headline)
-                            roomField("房间口令", value: $model.joinCode, id: "room.joinCode")
-                            Button("加入房间") { Task { await model.joinRoom() } }
-                                .buttonStyle(NativeActionStyle(palette: palette, prominent: true)).disabled(model.isLoading)
-                                .accessibilityIdentifier("room.join")
-                        }.modifier(RoomCard(palette: palette))
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("创建房间").font(.headline)
-                            roomField("房间名称", value: $model.newRoomName, id: "room.name")
-                            roomField("设置房间口令", value: $model.roomCode, id: "room.createCode")
-                            Text("4–64 个字符，不能包含空格。").font(.caption).foregroundStyle(palette.muted)
-                            Button("创建房间") { Task { await model.createRoom() } }
-                                .buttonStyle(NativeActionStyle(palette: palette, prominent: true)).disabled(model.isLoading)
-                                .accessibilityIdentifier("room.create")
-                        }.modifier(RoomCard(palette: palette))
-                    }.padding(.horizontal, 20).padding(.bottom, 22)
-                }.scrollDismissesKeyboard(.interactively)
+                header("一起听大厅")
+                NativeRoomGate(model: model, palette: palette)
             } else {
                 HStack(spacing: 4) {
                     header(roomInfo ? "房间" : "一起听", subtitle: roomInfo ? model.roomName : "同一首歌，同一个此刻")
@@ -560,17 +541,6 @@ struct NativeAppView: View {
                 .foregroundStyle(selected ? palette.accent : palette.muted)
                 .background(selected ? palette.panel : .clear, in: RoundedRectangle(cornerRadius: 8))
         }.buttonStyle(.plain)
-    }
-
-    private func roomField(_ label: String, value: Binding<String>, id: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(label).font(.caption).foregroundStyle(palette.muted)
-            TextField(label, text: value)
-                .textInputAutocapitalization(.never).autocorrectionDisabled().padding(11)
-                .background(palette.canvas, in: RoundedRectangle(cornerRadius: 8))
-                .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(palette.line) }
-                .accessibilityIdentifier(id)
-        }
     }
 
     private func roomAvatar(for member: [String: Any]?, name: String) -> [String: Any] {
@@ -1031,6 +1001,156 @@ private struct NativeHomeFeedView: View {
     private func reload() { Task { await model.loadHomeFeed(activeFeed, refresh: true) } }
 }
 
+private struct NativeRoomGate: View {
+    @ObservedObject var model: NativeAppModel
+    let palette: NativeTheme
+    @State private var mode = 0
+
+    var body: some View {
+        VStack(spacing: 14) {
+            Picker("一起听", selection: $mode) {
+                Text("大厅").tag(0)
+                Text("口令加入").tag(1)
+                Text("创建房间").tag(2)
+            }.pickerStyle(.segmented).disabled(model.isLoading)
+            Text("进房后，其他成员能看到你的昵称、头像和会员标识，并共享在线会员增益。")
+                .font(.footnote).foregroundStyle(palette.muted).frame(maxWidth: .infinity, alignment: .leading)
+
+            if mode == 0 {
+                NativeRoomLobby(model: model, palette: palette)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if mode == 1 {
+                            roomField("房间口令或邀请链接", value: $model.joinCode, id: "room.joinCode", axis: .vertical)
+                            Button("加入房间") { Task { await model.joinRoom() } }
+                                .buttonStyle(NativeActionStyle(palette: palette, prominent: true))
+                                .disabled(model.isLoading || model.joinCode.isEmpty)
+                                .accessibilityIdentifier("room.join")
+                        } else {
+                            roomField("房间名称", value: $model.newRoomName, id: "room.name")
+                            roomField("房间口令（可选）", value: $model.roomCode, id: "room.createCode")
+                            Text("房间名称会显示在大厅。口令留空即可直接加入，也可设置 4–64 个不含空格的字符。")
+                                .font(.footnote).foregroundStyle(palette.muted)
+                            Button("创建房间") { Task { await model.createRoom() } }
+                                .buttonStyle(NativeActionStyle(palette: palette, prominent: true))
+                                .disabled(model.isLoading || model.newRoomName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                .accessibilityIdentifier("room.create")
+                        }
+                    }.modifier(RoomCard(palette: palette))
+                }.scrollDismissesKeyboard(.interactively)
+            }
+        }.padding(.horizontal, 20)
+    }
+
+    private func roomField(_ label: String, value: Binding<String>, id: String, axis: Axis = .horizontal) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(label).font(.caption).foregroundStyle(palette.muted)
+            TextField(label, text: value, axis: axis)
+                .lineLimit(1...4).textInputAutocapitalization(.never).autocorrectionDisabled().padding(11)
+                .background(palette.canvas, in: RoundedRectangle(cornerRadius: 8))
+                .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(palette.line) }
+                .accessibilityIdentifier(id)
+        }
+    }
+}
+
+private struct NativeRoomLobby: View {
+    @ObservedObject var model: NativeAppModel
+    let palette: NativeTheme
+    @State private var rooms = [NativeLobbyRoom]()
+    @State private var loading = false
+    @State private var notice: String?
+    @State private var lockedRoom: NativeLobbyRoom?
+    @State private var code = ""
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("房间列表").font(.headline)
+                    Spacer()
+                    if loading { ProgressView().controlSize(.small) }
+                    Button { Task { await refresh() } } label: {
+                        Label("刷新", systemImage: "arrow.clockwise").font(.subheadline).frame(minHeight: 44)
+                    }.disabled(loading).accessibilityIdentifier("room.lobby.refresh")
+                }
+                if let notice {
+                    Text(notice).font(.subheadline).foregroundStyle(palette.muted)
+                } else if rooms.isEmpty && !loading {
+                    Text("大厅里还没有房间，创建一个邀请朋友吧。").foregroundStyle(palette.muted)
+                }
+                ForEach(rooms) { room in
+                    Button {
+                        if room.requiresCode {
+                            code = ""
+                            lockedRoom = room
+                        } else {
+                            Task { await model.joinRoom(room) }
+                        }
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: room.requiresCode ? "lock.fill" : "person.2.fill")
+                                .foregroundStyle(palette.accent).accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(room.name).font(.headline)
+                                Text("\(room.onlineCount) 人在线 · \(room.requiresCode ? "需要口令" : "免口令")")
+                                    .font(.footnote).foregroundStyle(palette.muted)
+                            }
+                            Spacer()
+                            Text("加入").font(.subheadline.weight(.semibold)).foregroundStyle(palette.accent)
+                        }
+                        .multilineTextAlignment(.leading).frame(minHeight: 44)
+                        .modifier(RoomCard(palette: palette)).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).disabled(model.isLoading)
+                    .accessibilityIdentifier("room.lobby." + room.id)
+                }
+            }.padding(.bottom, 20)
+        }
+        .refreshable { await refresh() }
+        .task {
+            await refresh()
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(20)) } catch { return }
+                if UIApplication.shared.applicationState == .active && lockedRoom == nil { await refresh() }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            if lockedRoom == nil { Task { await refresh() } }
+        }
+        .alert("加入「\(lockedRoom?.name ?? "")」", isPresented: Binding(
+            get: { lockedRoom != nil }, set: { if !$0 { lockedRoom = nil } }
+        ), presenting: lockedRoom) { room in
+            SecureField("房间口令", text: $code).textInputAutocapitalization(.never).autocorrectionDisabled()
+            Button("加入房间") {
+                let input = code
+                code = ""
+                Task { await model.joinRoom(room, code: input) }
+            }.disabled(code.isEmpty)
+            Button("取消", role: .cancel) { code = "" }
+        }
+    }
+
+    private func refresh() async {
+        guard !loading else { return }
+        loading = true
+        defer { loading = false }
+        do {
+            let result = try await model.request("/api/spaces?lobby=1", timeout: 10)
+            guard !Task.isCancelled else { return }
+            guard let rows = result["rooms"] as? [[String: Any]] else {
+                notice = "当前服务器暂不支持大厅，可使用口令加入房间。"
+                return
+            }
+            rooms = rows.compactMap(NativeLobbyRoom.init)
+            notice = nil
+        } catch {
+            if !Task.isCancelled { notice = "暂时无法加载房间，请刷新重试。" }
+        }
+    }
+}
+
 private struct RoomCard: ViewModifier {
     let palette: NativeTheme
     func body(content: Content) -> some View {
@@ -1062,7 +1182,7 @@ struct NativeSearchView: View {
     private var results: [MusicTrack] {
         guard local else { return model.searchResults }
         let term = model.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let collected = model.favorites + model.history + model.playlists.flatMap { ($0["tracks"] as? [Any] ?? []).compactMap(MusicTrack.init) }
+        let collected = model.favorites + model.history + model.playlists.flatMap(MusicTrack.playlistTracks)
         var seen = Set<String>()
         return collected.filter { seen.insert($0.id).inserted && (term.isEmpty || [$0.title, $0.artist, $0.album].contains { $0.localizedCaseInsensitiveContains(term) }) }
     }
@@ -1086,9 +1206,19 @@ struct NativeSearchView: View {
                 }.padding(9).padding(.leading, 7).background(palette.panel, in: RoundedRectangle(cornerRadius: 12))
                     .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(palette.line) }
                 if !local && model.searchPlatform != "bilibili" {
-                    HStack(spacing: 8) {
-                        filter("全部", "all"); filter("网易云", "netease"); filter("QQ 音乐", "qq")
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            filter("综合", "all"); filter("网易云", "netease"); filter("QQ 音乐", "qq")
+                            filter("酷狗", "kugou"); filter("波点", "bodian")
+                        }
                     }
+                }
+                if model.searchPlatform == "kugou" {
+                    Text("点播时由酷狗确认能否完整播放。标有「原曲页」的歌曲仅支持跳转查看。")
+                        .font(.caption).foregroundStyle(palette.muted)
+                } else if model.searchPlatform == "bodian" {
+                    Text("仅授权曲库中的歌曲可在同频播放或点歌，其他歌曲可打开原曲页。")
+                        .font(.caption).foregroundStyle(palette.muted)
                 }
                 if model.searchPlatform == "bilibili", !results.isEmpty {
                     Text(model.roomId == nil ? "试听只在本机播放，可单独加入待播或收藏。" : "试听只在本机播放，点歌后才会加入房间。")
@@ -1164,9 +1294,10 @@ struct NativeSearchView: View {
     private func change(_ platform: String) { model.selectSearchPlatform(platform); if !model.searchText.isEmpty { submit() } }
     private func filter(_ name: String, _ id: String) -> some View {
         Button(name) { change(id) }.buttonStyle(.plain).font(.subheadline.weight(.medium))
-            .padding(.horizontal, 13).frame(minHeight: 36)
+            .padding(.horizontal, 10).frame(minHeight: 44)
             .background(model.searchPlatform == id ? palette.tint : palette.canvas, in: Capsule())
             .overlay { Capsule().strokeBorder(palette.line) }
+            .accessibilityIdentifier("search.platform." + id)
     }
 }
 
@@ -1180,6 +1311,26 @@ private struct NativeSongRow: View {
     private var inRoom: Bool { model.roomId != nil }
 
     var body: some View {
+        if let page = track.catalogPage, track.catalogOnly || (fromSearch && model.searchPlatform != "local" && !track.catalogPlayable) {
+            Link(destination: page) {
+                HStack(spacing: 11) {
+                    Artwork(url: track.cover, size: 49).clipShape(.rect(cornerRadius: 8))
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(track.title).font(.subheadline.weight(.semibold)).foregroundStyle(palette.ink)
+                        Text("\(track.artist) · \(track.platformLabel)").font(.caption).foregroundStyle(palette.muted)
+                        if !track.album.isEmpty, track.album != track.title {
+                            Text(track.album).font(.caption2).foregroundStyle(palette.muted)
+                        }
+                    }.lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                    Label("原曲页", systemImage: "arrow.up.right.square").font(.footnote).fixedSize()
+                }.frame(minHeight: 67).contentShape(Rectangle())
+            }.foregroundStyle(palette.accent)
+                .accessibilityIdentifier("search.source." + track.id)
+                .overlay(alignment: .bottom) { Rectangle().fill(palette.line).frame(height: 1) }
+        } else { playableRow }
+    }
+
+    private var playableRow: some View {
         HStack(spacing: 9) {
             Button { Task { await model.play(track) } } label: {
                 HStack(spacing: 11) {
@@ -1190,7 +1341,8 @@ private struct NativeSongRow: View {
                         Text(track.title).font(.system(size: 15, weight: .semibold)).lineLimit(1)
                         HStack(spacing: 6) {
                             Text(track.artist).font(.caption).foregroundStyle(palette.muted).lineLimit(1)
-                            Text(track.platformLabel).font(.system(size: 10, weight: .semibold)).foregroundStyle(Color(hex: track.platformColor)).fixedSize()
+                            Text(fromSearch && track.kugouOnDemand ? "酷狗点播" : track.platformLabel)
+                                .font(.system(size: 10, weight: .semibold)).foregroundStyle(Color(hex: track.platformColor)).fixedSize()
                             if track.vip, fromSearch { Text("VIP").font(.system(size: 9, weight: .bold)).padding(.horizontal, 4).padding(.vertical, 2).foregroundStyle(Color(hex: track.platformColor)).background(Color(hex: track.platformColor).opacity(0.13), in: RoundedRectangle(cornerRadius: 4)) }
                         }
                         if !fromSearch, let reason = track.recommendationReason {

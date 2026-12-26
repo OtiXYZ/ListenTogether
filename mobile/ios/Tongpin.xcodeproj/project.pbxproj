@@ -44,6 +44,7 @@
         A3000000000000000000000C,
         A3000000000000000000000D,
         A3000000000000000000000E,
+        A3000000000000000000000F,
       );
       sourceTree = "<group>";
     };
@@ -83,7 +84,7 @@
     A20000000000000000000003 = {
       isa = PBXSourcesBuildPhase;
       buildActionMask = 2147483647;
-      files = (A40000000000000000000001, A40000000000000000000002, A40000000000000000000005, A40000000000000000000006, A40000000000000000000007, A40000000000000000000008, A40000000000000000000009, A4000000000000000000000A, A4000000000000000000000B);
+      files = (A40000000000000000000001, A40000000000000000000002, A40000000000000000000005, A40000000000000000000006, A40000000000000000000007, A40000000000000000000008, A40000000000000000000009, A4000000000000000000000A, A4000000000000000000000B, A4000000000000000000000C);
       runOnlyForDeploymentPostprocessing = 0;
     };
     A20000000000000000000004 = {
@@ -128,6 +129,8 @@
     A3000000000000000000000B = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeLibraryView.swift; sourceTree = "<group>"; };
     A3000000000000000000000C = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativePlaybackView.swift; sourceTree = "<group>"; };
     A3000000000000000000000E = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeRoomDiscovery.swift; sourceTree = "<group>"; };
+    A3000000000000000000000F = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeRoomAccess.swift; sourceTree = "<group>"; };
+    A4000000000000000000000C = { isa = PBXBuildFile; fileRef = A3000000000000000000000F; };
     A4000000000000000000000B = { isa = PBXBuildFile; fileRef = A3000000000000000000000E; };
     A3000000000000000000000D = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeListeningTime.swift; sourceTree = "<group>"; };
     A40000000000000000000001 = { isa = PBXBuildFile; fileRef = A30000000000000000000001; };

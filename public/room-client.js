@@ -1,3 +1,4 @@
+import { catalogSource, KUGOU_SOURCE_ID, kugouStreamURL, kugouLinkHash } from './catalog-sources.js';
 import { appPath, appURL } from './app-path.js';
 import { PlaybackDiagnostics } from './playback-diagnostics.js';
 import { ServerClock } from './playback-sync.js';
@@ -127,7 +128,7 @@ export function playlistImportSummary(jobs = [], { includeResult = true } = {}) 
 export const BILIBILI_PLAYLIST_ID = 'bilibili-favorites';
 
 export function canRefreshPlaylist(playlist) {
-  return playlist?.platform === 'netease' || playlist?.platform === 'qq';
+  return ['netease', 'qq', 'kugou'].includes(playlist?.platform);
 }
 
 export const PLAYLIST_REFRESH_FALLBACK = '暂时无法更新，显示上次保存的歌单。';
@@ -147,6 +148,19 @@ export class ApiError extends Error {
     this.status = status;
     if (playback && typeof playback === 'object') this.playback = playback;
   }
+}
+
+// A preload belongs to the requested queue entry, which may not yet be current.
+export function checkedKugouURL(resolved, trackId) {
+  const url = kugouStreamURL(resolved?.url, { lossless: resolved?.accountSource === true
+    && resolved.quality?.format === 'flac' && resolved.quality.lossless === true });
+  if (!url || resolved.source !== 'kugou' || resolved.kind !== 'full' || resolved.preview
+    || Object.hasOwn(resolved, 'mediaPath') || typeof trackId !== 'string'
+    || !trackId.startsWith('kugou:') || !KUGOU_SOURCE_ID.test(trackId.slice('kugou:'.length))
+    || resolved.trackId !== trackId) {
+    throw new ApiError('酷狗音乐未返回这首歌的有效完整音源。', { code: 'INVALID_AUDIO_URL' });
+  }
+  return url;
 }
 
 /** Same-origin JSON only. A resolve response contains a CDN URL, never audio. */
@@ -392,6 +406,7 @@ export class RoomClient {
     const startAt = Number.isFinite(room.startAt) ? room.startAt : null;
     return clone({
       currentId: observing ? null : room.current?.id ?? null,
+      playbackScope: this._soloFirst && !this._joinedRoom ? 'solo' : 'room',
       initialPosition: observing ? null : room.position,
       soloOutput: this._soloFirst && !this._joinedRoom ? room.soloOutput : undefined,
       soloFinishedNaturally: !observing && !this._joinedRoom && room.soloFinishedNaturally === true,
@@ -438,6 +453,8 @@ export class RoomClient {
     const elapsed = !observing && !room.transition && !startInMs && sample && room.current?.id && sample.trackId === room.current.id && sample.active
       ? sample.seconds : expectedPosition;
     return clone({
+      kugouDiscovery: this._kugouDiscovery === true,
+      appleMusicConfigured: this._appleMusicConfigured === true,
       currentId: room.current?.id ?? null,
       current: room.current,
       queue: room.queue.map(track => track.id),
@@ -817,7 +834,16 @@ export class RoomClient {
     }
   }
 
-  createRoom({ name, code } = {}) { return this._changeSpace({ action: 'create', name, code }); }
+  async roomLobby(signal) {
+    const { rooms } = await this._requestSpace('/api/spaces?lobby=1', { signal });
+    if (!Array.isArray(rooms) || !rooms.every(room => typeof room?.id === 'string' && privateRoomId.test(room.id)
+      && typeof room.name === 'string' && typeof room.requiresCode === 'boolean'
+      && Number.isSafeInteger(room.onlineCount) && room.onlineCount >= 0)) {
+      throw new ApiError('服务端暂不支持房间大厅。', { code: 'INVALID_RESPONSE' });
+    }
+    return rooms;
+  }
+  createRoom({ name, code } = {}) { return this._changeSpace({ action: 'create', name, code, listed: true }); }
   joinRoom(code, expectedRoomId) { return this._changeSpace({ action: 'join', code, ...(expectedRoomId ? { expectedRoomId } : {}) }); }
   resumeRoom() {
     if (this._joinedRoom && !this._scopeSuspended && this._room.revision >= 0) return Promise.resolve(this.getState());
@@ -942,7 +968,9 @@ export class RoomClient {
       if (room !== null && (typeof room?.id !== 'string' || !privateRoomId.test(room.id) || typeof room.name !== 'string')) {
         throw new ApiError('服务器没有返回可用的房间信息。', { code: 'INVALID_RESPONSE' });
       }
-      return this._loadPlaybackSpace(room && { id: room.id, name: room.name }, { restoreLocalPause: action === undefined });
+      const joined = room && { id: room.id, name: room.name };
+      if (room?.requiresCode === false) joined.requiresCode = false;
+      return this._loadPlaybackSpace(joined, { restoreLocalPause: action === undefined });
     })();
     this._spaceOperation = operation;
     try { return await operation; }
@@ -1094,6 +1122,8 @@ export class RoomClient {
   _applyBootstrap(data) {
     if (!data?.user?.username || !Number.isFinite(data?.room?.revision)) throw new ApiError('服务器没有返回可用的房间状态。', { code: 'INVALID_RESPONSE' });
     // Older servers omit this flag. Only skip SSE on a declared polling-only host.
+    this._kugouDiscovery = data.kugouDiscovery === true;
+    this._appleMusicConfigured = data.appleMusicConfigured === true;
     this._roomEventsSupported = data.roomEvents !== false;
     this._diagnostics?.setFeedbackOwner?.(data.user.username);
     this._setListeningUser(data.user.username);
@@ -1288,6 +1318,14 @@ export class RoomClient {
 
   /** A read-only refresh is safe to repeat; mutations are never retried automatically. */
   refresh() { return this._poll(true); }
+
+  async refreshLibrary() {
+    const generation = this._generation, scope = this._scopeGeneration;
+    const data = await this._request('/api/bootstrap', {});
+    if (generation !== this._generation || scope !== this._scopeGeneration || data.user?.username !== this._user?.username) return;
+    this._applyBootstrap(data);
+    this._emit();
+  }
 
   _cancelPoll() {
     // A response from the previous network can hang until the request timeout.
@@ -1530,6 +1568,13 @@ export class RoomClient {
   musicPage(query, { signal } = {}) {
     return this._request('/api/music-page?' + new URLSearchParams(query), { signal }, 10_000);
   }
+  async kugouDiscovery({ type, q = '' }, { signal } = {}) {
+    const query = new URLSearchParams({ type });
+    if (!['hot', 'charts'].includes(type)) query.set('q', q.trim());
+    const result = await this._request('/api/kugou-discovery?' + query, { signal }, 10_000);
+    if (!Array.isArray(result?.items)) throw new ApiError('酷狗暂时没有返回有效结果。', { code: 'INVALID_RESPONSE' });
+    return { items: result.items.filter(item => typeof item?.title === 'string' && item.title && typeof item.id === 'string').slice(0, 60) };
+  }
   playCatalog(pageId, trackId) { return this._soloControl({ action: 'play-catalog', pageId, trackId }); }
   continueRadio(pageId, intent) { return this._soloControl({ action: 'radio-continue', pageId }, intent); }
   setSoloAutoplay(enabled) { return this._soloControl({ action: 'solo-autoplay', enabled }); }
@@ -1583,10 +1628,16 @@ export class RoomClient {
     return this._roomAction(action);
   }
   /** Full-platform song search; local playlist filtering stays entirely in the UI. */
-  async searchTracks(query, { platform = 'all', signal } = {}) {
+  async searchTracks(query, { platform = 'all', storefront, signal } = {}) {
     if (!this._active || !this._user) throw new ApiError('请先进入房间再搜索歌曲。', { code: 'ROOM_OFFLINE' });
-    if (typeof query !== 'string' || !query.trim() || [...query.trim()].length > 80 || /[\u0000-\u001f\u007f-\u009f]/u.test(query)) throw new ApiError('请输入1到80个字的歌名、歌手或专辑。', { code: 'INVALID_SEARCH_QUERY' });
-    if (!['all', 'netease', 'qq', 'bilibili'].includes(platform)) throw new ApiError('请选择有效的音乐平台。', { code: 'INVALID_SEARCH_PLATFORM' });
+    const songHash = this._kugouDiscovery && ['all', 'kugou'].includes(platform) && kugouLinkHash(query);
+    if (typeof query !== 'string' || !query.trim() || (!songHash && [...query.trim()].length > 80) || /[\u0000-\u001f\u007f-\u009f]/u.test(query)) throw new ApiError('请输入1到80个字的歌名、歌手或专辑。', { code: 'INVALID_SEARCH_QUERY' });
+    if (songHash) {
+      // Never include tracking parameters or the sharer's text in the search.
+      query = 'kugou:' + songHash;
+      platform = 'kugou';
+    }
+    if (!catalogSource(platform) && !['all', 'netease', 'qq', 'bilibili', 'apple'].includes(platform)) throw new ApiError('请选择有效的音乐平台。', { code: 'INVALID_SEARCH_PLATFORM' });
     this._searchController?.abort();
     const controller = new AbortController();
     const sequence = ++this._searchSequence;
@@ -1594,12 +1645,24 @@ export class RoomClient {
     if (signal?.aborted) abort(); else signal?.addEventListener('abort', abort, { once: true });
     this._searchController = controller;
     try {
-      const data = await this._request(`/api/search?q=${encodeURIComponent(query.trim())}&platform=${encodeURIComponent(platform)}`, { signal: controller.signal });
+      const region = storefront && ['apple', 'all'].includes(platform) ? `&storefront=${encodeURIComponent(storefront)}` : '';
+      const data = await this._request(`/api/search?q=${encodeURIComponent(query.trim())}&platform=${encodeURIComponent(platform)}${region}`, { signal: controller.signal });
       if (controller.signal.aborted || sequence !== this._searchSequence) throw new DOMException('搜索已取消。', 'AbortError');
       if (!data || !Array.isArray(data.tracks) || !Array.isArray(data.platforms)) throw new ApiError('平台暂时没有返回有效搜索结果。', { code: 'INVALID_RESPONSE' });
-      const sourcePatterns = { netease: /^\d{1,24}$/, qq: /^[a-zA-Z0-9]{1,40}$/, bilibili: /^BV[A-Za-z0-9]{10}(?:-p[2-9]|-p[1-9]\d{1,3})?$/ };
-      const tracks = data.tracks.filter(track => track && Object.hasOwn(sourcePatterns, track.platform) && sourcePatterns[track.platform].test(String(track.sourceId || '')) && typeof track.id === 'string' && track.id === `${track.platform}:${track.sourceId}` && (platform === 'all' || track.platform === platform)).slice(0, 60);
-      for (const track of tracks) { this._searchTracks.delete(track.id); this._searchTracks.set(track.id, clone(track)); }
+      const sourcePatterns = { kugou: catalogSource('kugou').id, bodian: catalogSource('bodian').id, netease: /^\d{1,24}$/, qq: /^[a-zA-Z0-9]{1,40}$/, apple: /^[1-9]\d{0,19}$/, bilibili: /^BV[A-Za-z0-9]{10}(?:-p[2-9]|-p[1-9]\d{1,3})?$/ };
+      const tracks = data.tracks.filter(track => track && (!songHash || track.sourceId === songHash)
+        && Object.hasOwn(sourcePatterns, track.platform) && sourcePatterns[track.platform].test(String(track.sourceId || ''))
+        && typeof track.id === 'string' && track.id === `${track.platform}:${track.sourceId}` && (platform === 'all' || track.platform === platform)).slice(0, 60);
+      for (const track of tracks) {
+        const catalog = catalogSource(track.platform);
+        if (catalog) {
+          track.sourceUrl = catalog.link(track.sourceId);
+          track.cover = catalog.cover(track.cover);
+          track.catalogOnly = track.catalogOnly !== false;
+        }
+        this._searchTracks.delete(track.id);
+        this._searchTracks.set(track.id, clone(track));
+      }
       while (this._searchTracks.size > 160) this._searchTracks.delete(this._searchTracks.keys().next().value);
       this._rebuildCatalog();
       return clone({ ...data, tracks });
@@ -1922,7 +1985,7 @@ export class RoomClient {
     await this.refreshLibrary();
     return { ok: true, ...data };
   }
-  async resolveTrack(trackId, { signal, quality = 'auto', preview = false, fresh = false } = {}) {
+  async resolveTrack(trackId, { signal, quality = 'auto', preview = false, fresh = false, source = 'auto' } = {}) {
     const generation = this._generation;
     const scopeGeneration = this._scopeGeneration;
     const username = this._user?.username;
@@ -1939,7 +2002,18 @@ export class RoomClient {
       && this._room.current?.id === trackId;
     try {
       try {
-        const resolved = await this._request(`/api/resolve?trackId=${encodeURIComponent(trackId)}&quality=${encodeURIComponent(quality)}${preview ? '&preview=1' : ''}${fresh ? '&refresh=1' : ''}`, { signal: controller.signal });
+        const choice = trackId.startsWith('apple:') ? `&source=${encodeURIComponent(source)}` : '';
+        const resolved = await this._request(`/api/resolve?trackId=${encodeURIComponent(trackId)}&quality=${encodeURIComponent(quality)}${choice}${preview ? '&preview=1' : ''}${fresh ? '&refresh=1' : ''}`, { signal: controller.signal });
+        if (resolved?.source === 'kugou') return { ...resolved, url: checkedKugouURL(resolved, trackId) };
+        const catalog = catalogSource(trackId.split(':', 1)[0]);
+        if (catalog || resolved?.source === 'catalog-media') {
+          if (!catalog?.id.test(trackId.slice(trackId.indexOf(':') + 1)) || resolved?.source !== 'catalog-media' || resolved.kind !== 'full'
+            || !/^\/api\/catalog\/media\/[a-f0-9]{32}$/.test(resolved.mediaPath || '')) {
+            throw new ApiError('授权曲库音频地址无效。', { code: 'INVALID_AUDIO_URL' });
+          }
+          const { mediaPath, ...playback } = resolved;
+          return { ...playback, url: appURL(mediaPath) };
+        }
         if (resolved?.source === 'bilibili-media') {
           if (!trackId.startsWith('bilibili:') || !/^\/api\/bilibili\/media\/[a-f0-9]{32}$/.test(resolved.mediaPath || '')) {
             throw new ApiError('B 站音频地址无效。', { code: 'INVALID_AUDIO_URL' });

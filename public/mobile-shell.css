@@ -706,7 +706,22 @@
 .mobile-shell .ms-collection-no-results { text-align: center; padding: 22px 0; color: var(--theme-muted); font-size: 13px; }
 /* Reserve the content box. The row adds 18px of padding and a 1px border. */
 .mobile-shell [data-ms-search-text] { content-visibility: auto; contain-intrinsic-block-size: auto 49px; }
+.mobile-shell .ms-collection-page .ms-filtered-out { display: none; }
+.mobile-shell .ms-collection-page [data-ms-located] {
+  /* Extend only the highlight into the gutter, keeping every column aligned. */
+  margin-inline: -10px;
+  padding-inline: 10px;
+  background: color-mix(in srgb, var(--theme-accent) 10%, transparent);
+  border-bottom-color: transparent;
+  border-radius: 10px;
+}
+.mobile-shell .ms-collection-page .ms-track:has(+ [data-ms-located]) { border-bottom-color: transparent; }
 .mobile-shell .ms-collection-page .ms-track-index { width: 23px; }
+.mobile-shell .ms-collection-page a.ms-track-main { color: inherit; text-decoration: none; }
+.mobile-shell .ms-collection-page a.ms-track-main small { color: var(--theme-warning-ink); }
+.mobile-shell .ms-collection-page [data-ms-action="catalog-versions"].ms-text-button { flex: none; font-size: 12px; }
+.mobile-shell .ms-collection-page .ms-original-link { flex: none; white-space: nowrap; text-decoration: none; }
+.mobile-shell .ms-collection-page .ms-track-main[data-ms-action="catalog-versions"] small { color: var(--theme-warning-ink); }
 /* Rows use content-visibility. Keep the focus ring inside the row's paint
    bounds, including the last item when the list is scrolled to the end. */
 .ms-collection-page .tg-track-actions :is(.tg-menu-trigger, summary):focus-visible {

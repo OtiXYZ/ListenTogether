@@ -1,9 +1,11 @@
+import { catalogSource } from './catalog-sources.js';
 import { dismissDialog, openSlidingDialog } from './dialog-slide.js';
 
 const roomPlaylistOpener = '.ms-room-header [data-ms-action="room-playlists"]';
 
 export class RoomPlaylistsPanel {
-  constructor({ escape, renderClose }) {
+  constructor({ escape, renderClose, getStorefront }) {
+    this.getStorefront = getStorefront;
     this.escape = escape;
     this.dialog = document.createElement('dialog');
     this.dialog.className = 'music-library-dialog';
@@ -28,7 +30,8 @@ export class RoomPlaylistsPanel {
           <input class="text-input" type="search" id="room-playlist-search" name="query" maxlength="80" required placeholder="搜索歌名或歌手">
           <select name="platform" aria-label="搜索平台">
             <option value="all">网易云和 QQ</option><option value="netease">网易云</option>
-            <option value="qq">QQ 音乐</option><option value="bilibili">B 站</option>
+            <option value="qq">QQ 音乐</option><option value="apple">Apple Music</option><option value="bilibili">B 站</option>
+            <option value="kugou">酷狗音乐</option><option value="bodian">波点音乐</option>
           </select>
           <button class="button outline" type="submit">找歌</button>
         </form>
@@ -211,8 +214,10 @@ export class RoomPlaylistsPanel {
     if (results.dataset.content !== resultsKey) {
       results.dataset.content = resultsKey;
       results.innerHTML = this.searching ? '<p>正在找歌…</p>' : playlist && this.rows.length ? `<ul class="music-library-tracks">${this.rows.map(track => `
-        <li><div><strong>${esc(track.title)}</strong><span>${esc(track.artist)} · ${esc({ qq: 'QQ 音乐', netease: '网易云', bilibili: 'B 站' }[track.platform])}</span></div>
-          <button type="button" class="button outline" data-room-list="append" data-id="${esc(track.id)}" ${disabled || ids.includes(track.id) ? 'disabled' : ''}>${ids.includes(track.id) ? '已加入' : '加到歌单'}</button></li>`).join('')}</ul>` : '';
+        <li><div><strong>${esc(track.title)}</strong><span>${esc(track.artist)} · ${esc({ qq: 'QQ 音乐', netease: '网易云', apple: 'Apple Music', kugou: '酷狗音乐', bodian: '波点音乐', bilibili: 'B 站' }[track.platform])}</span></div>
+          ${track.catalogOnly && catalogSource(track.platform)
+            ? `<a class="button outline" href="${esc(catalogSource(track.platform).link(track.sourceId))}" target="_blank" rel="noopener noreferrer">原曲页 ↗</a>`
+            : `<button type="button" class="button outline" data-room-list="append" data-id="${esc(track.id)}" ${disabled || ids.includes(track.id) ? 'disabled' : ''}>${ids.includes(track.id) ? '已加入' : '加到歌单'}</button>`}</li>`).join('')}</ul>` : '';
     }
   }
 
@@ -257,10 +262,13 @@ export class RoomPlaylistsPanel {
     this.message('');
     this.render();
     try {
-      const data = await this.client.searchTracks(query, { platform: values.get('platform'), signal: request.signal });
+      const platform = values.get('platform');
+      const storefront = platform === 'apple' ? this.getStorefront?.() : undefined;
+      const data = await this.client.searchTracks(query, { platform, storefront, signal: request.signal });
       if (this.search === request && !request.signal.aborted) {
         this.rows = data.tracks;
-        if (!this.rows.length) this.message('没有找到匹配的歌曲。');
+        if (!this.rows.length) this.message(data.platforms?.find(item => item.state === 'error')?.message || '没有找到匹配的歌曲。');
+        else if (this.rows.some(track => track.catalogOnly)) this.message('只有授权曲库中的录音可加入房间歌单。');
       }
     } catch (error) { if (!request.signal.aborted) this.message(error.message); }
     finally {

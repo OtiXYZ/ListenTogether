@@ -1,5 +1,6 @@
 import { BilibiliLibrary } from './bilibili-library.js';
 import { appPath, appURL } from './app-path.js';
+import { catalogSource, catalogTrackLabel } from './catalog-sources.js';
 import { RoomClient, clearSessionVolume, CATALOG, apiRequest, formatTime, playlistImportSummary, libraryPlaylists, canRefreshPlaylist, PLAYLIST_REFRESH_FALLBACK } from './room-client.js';
 import { AudioPlayer } from './audio-player.js';
 import { LyricsPage } from './lyrics-page.js';
@@ -69,17 +70,7 @@ async function run(button, operation) {
   finally { if (button?.isConnected) button.disabled = false; if (state) updateControls(); }
 }
 function trackById(id) { return CATALOG.find(track => track.id === id); }
-function platformName(platform) { return ({ netease: '网易云音乐', qq: 'QQ 音乐', bilibili: 'B 站' })[platform] || '平台音源'; }
-function isSupportedPlaylistInput(input) {
-  if (/^(netease|qq):[1-9]\d{0,19}$/.test(input)) return true;
-  const link = input.match(/https?:\/\/[^\s<>"'，。]+/i)?.[0];
-  if (!link) return false;
-  try {
-    const url = new URL(link);
-    const hosts = ['music.163.com', 'y.music.163.com', 'm.music.163.com', '163cn.tv', 'www.163cn.tv', 'y.qq.com', 'i.y.qq.com', 'c.y.qq.com', 'c6.y.qq.com', 'c7.y.qq.com', 'c8.y.qq.com'];
-    return hosts.includes(url.hostname) && !url.username && !url.password && (!url.port || ['80', '443'].includes(url.port));
-  } catch { return false; }
-}
+function platformName(platform) { return ({ netease: '网易云音乐', qq: 'QQ 音乐', kugou: '酷狗音乐', bodian: '波点音乐', bilibili: 'B 站', apple: 'Apple Music' })[platform] || '平台音源'; }
 function safeCover(value) {
   if (typeof value !== 'string' || !value.trim()) return '';
   try { const source = value.startsWith('/assets/') ? appPath(value) : value; const url = new URL(source, appURL('')); return ['https:', 'http:'].includes(url.protocol) ? url.href : ''; }
@@ -123,7 +114,7 @@ function render(next) {
   document.title = `同频 · ${state.roomName}`;
   const track = trackById(state.currentId) || state.current;
   renderTrackVip($('#song-vip'), track);
-  $('#song-platform').textContent = track ? platformName(track.platform) : '网易云 · QQ 音乐';
+  $('#song-platform').textContent = track ? platformName(track.platform) : '网易云 · QQ 音乐 · 酷狗音乐';
   if (coverId !== state.currentId) {
     coverId = state.currentId;
     $('#song-title').textContent = track?.title || '房间还很安静';
@@ -204,7 +195,13 @@ function renderLibrary() {
     const queued = state.currentId === track.id || state.queue.includes(track.id);
     const id = esc(track.id);
     const bilibili = track.platform === 'bilibili' ? `<button class="add-button" data-preview="${id}" aria-label="试听 ${esc(track.title)}">▷</button><button class="add-button" data-unlike="${id}" aria-label="取消收藏 ${esc(track.title)}">♥</button>` : '';
-    return `<div class="library-song"><span class="song-number">${String(index + 1).padStart(2, '0')}</span><span class="row-copy"><strong>${esc(track.title)} ${trackVipBadge(trackById(track.id) || track)}</strong><small><span class="source-tag">${esc(platformName(track.platform))}</span>${esc(track.artist)}${track.album ? ` · ${esc(track.album)}` : ''}</small></span><span class="track-duration">${formatTime(track.duration)}</span>${bilibili}<button class="add-button" data-add="${id}" aria-label="${queued ? '已加入' : '加入房间'} ${esc(track.title)}" ${queued || !state.connected ? 'disabled' : ''}>${queued ? '✓' : '+'}</button></div>`;
+    const origin = catalogTrackLabel(track);
+    const restricted = track.catalogOnly === true;
+    const original = restricted && catalogSource(track.platform)?.link(track.sourceId);
+    const action = restricted
+      ? original ? `<a class="original-track" href="${esc(original)}" target="_blank" rel="noopener noreferrer" aria-label="打开${esc(track.title)}的原曲页">原曲页 ↗</a>` : ''
+      : `<button class="add-button" data-add="${id}" aria-label="${queued ? '已加入' : '加入房间'} ${esc(track.title)}" ${queued || !state.connected ? 'disabled' : ''}>${queued ? '✓' : '+'}</button>`;
+    return `<div class="library-song"><span class="song-number">${String(index + 1).padStart(2, '0')}</span><span class="row-copy"><strong>${esc(track.title)} ${trackVipBadge(trackById(track.id) || track)}</strong><small><span class="source-tag">${esc(platformName(track.platform))}</span>${origin ? origin + ' · ' : ''}${esc(track.artist)}${track.album ? ` · ${esc(track.album)}` : ''}</small></span><span class="track-duration">${formatTime(track.duration)}</span>${bilibili}${action}</div>`;
   }).join('') : `<p class="empty-state">${query ? '没有找到匹配的歌曲。' : state.playlists.length || $('#playlist-select').value ? '这个歌单还没有可用歌曲。' : '先导入一个公开歌单，再把喜欢的歌加入房间。'}</p>`;
 }
 function leaveRoom() {
@@ -386,10 +383,7 @@ $('#import-form').addEventListener('submit', event => {
   if (!client || busyImport) return;
   const url = $('#playlist-url').value.trim();
   if (!url) return;
-  if (!isSupportedPlaylistInput(url)) {
-    toast('请粘贴网易云 / QQ 音乐官方歌单链接；歌单 ID 请写成 netease:3778678 或 qq:歌单ID。');
-    return;
-  }
+  // Use the same server-side share-text parser as the main import dialog.
   busyImport = true;
   const currentClient = client;
   run($('#import-button'), async () => {

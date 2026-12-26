@@ -27,9 +27,10 @@ export class ResolverCache {
     });
   }
 
-  resolve({ sidHash, platform, trackId, quality, authFingerprint, signal, refresh = false }, load) {
+  resolve({ sidHash, platform, trackId, duration, quality, authFingerprint, signal, refresh = false }, load) {
     if (signal?.aborted) return Promise.reject(aborted());
-    const key = JSON.stringify([sidHash, platform, trackId, quality, authFingerprint]);
+    // Public source checks and their failures are specific to this timeline.
+    const key = JSON.stringify([sidHash, platform, trackId, duration, quality, authFingerprint]);
     const cached = this.entries.get(key);
     const now = this.now();
     if (cached?.until > now && (!refresh || cached.error || cached.refreshedAt + this.backoffMs > now)) {

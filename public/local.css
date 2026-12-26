@@ -121,6 +121,7 @@ input[type=range]{padding:0;border:0;background:transparent;accent-color:#647b55
 .library-song .song-number{font-size:10px;color:#a5ad98;width:22px;text-align:center;flex-shrink:0}
 .library-song .track-duration{font-size:10px;color:#9ba58d;font-variant-numeric:tabular-nums}
 .library-song .add-button{flex-shrink:0;width:34px;height:34px;border:1px solid #dfe4d4;font-size:19px;border-radius:50%;color:#718760}
+.library-song .original-track{display:inline-flex;align-items:center;min-height:44px;flex:none;color:#526845;font-size:12px}
 .library-song .add-button[disabled]{font-size:13px}
 .identity-panel{position:relative;isolation:isolate;padding:75px 0 100px;min-height:630px}
 .identity-panel h1{font-size:clamp(34px,4vw,52px);line-height:1.5;font-weight:550;letter-spacing:2px;margin:20px 0}

@@ -4,7 +4,7 @@ import test from 'node:test';
 import { STARTER_TRACKS } from '../server/recommendations.js';
 import { fixture } from '../scripts/qa/listening-fixture.mjs';
 
-test('an isolated listening session serves editorial covers without contacting a music provider', async t => {
+test('an isolated listening session serves editorial covers and queues search results without contacting a music provider', async t => {
   const localFetch = globalThis.fetch;
   const blocked = [];
   t.mock.method(globalThis, 'fetch', (input, options) => {
@@ -37,4 +37,12 @@ test('an isolated listening session serves editorial covers without contacting a
     const bytes = Buffer.from(await response.arrayBuffer());
     assert.equal(bytes.toString('ascii', 8, 12), 'WEBP');
   }
+  const search = await fetch(origin + '/api/search?platform=bilibili&q=fixture', { headers: { cookie } });
+  const { tracks } = await search.json();
+  const queued = await fetch(origin + '/api/room?space=solo', {
+    method: 'POST', headers: { cookie, origin, 'content-type': 'application/json' },
+    body: JSON.stringify({ action: 'enqueue', trackId: tracks[0].id }),
+  });
+  assert.deepEqual(blocked, []);
+  assert.equal((await queued.json()).room.current.duration, 6);
 });

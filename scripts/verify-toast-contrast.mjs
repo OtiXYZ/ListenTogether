@@ -1,14 +1,30 @@
-// node scripts/verify-toast-contrast.mjs <checkout> <directory> [webkit|chromium] [motion]
+// node scripts/verify-toast-contrast.mjs <checkout> <directory> [webkit|chromium] [motion] [android]
 // Use real feedback controls. All responses and credentials stay on loopback.
 // Test actual screenshot pixels, including the first capture after each update.
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { browserFor, fixture, queue, start, playing } from './qa/listening-fixture.mjs';
 
-const [source, directory, engine = 'webkit', motion] = process.argv.slice(2);
-const animate = motion === 'motion';
+const [source, directory, engine = 'webkit', ...options] = process.argv.slice(2);
+const animate = options.includes('motion');
+const android = options.includes('android');
 const out = resolve(directory, engine);
 await mkdir(out, { recursive: true });
+// Mirror the APK's HTML marker and insets stylesheet when exercising the
+// Android layout in a mobile browser. This does not run the native bridge.
+const androidAssets = android && new Map([
+  ['/music.html', ['text/html', (await readFile(join(source, 'public/music.html'), 'utf8'))
+    .replace('<html lang="zh-CN">', '<html lang="zh-CN" data-tongpin-android>')
+    .replace('</head>', '<link rel="stylesheet" href="./android-safe-area.css"></head>')]],
+  ['/android-safe-area.css', ['text/css', await readFile(join(source, 'mobile/android/app/src/main/web/android-safe-area.css'))]],
+]);
+function requestHook(req, res) {
+  const asset = androidAssets && androidAssets.get(req.url.split('?')[0]);
+  if (!asset) return false;
+  res.writeHead(200, { 'content-type': asset[0] + '; charset=utf-8' });
+  res.end(asset[1]);
+  return true;
+}
 const browser = await browserFor(engine);
 const cases = [];
 
@@ -53,17 +69,20 @@ async function measure(page, path) {
 }
 
 try {
-  for (const [width, palette] of [[390, 'green'], [320, 'night'], [1200, 'blue']]) {
+  const layouts = [[390, 'green'], [390, 'blue'], [390, 'pink'], [390, 'yellow'], [320, 'night']];
+  if (!android) layouts.push([1200, 'blue']);
+  for (const [width, palette] of layouts) {
     for (const material of ['classic', 'glass', 'fallback']) {
       const key = [material, palette, width].join('-');
       const test = { key, steps: [], submissions: 0, errors: [], pass: false };
       cases.push(test);
-      const site = await fixture({ source, count: 3, duration: 80 });
+      const site = await fixture({ source, count: 3, duration: 80, requestHook });
       let page;
       try {
         const mode = material === 'classic' ? material : 'glass';
         page = await site.open(browser, '消息复验', 'classic', {
-          viewport: { width, height: width === 320 ? 620 : 720 }, hasTouch: width < 500, reducedMotion: animate ? 'no-preference' : 'reduce',
+          viewport: { width, height: width === 320 ? 620 : 720 }, hasTouch: width < 500, isMobile: android,
+          reducedMotion: animate ? 'no-preference' : 'reduce',
         });
         page.on('pageerror', e => test.errors.push(e.name));
         if (material === 'fallback') {
@@ -81,6 +100,7 @@ try {
           api.setTheme(theme);
           api.setAppearance(material);
         }, [palette, mode]);
+        if (android) await page.locator('html[data-tongpin-android] body.compact-music-ui').waitFor();
         if (mode === 'glass') await page.locator('html[data-tongpin-glass]').waitFor();
         await queue(page, 2);
         await start(page);

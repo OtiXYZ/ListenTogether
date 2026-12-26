@@ -1,0 +1,63 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { JSDOM } from 'jsdom';
+import { showUpdateReport } from '../public/update-report.js';
+
+function fixture(t) {
+  const { window } = new JSDOM('<!doctype html><body></body>', { url: 'https://example.test/' });
+  t.after(() => window.close());
+  for (const name of ['document', 'localStorage']) {
+    const old = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { value: window[name], configurable: true });
+    t.after(() => old ? Object.defineProperty(globalThis, name, old) : delete globalThis[name]);
+  }
+  window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  window.HTMLDialogElement.prototype.close = function () {
+    this.open = false;
+    this.dispatchEvent(new window.Event('close'));
+  };
+  return (username, options, config) => {
+    showUpdateReport({ user: { username }, ...config }, () => '', options);
+    return document.querySelector('.update-report[open]');
+  };
+}
+
+test('report is scoped to the listener, remembers the edition and can be reviewed', t => {
+  const show = fixture(t);
+  localStorage.setItem('tongpin-update-report:旧用户', 'previous');
+  const first = show('旧用户');
+  assert.match(first.textContent, /暂未开放/);
+  assert.match(first.textContent, /2,000/);
+  assert.equal(show('旧用户', { review: true }), first);
+  first.querySelector('footer button').click();
+  assert.equal(show('旧用户'), null);
+  assert.notEqual(localStorage.getItem('tongpin-update-report:旧用户'), 'previous');
+  const other = show('其他听众', {}, { appleMusicConfigured: true, kugouDiscovery: true });
+  assert.match(other.textContent, /自己的订阅/);
+  assert.match(other.textContent, /扫码连接酷狗/);
+  assert.doesNotMatch(other.textContent, /暂未开放/);
+  other.querySelector('header button').click();
+  assert.ok(show('旧用户', { review: true }));
+});
+
+test('guide replaces the first report, room invites defer it without consuming it', t => {
+  const show = fixture(t);
+  assert.equal(show('新听众', { newcomer: true }), null);
+  assert.equal(show('新听众'), null);
+  const invite = document.createElement('dialog');
+  document.body.append(invite);
+  invite.showModal();
+  assert.equal(show('邀请听众'), null);
+  assert.equal(localStorage.getItem('tongpin-update-report:邀请听众'), null);
+  invite.close();
+  assert.ok(show('邀请听众'));
+});
+
+test('unavailable storage does not block the listener or repeat within the page', t => {
+  const show = fixture(t);
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, get() { throw Error('unavailable'); } });
+  const first = show('私密窗口');
+  first.dispatchEvent(new document.defaultView.Event('cancel', { cancelable: true }));
+  assert.equal(show('私密窗口'), null);
+  assert.ok(show('私密窗口', { review: true }));
+});

@@ -1,12 +1,33 @@
 import { dismissDialog, openSlidingDialog } from './dialog-slide.js';
+import { kugouSongURL, kugouDiscoveryCover } from './catalog-sources.js';
+import { soloKugouLookup } from './song-versions.js';
 
-const labels = { artist: '歌手', album: '专辑', radio: '单曲电台' };
-const sources = { netease: '网易云', qq: 'QQ 音乐', bilibili: 'B 站' };
+const labels = { artist: '歌手', album: '专辑', radio: '单曲电台', chart: '榜单' };
+const sources = { netease: '网易云', qq: 'QQ 音乐', kugou: '酷狗音乐', bodian: '波点音乐', bilibili: 'B 站', apple: 'Apple Music' };
+
+export const kugouTypes = { song: '歌曲', artist: '歌手', album: '专辑', playlist: '歌单', charts: '榜单' };
+
+export function kugouDiscoveryRows(type, items, esc) {
+  if (type === 'hot' || type === 'suggest') {
+    const name = type === 'hot' ? '酷狗热搜' : '相关搜索';
+    return items.length ? `<div class="kugou-keywords" aria-label="${name}">${items.map(({ title }) =>
+      `<button type="button" data-action="kugou-keyword" data-keyword="${esc(title)}">${esc(title)}</button>`).join('')}</div>` : '';
+  }
+  return items.map(item => {
+    const cover = kugouDiscoveryCover(item.cover);
+    return `<div class="search-result"><div class="queue-track">
+      ${cover ? `<img class="queue-cover" src="${esc(cover)}" alt="" width="40" height="40" loading="lazy" referrerpolicy="no-referrer">` : ''}
+      <div class="queue-track-info"><strong><span class="song-name">${esc(item.title)}</span></strong><small>${esc(item.subtitle || '')}</small></div>
+      </div><button type="button" class="button outline" data-action="kugou-open" data-id="${esc(item.id)}"
+        aria-label="${type === 'playlist' ? '导入' : '查看'}${esc(item.title)}">${type === 'playlist' ? '导入歌单' : '查看'}</button></div>`;
+  }).join('');
+}
 
 export class MusicPagePanel {
-  constructor({ escape, renderClose, playPage }) {
+  constructor({ escape, renderClose, playPage, onCatalogVersions }) {
     this.escape = escape;
     this.playPage = playPage;
+    this.onCatalogVersions = onCatalogVersions;
     this.dialog = document.createElement('dialog');
     this.dialog.className = 'music-library-dialog';
     this.dialog.setAttribute('aria-labelledby', 'music-page-title');
@@ -67,6 +88,8 @@ export class MusicPagePanel {
 
   image(source) {
     try {
+      const cover = kugouDiscoveryCover(source);
+      if (cover) return `<img src="${this.escape(cover)}" alt="" loading="lazy" referrerpolicy="no-referrer">`;
       const url = new URL(source);
       if (url.protocol !== 'https:' || url.username || url.password || url.port
         || !(url.hostname.endsWith('.music.126.net') || ['y.gtimg.cn', 'i0.hdslb.com', 'i1.hdslb.com', 'i2.hdslb.com'].includes(url.hostname))) return '';
@@ -77,19 +100,33 @@ export class MusicPagePanel {
   render() {
     const page = this.page;
     const esc = this.escape;
-    const solo = this.client.getState().playbackScope === 'solo';
+    const state = this.client.getState();
+    const solo = state.playbackScope === 'solo';
+    const trackInfo = track => {
+      const info = `<strong>${esc(track.title)}</strong><span>${esc(track.artist)} · ${esc(sources[track.platform])}</span>`;
+      if (!this.onCatalogVersions || !soloKugouLookup(track, state)) return `<div>${info}</div>`;
+      return `<button class="catalog-find" type="button" data-music-page="versions" data-id="${esc(track.id)}"
+        aria-label="查找${esc(track.title)}的同版本" aria-haspopup="dialog" ${state.connected === false ? 'disabled' : ''}>
+        <span>${info}</span><b>找同版</b></button>`;
+    };
+    const playable = page.tracks.filter(track => !track.catalogOnly);
+    const playLabels = { album: '播放整张专辑', radio: '播放电台', chart: '播放榜单', artist: '播放热门歌曲' };
+    const restricted = page.tracks.length - playable.length;
     this.dialog.querySelector('[data-page-body]').innerHTML = `
       <div class="music-library-controls">${this.back()}
         ${this.image(page.cover)}${page.view !== 'radio' ? `<span>${esc(sources[page.platform])}</span>` : ''}
-        ${solo && page.tracks.length ? `<button class="button primary" data-music-page="play">${page.view === 'album' ? '播放整张专辑' : page.view === 'radio' ? '播放电台' : '播放热门歌曲'}</button>` : ''}
+        ${solo && playable.length ? `<button class="button primary" data-music-page="play">${restricted || page.truncated ? '播放可用歌曲' : playLabels[page.view]}</button>` : ''}
       </div>
+      ${restricted ? `<p class="form-hint">${restricted} 首仅提供曲目信息，播放时将跳过。</p>` : ''}
       ${page.fromLibrary ? '<p class="form-hint">相似歌曲较少，已补充收藏、最近播放或首页精选。</p>' : ''}
       ${page.truncated ? '<p class="form-hint">平台仅返回了部分歌曲。</p>' : ''}
       ${page.view === 'artist' && page.albums.length ? `<section><h3>专辑</h3><div class="music-page-albums">${page.albums.map(album => `
         <button type="button" class="button outline" data-music-page="album" data-id="${esc(album.id)}">${this.image(album.cover)}<span>${esc(album.title)}</span></button>`).join('')}</div></section><h3>热门歌曲</h3>` : ''}
       ${page.tracks.length ? `<ol class="music-library-tracks">${page.tracks.map(track => `
-        <li><div><strong>${esc(track.title)}</strong><span>${esc(track.artist)} · ${esc(sources[track.platform])}</span></div>
-          <button type="button" class="button outline" data-music-page="${solo ? 'play' : 'queue'}" data-id="${esc(track.id)}">${solo ? '播放' : '点这首'}</button>
+        <li>${trackInfo(track)}
+          ${track.catalogOnly
+            ? `<a class="button outline" href="${esc(kugouSongURL(track.sourceId))}" target="_blank" rel="noopener noreferrer">原曲页 ↗</a>`
+            : `<button type="button" class="button outline" data-music-page="${solo ? 'play' : 'queue'}" data-id="${esc(track.id)}">${solo ? '播放' : '点这首'}</button>`}
         </li>`).join('')}</ol>` : '<p>暂时没有找到可列出的歌曲。</p>'}`;
   }
 
@@ -106,6 +143,12 @@ export class MusicPagePanel {
       return;
     }
     if (!this.page) return;
+    if (action === 'versions') {
+      const track = this.page.tracks.find(item => item.id === button.dataset.id);
+      const state = this.client.getState();
+      if (state.connected !== false && !state.scopeChanging && soloKugouLookup(track, state)) this.onCatalogVersions?.(track);
+      return;
+    }
     this.busy = true;
     button.disabled = true;
     this.message('');

@@ -1,0 +1,9 @@
+{
+  "name": "tongpin-kugou-cloud",
+  "private": true,
+  "dependencies": {
+    "kugoumusicapi": "https://codeload.github.com/MakcRe/KuGouMusicApi/tar.gz/ea838d367cd13650920448e4777c52fabbbc72f3",
+    "qrcode": "1.5.4"
+  },
+  "type": "module"
+}

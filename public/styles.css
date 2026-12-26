@@ -1,3 +1,4 @@
+@import url('./kugou-library.css');
 @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;450;500;550;600;650;700&family=Noto+Sans+SC:wght@400;450;500;550;600;650;700;750&display=swap');
 
 :root{font-family:'DM Sans','Noto Sans SC',sans-serif;color:var(--theme-ink);background:var(--theme-canvas);font-synthesis:none;--favorite:#e47e59;--sidebar:224px}
@@ -53,8 +54,30 @@
 .search-submit{min-height:36px;padding:0 12px;border-radius:6px;color:var(--theme-accent);background:var(--theme-soft);font-size:11px;flex:none;font-weight:600}
 .search-platforms{display:flex;gap:7px;flex-wrap:wrap;margin-bottom:16px;flex:none}
 .search-platforms[hidden]{display:none}
+.platform-badge.kugou i,.mini-platform.kugou,.ms-source-kugou i{background:#1466bd;color:white}
+.platform-badge.bodian i,.mini-platform.bodian,.ms-source-bodian i{background:#226e66;color:white}
+.catalog-actions{display:flex;align-items:center;gap:6px;flex:none}
+.catalog-find{display:flex;align-items:center;text-align:left;min-height:44px;min-width:0;gap:8px;padding:0}
+.catalog-find .queue-track-info,.music-library-tracks li .catalog-find{flex:1;min-width:0}
+.music-library-tracks li .catalog-find>span{flex:1;min-width:0;overflow-wrap:anywhere;color:inherit;font-size:inherit}
+.music-library-tracks li .catalog-find>b{font-size:12px;font-weight:500;white-space:nowrap;color:var(--theme-accent)}
+.catalog-actions a,.music-library-tracks a.button{text-decoration:none;white-space:nowrap}
+@media(max-width:650px){
+  #search-dialog .search-platforms{flex-wrap:nowrap;gap:5px;overflow-x:auto;scrollbar-width:none}
+  #search-dialog .search-platforms button{flex:0 0 auto;padding-inline:8px;white-space:nowrap}
+  #search-dialog .catalog-actions .button{padding-inline:8px;min-width:44px}
+}
 .search-platforms button{min-height:32px;padding:0 13px;border:1px solid var(--theme-line);border-radius:999px;font-size:11px;color:var(--theme-subtle)}
 .search-platforms button.active{border-color:var(--theme-border);color:var(--theme-accent);background:var(--theme-tint)}
+#search-dialog #kugou-types{margin:0 0 8px;gap:2px;border-bottom:1px solid var(--theme-line);flex-wrap:nowrap}
+#search-dialog #kugou-types button{border:0;border-radius:0;padding-inline:8px;min-height:36px;font-size:12px;background:transparent}
+#search-dialog #kugou-types button.active{box-shadow:inset 0 -2px var(--theme-accent);font-weight:600}
+#kugou-hints{flex:none;min-width:0}
+.kugou-keywords{display:flex;flex-wrap:wrap;gap:6px;padding-bottom:8px}
+.kugou-keywords button{background:var(--theme-tint);color:var(--theme-accent);font-size:12px;border-radius:10px;max-width:100%;min-height:36px;padding:5px 11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#kugou-hints .kugou-keywords{overflow-x:auto;flex-wrap:nowrap;scrollbar-width:none}
+#kugou-hints button{flex:none;min-height:30px}
+.room-search-sheet:not(.room-search-expanded) #kugou-hints{display:none}
 .song-search-panel{display:flex;flex:1;flex-direction:column;min-height:0}
 #search-results-label{font-size:10px;letter-spacing:.3px;line-height:1.7;overflow-wrap:anywhere;flex:none}
 .song-search-body p.search-feedback{font-size:10px;line-height:1.7;color:var(--theme-muted);margin:0 0 10px;flex:none}

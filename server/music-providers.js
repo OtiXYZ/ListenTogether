@@ -6,10 +6,17 @@
  * cookie is sent only to that platform's HTTPS metadata endpoints.
  * A returned URL is loaded directly by the user's HTMLAudioElement.
  */
+import { catalogSource } from '../public/catalog-sources.js';
 import { loudnessGain } from '../public/loudness.js';
+import { MAX_IMPORT_TRACKS } from '../public/playlist-organization.js';
+import { importKugouPlaylist, kugouPlaylistID, kugouPlaylistLink, KUGOU_PLAYLIST_HOSTS } from './kugou-playlist.js';
 
-export const MAX_IMPORT_TRACKS = 500;
-export const MAX_QQ_IMPORT_TRACKS = 2000;
+export { MAX_IMPORT_TRACKS };
+export const MAX_QQ_IMPORT_TRACKS = MAX_IMPORT_TRACKS;
+export const MAX_MUSIC_PAGE_TRACKS = 500;
+const NETEASE_INITIAL_TRACKS = 500;
+const NETEASE_DETAIL_BATCH_SIZE = 100;
+const NETEASE_DETAIL_CONCURRENCY = 3;
 const QQ_IMPORT_PAGE_SIZE = 100;
 const QQ_IMPORT_PAGE_LIMIT = Math.ceil(MAX_QQ_IMPORT_TRACKS / (QQ_IMPORT_PAGE_SIZE - 1));
 const QQ_IMPORT_PAGING_TIMEOUT_MS = 20000;
@@ -20,6 +27,7 @@ const NETEASE_PUBLIC_MEDIA_TIMEOUT_MS = 2500;
 const MEMBERSHIP_TIMEOUT_MS = 5000;
 const MEMBERSHIP_BODY_LIMIT = 64 * 1024;
 const LINK_HOSTS = new Set([
+  ...KUGOU_PLAYLIST_HOSTS,
   'music.163.com', 'y.music.163.com', 'm.music.163.com', '163cn.tv', 'www.163cn.tv',
   'y.qq.com', 'i.y.qq.com', 'i2.y.qq.com', 'c.y.qq.com', 'c6.y.qq.com', 'c7.y.qq.com', 'c8.y.qq.com',
 ]);
@@ -66,14 +74,14 @@ const sourceExpiry = value => {
 };
 
 function linkUrl(input) {
-  if (typeof input !== 'string' || input.length > 4096) throw new ProviderError('INVALID_PLAYLIST_LINK', '请粘贴网易云或 QQ 音乐的歌单链接。', 400);
+  if (typeof input !== 'string' || input.length > 4096) throw new ProviderError('INVALID_PLAYLIST_LINK', '请粘贴网易云、QQ 音乐或酷狗的歌单链接。', 400);
   const raw = input.trim();
   const match = raw.match(/https?:\/\/[^\s<>"'，。]+/i);
   let url;
-  try { url = new URL(match?.[0] ?? raw); }
+  try { url = new URL(match?.[0].replace(/[。！、）】》」』)\]]+$/u, '') ?? raw); }
   catch { throw new ProviderError('INVALID_PLAYLIST_LINK', '无法识别链接，请复制完整的歌单分享链接。', 400); }
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || (url.port && url.port !== '443' && url.port !== '80') || !LINK_HOSTS.has(url.hostname)) {
-    throw new ProviderError('UNSUPPORTED_PLAYLIST_HOST', '仅支持网易云音乐和 QQ 音乐官方歌单链接。', 400);
+    throw new ProviderError('UNSUPPORTED_PLAYLIST_HOST', '仅支持网易云音乐、QQ 音乐和酷狗官方歌单链接。', 400);
   }
   // Official historic links may be HTTP. Every request leaving this adapter is HTTPS.
   url.protocol = 'https:';
@@ -83,9 +91,12 @@ function linkUrl(input) {
 
 /** Parse canonical links synchronously; short links are handled by resolvePlaylistInput. */
 export function parsePlaylistLink(input) {
+  const value = typeof input === 'string' ? input.trim() : '';
+  if (value.startsWith('kugou:') && kugouPlaylistID(value.slice(6))) return { platform: 'kugou', id: value.slice(6) };
   const tagged = typeof input === 'string' ? input.trim().match(/^(netease|qq):([1-9]\d{0,19})$/) : null;
   if (tagged) return { platform: tagged[1], id: tagged[2] };
   const url = linkUrl(input);
+  if (KUGOU_PLAYLIST_HOSTS.has(url.hostname)) return kugouPlaylistLink(url);
   if (url.hostname.endsWith('music.163.com')) {
     const hashRoute = url.hash.replace(/^#/, '');
     const route = hashRoute.startsWith('/') ? new URL(hashRoute, url.origin) : url;
@@ -107,7 +118,9 @@ export function normalizePlaylistImportInput(input) {
     return `${platform}:${id}`;
   } catch (error) {
     if (error.code !== 'SHORT_PLAYLIST_LINK') throw error;
-    return linkUrl(input).href;
+    const url = linkUrl(input);
+    if (KUGOU_PLAYLIST_HOSTS.has(url.hostname)) return url.origin + url.pathname;
+    return url.href;
   }
 }
 
@@ -189,24 +202,31 @@ export async function resolvePlaylistInput(input, options = {}) {
   try { return parsePlaylistLink(input); }
   catch (error) { if (error.code !== 'SHORT_PLAYLIST_LINK') throw error; }
   let current = linkUrl(input);
+  const kugou = KUGOU_PLAYLIST_HOSTS.has(current.hostname);
   for (let hop = 0; hop < MAX_REDIRECTS; hop++) {
-    const response = await timedFetch(current.href, { ...options, headers: { Referer: current.hostname.includes('163') ? 'https://music.163.com/' : 'https://y.qq.com/' } });
+    const response = await timedFetch(kugou ? current.origin + current.pathname : current.href, {
+      ...options, headers: { Referer: kugou ? 'https://www.kugou.com/' : current.hostname.includes('163') ? 'https://music.163.com/' : 'https://y.qq.com/' },
+    });
     const location = response.headers.get('location');
     if (response.status >= 300 && response.status < 400 && location) {
       response.body?.cancel?.().catch(() => {});
-      current = linkUrl(new URL(location, current).href);
+      let next;
+      try { next = new URL(location, current); }
+      catch { throw new ProviderError('SHORT_LINK_UNRESOLVED', '分享地址无效，请重新复制歌单链接。'); }
+      if (kugou !== KUGOU_PLAYLIST_HOSTS.has(next.hostname)) throw new ProviderError('UNSUPPORTED_PLAYLIST_HOST', '歌单链接跳转到了其他平台。', 400);
+      current = linkUrl(next.href);
       try { return parsePlaylistLink(current.href); }
       catch (error) { if (error.code !== 'SHORT_PLAYLIST_LINK') throw error; }
       continue;
     }
     // Some official share links return a small page containing their canonical URL.
-    if (response.ok) {
+    if (response.ok && !kugou) {
       const html = await responseText(response, options);
       const matches = html.match(/https?:\/\/[^\s<>"']+(?:playlist|taoge)[^\s<>"']*/gi) || [];
       for (const match of matches.slice(0, 8)) {
         try { return parsePlaylistLink(match.replace(/&amp;/g, '&')); } catch { /* Ignore unrelated URLs. */ }
       }
-    }
+    } else response.body?.cancel?.().catch(() => {});
     throw new ProviderError('SHORT_LINK_UNRESOLVED', '平台短链接无法展开，请在浏览器打开后复制完整歌单地址。', 422);
   }
   throw new ProviderError('TOO_MANY_REDIRECTS', '歌单短链接跳转过多，请复制完整歌单地址。', 422);
@@ -233,20 +253,27 @@ function providerArtists(rows, platform) {
   return artists.length ? { artists } : {};
 }
 
+function recordingCode(value) {
+  const isrc = typeof value === 'string' ? value.toUpperCase().replaceAll('-', '') : '';
+  return /^[A-Z]{2}[A-Z0-9]{3}\d{7}$/.test(isrc) ? { isrc } : {};
+}
+
 export function normalizeNetEaseTrack(raw) {
   if (!numericId(String(raw?.id ?? ''))) return null;
   const sourceId = String(raw.id);
   const album = raw.al || raw.album || {};
   const singers = Array.isArray(raw.ar) ? raw.ar : Array.isArray(raw.artists) ? raw.artists : [];
   const vip = neteaseTrackVip(raw.fee ?? raw.privilege?.fee);
+  const milliseconds = number(raw.dt) > 0 ? number(raw.dt) : number(raw.duration);
   return {
     id: `netease:${sourceId}`, platform: 'netease', sourceId,
+    ...recordingCode(raw.isrc),
     title: safeText(raw.name) || '未命名歌曲',
     artist: singers.map(singer => safeText(singer?.name)).filter(Boolean).join(' / ') || '未知艺术家',
     album: safeText(album.name),
     ...(numericId(String(album.id)) ? { albumId: String(album.id) } : {}),
     ...providerArtists(singers, 'netease'),
-    duration: Math.max(0, Math.round(number(raw.dt ?? raw.duration) / 1000)),
+    duration: Math.max(0, milliseconds / 1000),
     cover: imageUrl(album.picUrl, 'netease') || imageUrl(raw.picUrl, 'netease'),
     sourceUrl: `https://music.163.com/#/song?id=${sourceId}`,
     ...(vip === undefined ? {} : { vip }),
@@ -280,6 +307,7 @@ export function normalizeQQTrack(raw) {
   const cover = qqAlbumCover(albumMid);
   return {
     id: `qq:${sourceId}`, platform: 'qq', sourceId,
+    ...recordingCode(song.isrc),
     title: safeText(song.songname || song.title || song.name) || '未命名歌曲',
     artist: (Array.isArray(song.singer) ? song.singer : []).map(singer => safeText(singer?.name)).filter(Boolean).join(' / ') || '未知艺术家',
     album: safeText(song.albumname || album.name),
@@ -296,9 +324,29 @@ function uniqueTracks(tracks) {
   return tracks.filter(track => track && !seen.has(track.id) && seen.add(track.id));
 }
 
+async function fillNetEaseDetails(missing, byId, options) {
+  // Fetch a few batches at a time to fit the open-time refresh deadline.
+  for (let offset = 0; offset < missing.length;) {
+    const requests = [];
+    while (offset < missing.length && requests.length < NETEASE_DETAIL_CONCURRENCY) {
+      const ids = missing.slice(offset, offset + NETEASE_DETAIL_BATCH_SIZE);
+      offset += ids.length;
+      requests.push(jsonRequest(neteaseSongDetailsURL(ids), options));
+    }
+    const results = await Promise.allSettled(requests);
+    if (options.signal?.aborted) throw new ProviderError('REQUEST_ABORTED', '请求已取消。', 499);
+    // Keep only the successful prefix when a batch fails, regardless of completion order.
+    for (const result of results) {
+      if (result.status === 'rejected' || !Array.isArray(result.value?.songs)) return;
+      for (const track of result.value.songs) if (track?.id) byId.set(String(track.id), track);
+    }
+  }
+}
+
 async function importNetEase(id, options) {
   const headers = { Referer: 'https://music.163.com/' };
-  const data = await jsonRequest(`https://music.163.com/api/v6/playlist/detail?id=${id}&n=${MAX_IMPORT_TRACKS}&s=0`, { ...options, headers });
+  // Keep the initial response small. trackIds gives the order even when only a few tracks are embedded.
+  const data = await jsonRequest(`https://music.163.com/api/v6/playlist/detail?id=${id}&n=${NETEASE_INITIAL_TRACKS}&s=0`, { ...options, headers });
   const playlist = data.playlist || data.result;
   if (data.code !== 200 || !playlist || (playlist.id != null && String(playlist.id) !== id)
     || (playlist.privacy != null && Number(playlist.privacy) !== 0)) {
@@ -306,33 +354,22 @@ async function importNetEase(id, options) {
   }
   const rawTracks = Array.isArray(playlist.tracks) ? playlist.tracks : [];
   const rawTrackIds = Array.isArray(playlist.trackIds) ? playlist.trackIds : [];
-  const desired = (rawTrackIds.length ? rawTrackIds : rawTracks).map(track => String(track?.id ?? '')).filter(numericId).slice(0, MAX_IMPORT_TRACKS);
+  const source = rawTrackIds.length ? rawTrackIds : rawTracks;
+  const desired = source.map(track => String(track?.id ?? '')).filter(numericId).slice(0, MAX_IMPORT_TRACKS);
   const byId = new Map(rawTracks.filter(Boolean).map(track => [String(track.id), track]));
   const missing = desired.filter(trackId => !byId.has(trackId));
-  let detailLimited = false;
-  for (let offset = 0; offset < missing.length; offset += 100) {
-    const ids = missing.slice(offset, offset + 100);
-    try {
-      const query = encodeURIComponent(JSON.stringify(ids.map(songId => ({ id: songId }))));
-      const detail = await jsonRequest(`https://music.163.com/api/v3/song/detail?c=${query}`, { ...options, headers });
-      for (const track of detail.songs || []) byId.set(String(track.id), track);
-    } catch (error) {
-      if (error.code === 'REQUEST_ABORTED') throw error;
-      detailLimited = true;
-      break;
-    }
-  }
+  await fillNetEaseDetails(missing, byId, { ...options, headers });
   const ordered = desired.length ? desired.map(trackId => byId.get(trackId)).filter(Boolean) : rawTracks.slice(0, MAX_IMPORT_TRACKS);
   const tracks = uniqueTracks(ordered.map(normalizeNetEaseTrack));
-  const total = Math.max(number(playlist.trackCount), rawTrackIds.length, tracks.length);
-  const partial = detailLimited || tracks.length < total;
+  const total = Math.max(number(playlist.trackCount), rawTrackIds.length, rawTracks.length);
+  const partial = tracks.length < total;
   if (!tracks.length && total > 0) throw new ProviderError('PLAYLIST_TRACKS_UNAVAILABLE', '网易云未返回可导入的歌曲，歌单可能需要平台登录。');
   return {
     platform: 'netease', id, title: safeText(playlist.name) || '网易云歌单',
     ...(total === 0 && [0, '0'].includes(playlist.trackCount) && !rawTracks.length && !rawTrackIds.length
       && (Array.isArray(playlist.tracks) || Array.isArray(playlist.trackIds)) ? { emptyConfirmed: true } : {}),
     cover: imageUrl(playlist.coverImgUrl, 'netease'), tracks, total, partial,
-    notes: partial ? [`已导入平台可公开读取的 ${tracks.length} / ${total} 首歌曲；单次最多 ${MAX_IMPORT_TRACKS} 首。`] : [],
+    notes: partial ? [`已导入网易云的 ${tracks.length} / ${total} 首歌曲。${total > MAX_IMPORT_TRACKS ? `每张歌单最多导入 ${MAX_IMPORT_TRACKS} 首。` : '可稍后重新导入未读取的歌曲。'}`] : [],
   };
 }
 
@@ -424,6 +461,7 @@ async function importQQ(id, options) {
 
 export async function importPlaylist(input, options = {}) {
   const { platform, id } = await resolvePlaylistInput(input, options);
+  if (platform === 'kugou') return importKugouPlaylist(id, options);
   return platform === 'netease' ? importNetEase(id, options) : importQQ(id, options);
 }
 
@@ -447,6 +485,11 @@ function yrcLineTimeline(source) {
 
 /** Public lyrics with optional native word timing. */
 export async function fetchLyrics(track, options = {}) {
+  if (track?.platform === 'kugou' && typeof options.callKugou === 'function') {
+    const { fetchKugouLyrics } = await import('./kugou-lyrics.js');
+    return fetchKugouLyrics(track, options);
+  }
+  if (catalogSource(track?.platform) || track?.platform === 'apple') return { lrc: '', translation: '', instrumental: false };
   if (track?.platform === 'bilibili') return { lrc: '', translation: '', instrumental: true };
   if (!track || !['netease', 'qq'].includes(track.platform)) throw new ProviderError('INVALID_TRACK', '不支持的音乐平台。', 400);
   const sourceId = String(track.sourceId ?? '');
@@ -491,6 +534,12 @@ export async function fetchArtwork(track, { fetchImpl = fetch, signal } = {}) {
   const limit = 2 * 1024 * 1024;
   const types = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/avif', 'image/gif']);
   const bilibili = track?.platform === 'bilibili';
+  const apple = track?.platform === 'apple';
+  const catalog = catalogSource(track?.platform);
+  if (catalog && (!catalog.id.test(track.sourceId) || track.id !== `${track.platform}:${track.sourceId}`)) {
+    throw new ProviderError('INVALID_ARTWORK_URL', '这首歌暂时没有可用的封面。');
+  }
+  const appleArtwork = apple && (await import('./apple-music.js')).appleArtworkURL;
   const sourceId = track?.sourceId;
   if (bilibili) {
     const { BILIBILI_SOURCE_ID } = await import('./bilibili.js');
@@ -502,7 +551,7 @@ export async function fetchArtwork(track, { fetchImpl = fetch, signal } = {}) {
     let url;
     try { url = new URL(value); } catch { throw new ProviderError('INVALID_ARTWORK_URL', '这首歌暂时没有可用的封面。'); }
     const host = url.hostname;
-    const allowedHost = bilibili ? BILIBILI_ARTWORK_HOSTS.has(host)
+    const allowedHost = catalog ? Boolean(catalog.cover(url.href)) : apple ? Boolean(appleArtwork(url.href)) : bilibili ? BILIBILI_ARTWORK_HOSTS.has(host)
       : host === 'music.126.net' || host.endsWith('.music.126.net') || host === 'y.gtimg.cn';
     if (url.protocol !== 'https:' || url.username || url.password || url.port || !allowedHost) {
       throw new ProviderError('INVALID_ARTWORK_URL', '这首歌暂时没有可用的封面。');
@@ -530,7 +579,7 @@ export async function fetchArtwork(track, { fetchImpl = fetch, signal } = {}) {
   try {
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
       if (signal?.aborted) throw new ProviderError('REQUEST_ABORTED', '请求已取消。', 499);
-      const referer = bilibili ? 'https://www.bilibili.com/' : url.hostname === 'y.gtimg.cn' ? 'https://y.qq.com/' : 'https://music.163.com/';
+      const referer = catalog ? catalog.referer : apple ? 'https://music.apple.com/' : bilibili ? 'https://www.bilibili.com/' : url.hostname === 'y.gtimg.cn' ? 'https://y.qq.com/' : 'https://music.163.com/';
       const response = await fetchImpl(url.href, {
         method: 'GET', redirect: 'manual', signal: controller.signal,
         headers: { Accept: [...types].join(', '), 'User-Agent': 'Mozilla/5.0', Referer: referer },
@@ -868,7 +917,7 @@ export async function readPublicMusicPage({ platform, view, id, seed }, options 
   }
 
   if (view === 'album') {
-    const limit = Number.isInteger(options.trackLimit) ? Math.max(1, Math.min(MAX_IMPORT_TRACKS, options.trackLimit)) : MAX_IMPORT_TRACKS;
+    const limit = Number.isInteger(options.trackLimit) ? Math.max(1, Math.min(MAX_MUSIC_PAGE_TRACKS, options.trackLimit)) : MAX_MUSIC_PAGE_TRACKS;
     let songs = [];
     let begin = 0;
     let total = 0;

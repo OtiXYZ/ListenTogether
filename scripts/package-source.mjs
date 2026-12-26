@@ -8,7 +8,38 @@ import { createArchive } from './package-archive.mjs';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const rootPath = await realpath(root);
 const output = join(root, 'public/listentogether-source.tar.gz');
+// Only ship the connector's source and its pinned install inputs. A local
+// installation may also hold private session data and an entire node_modules.
+const cloudTools = ['package.json', 'package-lock.json', 'connect.mjs', 'files.mjs', 'reader.mjs', 'playlist.cjs', 'account.cjs', 'sdk.cjs']
+  .map(name => `tools/kugou-cloud/${name}`);
+export const catalogSupportFiles = [
+  ...cloudTools, 'server/vendor/kugou-search.LICENSE.txt', 'server/vendor/kugou-search.NOTICE.txt',
+];
+// The self-host SDK bundle includes these four npm packages. Keep the original
+// notices in both archives, outside node_modules and outside public assets.
+export const bodianNotices = new Map([
+  ['server/vendor/bodian-music-api.LICENSE.txt', 'bodian-music-api/LICENSE'],
+  ['server/vendor/bodian-music-api.NOTICE.txt', 'bodian-music-api/NOTICE'],
+  ['server/vendor/qrcode.LICENSE.txt', 'qrcode/license'],
+  ['server/vendor/dijkstrajs.LICENSE.txt', 'dijkstrajs/LICENSE.md'],
+  ['server/vendor/pngjs.LICENSE.txt', 'pngjs/LICENSE'],
+]);
+const modulesPath = await realpath(join(root, 'node_modules'));
 const addedSources = [
+  ...catalogSupportFiles, ...bodianNotices.keys(),
+  'public/apple-music.js', 'server/apple-music.js', 'server/apple-room-source.js',
+  'tests/kugou-account-api.test.js', 'tests/kugou-cloud.test.js',
+  'tests/kugou-connect.test.js', 'tests/kugou-discovery.test.js',
+  'tests/kugou-library-client.test.js', 'tests/kugou-login.test.js',
+  'tests/kugou-lyrics.test.js', 'tests/kugou-native-api.test.js',
+  'tests/kugou-player.test.js', 'tests/kugou-playlist-api.test.js',
+  'tests/kugou-playlist-client.test.js', 'tests/kugou-playlist-node.test.js',
+  'tests/kugou-playlist.test.js', 'tests/kugou.test.js',
+  'public/catalog-sources.js', 'server/bodian-node.js', 'server/bodian.js', 'server/kugou-cloud.js',
+  'server/kugou-library.js', 'server/kugou-member.js', 'server/kugou-sdk-node.js', 'server/kugou-login.js',
+  'server/kugou-discovery.js', 'server/kugou-lyrics.js', 'public/kugou-library.js', 'public/kugou-library.css', 'public/kugou-lrc.js',
+  'server/kugou-playlist.js', 'server/kugou-playlist-node.js',
+  'server/kugou.js', 'server/vendor/kugou-search.js', 'server/catalog-library.js', 'server/search-helpers.js',
   'LICENSE', 'public/AGPL-3.0.txt', 'public/folia-lyrics.js', 'public/open-source.html',
   'scripts/build-folia.mjs', 'scripts/package-archive.mjs', 'scripts/package-source.mjs',
   'vendor/folia/TONGPIN-UPSTREAM.json', 'vendor/folia/index.html', 'vendor/folia/cadenza-word-bounds.patch',
@@ -27,7 +58,7 @@ const tracked = await readFile(join(root, manifestName), 'utf8').then(JSON.parse
   if (error.code !== 'ENOENT') throw error;
   return execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean);
 });
-const excluded = /(?:^|\/)(?:\.local|\.git|node_modules|__pycache__|credentials?|secrets?|music-accounts)(?:\/|$)|\.(?:pem|key|p12|pfx|jks|keystore|sqlite[\w-]*|db|log|apk|m4a|mp3|ogg|wav|flac|mp4|webm)(?:$|\/)/i;
+const excluded = /(?:^|\/)(?:\.local|\.git|node_modules|__pycache__|credentials?|secrets?|music-accounts)(?:\/|$)|\.(?:pem|key|p8|p12|pfx|jks|keystore|sqlite[\w-]*|db|log|apk|m4a|mp3|ogg|wav|flac|mp4|webm)(?:$|\/)/i;
 const sensitiveContents = /-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----|\bgh[pousr]_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{36,}|\bsk-[A-Za-z0-9_-]{30,}/;
 const sourcePaths = [...new Set([...tracked, ...addedSources])].sort();
 const archiveBase = 'listentogether-source';
@@ -38,8 +69,10 @@ try {
   for (const path of sourcePaths) {
     if (excluded.test(path) || /(^|\/)\.env(?:\.|$)/.test(path) || path.startsWith('public/folia/')
       || path === 'public/listentogether-source.tar.gz' || path.startsWith('.openai/')) continue;
-    const input = resolve(root, path);
-    const expected = join(rootPath, path);
+    if (path.startsWith('tools/kugou-cloud/') && !cloudTools.includes(path)) continue;
+    const notice = bodianNotices.get(path);
+    const input = notice ? join(root, 'node_modules', notice) : resolve(root, path);
+    const expected = notice ? join(modulesPath, notice) : join(rootPath, path);
     if (!input.startsWith(`${resolve(root)}${sep}`) || path.split('/').some(part => !part || part === '.' || part === '..')) {
       throw new Error(`Refusing invalid source path: ${path}`);
     }

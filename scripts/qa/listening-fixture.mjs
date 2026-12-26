@@ -54,6 +54,17 @@ export async function testAudio(seconds, mode) {
   } finally { await rm(dir, { recursive: true, force: true }); }
 }
 
+// WebKit probes the media with byte ranges before reporting its duration.
+export async function fulfillAudio(route, wave, contentType = 'audio/wav') {
+  const range = /^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range || '');
+  const offset = Number(range?.[1] || 0);
+  const end = range?.[2] ? Math.min(wave.length - 1, Number(range[2])) : wave.length - 1;
+  if (offset > end) return route.fulfill({ status: 416 });
+  await route.fulfill({ status: range ? 206 : 200, contentType, body: wave.subarray(offset, end + 1),
+    headers: { 'access-control-allow-origin': '*', 'accept-ranges': 'bytes', 'content-length': String(end + 1 - offset),
+      ...(range ? { 'content-range': `bytes ${offset}-${end}/${wave.length}` } : {}) } });
+}
+
 export async function fixture({ source, duration = 220, count = 20, dbPath = ':memory:', port = 0, platform = 'bilibili', encoding,
   resolveFault, streamFault, requestHook, onDiagnostics, loadBilibiliLink, homeCharts = async () => [] } = {}) {
   const root = resolve(source || '.');
@@ -80,6 +91,7 @@ export async function fixture({ source, duration = 220, count = 20, dbPath = ':m
   const handler = createHandler({
     requireAccountPassword: true, fetchArtwork: artwork,
     loadBilibiliLink,
+    loadBilibiliTrack: async sourceId => tracks.find(track => track.sourceId === sourceId),
     homeCharts, homeDaily: async () => ({ status: 'ready', tracks: [] }),
     similarTracks: async () => [], fetchLyrics: async () => ({ lrc: '[00:00]连续播放验证' }),
     searchTracks: async () => ({ tracks, platforms: [{ platform, state: 'ok', total: tracks.length }] }),
@@ -130,7 +142,7 @@ export async function fixture({ source, duration = 220, count = 20, dbPath = ':m
   });
   const origin = 'http://127.0.0.1:' + (await app.listen()).port;
   const password = randomUUID();
-  async function open(browser, name, material, { register = true, viewport, ...options } = {}) {
+  async function open(browser, name, material, { register = true, viewport, keepReport = false, ...options } = {}) {
     const context = await browser.newContext({ viewport: viewport || { width: 390, height: 814 }, ...options });
     const page = await context.newPage();
     page.setDefaultTimeout(12000);
@@ -139,14 +151,8 @@ export async function fixture({ source, duration = 220, count = 20, dbPath = ':m
       // Exercise the ordinary HTTPS preloader without contacting a provider.
       await context.route(url => url.origin === 'https://audio.example.invalid', async route => {
         const index = Number(new URL(route.request().url()).pathname.split('/')[1]);
-        const wave = createWave(duration, [220, 262, 330, 392][index % 4]);
-        const range = /^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range || '');
-        const offset = Number(range?.[1] || 0);
-        const end = range?.[2] ? Math.min(wave.length - 1, Number(range[2])) : wave.length - 1;
-        if (offset > end) return route.fulfill({ status: 416 });
-        await route.fulfill({ status: range ? 206 : 200, contentType: 'audio/wav', body: wave.subarray(offset, end + 1),
-          headers: { 'access-control-allow-origin': '*', 'accept-ranges': 'bytes', 'content-length': String(end + 1 - offset),
-            ...(range ? { 'content-range': `bytes ${offset}-${end}/${wave.length}` } : {}) } });
+        const wave = encoding?.tones?.[index % 4] ?? encoding?.bytes ?? createWave(duration, [220, 262, 330, 392][index % 4]);
+        await fulfillAudio(route, wave, encoding?.mime);
       });
     }
     await page.addInitScript(theme => {
@@ -171,6 +177,11 @@ export async function fixture({ source, duration = 220, count = 20, dbPath = ':m
       await page.locator('#login-form button[type=submit]').click();
     }
     await page.waitForFunction(() => window.listeningQA?.().audio?.audio && document.querySelector('body.session-active'));
+    const report = page.locator('dialog.update-report[open]');
+    if (!keepReport && await report.isVisible()) {
+      await report.locator('footer button').click();
+      await report.waitFor({ state: 'hidden' });
+    }
     if (material === 'glass') await page.waitForFunction(() => document.documentElement.hasAttribute('data-tongpin-glass'));
     return page;
   }
@@ -181,6 +192,7 @@ export async function joinPair(host, guest) {
   const code = randomUUID().slice(0, 12);
   for (const [page, action] of [[host, 'create'], [guest, 'join']]) {
     await page.locator('.ms-tabs [data-ms-tab="room"]').click();
+    await page.locator(`[data-ms-action="lobby-${action}"]`).click();
     const form = page.locator(`[data-listening-room-form="${action}"]`);
     if (action === 'create') await form.locator('[name="name"]').fill('连续播放测试');
     await form.locator('[name=code]').fill(code);

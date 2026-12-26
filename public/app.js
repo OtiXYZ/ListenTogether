@@ -1,3 +1,5 @@
+import { openKugouLibrary } from './kugou-library.js';
+import { catalogSource, catalogTrackLabel, kugouLinkHash } from './catalog-sources.js';
 import { isRandomRoom, roomRequestIds, roomTrackAdded, roomCanAdvance, roomPlaybackSettings } from './room-playback.js';
 import { BilibiliLibrary } from './bilibili-library.js';
 import { readRoomInvite, inviteLink, inviteAppIntent } from './room-invite.js';
@@ -8,11 +10,13 @@ import { ANDROID_DOWNLOAD_URL, MobileShell, TONGPIN_VERSION, settingsSwitch } fr
 import { clearSlide, dismissDialog, openSlidingDialog } from './dialog-slide.js';
 import { attachRoomSearchSheet } from './room-search-sheet.js';
 import { renderPlaylistImportStatus } from './playlist-import-status.js';
-import { playlistDuplicateCandidates } from './playlist-organization.js';
+import { MAX_IMPORT_TRACKS, playlistDuplicateCandidates } from './playlist-organization.js';
 import { mountPlaylistOrganizer, playlistOrganizerMarkup } from './playlist-organizer.js';
 import { LyricsPage } from './lyrics-page.js';
 import { createPlaybackSettingsScreen } from './playback-effects.js';
 import { PlatformAuth } from './platform-auth.js';
+import { createAppleMusic } from './apple-music.js';
+import { showUpdateReport } from './update-report.js';
 import { queueWelcomeGuide, consumeWelcomeGuide, showWelcomeGuide } from './welcome-guide.js';
 import { hasPlaybackFailure, protectPlaybackToggle, roomPreparationLabel, toggleRoomPlayback } from './playback-actions.js';
 import { androidTransportStatus, WebMediaSession } from './media-session.js';
@@ -21,13 +25,14 @@ import { neteaseArtworkPath as trackArtworkPath } from './track-artwork.js';
 import { trackVipBadge } from './vip-badges.js';
 import { ensureUsageConsent, hasAcceptedUsage, showUsageConsent, revokeUsageConsent, watchUsageConsent } from './usage-consent.js';
 import { appearanceChange, appearanceRetry, canUseAppearanceOptions, initializeTheme, selectedAppearance, setAppearance, setTheme, themes } from './theme.js';
-import { homeMusicSections } from './listening-home.js';
+import { homeMusicSections, roomSharingNotice } from './listening-home.js';
+import { RecentListening } from './recent-listening.js';
 import { applyHomeCoverContrast, applyHomeFeaturePalette, refreshHomeCoverContrast } from './home-cover-contrast.js';
-import { MusicPagePanel } from './music-page-ui.js';
+import { MusicPagePanel, kugouTypes, kugouDiscoveryRows } from './music-page-ui.js';
 import { SoloRadio } from './solo-radio.js';
 import { RoomRecapsPanel } from './room-recaps-ui.js';
 import { RoomPlaylistsPanel } from './room-playlists-ui.js';
-import { groupSongVersions, sameRecording } from './song-versions.js';
+import { availableAlternatives, groupSongVersions, sameRecording, soloKugouLookup } from './song-versions.js';
 import { discoveryFeedback } from './discovery-feedback.js';
 
 initializeTheme();
@@ -66,10 +71,10 @@ const playbackSettingsScreen = createPlaybackSettingsScreen(document.querySelect
 });
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const brand='<span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>';
-const platformName = platform => ({ netease: '网易云音乐', qq: 'QQ 音乐', bilibili: 'B 站' })[platform] || '平台音源';
-const platformShortName = platform => ({ netease: '网易云', qq: 'QQ', bilibili: 'B 站' })[platform] || '平台音源';
-const platformMark = platform => ({ netease: '云', qq: 'Q', bilibili: 'B' })[platform] || '♪';
-const badge=p=>`<span class="platform-badge ${{ netease: 'netease', qq: 'qq', bilibili: 'bilibili' }[p] || ''}" title="${platformName(p)}" aria-label="来自${platformName(p)}"><i aria-hidden="true">${platformMark(p)}</i>${platformShortName(p)}</span>`;
+const platformName = platform => catalogSource(platform)?.name || ({ netease: '网易云音乐', qq: 'QQ 音乐', bilibili: 'B 站', apple: 'Apple Music' })[platform] || '平台音源';
+const platformShortName = platform => ({ kugou: '酷狗', bodian: '波点', netease: '网易云', qq: 'QQ', bilibili: 'B 站', apple: 'Apple Music' })[platform] || '平台音源';
+const platformMark = platform => ({ kugou: 'K', bodian: '波', netease: '云', qq: 'Q', bilibili: 'B', apple: '♫' })[platform] || '♪';
+const badge=p=>`<span class="platform-badge ${{ kugou: 'kugou', bodian: 'bodian', netease: 'netease', qq: 'qq', bilibili: 'bilibili', apple: 'apple' }[p] || ''}" title="${platformName(p)}" aria-label="来自${platformName(p)}"><i aria-hidden="true">${platformMark(p)}</i>${platformShortName(p)}</span>`;
 const safeImage=url=>{const fallback=appPath('assets/favicon.svg');if(!url)return fallback;try{const source=String(url).startsWith('/assets/')?appPath(url):url;const u=new URL(source,appURL(''));return u.protocol==='https:'||u.origin===location.origin?esc(u.href):fallback;}catch{return fallback;}};
 const $=s=>document.querySelector(s);
 const trackById=id=>CATALOG.find(t=>t.id===id)||starterTracks.find(t=>t.id===id)||forYouTracks?.find(t=>t.id===id)||discovery.tracks.find(t=>t.id===id)||homeMusicTrack(id);
@@ -80,10 +85,12 @@ let audioStatus={state:'idle',kind:null},lastError='',lastErrorAt=0;
 const busy=new Set();
 const sourceSharingPlatforms = [['netease', '网易云'], ['qq', 'QQ 音乐'], ['bilibili', 'B 站']];
 let mobileShell=null,platformAuth=null,bilibiliLibrary=null;
+let appleMusic = null;
 let returningToLogin=false;
 let passwordAuth=false;
 let previewPasswordEntry = false;
 let starterTracks=[], soloPlayIntent=null, pendingSoloSelection=null, roomInvite=null;
+let recentListening;
 const inviteCacheKey = 'tongpin.room-invite';
 let pendingRoomInvite = readRoomInvite(new URL(location.href));
 let inviteDialog = null;
@@ -132,7 +139,7 @@ const lyricsPage=new LyricsPage({
   onLocalRoomPause:()=>toggleLocalRoomPause().catch(report),
   onMusicPage:view=>{ if (state?.current) musicPage.open(store, { view, trackId: state.current.id }); },
   onSleepTimer:openSleepTimer,
-  onVersions:()=>openSongVersions(state?.current, { replace: true }),
+  onVersions:()=>inSharedRoom() ? openAppleRoomSources() : openSongVersions(state?.current, { replace: true }),
   onQuality:openQuality,
   onAccounts:openMusicAccounts,
   playbackPath:path=>store?.playbackPath(path) || path,
@@ -147,9 +154,11 @@ protectPlaybackToggle(lyricsPage.dialog.querySelector('.lp-play'), () => !lyrics
 const inSharedRoom=()=>state?.playbackScope==='room';
 const roomRecapsPanel = new RoomRecapsPanel({ escape: esc, closeIcon: icon('close') });
 const roomPlaylistsPanel = new RoomPlaylistsPanel({ escape: esc,
+  getStorefront: () => appleMusic?.storefront,
   renderClose: () => `<button class="icon-button" data-room-list="close" aria-label="关闭">${icon('close')}</button>`,
 });
 const musicPage = new MusicPagePanel({ escape: esc, playPage: (pageId, id) => playSoloTrack(id, null, pageId),
+  onCatalogVersions: track => openSongVersions(track, { fromPage: true }),
   renderClose: () => `<button class="icon-button" data-music-page="close" aria-label="关闭">${icon('close')}</button>`,
 });
 const soloRadio = new SoloRadio({
@@ -418,7 +427,7 @@ function refreshSourceSharing() {
 }
 
 function accountInviteText() {
-  if (!pendingRoomInvite?.code) return '';
+  if (!pendingRoomInvite || pendingRoomInvite.invalid) return '';
   return pendingRoomInvite.name ? '登录后即可加入「' + pendingRoomInvite.name + '」。' : '登录后即可加入邀请的房间。';
 }
 
@@ -596,6 +605,8 @@ async function returnToLogin() {
   unsubscribe=null;
   audio?.destroy();
   audio=null;
+  appleMusic?.destroy();
+  appleMusic = null;
   clearAndroidMediaState();
   clearWebMediaState();
   store?.clearLocalRoomPause();
@@ -643,6 +654,7 @@ async function startSession(){
   }
   soloRadio.reset();
   store=client;state=store.getState();audioStatus={state:'idle',kind:null};starterTracks=[];soloPlayIntent=null;
+  recentListening=new RecentListening(state);
   resetDiscovery(state.user.username);
   homeMusic={ feeds:{}, version:0 };
   roomInvite=savedRoomInvite(state.user.username);
@@ -661,7 +673,22 @@ async function startSession(){
   });
   refreshSleepTimer(sleepTimer.getState());
   $('#app').replaceChildren();
+  appleMusic = createAppleMusic({
+    getToken: () => startupRequest('/api/apple-music/token', {}, 8000),
+  });
+  appleMusic.subscribe(() => {
+    if (client !== store) return;
+    refreshAppleRoomSources();
+    if (searchSession?.scope !== 'global') return;
+    renderSearchControls();
+    if (['all', 'apple'].includes(searchSession.platform)) queueSongSearch(true);
+  });
+  if (appleMusic.hasSavedConnection) void appleMusic.prepare().catch(() => {
+    // The account panel can retry without delaying the rest of the library.
+  });
   platformAuth=new PlatformAuth({
+    onKugouLibrary:openMyKugou,
+    appleMusic,
     onConnected:platform=>musicAccountChanged(platform,true),
     onDisconnected:platform=>musicAccountChanged(platform,false),
     onRecommendationAuthorization:qqHomeAuthorizationChanged,
@@ -670,6 +697,7 @@ async function startSession(){
   document.body.classList.add('session-active','responsive-listening-ui');
   mountMobileShell();
   audio=new AudioPlayer(store,{
+    appleMusic,
     resolvePublicAudioURL: androidShell ? window.TongpinResolveNetEasePublicAudio : null,
     onStatus:status=>{audioStatus=status;renderPlayback();maybeStartSoloTrack();void loadDiscoveries();},
     onError:report,onBlocked:error=>notify(error?.code==='OUTPUT_INTERRUPTED'?error.message:'浏览器需要你点一下播放，才能开始收听。'),
@@ -678,7 +706,9 @@ async function startSession(){
   audio.audio.id='client-audio';audio.audio.hidden=true;$('#app').append(audio.audio);
   unsubscribe=store.subscribe(render);render(state);
   showPendingRoomInvite();
-  if (consumeWelcomeGuide(state.user.username)) {
+  const newcomer = consumeWelcomeGuide(state.user.username);
+  showUpdateReport(state, icon, { newcomer });
+  if (newcomer) {
     // Let new listeners respond to a shared room link before choosing a music provider.
     const welcome = () => {
       if (store === client && !usageExiting && !document.querySelector('dialog[open]')) showWelcomeGuide(platformAuth);
@@ -694,7 +724,7 @@ async function startSession(){
   }
 }
 function openInviteInAppButton() {
-  if (!pendingRoomInvite?.code || androidShell || !/Android/i.test(navigator.userAgent)) return '';
+  if (!pendingRoomInvite || pendingRoomInvite.invalid || androidShell || !/Android/i.test(navigator.userAgent)) return '';
   if (!['otisuki.xyz', 'music-direct.otisuki.xyz', 'music.otisuki.xyz'].includes(location.hostname)) return '';
   return `<a class="button outline" href="${esc(inviteAppIntent(pendingRoomInvite))}">用安卓应用打开</a>`;
 }
@@ -706,7 +736,8 @@ function finishRoomInvite() {
     nativeInviteSequence = null;
   }
   const url = new URL(location.href);
-  if (new URLSearchParams(url.hash.slice(1)).has('code')) url.hash = '';
+  const fragment = new URLSearchParams(url.hash.slice(1));
+  if (fragment.has('code') || fragment.has('room')) url.hash = '';
   for (const key of ['code', 'room', 'name']) url.searchParams.delete(key);
   history.replaceState(history.state, '', url);
 }
@@ -742,6 +773,7 @@ function showPendingRoomInvite() {
     : currentRoom.id === invite.id ? joiningMessage : '加入后将离开当前房间。';
   dialog.innerHTML = `<header class="dialog-header"><h2 id="invite-heading">${invite.invalid ? '这份房间邀请无效' : esc(heading)}</h2></header>
     <div class="dialog-body"><p data-invite-description>${invite.invalid ? '请让朋友重新复制房间邀请。' : membershipNotice}</p>
+    ${invite.invalid ? '' : `<p>${roomSharingNotice}</p>`}
     <p role="alert" class="form-error"></p><div class="settings-actions"><button type="button" class="button outline" data-dismiss>关闭</button>
     ${invite.invalid ? '' : openInviteInAppButton() + '<button type="button" class="button primary" data-join>加入房间</button>'}</div></div>`;
   if (!invite.invalid && !currentRoom) {
@@ -812,6 +844,7 @@ function refreshCompanionViews() {
 function refreshLyricsPage() {
   lyricsPage.update({
     track:state.current,
+    kugouDiscovery:state.kugouDiscovery,
     scopeVersion:state.scopeVersion,
     user:state.user,
     userColor:state.members.find(member=>member.id===state.user.username)?.color,
@@ -1004,6 +1037,10 @@ function maybeStartSoloTrack() {
 
 async function playSoloTrack(id, playlistId=null, pageId=null) {
   if(inSharedRoom() || state?.scopeChanging || !state?.connected) return false;
+  if (id?.startsWith('apple:') && !appleMusic?.isAuthorized) {
+    await platformAuth?.open({ preferredPlatform: 'apple' });
+    return false;
+  }
   const client=store;
   const intent={client,id,scopeVersion:state.scopeVersion,selected:false};
   // Selection changes server state, so don't race writes. Supersede pending
@@ -1031,6 +1068,7 @@ async function playSoloTrack(id, playlistId=null, pageId=null) {
     } else if(state.currentId!==id) await client.selectSoloTrack(id);
     if(client!==store || soloPlayIntent!==intent || state?.scopeVersion!==intent.scopeVersion
       || state.currentId!==intent.id || state.soloNeedsTakeover || inSharedRoom()) return false;
+    recentListening.select(state,playlistId,pageId);
     intent.selected=true;
     maybeStartSoloTrack();
     return true;
@@ -1046,7 +1084,7 @@ async function enterTogether(action, code) {
   cancelSearch();
   await action();
   if(state?.joinedRoom?.id) {
-    rememberRoomInvite({ id:state.joinedRoom.id, code:code.trim() });
+    rememberRoomInvite(code ? { id:state.joinedRoom.id, code:code.trim() } : null);
     mobileShell?.update(state,audioStatus);
   }
 }
@@ -1060,7 +1098,7 @@ const canCopyInvite=snapshot=>Boolean(snapshot?.joinedRoom?.id);
 
 async function copyVerifiedInvite(invite, name, verificationDialog) {
   const url = inviteLink(appURL(''), { ...invite, name });
-  const text = `来同频一起听「${name}」\n${url}\n房间口令：${invite.code}`;
+  const text = `来同频一起听「${name}」\n${url}` + (invite.code ? `\n房间口令：${invite.code}` : '');
   try {
     await navigator.clipboard.writeText(text);
     if (verificationDialog?.open) await dismissDialog(verificationDialog);
@@ -1083,6 +1121,7 @@ async function copyVerifiedInvite(invite, name, verificationDialog) {
 function copyRoomInvite() {
   const id = state?.joinedRoom?.id;
   if (!id) return;
+  if (state.joinedRoom.requiresCode === false) return copyVerifiedInvite({ id }, state.roomName);
   if (roomInvite?.id === id) return copyVerifiedInvite(roomInvite, state.roomName);
   const scope = state.scopeVersion;
   const client = store;
@@ -1311,9 +1350,11 @@ function mountMobileShell() {
     getHomeMusic:()=>homeMusic,
     onHomeMusicLoad:loadHomeMusic,
     getContinuation:continuation,
+    getRecentListening:snapshot=>recentListening.feature(snapshot,trackById),
     getTrackArtwork:neteaseArtworkPath,
     onPlaySolo:playSoloTrack,
     onPlayCollection:(playlistId,trackId)=>playSoloTrack(trackId,playlistId),
+    onCatalogVersions:id=>openSongVersions(currentPlaylist()?.tracks.find(track => track.id === id) || trackById(id)),
     onPlayNext:playNextSolo,
     onPlaybackOrder:change=>store.setSoloPlaybackOrder(change),
     onSoloAutoplay:enabled=>store.setSoloAutoplay(enabled),
@@ -1332,7 +1373,8 @@ function mountMobileShell() {
     onAddRoomHistory:addRoomHistoryTrack,
     loadRoomSuggestions:signal=>store.roomSuggestions(signal),
     onAddRoomSuggestion:(id,suggestionId)=>store.addRoomSuggestion(id,suggestionId),
-    onRoomJoin:code=>enterTogether(()=>store.joinRoom(code),code),
+    loadRoomLobby:signal=>store.roomLobby(signal),
+    onRoomJoin:(code,id)=>enterTogether(()=>store.joinRoom(code,id),code),
     onRoomCreate:details=>enterTogether(()=>store.createRoom(details),details.code),
     onRoomLeave:leaveTogether,
     canCopyInvite,
@@ -1365,6 +1407,7 @@ function mountMobileShell() {
     onSourceSharingRender: updateSourceSharingPanel,
     onQuality:openQuality,
     onGuide:()=>showWelcomeGuide(platformAuth),
+    onUpdateReport:()=>showUpdateReport(state, icon, { review: true }),
     onTheme:openThemePicker,
     onPlaybackPage:playbackSettingsScreen.open,
     onDefaultVolume:value=>store.setDefaultVolume(value),
@@ -1397,8 +1440,11 @@ function renderPlaylistImports(panel){
 }
 function renderPlayback() {
   if (!state?.user) return;
+  if (recentListening.username!==state.user.username) recentListening=new RecentListening(state);
+  recentListening.observe(state,audioStatus);
   document.body.classList.toggle('is-playing', audioStatus.currentId===state.currentId && audioStatus.state==='playing');
   refreshQualityDialog();
+  refreshAppleRoomSources();
   refreshCompanionViews();
   updateAndroidMediaState();
   updateWebMediaState();
@@ -1444,36 +1490,95 @@ function openDialog(id, content, { slide = false, prepare } = {}) {
   return dialog;
 }
 const dialogHeader=(id,title)=>`<div class="dialog-header"><h2 id="${id}-title">${title}</h2><button class="icon-button" data-action="close-dialog" aria-label="关闭">${icon('close')}</button></div>`;
-function openSongVersions(track, { replace = false, candidates = [] } = {}) {
-  if (!track || !store || !state?.connected) return;
+function openAppleRoomSources() {
+  if (!inSharedRoom() || state.current?.platform !== 'apple' || !audio) return;
+  const track = state.current;
+  const choices = [
+    ['auto', '自动 · 最佳音源', '优先使用 Apple Music，否则选音质最高的完整版本'],
+    ['netease', '网易云音乐', '优先使用网易云的同一录音'],
+    ['qq', 'QQ 音乐', '优先使用 QQ 音乐的同一录音'],
+  ];
+  openDialog('versions', `${dialogHeader('versions', '本机音源')}
+    <div class="dialog-body" data-apple-track="${esc(track.id)}" data-scope="${state.scopeVersion}">
+      <p>${esc(track.title)} · ${esc(track.artist)}</p>
+      <p class="dialog-note" id="apple-source-status" role="status"></p>
+      <div class="apple-source-list" role="group" aria-label="本机音源">
+        ${choices.map(([id, name, detail]) => `<button type="button" data-action="apple-room-source" data-id="${id}">
+          <span><strong>${name}</strong><small>${detail}</small></span>${icon('check')}</button>`).join('')}
+      </div>
+      <p class="dialog-note">选择只对本机这首歌生效，切换后跟随房间进度。首选平台无法完整播放时，会尝试其他可用音源。</p>
+      <button type="button" class="button outline" data-action="apple-connect">登录 Apple Music</button>
+    </div>`, { slide: 'up' });
+  refreshAppleRoomSources();
+}
+
+function refreshAppleRoomSources() {
+  const panel = $('#versions-dialog[open] [data-apple-track]');
+  if (!panel) return;
+  if (!inSharedRoom() || panel.dataset.scope !== String(state.scopeVersion) || panel.dataset.appleTrack !== state.currentId) {
+    panel.closest('dialog').close();
+    return;
+  }
+  if (audioStatus.currentId !== state.currentId) return;
+  const { sourceChoice, resolvedPlatform, sourceReason } = audioStatus;
+  const quality = formatAudioQuality(audioStatus);
+  const description = resolvedPlatform === 'apple' ? 'Apple Music · 本机播放'
+    : [sourceReason || '正在匹配同一录音…', quality].filter(Boolean).join(' · ');
+  const message = audioStatus.state === 'error' ? audioStatus.message : description;
+  const status = panel.querySelector('#apple-source-status');
+  if (status.textContent !== message) status.textContent = message;
+  for (const button of panel.querySelectorAll('[data-action="apple-room-source"]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.id === sourceChoice));
+    button.disabled = !state.connected || state.scopeChanging;
+  }
+  const login = panel.querySelector('[data-action="apple-connect"]');
+  if (login) login.hidden = Boolean(appleMusic?.isAuthorized);
+}
+
+async function chooseAppleRoomSource(button) {
+  const panel = button.closest('[data-apple-track]');
+  if (panel?.dataset.appleTrack !== state.currentId || panel.dataset.scope !== String(state.scopeVersion)) return;
+  await audio?.chooseAppleRoomSource(button.dataset.id);
+}
+
+function openSongVersions(track, { replace = false, candidates = [], fromPage = false } = {}) {
+  if (!track || !store || !state?.connected || state.scopeChanging) return;
   if (replace && (inSharedRoom() || state.soloNeedsTakeover)) {
     notify(state.soloNeedsTakeover ? '请先在本机选择歌曲。' : '切换音源可在独听中使用。');
     return;
   }
   versionSession?.controller.abort();
-  const session = { track, replace, candidates, client: store, scope: state.scopeVersion,
-    search: replace ? null : searchSession, queryVersion: searchSession?.version,
+  const search = replace || fromPage ? null : searchSession;
+  const lookup = !replace && !search?.addToPlaylist && soloKugouLookup(track, state);
+  const session = { track, replace, candidates, fromPage, lookup, client: store, scope: state.scopeVersion,
+    search, queryVersion: search?.version,
     playbackVersion: state.playbackVersion, controller: new AbortController(), options: [] };
   versionSession = session;
-  const dialog = openDialog('versions', `${dialogHeader('versions', replace ? '切换音源' : '选择歌曲来源')}
+  const dialog = openDialog('versions', `${dialogHeader('versions', replace ? '切换音源' : lookup ? '查找可播放的同版本' : '选择歌曲来源')}
     <div class="dialog-body"><p>${esc(track.title)} · ${esc(track.artist)}</p>
-    <p class="dialog-note" id="version-status" role="status">正在检查可播状态与音质…</p>
+    <p class="dialog-note" id="version-status" role="status">${lookup ? '酷狗仅提供曲目信息，正在查找其他来源…' : '正在检查可播状态与音质…'}</p>
     <div id="version-options"></div></div>`, { slide: 'up' });
   const active = () => versionSession === session && store === session.client && dialog.open;
   const quality = audio?.getStatus().effectiveQuality || 'auto';
   void session.client.songVersions(track.id, { quality, candidates, signal: session.controller.signal }).then(options => {
     if (!active()) return;
+    if (lookup) options = availableAlternatives(track, options);
     session.options = options;
-    dialog.querySelector('#version-status').textContent = replace && options.length === 1
+    const fromCatalog = Boolean(catalogSource(track.platform));
+    dialog.querySelector('#version-status').textContent = fromCatalog && !replace
+      ? options.some(option => option.availability === 'available')
+        ? '按歌名、歌手、版本和时长匹配。选中后使用对应平台的录音。'
+        : '暂时没有找到可完整播放的同版本。可以返回打开原曲页。'
+      : replace && options.length === 1
       ? '暂时没找到与当前录音匹配的其他来源。' : '音质以平台本次返回为准。';
     dialog.querySelector('#version-options').innerHTML = options.map(option => {
       const current = replace && option.id === track.id;
       const available = option.availability === 'available';
       const label = available ? formatAudioQuality({ quality: option.quality }) || '完整音源'
         : option.availability === 'unavailable' ? '暂不可完整播放' : '音质与可播状态待确认';
-      const action = current ? '当前来源' : replace ? '切换' : inSharedRoom() ? '点这首' : available ? '播放' : '尝试播放';
+      const action = current ? '当前来源' : replace ? '切换' : session.search?.addToPlaylist ? '加入歌单' : inSharedRoom() ? '点这首' : available ? '播放' : '尝试播放';
       return `<div class="search-result"><div class="queue-track-info"><strong>${badge(option.platform)}</strong><small>${esc(label)}</small></div>
-        <button class="button outline" type="button" data-action="version-choose" data-id="${esc(option.id)}" ${current || (replace && !available) || option.availability === 'unavailable' ? 'disabled' : ''}>${action}</button></div>`;
+        <button class="button outline" type="button" data-action="version-choose" data-id="${esc(option.id)}" ${current || ((replace || fromCatalog) && !available) || option.availability === 'unavailable' ? 'disabled' : ''}>${action}</button></div>`;
     }).join('');
   }, error => {
     if (!active() || error.name === 'AbortError') return;
@@ -1487,7 +1592,8 @@ async function chooseSongVersion(button) {
   const dialog = button.closest('dialog');
   if (!session || !session.options.some(option => option.id === button.dataset.id)) return;
   const message = dialog.querySelector('#version-status');
-  if (session.client !== store || session.scope !== state.scopeVersion || (session.replace &&
+  if (session.client !== store || session.scope !== state.scopeVersion || state.scopeChanging
+    || (session.lookup && !soloKugouLookup(session.track, state)) || (session.replace &&
     (state.currentId !== session.track.id || state.playbackVersion !== session.playbackVersion))) {
     message.textContent = '当前播放已更新，请返回后重新选择。';
     return;
@@ -1496,6 +1602,12 @@ async function chooseSongVersion(button) {
   const buttons = [...dialog.querySelectorAll('[data-action="version-choose"]:enabled')];
   buttons.forEach(option => { option.disabled = true; });
   try {
+    if (session.search?.addToPlaylist) {
+      if (!activeSearch(session.search) || session.search.version !== session.queryVersion) return;
+      await addSearchResultToPlaylist(button.dataset.id);
+      if (versionSession === session && dialog.open) await dismissDialog(dialog);
+      return;
+    }
     if (session.replace) await session.client.replaceSoloSource(button.dataset.id, audio?.getStatus().effectiveQuality || 'auto');
     else if (inSharedRoom()) await session.client.addTrack(button.dataset.id);
     else if (!await playSoloTrack(button.dataset.id)) return;
@@ -1515,10 +1627,23 @@ $('#versions-dialog')?.addEventListener('close', () => {
   versionSession = null;
 });
 
-function openImport(){openDialog('import',`${dialogHeader('import','把你的歌单带过来')}<form class="dialog-body" id="import-form"><p>粘贴网易云或 QQ 音乐的公开歌单链接。提交后可以关闭页面，导入结果会保存在「我的歌单」。</p><div class="import-platforms">${badge('netease')}${badge('qq')}</div><label class="form-label" for="playlist-url">歌单链接</label><input class="text-input" id="playlist-url" name="url" type="text" inputmode="url" placeholder="粘贴歌单链接或分享文字…" maxlength="3000" required/>
+function openMyKugou() {
+  const client = store;
+  if (!client) return;
+  closeDialogs();
+  return openKugouLibrary({
+    request: (path, options) => client._request(path, options, 60000),
+    refresh: () => store === client && client.refreshLibrary(),
+    connect: () => platformAuth?.open({ preferredPlatform: 'kugou' }),
+    openDialog, dialogHeader, closeDialog: dismissDialog, notify, esc, icon,
+  });
+}
+function openImport(){openDialog('import',`${dialogHeader('import','把你的歌单带过来')}<form class="dialog-body" id="import-form"><p>粘贴网易云、QQ 音乐或酷狗音乐的公开歌单链接。提交后可以关闭页面，导入结果会保存在「我的歌单」。</p><div class="import-platforms">${badge('netease')}${badge('qq')}${badge('kugou')}</div>
+  ${state?.kugouDiscovery ? '<button class="button secondary wide" type="button" data-action="kugou-library">从我的酷狗导入</button>' : ''}
+  <label class="form-label" for="playlist-url">歌单链接或平台 ID</label><input class="text-input" id="playlist-url" name="url" type="text" inputmode="url" placeholder="粘贴分享文字或输入 kugou:歌单ID" maxlength="3000" required/>
   <label class="playlist-import-option"><input type="checkbox" name="refreshOnOpen" aria-describedby="import-refresh-help"> <span>打开时更新</span></label>
   <p class="playlist-import-help" id="import-refresh-help">每次打开时读取原歌单。导入的歌单在同频为只读。</p>
-  <p class="form-error" id="import-error" role="alert"></p><button type="submit" class="button primary wide" id="import-submit">${icon('import')}导入我的歌单</button><p class="dialog-note">QQ 音乐每单最多导入 2,000 首，网易云最多 500 首。</p></form>`, { slide: 'up' });$('#playlist-url').focus();}
+  <p class="form-error" id="import-error" role="alert"></p><button type="submit" class="button primary wide" id="import-submit">${icon('import')}导入我的歌单</button><p class="dialog-note">每张歌单最多导入 ${MAX_IMPORT_TRACKS.toLocaleString('zh-CN')} 首。酷狗部分歌曲仅保留曲目信息，可在歌单中找同版。</p></form>`, { slide: 'up' });$('#playlist-url').focus();}
 function openCreatePlaylist({ title = '新建歌单', name = '', count, source } = {}) {
   closeDialogs();
   const dialog = openDialog('info', `${dialogHeader('info', title)}
@@ -1594,6 +1719,10 @@ function localSearchTracks(session){
   return [...new Map(own.map(track=>[track.id,track])).values()];
 }
 function searchScopeName(session){return session.playlistId&&!session.addToPlaylist?`歌单《${session.playlistName}》`:'我的音乐';}
+function kugouSearchType(session) {
+  return session.scope === 'global' && session.platform === 'kugou' && state.kugouDiscovery && !session.addToPlaylist
+    ? session.kugouType || 'song' : null;
+}
 function renderSearchControls(){
   const session=searchSession;if(!session||!activeSearch(session))return;
   for(const button of document.querySelectorAll('.search-scope-tabs [data-action="search-scope"]')){const active=button.dataset.scope===session.scope;button.setAttribute('aria-selected',String(active));button.tabIndex=active?0:-1;button.classList.toggle('active',active);}
@@ -1605,11 +1734,29 @@ function renderSearchControls(){
   const global=session.scope==='global';
   $('#search-platforms').hidden=!global;
   const searchInPlaylist=session.playlistId&&!session.addToPlaylist;
-  $('#song-search').placeholder=global?'搜索网易云、QQ 的歌曲或歌手…':searchInPlaylist?'搜索这张歌单里的歌曲…':'搜索我的歌单、收藏和最近播放…';
-  $('#song-search').setAttribute('aria-label',global?'全平台搜索歌曲':searchInPlaylist?'搜索当前歌单':'搜索我的音乐');
-  $('#search-scope-description').textContent=session.addToPlaylist
-    ? global ? `从网易云和 QQ 音乐搜索，加入《${session.playlistName}》。` : '从我的音乐中选择歌曲加入这张歌单。'
-    : global?'搜索网易云音乐和 QQ 音乐的歌曲。':session.playlistId?`仅搜索${searchScopeName(session)}，不会查询平台曲库。`:'仅搜索已导入歌单、收藏和最近播放。';
+  const catalog = catalogSource(session.platform);
+  const type = kugouSearchType(session);
+  $('#kugou-types').hidden = !type;
+  $('#song-search-form').hidden = type === 'charts';
+  for (const button of document.querySelectorAll('#kugou-types button')) {
+    const selected = button.dataset.kind === type;
+    button.setAttribute('aria-pressed', String(selected));
+    button.classList.toggle('active', selected);
+  }
+  const field = $('#song-search');
+  const allowLink = state.kugouDiscovery && global && ['all', 'kugou'].includes(session.platform) && (!type || type === 'song');
+  field.maxLength = allowLink ? 1000 : 80;
+  field.placeholder = type && type !== 'song' ? `搜索酷狗${kugouTypes[type]}…` : allowLink ? '搜索歌曲或粘贴酷狗单曲链接…'
+    : global ? '搜索歌名、歌手或专辑…' : searchInPlaylist ? '搜索这张歌单里的歌曲…' : '搜索我的歌单、收藏和最近播放…';
+  field.setAttribute('aria-label', type ? `搜索酷狗${kugouTypes[type]}` : global ? '全平台搜索歌曲' : searchInPlaylist ? '搜索当前歌单' : '搜索我的音乐');
+  $('#search-scope-description').textContent = global && catalog
+    ? type && type !== 'song' ? type === 'playlist' ? '可将公开歌单导入「我的音乐」。' : `查看酷狗${kugouTypes[type]}和收录歌曲。`
+      : session.platform === 'kugou' ? '选择「酷狗点播」可直接播放，完整播放权限以酷狗返回为准。'
+      : `${catalog.name}提供曲目信息，站内音频来自授权曲库。`
+    : session.addToPlaylist
+      ? global ? `搜索歌曲，加入《${session.playlistName}》。` : '从我的音乐中选择歌曲加入这张歌单。'
+      : global ? (session.platform === 'all' ? `综合搜索查询网易云、QQ 音乐${state.kugouDiscovery ? '、酷狗' : ''}和已连接的 Apple Music。` : `搜索${platformName(session.platform)}曲库。`)
+      : session.playlistId ? `仅搜索${searchScopeName(session)}，不会查询平台曲库。` : '仅搜索已导入歌单、收藏和最近播放。';
   $('#search-panel').setAttribute('aria-labelledby',global?'search-scope-global':'search-scope-local');
 }
 // While another song is queued, an unreleased pointer or Space key still
@@ -1637,32 +1784,52 @@ function renderSearchResults(){
   if(session.scope==='local'){const words=session.query.trim().toLocaleLowerCase();const matches=localSearchTracks(session).filter(t=>`${t.title} ${t.artist} ${t.album}`.toLocaleLowerCase().includes(words));localTotal=matches.length;results=matches.slice(0,80);}
   const playlistTrackIds=session.addToPlaylist ? state.playlists.find(playlist=>playlist.id===session.playlistId)?.tracks.map(t=>t.id) : undefined;
   const alreadyAdded=new Set(playlistTrackIds);
-  const signature=JSON.stringify([session.scope,session.query,session.platform,session.phase,session.error,session.platforms,results,playlistTrackIds,session.playlistFeedback,session.queueError,state.currentId,state.queue,state.roomPlayback,state.connected,state.playbackScope,localTotal]);
+  const signature=JSON.stringify([session.scope,session.query,session.platform,session.kugouType,session.phase,session.error,session.platforms,results,playlistTrackIds,session.playlistFeedback,session.queueError,state.currentId,state.queue,state.roomPlayback,state.connected,state.playbackScope,localTotal]);
   if(signature===session.renderKey)return;session.renderKey=signature;
   const focusedResult=document.activeElement?.closest('#search-results button');
   const global=session.scope==='global',loading=global&&['waiting','loading'].includes(session.phase);
   const resultList = $('#search-results');
+  const type = kugouSearchType(session);
+  if (type && (type !== 'song' || (!session.query.trim() && session.phase !== 'idle'))) {
+    const kind = type === 'song' ? 'hot' : type;
+    const name = kind === 'hot' ? '热搜' : kugouTypes[kind];
+    const empty = session.phase === 'idle' ? `输入${name}名称开始搜索。`
+      : loading ? `正在读取酷狗${name}…` : `暂时没有找到匹配的${name}。`;
+    $('#search-results-label').textContent = `酷狗${name}${results.length ? ' · ' + results.length : ''}`;
+    $('#search-feedback').textContent = session.error;
+    resultList.setAttribute('aria-busy', String(loading));
+    resultList.innerHTML = session.error ? '<button class="button outline" data-action="search-retry">重新加载</button>'
+      : results.length ? kugouDiscoveryRows(kind, results, esc) : `<div class="empty-state">${empty}</div>`;
+    session.renderedRows = null;
+    return;
+  }
   const groupable = global && session.platform === 'all' && !session.addToPlaylist;
   const groups = groupable ? groupSongVersions(results) : results.map(track => [track]);
-  const rows = groups.flatMap(group => new Set(group.map(track => track.platform)).size > 1 ? [group] : group.map(track => [track]));
+  const rows = groups.flatMap(group => new Set(group.map(track => track.platform)).size > 1
+    ? [group.slice().sort((a, b) => Number(Boolean(a.catalogOnly)) - Number(Boolean(b.catalogOnly)))] : group.map(track => [track]));
   session.versions = new Map(rows.filter(group => group.length > 1).map(group => [group[0].id, group.map(track => track.id)]));
   resultList.setAttribute('aria-busy',String(loading));
   const countLabel = rows.length < results.length
     ? `${rows.length} 首（合并前 ${results.length} 条）`
     : `${rows.length} 首结果`;
   $('#search-results-label').textContent = global
-    ? `${session.platform === 'all' ? '全平台' : platformName(session.platform)} · ${countLabel}`
+    ? `${session.platform === 'all' ? '综合' : platformName(session.platform)} · ${countLabel}`
     : `${searchScopeName(session)} · ${localTotal} 首${localTotal > 80 ? '，显示前 80 首' : ''}`;
   const failures=session.platforms.filter(p=>p.state==='error');
   const feedback = session.queueError || session.playlistFeedback || session.error;
   const searchFeedback = loading ? '正在搜索歌曲…'
     : global && failures.length ? `${failures.map(p => platformName(p.platform)).join('、')}暂时无法搜索${results.length ? '，以下显示已返回的结果。' : '，请稍后重试。'}`
+    : global && rows.length && catalogSource(session.platform)
+      ? results.some(track => track.catalogOrigin === 'kugou') ? '点播时会核对整曲权限，受限版本可用「找同版」。'
+      : results.some(track => track.catalogOrigin === 'kugou-cloud') ? '标有「酷狗云盘」的歌曲来自站点共享的上传文件。'
+      : results.some(track => !track.catalogOnly) ? '标有「授权曲库」的歌曲可在同频播放。' : '未匹配到授权音频，可打开原曲页或查找同版本。'
     : global && rows.length && session.phase === 'ready' && !session.roomSheet ? `已找到 ${rows.length} 首歌曲${session.addToPlaylist ? '。' : '，完整播放与音质以平台权限为准。'}` : '';
   $('#search-feedback').textContent = feedback || searchFeedback;
   let empty='';
   if(loading)empty='<div class="empty-state search-loading">正在查询平台曲库…</div>';
-  else if(global&&session.error)empty='<div class="empty-state">这次搜索没有完成。<button class="button outline" data-action="search-retry">重新搜索</button></div>';
-  else if(global&&session.phase==='idle')empty='<div class="empty-state">输入歌名或歌手，搜索网易云和 QQ 音乐。<br>也可以按 Enter 立即搜索。</div>';
+  else if(global&&(session.error||(!results.length&&failures.length)))empty='<div class="empty-state">这次搜索没有完成。<button class="button outline" data-action="search-retry">重新搜索</button></div>';
+  else if(global&&session.phase==='locked')empty='<div class="empty-state">登录 Apple Music，用自己的订阅播放整首歌曲。<br><button type="button" class="button outline" data-action="apple-connect">登录 Apple Music</button></div>';
+  else if(global&&session.phase==='idle')empty='<div class="empty-state">输入歌名或歌手开始搜索。<br>也可以按 Enter 立即搜索。</div>';
   else if(!results.length)empty=`<div class="empty-state">${global?'没有找到匹配的歌曲，试试歌名或歌手。':session.query?'没有匹配的歌曲。':'这里还没有歌曲。'}${!global?'<button class="button outline" data-action="search-scope" data-scope="global">去全平台搜索</button>':''}</div>`;
   const markup = empty ? [] : rows.map(([t, ...versions]) => {
     const current=state.currentId===t.id,queued=roomRequestIds(state).includes(t.id);
@@ -1677,7 +1844,21 @@ function renderSearchResults(){
     const saveToPlaylist = solo ? `<button class="button outline" type="button" data-action="save-solo-track" data-id="${esc(t.id)}"
       title="存到歌单" aria-label="存到歌单：${esc(t.title)}" ${state.connected?'':'disabled'}>${icon('saveTrack')}</button>` : '';
     const sources = versions.length ? `<button type="button" class="button outline version-source-link" data-action="search-versions" data-id="${esc(t.id)}">${new Set([t, ...versions].map(track => track.platform)).size} 个来源</button>` : '';
-    return `<div class="search-result"><div class="queue-track"><img class="queue-cover" data-artwork-track="${esc(t.id)}" src="${safeImage(t.cover || neteaseArtworkPath(t.id))}" alt="" width="40" height="40" loading="lazy" referrerpolicy="no-referrer"/><div class="queue-track-info"><strong><span class="song-name">${esc(t.title)}</span>${badge(t.platform)}${trackVipBadge(global ? t : trackById(t.id) || t)}</strong><small>${esc(t.artist)} · ${formatTime(t.duration)}</small>${t.album?`<span class="search-result-album">${esc(t.album)}</span>`:''}${sources}</div></div><div class="solo-search-actions"${solo?' data-solo-search':''}>${solo?`<button class="button outline" type="button" data-action="solo-play" data-id="${esc(t.id)}" aria-label="播放：${esc(t.title)}" ${state.connected?'':'disabled'}>${icon('play')}</button>`:''}${playNext}${saveToPlaylist}<button class="button outline" data-action="${session.addToPlaylist?'playlist-add-track':'add'}" data-id="${esc(t.id)}" aria-label="将${esc(t.title)}（${platformName(t.platform)}）加入${destination}" title="${label}" ${disabled?'disabled':''}>${icon(added?'check':'plus')}<span>${label}</span></button></div></div>`;
+    const catalog = catalogSource(t.platform);
+    const catalogLabel = catalog ? ` · ${catalogTrackLabel(t) || catalog.name}` : '';
+    const lookup = solo && soloKugouLookup(t, state);
+    const summary = `<img class="queue-cover" data-artwork-track="${esc(t.id)}" src="${safeImage(t.cover || neteaseArtworkPath(t.id))}" alt="" width="40" height="40" loading="lazy" referrerpolicy="no-referrer"/><span class="queue-track-info"><strong><span class="song-name">${esc(t.title)}</span>${badge(t.platform)}${trackVipBadge(global ? t : trackById(t.id) || t)}</strong><small>${esc(t.artist)} · ${formatTime(t.duration)}${catalog && !t.catalogOnly ? catalogLabel : ''}</small>${t.album?`<span class="search-result-album">${esc(t.album)}</span>`:''}${lookup ? '' : sources}</span>`;
+    const info = lookup
+      ? `<button type="button" class="queue-track catalog-find" data-action="search-versions" data-id="${esc(t.id)}" aria-haspopup="dialog" aria-label="查找${esc(t.title)}的同版本" ${state.connected?'':'disabled'}>${summary}<span class="button outline">找同版</span></button>`
+      : `<div class="queue-track">${summary}</div>`;
+    if (catalog && t.catalogOnly) {
+      return `<div class="search-result catalog-result">${info}
+        <div class="catalog-actions">
+          <a class="button outline" href="${esc(catalog.link(t.sourceId))}" target="_blank" rel="noopener noreferrer" aria-label="在${catalog.name}打开${esc(t.title)}">原曲页 ↗</a>
+          ${lookup ? '' : `<button class="button outline" type="button" data-action="search-versions" data-id="${esc(t.id)}" aria-label="查找${esc(t.title)}的同版本" ${state.connected?'':'disabled'}>找同版</button>`}
+        </div></div>`;
+    }
+    return `<div class="search-result">${info}<div class="solo-search-actions"${solo?' data-solo-search':''}>${solo?`<button class="button outline" type="button" data-action="solo-play" data-id="${esc(t.id)}" aria-label="播放：${esc(t.title)}" ${state.connected?'':'disabled'}>${icon('play')}</button>`:''}${playNext}${saveToPlaylist}<button class="button outline" data-action="${session.addToPlaylist?'playlist-add-track':'add'}" data-id="${esc(t.id)}" aria-label="将${esc(t.title)}（${platformName(t.platform)}）加入${destination}" title="${label}" ${disabled?'disabled':''}>${icon(added?'check':'plus')}<span>${label}</span></button></div></div>`;
   });
   updateSearchRows(session, resultList, empty, markup);
   if (focusedResult && !focusedResult.isConnected) {
@@ -1691,16 +1872,48 @@ function queueSongSearch(immediate=false){
   const version=cancelSongSearchRequest(session);
   if (session.roomSheet) $('#search-results').scrollTop = 0;
   session.query=$('#song-search').value;session.error='';session.queueError='';session.playlistFeedback='';session.platforms=[];session.results=[];
+  $('#kugou-hints').replaceChildren();
   if(session.scope==='local'){session.phase='ready';renderSearchResults();return;}
+  if (session.platform === 'apple' && !appleMusic?.isAuthorized && !inSharedRoom()) {
+    session.phase = 'locked';
+    renderSearchResults();
+    return;
+  }
   const query=session.query.trim();
-  if(!query){session.phase='idle';renderSearchResults();return;}
-  if([...query].length>80){session.phase='error';session.error='搜索内容最多 80 个字。';renderSearchResults();return;}
+  const type = kugouSearchType(session);
+  const discovery = type === 'song' ? (!query && 'hot') : type;
+  const hash = state.kugouDiscovery && ['all', 'kugou'].includes(session.platform) && kugouLinkHash(query);
+  if (!query && !['hot', 'charts'].includes(discovery)) {session.phase='idle';renderSearchResults();return;}
+  if (state.kugouDiscovery && discovery !== 'charts' && /https?:\/\/(?:[\w-]+\.)?kugou\.com\//i.test(query) && (!hash || discovery)) {
+    session.phase = 'error';
+    session.error = '单曲请在「综合」或酷狗「歌曲」中粘贴含 hash 的链接，也可直接搜索歌名。歌单链接请在「我的音乐」中导入。';
+    renderSearchResults();
+    return;
+  }
+  if (discovery !== 'charts' && [...query].length > 80 && !(hash && !discovery)) {session.phase='error';session.error='搜索内容最多 80 个字。';renderSearchResults();return;}
   session.phase='waiting';renderSearchResults();
   const run=async()=>{
     if(!activeSearch(session)||version!==session.version)return;
     session.controller=new AbortController();session.phase='loading';renderSearchResults();
     try{
-      const result=await session.store.searchTracks(query,{platform:session.platform,signal:session.controller.signal});
+      const signal = session.controller.signal;
+      if (discovery) {
+        const { items } = await session.store.kugouDiscovery({ type: discovery, q: query }, { signal });
+        if (!activeSearch(session) || version !== session.version) return;
+        session.results = items;
+        session.phase = 'ready';
+        return;
+      }
+      if (type === 'song' && !hash && !/https?:\/\//i.test(query)) {
+        void session.store.kugouDiscovery({ type: 'suggest', q: query }, { signal }).then(({ items }) => {
+          if (!activeSearch(session) || version !== session.version) return;
+          $('#kugou-hints').innerHTML = kugouDiscoveryRows('suggest', items.filter(item => item.title !== query), esc);
+        }).catch(() => {}); // Suggestions never block the song results.
+      }
+      const result=await session.store.searchTracks(query,{
+        platform:session.platform, signal:session.controller.signal,
+        storefront: appleMusic?.isAuthorized ? appleMusic.storefront : undefined,
+      });
       if(!activeSearch(session)||version!==session.version)return;
       session.results=Array.isArray(result.tracks)?result.tracks:[];session.platforms=Array.isArray(result.platforms)?result.platforms:[];session.phase='ready';
     }catch(error){
@@ -1758,10 +1971,17 @@ function openSearch(context){
           <label class="search-field">${icon('search')}<input id="song-search" type="search" maxlength="80" autocomplete="off" enterkeyhint="search" aria-describedby="search-scope-description"/><button type="submit" class="search-submit" aria-label="开始搜索">搜索</button></label>
         </form>
         <div id="search-platforms" class="search-platforms" role="group" aria-label="音乐平台">
-          <button type="button" data-action="search-platform" data-platform="all">全部</button>
+          <button type="button" data-action="search-platform" data-platform="all">综合</button>
           <button type="button" data-action="search-platform" data-platform="netease">网易云</button>
           <button type="button" data-action="search-platform" data-platform="qq">QQ 音乐</button>
+          <button type="button" data-action="search-platform" data-platform="kugou">酷狗</button>
+          <button type="button" data-action="search-platform" data-platform="bodian">波点</button>
+          <button type="button" data-action="search-platform" data-platform="apple">Apple Music</button>
         </div>
+        <div id="kugou-types" class="search-platforms" role="group" aria-label="酷狗搜索分类" hidden>
+          ${Object.entries(kugouTypes).map(([kind, label]) => `<button type="button" data-action="kugou-type" data-kind="${kind}">${label}</button>`).join('')}
+        </div>
+        <div id="kugou-hints"></div>
         <div id="search-results-label" class="search-label"></div>
         <p id="search-feedback" class="search-feedback" role="status" aria-live="polite"></p>
         <div id="search-results" class="search-results" aria-busy="false"></div>
@@ -1826,12 +2046,12 @@ function openSettings() {
     <p class="form-error" id="settings-error" role="alert"></p><div class="settings-actions"><button type="submit" class="button primary">保存设置 ${icon('check')}</button></div>
   </form>`, { slide: true });
 }
-function openInfo(){openDialog('info',`${dialogHeader('info','播放与音源说明')}<div class="dialog-body"><p>网易云和 QQ 音乐由浏览器直接播放，B 站音轨通过同频的登录会话转送。</p><div class="info-list"><div class="info-line">${icon('check')}你的歌单与收藏，按用户名保存</div><div class="info-line">${icon('check')}一起听时共享房间的播放进度和待播列表</div><div class="info-line">${icon('check')}超过在线人数一半，即可切歌</div><div class="info-line">${icon('sparkles')}点开封面，切换沉浸歌词</div></div><p class="dialog-note">公开音源可能受平台权限、版权或地区影响。可在音乐账号中扫码连接；实际音质以平台返回为准。</p><button class="button outline wide" style="margin-top:18px" data-action="music-accounts">音乐账号</button><button class="button primary wide" style="margin-top:22px" data-action="close-dialog">回到音乐里 ${icon('arrow')}</button></div>`, { slide: true });}
+function openInfo(){openDialog('info',`${dialogHeader('info','播放与音源说明')}<div class="dialog-body"><p>网易云和 QQ 音乐由浏览器直接播放，B 站音轨通过同频的登录会话转送。酷狗点播由设备直连酷狗，房间里每位听众单独获取播放权限。酷狗云盘和授权曲库只播放站点已共享的文件。</p><div class="info-list"><div class="info-line">${icon('check')}你的歌单与收藏，按用户名保存</div><div class="info-line">${icon('check')}一起听时共享房间的播放进度和待播列表</div><div class="info-line">${icon('check')}超过在线人数一半，即可切歌</div><div class="info-line">${icon('sparkles')}点开封面，切换沉浸歌词</div></div><p class="dialog-note">公开音源可能受平台权限、版权或地区影响。可在音乐账号中扫码连接；实际音质以平台返回为准。</p><button class="button outline wide" style="margin-top:18px" data-action="music-accounts">音乐账号</button><button class="button primary wide" style="margin-top:22px" data-action="close-dialog">回到音乐里 ${icon('arrow')}</button></div>`, { slide: true });}
 async function openMusicAccounts() {
   if (!state?.user || !platformAuth) return;
   const auth = platformAuth;
   await Promise.all([...document.querySelectorAll('dialog[open]:not(.platform-auth-dialog):not(.ms-profile-dialog)')].map(dismissDialog));
-  if (auth === platformAuth) auth.open();
+  if (auth === platformAuth) auth.open({ preferredPlatform: state?.current?.platform === 'apple' ? 'apple' : undefined });
 }
 function refreshQualityDialog(dialog = $('#info-dialog[open]')) {
   const select = dialog?.querySelector('#device-quality-select');
@@ -1847,9 +2067,12 @@ function refreshQualityDialog(dialog = $('#info-dialog[open]')) {
   updateAudioQualitySelect(select, audioStatus);
   const loading = audioStatus.state === 'loading';
   const current = dialog.querySelector('#device-quality-current');
-  const actual = formatAudioQuality(audioStatus) || (loading ? '正在获取音源…' : '播放后显示');
+  const directApple = audioStatus.source === 'apple-music';
+  const actual = directApple ? 'Apple Music · 由平台管理音质'
+    : formatAudioQuality(audioStatus) || (loading ? '正在获取音源…' : '播放后显示');
   const reason = dialog.querySelector('#device-quality-reason');
-  const explanation = audioQualityExplanation(audioStatus, { includeActual: false });
+  const explanation = directApple ? '本机音质偏好用于其他支持选择音质的平台。'
+    : [audioStatus.sourceReason, audioQualityExplanation(audioStatus, { includeActual: false })].filter(Boolean).join(' ');
   if (current.textContent !== actual) current.textContent = actual;
   if (reason.textContent !== explanation) reason.textContent = explanation;
   reason.hidden = !explanation;
@@ -1970,6 +2193,7 @@ function openQuality() {
 }
 async function changeAudioQuality(value){try{await audio?.setQualityPreference(value);}catch(error){report(error);}finally{refreshQualityDialog();}}
 async function musicAccountChanged(platform, connected) {
+  if (platform === 'kugou') await store?.refreshLibrary().catch(report);
   notify(`${platformName(platform)}${connected ? '已连接' : '已断开连接'}`);
   if (platform==='netease' || platform==='qq') {
     const id=`${platform}-daily`;
@@ -1978,7 +2202,8 @@ async function musicAccountChanged(platform, connected) {
     void loadHomeMusic(id);
   }
   if (state?.sourceSharing) void store?.refresh();
-  if (state?.current?.platform === platform) await audio?.reloadSource?.();
+  if (state?.current?.platform === platform || (inSharedRoom() && state.current?.platform === 'apple'
+    && audioStatus.resolvedPlatform !== 'apple' && ['qq', 'netease'].includes(platform))) await audio?.reloadSource?.();
 }
 function openLogoutConfirmation(error = '') {
   openDialog('info', `${dialogHeader('info', '退出登录？')}
@@ -2011,6 +2236,7 @@ async function logoutSession(dialog) {
   if (client === store) {
     client.clearPlaybackFeedback();
     client.clearLocalRoomPause();
+    void appleMusic?.unauthorize().catch(() => {});
     await returnToLogin();
   }
 }
@@ -2028,6 +2254,8 @@ function stopForUsageExit(){
   unsubscribe = null;
   audio?.destroy();
   audio = null;
+  appleMusic?.destroy();
+  appleMusic = null;
   store?.clearPlaybackFeedback();
   store?.clearLocalRoomPause();
   connectingClient?.clearPlaybackFeedback();
@@ -2127,6 +2355,7 @@ document.addEventListener('click',async event=>{
   // A → B → A is an intentional return to A, not a repeated tap on A.
   const reselect = action === 'solo-play' && soloPlayIntent && soloPlayIntent.id !== id;
   if(busy.has(key) && !reselect)return;
+  if(action==='kugou-library'){void openMyKugou();return;}
   if(action==='bug-feedback'){void submitPlaybackFeedback(button);return;}
   if(action==='feedback-location'){openFeedbackLocation();return;}
   if(action==='usage'){closeDialogs();await showUsageConsent({review:true});return;}
@@ -2168,10 +2397,47 @@ document.addEventListener('click',async event=>{
   if(action==='bilibili-link'){openBilibiliTool('link');return;}
   if(action==='bilibili-preview'){openBilibiliTool('preview',id);return;}
   if(action==='search-scope'){changeSearchScope(button.dataset.scope);return;}
-  if(action==='search-platform'){if(searchSession&&['all','netease','qq'].includes(button.dataset.platform)&&searchSession.platform!==button.dataset.platform){searchSession.platform=button.dataset.platform;renderSearchControls();queueSongSearch(true);}return;}
+  if(action==='apple-connect'){await platformAuth?.open({preferredPlatform:'apple'});return;}
+  if(action==='apple-room-source'){await chooseAppleRoomSource(button);return;}
+  if(action==='search-platform'){
+    if(searchSession&&['kugou','bodian','all','netease','qq','apple'].includes(button.dataset.platform)&&searchSession.platform!==button.dataset.platform){
+      searchSession.platform=button.dataset.platform;
+      searchSession.kugouType='song';
+      renderSearchControls();
+      queueSongSearch(true);
+    }
+    return;
+  }
+  if (action === 'kugou-type' && searchSession && kugouSearchType(searchSession)) {
+    const type = button.dataset.kind;
+    if (!Object.hasOwn(kugouTypes, type) || type === kugouSearchType(searchSession)) return;
+    searchSession.kugouType = type;
+    renderSearchControls();
+    queueSongSearch(true);
+    return;
+  }
+  if (action === 'kugou-keyword' && searchSession && kugouSearchType(searchSession) === 'song') {
+    $('#song-search').value = button.dataset.keyword;
+    queueSongSearch(true);
+    return;
+  }
+  if (action === 'kugou-open' && searchSession && kugouSearchType(searchSession)) {
+    const type = kugouSearchType(searchSession);
+    const item = searchSession.results.find(result => result.id === button.dataset.id);
+    if (!item || type === 'song') return;
+    if (type === 'playlist') {
+      openImport();
+      $('#playlist-url').value = 'kugou:' + item.id;
+    } else {
+      musicPage.open(store, { view: type === 'charts' ? 'chart' : type, platform: 'kugou', catalogId: item.id });
+    }
+    return;
+  }
   if(action==='search-retry'){queueSongSearch(true);return;}
   if(action==='search-versions'){
-    const song = searchSession?.results.find(track => track.id === button.dataset.id);
+    if (!searchSession || !activeSearch(searchSession)) return;
+    const results = searchSession.scope === 'local' ? localSearchTracks(searchSession) : searchSession.results;
+    const song = results.find(track => track.id === button.dataset.id);
     if (song) openSongVersions(song, { candidates: searchSession.versions?.get(song.id) || [] });
     return;
   }

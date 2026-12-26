@@ -2,6 +2,7 @@
 :root,
 [data-theme-swatch] {
   color-scheme: light;
+  --theme-on-accent: #fff;
   --theme-warning-bg: #f6ece1;
   --theme-warning-line: #e9d8c7;
   --theme-warning-ink: #805431;
@@ -29,7 +30,6 @@
   --theme-subtle: #5e7060;
   --theme-accent: #3f654a;
   --theme-accent-hover: #31553c;
-  --theme-on-accent: #fff;
   --theme-hero: #e4efe4;
   --theme-hero-end: #f1f6ef;
   --theme-art: #cbded0;

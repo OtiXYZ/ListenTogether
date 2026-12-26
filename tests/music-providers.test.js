@@ -39,6 +39,8 @@ test('normalizes both NetEase schemas and QQ schemas into namespaced tracks', ()
   const net = normalizeNetEaseTrack({ id: 123, name: '歌', dt: 226000, ar: [{ name: '甲' }], al: { name: '专辑', picUrl: 'http://p1.music.126.net/cover.jpg' } });
   assert.equal(net.id, 'netease:123');
   assert.equal(net.duration, 226);
+  assert.equal(normalizeNetEaseTrack({ id: 1330348068, dt: 325868 }).duration, 325.868);
+  assert.equal(normalizeNetEaseTrack({ id: 1330348068, dt: 0, duration: 325868 }).duration, 325.868);
   assert.equal(net.cover, 'https://p1.music.126.net/cover.jpg');
   assert.equal(normalizeNetEaseTrack({ id: 124, duration: 210000, artists: [{ name: '乙' }], album: { name: '旧版专辑' } }).artist, '乙');
   const qq = normalizeQQTrack({ songmid: qqMid, songname: '歌曲', interval: 160, singer: [{ name: '丙' }], albummid: '000CP9uT2Atfeu' });
@@ -90,6 +92,74 @@ test('imports NetEase public metadata and reports an honestly incomplete result'
   assert.equal(result.tracks[1].id, 'netease:2');
   assert.deepEqual(result.tracks.map(track => track.vip), [true, false]);
   assert.ok(result.notes.length);
+});
+
+const neteaseIds = count => Array.from({ length: count }, (_, index) => ({ id: 9000000 - index }));
+const detailIds = url => JSON.parse(new URL(url).searchParams.get('c')).map(row => Number(row.id));
+
+test('imports 2,000 NetEase tracks in playlist order when only ten are embedded', async () => {
+  const trackIds = neteaseIds(2_000);
+  const requested = [];
+  let active = 0, peak = 0;
+  const playlist = { trackIds, tracks: trackIds.slice(0, 10), trackCount: trackIds.length };
+  const result = await importPlaylist('netease:123', { fetchImpl: async url => {
+    if (url.includes('/playlist/')) return json({ code: 200, playlist });
+    const ids = detailIds(url);
+    requested.push(ids);
+    peak = Math.max(peak, ++active);
+    await Promise.resolve();
+    active--;
+    return json({ code: 200, songs: ids.map(id => ({ id })).reverse() });
+  } });
+  assert.ok(peak > 1 && peak <= 3);
+  assert.ok(requested.every(batch => batch.length <= 100));
+  assert.deepEqual(requested.flat(), trackIds.slice(10).map(track => track.id));
+  assert.deepEqual(result.tracks.map(track => track.sourceId), trackIds.map(track => String(track.id)));
+  assert.equal(result.total, 2_000);
+  assert.equal(result.partial, false);
+  assert.deepEqual(result.notes, []);
+});
+
+test('bounds NetEase detail requests and reports the full total even without a track count', async () => {
+  const trackIds = neteaseIds(2_001);
+  for (const playlist of [{ trackIds, tracks: trackIds.slice(0, 500) }, { tracks: trackIds }]) {
+    const requested = [];
+    const result = await importPlaylist('netease:123', { fetchImpl: async url => {
+      if (url.includes('/playlist/')) return json({ code: 200, playlist });
+      const ids = detailIds(url);
+      requested.push(...ids);
+      return json({ code: 200, songs: ids.map(id => ({ id })) });
+    } });
+    assert.deepEqual(requested, trackIds.slice(playlist.tracks.length, 2_000).map(track => track.id));
+    assert.equal(result.tracks.length, 2_000);
+    assert.equal(result.tracks.at(-1).sourceId, String(trackIds[1_999].id));
+    assert.equal(result.total, 2_001);
+    assert.equal(result.partial, true);
+    assert.match(result.notes[0], /2000.*2001.*最多导入 2000/);
+  }
+});
+
+test('a failed NetEase batch retains the ordered prefix and cancellation never saves a partial import', async () => {
+  const trackIds = neteaseIds(1_000);
+  const playlist = { trackIds, tracks: trackIds.slice(0, 500) };
+  const controller = new AbortController();
+  const fetchImpl = async url => {
+    if (url.includes('/playlist/')) return json({ code: 200, playlist });
+    const ids = detailIds(url);
+    if (ids[0] === trackIds[600].id) {
+      if (cancel) controller.abort();
+      return new Response(null, { status: 503 });
+    }
+    return json({ code: 200, songs: ids.map(id => ({ id })) });
+  };
+  let cancel = false;
+  const options = { signal: controller.signal, fetchImpl };
+  const result = await importPlaylist('netease:123', options);
+  assert.deepEqual(result.tracks.map(track => track.sourceId), trackIds.slice(0, 600).map(track => String(track.id)));
+  assert.equal(result.total, 1_000);
+  assert.equal(result.partial, true);
+  cancel = true;
+  await assert.rejects(() => importPlaylist('netease:123', options), error => error.code === 'REQUEST_ABORTED');
 });
 
 const qqSongs = count => Array.from({ length: count }, (_, index) => ({

@@ -22,20 +22,6 @@ func nativeRecommendationReason(_ item: [String: Any]) -> String? {
     }
 }
 
-func nativeRoomInviteText(roomId: String, name: String, code: String) -> String {
-    var params = URLComponents()
-    params.queryItems = [URLQueryItem(name: "code", value: code), URLQueryItem(name: "room", value: roomId),
-                         URLQueryItem(name: "name", value: name)]
-    var url = URLComponents()
-    url.scheme = "https"
-    url.host = "otisuki.xyz"
-    url.path = "/music/join.html"
-    // URLSearchParams readers treat literal plus signs as spaces.
-    url.percentEncodedFragment = params.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
-    guard let link = url.url else { return "来同频一起听「\(name)」\n房间口令：\(code)" }
-    return "来同频一起听「\(name)」\n\(link.absoluteString)\n房间口令：\(code)"
-}
-
 struct NativeRoomInviteView: View {
     @ObservedObject var model: NativeAppModel
     let roomId: String

@@ -20,6 +20,49 @@ test('a shared invitation survives root, subpath, fragment, query and Android ha
   assert.equal(readRoomInvite(new URL(inviteLink('https://example.org/', literal))).code, literal.code);
 });
 
+test('open room links and Android intents carry a room ID without a code parameter', () => {
+  const open = { ...invite, code: '' };
+  const link = new URL(inviteLink('https://example.org/music/', open));
+  assert.ok(link.hash.startsWith('#room=' + open.id));
+  assert.equal(new URLSearchParams(link.hash.slice(1)).has('code'), false);
+  assert.deepEqual(readRoomInvite(link), open);
+  const android = new URL(inviteAppIntent(open));
+  assert.equal(android.searchParams.has('code'), false);
+  assert.deepEqual(readRoomInvite(android), open);
+  assert.deepEqual(readRoomInvite(new URL('https://example.org/?room=' + open.id)), { ...open, name: '' });
+});
+
+test('invalid room IDs and explicitly empty or malformed codes cannot become open invitations', () => {
+  const room = 'room=' + invite.id;
+  for (const args of ['room=', 'room=other', room + '&' + room, room + '&code=', room + '&code=abc',
+    room + '&code=valid&code=', room + '&name=a&name=b', 'room=&code=valid']) {
+    assert.deepEqual(readRoomInvite(new URL('https://example.org/#' + args)), { invalid: true });
+  }
+});
+
+test('the join page forwards open and protected invitations through the fragment and preserves errors', async t => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'location');
+  const location = { replace(href) { this.destination = new URL(href); } };
+  Object.defineProperty(globalThis, 'location', { configurable: true, value: location });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'location', original);
+    else delete globalThis.location;
+  });
+  const base = 'https://example.org/music/';
+  const open = { ...invite, code: '' };
+  for (const [href, expected] of [
+    [inviteLink(base, open), open],
+    [base + 'join.html?' + inviteParameters(invite), invite],
+    [base + 'join.html#room=' + invite.id + '&code=', { invalid: true }],
+  ]) {
+    location.href = href;
+    await import(`../public/invite-entry.js?test=${encodeURIComponent(href)}`);
+    assert.equal(location.destination.pathname, '/music/music.html');
+    assert.equal(location.destination.search, '');
+    assert.deepEqual(readRoomInvite(location.destination), expected);
+  }
+});
+
 test('query-only, missing and malformed invitations remain distinct while fragment input takes precedence', () => {
   const base = 'https://example.org/music/music.html';
   assert.equal(readRoomInvite(new URL(base + '#lyrics')), null);

@@ -190,6 +190,8 @@ struct NativeMiniPlayer: View {
         case "netease": "网易云"
         case "qq": "QQ 音乐"
         case "bilibili": "B 站"
+        case "kugou": "酷狗"
+        case "bodian": "波点"
         default: "未知音源"
         }
     }
@@ -199,6 +201,8 @@ struct NativeMiniPlayer: View {
         case "netease": Color(red: 0.64, green: 0.23, blue: 0.20)
         case "qq": Color(red: 0.26, green: 0.49, blue: 0.31)
         case "bilibili": Color(red: 0.67, green: 0.26, blue: 0.45)
+        case "kugou": Color(hex: 0x2474B9)
+        case "bodian": Color(hex: 0x187D76)
         default: playerAccent
         }
     }

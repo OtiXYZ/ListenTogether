@@ -48,7 +48,7 @@ function membership(platform, cookie) {
 }
 
 async function fixture(t, { resolveDonor, checkMembership = async (platform, cookie) => membership(platform, cookie),
-  random = () => 0.5, accountsEnabled = true, legacySharing = true, observedTrackVip } = {}) {
+  random = () => 0.5, accountsEnabled = true, legacySharing = true, observedTrackVip, observeTrack } = {}) {
   const database = new LocalD1({ dbPath: ':memory:' });
   let time = 1_800_000_000_000;
   const accounts = new Map();
@@ -73,6 +73,7 @@ async function fixture(t, { resolveDonor, checkMembership = async (platform, coo
         tracks: longerDuration ? tracks.map(track => ({ ...track, duration: 240 })) : tracks };
     },
     resolveTrack: async (track, options) => {
+      observeTrack?.(track);
       calls.push({ id: track.id, cookie: options.cookie });
       if (track.id === TRACK && observedTrackVip !== undefined) options.onTrackVip(observedTrackVip);
       if (track.platform === 'qq' && options.cookie === QQ_DONOR) return full(qqDonorUrl, time);
@@ -333,6 +334,20 @@ test('eligible donors are chosen randomly and another donor is tried after a ref
   assert.equal(result.data.shared, true);
   assert.equal(result.data.url, attempted[1] === DONOR ? donorUrl : secondDonorUrl);
   assert.deepEqual(new Set(attempted), new Set([DONOR, SECOND_DONOR]));
+});
+
+test('the current song and preloaded next song resolve with room durations despite older library copies', async t => {
+  const requested = [];
+  const f = await fixture(t, { observeTrack: track => requested.push([track.id, track.duration]) });
+  const { b } = await f.prepare({ bindDonor: false });
+  f.bind(b, OWN);
+  assert.equal((await f.post('/api/playlists/import', b, { url: 'netease:456' })).status, 200);
+  const preview = await f.request('/api/resolve?trackId=' + encodeURIComponent(TRACK) + '&quality=lossless&preview=1', b);
+  assert.equal(preview.status, 200);
+  for (const id of [TRACK, NEXT_TRACK]) assert.equal((await f.resolve(b, id)).status, 200);
+  assert.deepEqual(requested, [[TRACK, 240], [TRACK, 180], [NEXT_TRACK, 180]]);
+  const { data } = await f.request('/api/bootstrap', b);
+  assert.equal(data.playlists.flatMap(list => list.tracks).find(track => track.id === TRACK).duration, 240);
 });
 
 test('listener library metadata cannot extend the room track lifetime for sharing', async t => {

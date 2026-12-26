@@ -368,6 +368,57 @@ test('direct host configuration requires a canonical host and an exact, distinct
   }
 });
 
+test('a saved 500-track NetEase playlist expands in place on refresh and background reimport', async t => {
+  const tracks = Array.from({ length: 2_001 }, (_, index) => track(index + 1));
+  let count = 500;
+  const handler = createHandler({ importPlaylist: async () => ({
+    platform: 'netease', id: '123', title: '长歌单', tracks: tracks.slice(0, count), total: tracks.length,
+  }) });
+  const f = await fixture(t, { handler });
+  const cookie = await f.login('柠七');
+  const post = (path, data = {}) => f.request(path, { cookie, method: 'POST', data });
+  const path = '/api/playlists/import';
+  const url = 'netease:123';
+  const saved = (await post(path, { url, refreshOnOpen: true })).data.playlist;
+  assert.equal(saved.tracks.length, 500);
+  const refresh = () => post(`/api/playlists/${saved.id}/refresh`);
+  count = 600;
+  const short = await refresh();
+  assert.equal(short.data.refreshFailed, true);
+  assert.equal(short.data.playlist.tracks.length, 500);
+  count = tracks.length;
+  const updated = await refresh();
+  assert.equal(updated.data.refreshFailed, undefined);
+  assert.equal(updated.data.playlist.id, saved.id);
+  assert.equal(updated.data.playlist.total, 2_001);
+  assert.equal(updated.data.playlist.partial, true);
+  assert.equal(updated.data.playlist.tracks.length, 2_000);
+  assert.equal(updated.data.playlist.tracks[500].id, 'netease:501');
+  assert.equal(updated.data.playlist.tracks.at(-1).id, 'netease:2000');
+
+  tracks.pop();
+  const submit = await post(path, { url, background: true });
+  assert.equal(submit.status, 202);
+  let job;
+  for (let i = 0; i < 50; i++) {
+    [job] = (await f.request(path, { cookie })).data.jobs;
+    if (['succeeded', 'failed'].includes(job?.status)) break;
+    await delay(20);
+  }
+  assert.equal(job?.status, 'succeeded');
+  assert.equal(job.playlistId, saved.id);
+  assert.equal(job.imported, 2_000);
+  assert.equal(job.partial, false);
+  await f.restart();
+  count = 500;
+  assert.equal((await post(path, { url })).data.error.code, 'playlist-partial-reimport');
+  const { playlists } = (await f.request('/api/playlists', { cookie })).data;
+  assert.equal(playlists.length, 1);
+  assert.equal(playlists[0].id, saved.id);
+  assert.equal(playlists[0].refreshOnOpen, true);
+  assert.deepEqual(playlists[0].tracks.map(row => row.id), tracks.map(row => row.id));
+});
+
 test('link-only QQ import survives a restart and keeps all tracks under the renamed owner', { timeout: 8000 }, async t => {
   const started = Promise.withResolvers();
   const resumed = Promise.withResolvers();

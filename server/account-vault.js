@@ -2,11 +2,17 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { mkdirSync, chmodSync, readFileSync, writeFileSync, renameSync, statSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 
-const PLATFORM = new Set(['netease', 'qq', 'bilibili', 'qq-daily']);
+const PLATFORM = new Set(['netease', 'qq', 'bilibili', 'qq-daily', 'kugou']);
 const AAD = Buffer.from('tongpin-music-accounts:v1');
 const SESSION_AGE = 30 * 24 * 60 * 60 * 1000;
 const validOwner = owner => /^[a-f0-9]{64}$/.test(owner?.sidHash || '');
 const copy = value => value ? JSON.parse(JSON.stringify(value)) : null;
+function accountProfile(platform, profile) {
+  const nickname = typeof profile.nickname === 'string' ? profile.nickname.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 80) : '';
+  if (platform !== 'kugou') return { nickname };
+  return { nickname, ...(typeof profile.avatar === 'string' && profile.avatar.length <= 512 ? { avatar: profile.avatar } : {}),
+    ...(typeof profile.member === 'boolean' ? { member: profile.member } : {}) };
+}
 
 /** Encrypted on disk and bound to an opaque room session, never to a username. */
 export class AccountVault {
@@ -74,8 +80,17 @@ export class AccountVault {
     if (typeof cookie !== 'string' || !cookie || cookie.length > 16384 || /[\r\n\0]/.test(cookie)) throw new Error('Invalid platform session');
     const expiresAt = Math.min(Number(owner.expiresAt) || this.now() + SESSION_AGE, this.now() + SESSION_AGE);
     if (expiresAt <= this.now()) throw new Error('Expired account owner');
-    const nickname = typeof profile.nickname === 'string' ? profile.nickname.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 80) : '';
-    this._write({ ...this.entries, [id]: { cookie, nickname, connectedAt: this.now(), expiresAt } });
+    this._write({ ...this.entries, [id]: { cookie, ...accountProfile(platform, profile), connectedAt: this.now(), expiresAt } });
+  }
+
+  updateKugouProfile(owner, cookie, profile) {
+    const id = this._id(owner, 'kugou');
+    const entry = this.get(owner, 'kugou');
+    if (!entry || entry.cookie !== cookie) return;
+    const next = accountProfile('kugou', profile);
+    if (['nickname', 'avatar', 'member'].every(field => entry[field] === next[field])) return;
+    // A profile check never renews the platform authorization or room session.
+    this._write({ ...this.entries, [id]: { cookie, ...next, connectedAt: entry.connectedAt, expiresAt: entry.expiresAt } });
   }
 
   remove(owner, ...platforms) {
@@ -98,7 +113,7 @@ export class AccountVault {
   }
 
   prune() {
-    const next = Object.fromEntries(Object.entries(this.entries).filter(([id, value]) => /^[a-f0-9]{64}:(netease|qq|bilibili|qq-daily)$/.test(id) && value && value.expiresAt > this.now()));
+    const next = Object.fromEntries(Object.entries(this.entries).filter(([id, value]) => /^[a-f0-9]{64}:(netease|qq|bilibili|qq-daily|kugou)$/.test(id) && value && value.expiresAt > this.now()));
     if (Object.keys(next).length !== Object.keys(this.entries).length) this._write(next);
   }
 }

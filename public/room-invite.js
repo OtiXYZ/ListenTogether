@@ -6,18 +6,19 @@ const codePattern = /^[^\p{C}\p{Z}]{4,64}$/u;
 
 export function readRoomInvite(url) {
   const fragment = new URLSearchParams(url.hash.slice(1));
-  const params = fragment.has('code') ? fragment : url.searchParams;
-  if (!params.has('code')) return null;
-  const code = params.get('code').normalize('NFC');
+  const params = fragment.has('code') || fragment.has('room') ? fragment : url.searchParams;
+  if (!params.has('code') && !params.has('room')) return null;
+  const code = params.get('code')?.normalize('NFC') ?? '';
   const id = params.get('room') || '';
-  if (!codePattern.test(code) || (id && !roomIdPattern.test(id))
+  if ((params.has('code') && !codePattern.test(code)) || (params.has('room') && !roomIdPattern.test(id))
     || ['code', 'room', 'name'].some(key => params.getAll(key).length > 1)) return { invalid: true };
   const name = (params.get('name') || '').trim();
   return { code, id, name: [...name].length <= 24 && !/[\p{C}]/u.test(name) ? name : '' };
 }
 
 export function inviteParameters({ code, id, name }) {
-  const params = new URLSearchParams({ code });
+  const params = new URLSearchParams();
+  if (code) params.set('code', code);
   if (id) params.set('room', id);
   if (name) params.set('name', name);
   return params.toString();

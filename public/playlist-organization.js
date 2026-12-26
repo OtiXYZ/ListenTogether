@@ -1,3 +1,5 @@
+export const MAX_IMPORT_TRACKS = 2_000;
+
 function matchingMetadata(track) {
   if (!['qq', 'netease'].includes(track?.platform) || !Number.isFinite(track.duration) || track.duration <= 0) return null;
   const fields = [track.title, track.artist, track.album].map(value => typeof value === 'string'

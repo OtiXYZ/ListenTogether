@@ -15,10 +15,23 @@
 .pa-cards { display: grid; grid-template-columns: 1fr 1fr; align-items: start; gap: 15px; }
 .pa-card { padding: 20px 17px 17px; border: 1px solid var(--theme-line, #e0e5d7); border-radius: 12px; background: var(--theme-canvas, #fffef9); min-width: 0; }
 .pa-card-header { display: flex; align-items: center; gap: 11px; }
+.apple-source-list { display: grid; gap: 8px; margin: 14px 0; }
+.apple-source-list button { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 58px; text-align: left; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--theme-line); }
+.apple-source-list button[aria-pressed="true"] { color: var(--theme-accent); border-color: var(--theme-accent); background: var(--theme-tint); }
+.apple-source-list strong { font-size: 14px; font-weight: 600; }
+.apple-source-list small { display: block; margin-top: 4px; color: var(--theme-subtle); font-size: 12px; line-height: 1.5; }
+.apple-source-list svg { width: 20px; flex: none; visibility: hidden; }
+.apple-source-list [aria-pressed="true"] svg { visibility: visible; }
 .pa-platform-mark { display: flex; align-items: center; justify-content: center; flex: 0 0 37px; width: 37px; height: 37px; border-radius: 11px; background: #f3e1da; color: #c47156; font-size: 19px; font-weight: 600; }
 .pa-card-qq .pa-platform-mark { color: #729166; background: #e7edde; }
+.pa-card-kugou .pa-platform-mark { color: #1265a8; background: #deefff; }
+.pa-card-kugou .pa-account-name { display: flex; align-items: center; gap: 8px; }
+.pa-kugou-avatar { flex: none; object-fit: cover; border-radius: 50%; }
+.pa-card-apple .pa-platform-mark, .ms-source-apple i, .platform-badge.apple i { color: #b52343; background: #ffe4eb; }
+:root[data-theme="night"] :is(.pa-card-apple .pa-platform-mark, .ms-source-apple i, .platform-badge.apple i) { color: #ffc5d0; background: #512432; }
 :root[data-theme="night"] .pa-platform-mark { background: #412e29; color: #ffc1ad; }
 :root[data-theme="night"] .pa-card-qq .pa-platform-mark { background: #293b30; color: #b3ddbc; }
+:root[data-theme="night"] .pa-card-kugou .pa-platform-mark { background: #163c58; color: #a2d8ff; }
 .pa-card h3 { margin: 0; font-size: 13px; font-weight: 600; }
 .pa-connection { display: inline-block; margin-top: 5px; color: var(--theme-muted, #a2ab96); font-size: 11px; line-height: 1.5; }
 .pa-qq-recommendation-status { display: block; }

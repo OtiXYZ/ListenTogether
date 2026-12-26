@@ -3,15 +3,24 @@ import { AccountVault } from './account-vault.js';
 import { createNetEaseLogin, pollNetEaseLogin } from './netease-login.js';
 import { createNetEasePCLogin, pollNetEasePCLogin } from './netease-pc-login.js';
 import { createQQLogin, pollQQLogin } from './qq-login.js';
+import {
+  createKugouLogin, isKugouLoginURL, kugouAvatar, kugouLoginAvailable,
+  KugouLoginError, pollKugouLogin, refreshKugouLogin,
+} from './kugou-login.js';
 import { createBilibiliLogin, isBilibiliLoginURL, pollBilibiliLogin } from './bilibili.js';
 import { join } from 'node:path';
 import { NetEaseBrowserBridge } from './netease-browser-bridge.js';
 import { loadBrowserBridgeKey } from './browser-bridge-keys.js';
 import { verifyNetEasePCCookie } from './netease-pc-login.js';
 
-const PLATFORMS = ['netease', 'qq', 'bilibili'];
+const PLATFORMS = ['netease', 'qq', 'bilibili', 'kugou'];
 const POLL_INTERVAL = 2000;
 const normalizeNickname = value => typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 80) : '';
+function kugouFields(platform, profile) {
+  if (platform !== 'kugou') return {};
+  const avatar = kugouAvatar(profile?.avatar);
+  return { ...(avatar ? { avatar } : {}), ...(typeof profile?.member === 'boolean' ? { member: profile.member } : {}) };
+}
 const browserUserAgent = value => typeof value === 'string' && /^[\x20-\x7e]{1,512}$/.test(value) ? value : undefined;
 const VERIFICATION_HOSTS = new Set(['music.163.com', 'st.music.163.com', 'c.dun.163.com', 'ac.dun.163.com']);
 function verificationState(result) {
@@ -50,6 +59,7 @@ export class MusicAccountService {
   constructor({ vault, providers = {}, now = () => Date.now(), browserBridge = null }) {
     this.vault = vault; this.providers = providers; this.now = now;
     this.browserBridge = browserBridge;
+    this.kugouChecks = new Map();
     this.flows = new Map(); this.lastStarted = new Map(); this.revoked = new Map(); this.closed = false;
   }
 
@@ -63,17 +73,18 @@ export class MusicAccountService {
     for (const [id, flow] of this.flows) if (flow.expiresAt <= this.now()) this.flows.delete(id);
     for (const [id, at] of this.lastStarted) if (at + 10 * 60_000 < this.now()) this.lastStarted.delete(id);
     for (const [id, until] of this.revoked) if (until <= this.now()) this.revoked.delete(id);
+    for (const [id, check] of this.kugouChecks) if (!check.operation && check.until <= this.now()) this.kugouChecks.delete(id);
     this.vault.prune();
   }
 
   status(owner, { origin } = {}) {
     this._check(owner, 'netease');
     this._cleanup();
-    const platforms = this.supports('bilibili') ? PLATFORMS : PLATFORMS.slice(0, 2);
+    const platforms = PLATFORMS.filter(platform => ['netease', 'qq'].includes(platform) || this.supports(platform));
     return {
       accounts: Object.fromEntries(platforms.map(platform => {
         const account = this.vault.get(owner, platform);
-        return [platform, account ? { connected: true, nickname: account.nickname } : { connected: false }];
+        return [platform, account ? { connected: true, nickname: account.nickname, ...kugouFields(platform, account) } : { connected: false }];
       })),
       support: Object.fromEntries(platforms.map(platform => [platform, this.supports(platform)])),
       requiresBrowserContext: Object.fromEntries(platforms.map(platform => [platform, this.providers[platform]?.requiresBrowserContext === true])),
@@ -85,6 +96,46 @@ export class MusicAccountService {
   supports(platform) { return Boolean(this.providers[platform]); }
 
   cookie(owner, platform) { this._check(owner, platform); return this.vault.get(owner, platform)?.cookie; }
+
+  async refreshKugou(owner, { signal } = {}) {
+    this._check(owner, 'kugou');
+    const provider = this.providers.kugou;
+    if (!provider?.refresh || signal?.aborted) return;
+    const id = owner.sidHash;
+    const previous = this.kugouChecks.get(id);
+    if (previous?.operation || previous?.until > this.now()) return previous.operation;
+    const account = this.vault.get(owner, 'kugou');
+    if (!account) return;
+    const check = { until: this.now() + 30_000 };
+    this.kugouChecks.set(id, check);
+    const current = () => this.kugouChecks.get(id) === check && !signal?.aborted
+      && !(owner.expiresAt <= this.now()) && this.vault.get(owner, 'kugou')?.cookie === account.cookie;
+    check.operation = Promise.resolve().then(async () => {
+      if (!current()) return;
+      let profile;
+      try { profile = await provider.refresh(account.cookie, { signal }); }
+      catch (error) {
+        if (!current()) return;
+        if (error?.code === 'KUGOU_LOGIN_EXPIRED') {
+          this.vault.remove(owner, 'kugou');
+          this.kugouChecks.delete(id);
+          return;
+        }
+        // Keep the account on transient failures, without claiming stale VIP status.
+      }
+      if (!current()) return;
+      const fields = kugouFields('kugou', profile);
+      if (typeof fields.member === 'boolean') check.until = this.now() + 5 * 60_000;
+      this.vault.updateKugouProfile(owner, account.cookie, {
+        nickname: normalizeNickname(profile?.nickname) || account.nickname,
+        avatar: fields.avatar || account.avatar, member: fields.member,
+      });
+    }).finally(() => {
+      check.operation = null;
+      if (signal?.aborted && this.kugouChecks.get(id) === check) this.kugouChecks.delete(id);
+    });
+    return check.operation;
+  }
 
   qqDailyKey(owner) {
     this._check(owner, 'qq');
@@ -108,6 +159,7 @@ export class MusicAccountService {
 
   _publicError(error) {
     if (error instanceof MusicAccountError) return error;
+    if (error instanceof KugouLoginError) return new MusicAccountError(error.code, error.publicMessage, error.status);
     if (/^BILIBILI_LOGIN_[A-Z_]+$/.test(error?.code || '') && error?.name === 'ProviderError') {
       return new MusicAccountError(error.code, error.publicMessage, error.status);
     }
@@ -142,7 +194,9 @@ export class MusicAccountService {
       const qrImage = created.public?.qrImage;
       const expiresAt = Math.min(Number(created.public?.expiresAt) || flow.expiresAt, this.now() + 10 * 60_000);
       if (expiresAt <= this.now()) throw new Error();
-      if (qrUrl) {
+      if (platform === 'kugou') {
+        if (!isKugouLoginURL(qrUrl) || qrImage) throw new Error();
+      } else if (qrUrl) {
         const url = new URL(qrUrl);
         if (url.protocol !== 'https:' || url.username || url.password || url.port || !(platform === 'bilibili'
           ? isBilibiliLoginURL(url)
@@ -192,9 +246,11 @@ export class MusicAccountService {
         flow.publicState = result.state === 'verification_required' ? verificationState(result) : { state: result.state };
         if (result.state === 'authorized') {
           const nickname = normalizeNickname(result.profile?.nickname);
-          this.vault.set(owner, platform, result.cookie, { nickname });
+          const fields = kugouFields(platform, result.profile);
+          this.vault.set(owner, platform, result.cookie, { nickname, ...fields });
+          if (platform === 'kugou') this.kugouChecks.delete(owner.sidHash);
           flow.private = null;
-          flow.result = { state: 'authorized', ...(nickname ? { nickname } : {}) };
+          flow.result = { state: 'authorized', ...(nickname ? { nickname } : {}), ...fields };
           flow.expiresAt = this.now() + 30_000;
           return { ...flow.result };
         }
@@ -245,6 +301,7 @@ export class MusicAccountService {
 
   disconnect(owner, platform) {
     this._check(owner, platform); this._cancelPlatform(owner, platform);
+    if (platform === 'kugou') this.kugouChecks.delete(owner.sidHash);
     this.vault.remove(owner, platform);
     return { ok: true };
   }
@@ -253,9 +310,10 @@ export class MusicAccountService {
     // Cover already-authenticated requests racing a logout. Network requests
     // are bounded well below this grace period; future requests fail DB auth.
     this.revoked.set(owner.sidHash, this.now() + 10 * 60_000);
+    this.kugouChecks.delete(owner.sidHash);
     this._cancelPlatform(owner); this.vault.clearSession(owner);
   }
-  close() { this.closed = true; this.browserBridge?.close(); this.flows.clear(); this.lastStarted.clear(); this.revoked.clear(); }
+  close() { this.closed = true; this.browserBridge?.close(); this.flows.clear(); this.lastStarted.clear(); this.revoked.clear(); this.kugouChecks.clear(); }
 }
 
 export function createLocalMusicAccounts({ directory, providers, now = () => Date.now(), neteaseTransport = 'pc', browserBridgeEnabled = false, browserBridgeDirectOrigin }) {
@@ -277,5 +335,6 @@ export function createLocalMusicAccounts({ directory, providers, now = () => Dat
     netease: { ...defaultScan, webQR },
     qq: { create: createQQLogin, poll: pollQQLogin },
     bilibili: { create: createBilibiliLogin, poll: pollBilibiliLogin },
+    ...(kugouLoginAvailable() ? { kugou: { create: createKugouLogin, poll: pollKugouLogin, refresh: refreshKugouLogin } } : {}),
   } });
 }

@@ -109,11 +109,24 @@ struct MusicTrack: Identifiable, Hashable {
     let duration: Double
     let cover: String
     let platform: String
+    let catalogPage: URL?
+    let catalogPlayable: Bool
+    let catalogOnly: Bool
+    let kugouOnDemand: Bool
     let vip: Bool
     let requestedBy: String?
     let recommendationReason: String?
 
+    static func playlistTracks(_ playlist: [String: Any]) -> [MusicTrack] {
+        let importedKugou = playlist["platform"] as? String == "kugou"
+        return (playlist["tracks"] as? [Any] ?? []).compactMap { MusicTrack($0, importedKugou: importedKugou) }
+    }
+
     init?(_ value: Any?) {
+        self.init(value, importedKugou: false)
+    }
+
+    private init?(_ value: Any?, importedKugou: Bool) {
         guard let item = value as? [String: Any], let id = item["id"] as? String, !id.isEmpty else { return nil }
         self.id = id
         self.title = item["title"] as? String ?? "未命名歌曲"
@@ -123,6 +136,26 @@ struct MusicTrack: Identifiable, Hashable {
         self.duration = length.isFinite ? max(0, min(length, 86_400)) : 0
         self.cover = item["cover"] as? String ?? ""
         self.platform = item["platform"] as? String ?? id.split(separator: ":").first.map(String.init) ?? ""
+        if platform == "kugou" || platform == "bodian" {
+            let kugou = platform == "kugou"
+            let pattern = kugou ? #"\Akugou:[A-F0-9]{32}\z"# : #"\Abodian:[1-9][0-9]{0,19}\z"#
+            guard id.range(of: pattern, options: .regularExpression) != nil else { return nil }
+            let sourceID = id.dropFirst(platform.count + 1)
+            let page = kugou ? "https://www.kugou.com/song/#hash=\(sourceID)"
+                : "https://h5app.kuwo.cn/m/bodian/playMusic.html?uid=-1&musicId=\(sourceID)&opusId="
+            guard let url = URL(string: page) else { return nil }
+            self.catalogPage = url
+            // JSON numbers bridge to Bool too. Only an explicit JSON false permits queueing a search result.
+            let flag = item["catalogOnly"] as? NSNumber
+            self.catalogPlayable = flag.map { CFGetTypeID($0) == CFBooleanGetTypeID() && !$0.boolValue } ?? false
+            // Room snapshots may omit search flags. Imported Kugou rows require an explicit grant to be selectable.
+            self.catalogOnly = !catalogPlayable && (importedKugou || item["catalogOnly"] != nil)
+        } else {
+            self.catalogPage = nil
+            self.catalogPlayable = false
+            self.catalogOnly = false
+        }
+        self.kugouOnDemand = platform == "kugou" && catalogPlayable && item["catalogOrigin"] as? String == "kugou"
         self.vip = item["vip"] as? Bool ?? false
         self.requestedBy = item["requestedBy"] as? String
         self.recommendationReason = nativeRecommendationReason(item)
@@ -312,7 +345,8 @@ final class NativeAppModel: ObservableObject {
     @Published var searchText = ""
     @Published var roomCode = ""
     @Published var newRoomName = "一起听"
-    @Published var roomInviteCode: String?
+    // nil means a protected room restored without its code. Open rooms share by ID alone.
+    @Published private(set) var roomInviteCode: String?
     @Published var tab = 0
 
     let baseURL: URL
@@ -724,7 +758,10 @@ final class NativeAppModel: ObservableObject {
     private func loadActiveRoom() async {
         guard let value = try? await request("/api/spaces"), let room = value["room"] as? [String: Any] else { return }
         setPlaybackRoom(room["id"] as? String, restoreLocalPause: true)
-        if roomId != nil { tab = 1 }
+        if roomId != nil {
+            if room["requiresCode"] as? Bool == false { roomInviteCode = "" }
+            tab = 1
+        }
     }
 
     func loadRecommendations(refresh: Bool = false) async {
@@ -885,6 +922,11 @@ final class NativeAppModel: ObservableObject {
             guard generation == searchGeneration else { return }
             searchResults = (result["tracks"] as? [Any] ?? []).compactMap(MusicTrack.init)
             if searchPlatform == "bilibili" { loadSearchQualities(for: searchResults, generation: generation) }
+            if ["kugou", "bodian"].contains(searchPlatform),
+               let status = (result["platforms"] as? [[String: Any]])?.first(where: { $0["platform"] as? String == searchPlatform }),
+               status["state"] as? String == "error" {
+                errorMessage = status["message"] as? String ?? "搜索暂时不可用，请稍后重试。"
+            }
         } catch { if generation == searchGeneration { searchResults = []; errorMessage = error.localizedDescription } }
     }
 
@@ -966,6 +1008,7 @@ final class NativeAppModel: ObservableObject {
     }
 
     func play(_ track: MusicTrack) async {
+        guard !track.catalogOnly else { return }
         guard !isLoading else { return }
         guard !playsElsewhere else { promptToContinueHere(); return }
         stopPreview()
@@ -988,6 +1031,7 @@ final class NativeAppModel: ObservableObject {
     }
 
     func playCollection(_ playlistId: String, startingAt track: MusicTrack? = nil) async {
+        guard track?.catalogOnly != true else { return }
         guard !playsElsewhere else { promptToContinueHere(); return }
         stopPreview()
         if roomId != nil {
@@ -1340,11 +1384,12 @@ final class NativeAppModel: ObservableObject {
             }
             guard generation == playbackGeneration else { return }
             guard item.status == .readyToPlay else { throw item.error ?? URLError(.cannotDecodeContentData) }
-            if kind == "client-check" || recovery != nil {
+            let verifyDuration = kind == "client-check" || track.catalogPage != nil
+            if verifyDuration || recovery != nil {
                 let duration = item.duration.seconds
                 guard generation == playbackGeneration else { return }
                 guard duration.isFinite, duration > 0, track.duration > 0,
-                      (kind == "client-check" ? abs(track.duration - duration) <= 3 : duration + 3 >= track.duration) else {
+                      (verifyDuration ? abs(track.duration - duration) <= 3 : duration + 3 >= track.duration) else {
                     throw URLError(.cannotDecodeContentData)
                 }
             }
@@ -1452,6 +1497,28 @@ final class NativeAppModel: ObservableObject {
     }
 
     private func playbackURL(_ result: [String: Any], track: MusicTrack? = nil) -> URL? {
+        if result["source"] as? String == "kugou" {
+            // A search result can be requested, but only /resolve can grant playback.
+            // Keep the direct response separate from both media handles and fallback URLs.
+            let fields: Set<String> = ["source", "trackId", "kind", "url", "quality", "requestedQuality",
+                                       "qualityLimited", "fallbackReason", "expiresAt", "preview",
+                                       "serverReceivedAt", "serverTime"]
+            guard let track, track.platform == "kugou", track.catalogPage != nil,
+                  result["trackId"] as? String == track.id, result["kind"] as? String == "full",
+                  result.keys.allSatisfy(fields.contains),
+                  result["preview"] == nil || result["preview"] as? Bool == false,
+                  let value = result["url"] as? String, value.utf8.count < 512,
+                  value.range(of: #"\Ahttps://sharefs(?:\.tx)?\.kugou\.com/[A-Za-z0-9_-]{12}/[A-Za-z0-9_-]{32}/v3/[A-Za-z0-9_-]{32}/yp/full/[A-Za-z0-9_-]{1,180}\.mp3\z"#,
+                              options: .regularExpression) != nil,
+                  let url = URL(string: value), url.absoluteString == value else { return nil }
+            return url
+        }
+        if track?.catalogPage != nil {
+            guard result["source"] as? String == "catalog-media", result["kind"] as? String == "full",
+                  let path = result["mediaPath"] as? String,
+                  path.range(of: #"\A/api/catalog/media/[a-f0-9]{32}\z"#, options: .regularExpression) != nil else { return nil }
+            return endpoint(scoped(path))
+        }
         if let value = result["url"] as? String, let url = URL(string: value), url.scheme == "https",
            url.host != nil, url.user == nil, url.password == nil {
             if result["kind"] as? String == "client-check" {
@@ -1763,18 +1830,49 @@ final class NativeAppModel: ObservableObject {
     }
 
     func createRoom() async {
-        guard !isLoading else { return }
+        let code = roomCode.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
+        guard code.isEmpty || NativeRoomJoin.validCode(code) else {
+            errorMessage = "房间口令需要 4 到 64 个字符，不能包含空格。"
+            return
+        }
+        await enterRoom(["action": "create", "code": code, "name": newRoomName, "listed": true], code: code)
+    }
+
+    func joinRoom(_ room: NativeLobbyRoom? = nil, code: String = "") async {
+        let target: NativeRoomJoin
+        if let room {
+            let input = code.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
+            guard !room.requiresCode || NativeRoomJoin.validCode(input) else {
+                errorMessage = "请输入有效的房间口令。"
+                return
+            }
+            target = NativeRoomJoin(code: room.requiresCode ? input : "", expectedRoomId: room.id)
+        } else {
+            guard let input = NativeRoomJoin.parse(joinCode) else {
+                errorMessage = "请输入有效的房间口令或同频邀请链接。"
+                return
+            }
+            target = input
+        }
+        await enterRoom(target.body, code: target.code)
+    }
+
+    private func enterRoom(_ data: [String: Any], code: String) async {
+        guard !isLoading, roomId == nil else { return }
         isLoading = true
         defer { isLoading = false }
-        let code = roomCode.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard (4...64).contains(code.count), !code.contains(where: \.isWhitespace) else { errorMessage = "房间口令需要 4 到 64 个字符，不能包含空格。"; return }
         let playbackScope = scopeGeneration
         do {
-            let result = try await request(spacesActionPath, method: "POST", body: ["action": "create", "code": code, "name": newRoomName])
+            let result = try await request(spacesActionPath, method: "POST", body: data)
             guard playbackScope == scopeGeneration else { return }
+            guard let room = result["room"] as? [String: Any], let id = room["id"] as? String,
+                  data["expectedRoomId"] == nil || data["expectedRoomId"] as? String == id else {
+                errorMessage = "房间已失效，请刷新大厅后重试。"
+                return
+            }
             stopPreview(restore: false)
             cancelSleepTimer()
-            setPlaybackRoom((result["room"] as? [String: Any])?["id"] as? String)
+            setPlaybackRoom(id)
             roomInviteCode = code
             tab = 1
             try await refresh()
@@ -1792,25 +1890,6 @@ final class NativeAppModel: ObservableObject {
             throw NSError(domain: "TongpinAPI", code: 409, userInfo: [NSLocalizedDescriptionKey: "当前房间已改变，请重新打开邀请。"])
         }
         roomInviteCode = code
-    }
-
-    func joinRoom() async {
-        guard !isLoading else { return }
-        isLoading = true
-        defer { isLoading = false }
-        let code = joinCode.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard (4...64).contains(code.count) else { errorMessage = "请输入有效的房间口令。"; return }
-        let playbackScope = scopeGeneration
-        do {
-            let result = try await request(spacesActionPath, method: "POST", body: ["action": "join", "code": code])
-            guard playbackScope == scopeGeneration else { return }
-            stopPreview(restore: false)
-            cancelSleepTimer()
-            setPlaybackRoom((result["room"] as? [String: Any])?["id"] as? String)
-            roomInviteCode = code
-            try await refresh()
-            startRoomStream()
-        } catch { errorMessage = error.localizedDescription }
     }
 
     func leaveRoom() async {
@@ -1887,6 +1966,8 @@ final class NativeAppModel: ObservableObject {
     private func setPlaybackRoom(_ id: String?, force: Bool = false, restoreLocalPause: Bool = false) {
         guard force || roomId != id else { return }
         roomInviteCode = nil
+        joinCode = ""
+        roomCode = ""
         stopRoomStream()
         scopeGeneration += 1
         snapshotGeneration += 1
@@ -2203,8 +2284,8 @@ struct PrimaryButtonStyle: ButtonStyle {
 }
 
 extension MusicTrack {
-    var platformLabel: String { ["netease": "网易云", "qq": "QQ 音乐", "bilibili": "B 站"][platform] ?? "音源" }
-    var platformColor: UInt { ["netease": 0xC85C52, "qq": 0x4A8B63, "bilibili": 0xB25479][platform] ?? 0x60758A }
+    var platformLabel: String { ["netease": "网易云", "qq": "QQ 音乐", "bilibili": "B 站", "kugou": "酷狗", "bodian": "波点"][platform] ?? "音源" }
+    var platformColor: UInt { ["netease": 0xC85C52, "qq": 0x4A8B63, "bilibili": 0xB25479, "kugou": 0x2474B9, "bodian": 0x187D76][platform] ?? 0x60758A }
     var durationLabel: String { String(format: "%d:%02d", Int(duration) / 60, Int(duration) % 60) }
 }
 
