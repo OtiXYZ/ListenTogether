@@ -2,6 +2,7 @@ import { appPath, appURL } from './app-path.js';
 import { extractArtworkPalette, NEUTRAL_ARTWORK_COLORS } from './artwork-palette.js';
 import { FoliaLyrics } from './folia-lyrics.js';
 import { KineticLyrics } from './kinetic-lyrics.js';
+import { readKugouLyricFiles } from './kugou-lrc.js';
 import { LyricBeat } from './lyric-beat.js';
 import { desktopEffectsMedia, readPlaybackEffects, watchPlaybackEffects } from './playback-effects.js';
 import { guardTransportPress, hasPlaybackFailure, playbackControl, playbackNotice } from './playback-actions.js';
@@ -165,6 +166,9 @@ export class LyricsPage {
         <button type="button" data-lp-more="sleep" hidden>${icon('timer')}<span>睡眠定时<small class="lp-timer-state">未开启</small></span></button>
         <button type="button" data-lp-more="versions" hidden>${icon('source')}<span>切换音源</span></button>
         <button type="button" data-lp-more="quality" hidden>${icon('quality')}<span>本机播放音质</span></button>
+        <button type="button" data-lp-more="local-lrc" aria-describedby="lp-lrc-note" hidden>${icon('lyrics')}<span>载入本机歌词</span></button>
+        <small id="lp-lrc-note" class="lp-timer-state" role="status" hidden></small>
+        <button type="button" data-lp-more="reset-lrc" hidden>${icon('source')}<span>恢复酷狗歌词</span></button>
         <button type="button" data-lp-more="accounts" hidden>${icon('source')}<span>音乐账号</span></button>
         <button type="button" data-lp-more="feedback" hidden>${icon('feedback')}<span>Bug 反馈</span></button>
       </div>`;
@@ -702,8 +706,9 @@ export class LyricsPage {
     this.$('[data-lp="queue"]').disabled = this.preview;
     for (const destination of ['artist', 'album', 'radio']) {
       const browse = this.moreDialog.querySelector(`[data-lp-more="${destination}"]`);
-      browse.hidden = this.preview || !this.callbacks.onMusicPage
-        || (destination !== 'radio' && !['qq', 'netease'].includes(track.platform));
+      browse.hidden = this.preview || !this.callbacks.onMusicPage || track.platform === 'apple'
+        || (destination !== 'radio' && !['qq', 'netease'].includes(track.platform)
+          && !(track.platform === 'kugou' && this.state.kugouDiscovery));
       browse.disabled = !connected;
     }
     const localControl = this.moreDialog.querySelector('[data-lp-more="local-room-pause"]');
@@ -712,12 +717,18 @@ export class LyricsPage {
     localControl.textContent = localRoomPaused ? '跟回房间' : '仅暂停本机';
     this.moreDialog.querySelector('[data-lp-more="sleep"]').hidden = !soloControls || !this.callbacks.onSleepTimer;
     const versions = this.moreDialog.querySelector('[data-lp-more="versions"]');
-    versions.hidden = !soloControls || !this.callbacks.onVersions;
+    const appleRoom = !solo && !this.preview && track.platform === 'apple';
+    versions.hidden = (!soloControls && !appleRoom) || !this.callbacks.onVersions;
+    const sourceName = { apple: 'Apple Music', netease: '网易云', qq: 'QQ 音乐' }[status.resolvedPlatform];
+    const versionsLabel = appleRoom ? (sourceName ? `本机音源 · ${sourceName}` : '本机音源') : '切换音源';
+    const versionText = this.moreDialog.querySelector('[data-lp-more="versions"] span');
+    if (versionText.textContent !== versionsLabel) versionText.textContent = versionsLabel;
     versions.disabled = !connected || takeover || Boolean(preparationLabel);
     this.moreDialog.querySelector('[data-lp-more="quality"]').hidden = this.preview || !this.callbacks.onQuality;
+    this.updateLocalLyricsMenu(track);
     this.moreDialog.querySelector('[data-lp-more="accounts"]').hidden = this.preview || !this.callbacks.onAccounts
-      || !failed || status.code !== 'AUDIO_UNAVAILABLE' || status.resolveStage !== 'audio-url'
-      || !['missing', 'incomplete', 'rejected'].includes(status.platformLogin);
+      || !failed || (track.platform !== 'apple' && (status.code !== 'AUDIO_UNAVAILABLE' || status.resolveStage !== 'audio-url'
+      || !['missing', 'incomplete', 'rejected'].includes(status.platformLogin)));
     this.moreDialog.querySelector('[data-lp-more="feedback"]').hidden = this.preview || !this.callbacks.onFeedback
       || Boolean(preparationLabel) || !hasPlaybackFailure(track.id, status);
     this.$('[data-lp="more"]').hidden = !this.moreDialog.querySelector('.lp-more-actions button:not([hidden])');
@@ -758,6 +769,7 @@ export class LyricsPage {
 
   showMore() {
     if (!this.dialog.open || this.moreDialog.open || this.preview) return;
+    this.updateLocalLyricsMenu(this.state.track, true);
     this.positionMore();
     openSlidingDialog(this.moreDialog, 'up');
     this.$('[data-lp="more"]').setAttribute('aria-expanded', 'true');
@@ -787,11 +799,67 @@ export class LyricsPage {
     }
     if (button.hidden || button.disabled) return;
     const action = button.dataset.lpMore;
+    if (action === 'local-lrc') {
+      this.chooseLocalLyrics();
+      return;
+    }
     await dismissDialog(this.moreDialog);
     if (!this.dialog.open || button.hidden || button.disabled) return;
+    if (action === 'reset-lrc') {
+      const track = this.state.track;
+      if (track?.platform === 'kugou' && this.cache.get(track.id)?.localFile) {
+        this.cache.delete(track.id);
+        this.updateLocalLyricsMenu(track);
+        await this.loadLyrics(track, true);
+      }
+      return;
+    }
     if (['artist', 'album', 'radio'].includes(action)) { this.callbacks.onMusicPage?.(action); return; }
     const callback = { 'local-room-pause': 'onLocalRoomPause', sleep: 'onSleepTimer', versions: 'onVersions', quality: 'onQuality', accounts: 'onAccounts', feedback: 'onFeedback' }[action];
     this.callbacks[callback]?.();
+  }
+
+  updateLocalLyricsMenu(track, reset = false) {
+    const hidden = this.preview || track?.platform !== 'kugou';
+    const note = this.moreDialog.querySelector('#lp-lrc-note');
+    this.moreDialog.querySelector('[data-lp-more="local-lrc"]').hidden = hidden;
+    this.moreDialog.querySelector('[data-lp-more="reset-lrc"]').hidden = hidden || !this.cache.get(track.id)?.localFile;
+    note.hidden = hidden;
+    if (!hidden && (reset || note.dataset.trackId !== track.id)) {
+      note.dataset.trackId = track.id;
+      note.textContent = '仅在本页使用明文 .lrc 或 .elrc。可同时选取 .翻译.lrc 和 .罗马音.lrc。';
+    }
+  }
+
+  chooseLocalLyrics() {
+    const track = this.state.track;
+    if (this.preview || track?.platform !== 'kugou') return;
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.lrc,.elrc';
+    input.multiple = true;
+    input.hidden = true;
+    input.className = 'lp-local-lyrics-file';
+    this.moreDialog.querySelector('.lp-local-lyrics-file')?.remove();
+    this.moreDialog.append(input);
+    input.oncancel = () => input.remove();
+    input.onchange = async () => {
+      if (!input.files?.length) return input.remove();
+      const controller = this.abort;
+      const data = await readKugouLyricFiles(input.files, track).catch(() => null).finally(() => input.remove());
+      if (this.state.track?.id !== track.id || this.abort !== controller || !this.dialog.open || !this.moreDialog.open) return;
+      if (!data) {
+        this.moreDialog.querySelector('#lp-lrc-note').textContent = '未载入，请检查曲目、UTF-8 编码和 LRC 时间轴。';
+        return;
+      }
+      controller?.abort();
+      this.cache.set(track.id, { ...data, localFile: true });
+      if (this.cache.size > 30) this.cache.delete(this.cache.keys().next().value);
+      this.updateLocalLyricsMenu(track);
+      this.setLyrics(data);
+      await dismissDialog(this.moreDialog);
+    };
+    input.click();
   }
 
   safeImage(value) {

@@ -1,5 +1,5 @@
 const normalize = value => String(value ?? '').normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
-const artists = value => [...new Set(normalize(value).split(/ +[/&,] +|[、；]/).map(normalize).filter(Boolean))].sort().join('\n');
+const artists = value => [...new Set(normalize(value).split(/ +[/&] +|, +|[、；;]/).map(normalize).filter(Boolean))].sort().join('\n');
 
 // An album can name a special edition even when the track title is unqualified.
 const edition = value => [...new Set(normalize(value).match(/\b(?:live|remaster(?:ed)?|acoustic|instrumental|karaoke|demo|remix|edit)\b|现场|演唱会|翻唱|重制|伴奏|纯音乐|混音/g) || [])].sort().join('\n');
@@ -13,6 +13,7 @@ function recordingKey(track) {
 }
 
 export function sameRecording(first, second) {
+  if (first?.isrc && second?.isrc && first.isrc !== second.isrc) return false;
   const key = recordingKey(first);
   const shorter = Math.min(Number(first?.duration), Number(second?.duration));
   return Boolean(key && key === recordingKey(second) &&
@@ -34,4 +35,14 @@ export function groupSongVersions(tracks) {
     }
   }
   return groups;
+}
+
+export function soloKugouLookup(track, state) {
+  return state?.playbackScope === 'solo' && track?.platform === 'kugou' && track.catalogOnly === true;
+}
+
+// Looking up a metadata-only row must never turn that row into a play target.
+export function availableAlternatives(track, options) {
+  return options.filter(option => option?.id && option.id !== track.id && !option.catalogOnly
+    && option.availability === 'available' && sameRecording(track, option));
 }

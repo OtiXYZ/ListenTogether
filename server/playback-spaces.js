@@ -9,7 +9,12 @@ const MAX_JOIN_MISSES = 8;
 const ROOM_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const CODE_PATTERN = /^[^\p{C}\p{Z}]{4,64}$/u;
 const clean = value => typeof value === 'string' ? value.trim().normalize('NFC') : '';
-const publicRoom = row => row ? { id: row.id, name: row.name } : null;
+// code_hash is unique and NOT NULL. Open rooms get a per-room key outside the
+// hex digest namespace, so neither a blank code nor an ordinary code can match it.
+const OPEN_PREFIX = 'open:';
+const OPEN_ROOM_SQL = `(p.code_hash = '${OPEN_PREFIX}' || p.id)`;
+const ROOM_INFO_SQL = `json_extract(r.state_json, '$.roomName') AS name, ${OPEN_ROOM_SQL} AS is_open`;
+const publicRoom = row => row ? { id: row.id, name: row.name, ...(row.is_open ? { requiresCode: false } : {}) } : null;
 const changed = result => Number(result.meta?.changes ?? result.changes ?? 0) > 0;
 const hashCode = code => createHash('sha256').update('tongpin-private-room\0').update(code).digest('hex');
 
@@ -101,7 +106,7 @@ export function createPlaybackSpaces({ bad, initialRoom }) {
   }
 
   async function membership(db, session, time, roomId = null, withName = false, codeHash = null) {
-    return db.prepare(`SELECT p.id, p.last_active_at${withName ? ", json_extract(r.state_json, '$.roomName') AS name" : ''}
+    return db.prepare(`SELECT p.id, p.last_active_at${withName ? ', ' + ROOM_INFO_SQL : ''}
       FROM private_room_sessions AS b
       JOIN private_rooms AS p ON p.id = b.room_id
       JOIN room AS r ON r.id = p.id
@@ -110,6 +115,33 @@ export function createPlaybackSpaces({ bad, initialRoom }) {
         AND (json_extract(r.state_json, '$.fixedRoom') = 1 OR p.last_active_at > ?)
         AND (? IS NULL OR p.id = ?)${codeHash ? ' AND p.code_hash = ?' : ''}`)
       .bind(session.sidHash, session.username, time, time - ROOM_ABSENCE_LIMIT, roomId, roomId, ...(codeHash ? [codeHash] : [])).first();
+  }
+
+  async function lobby(db, session, time) {
+    // Reading the lobby must not touch a room, renew its lease or create presence.
+    // Count each live account once, validating its session and room in one query.
+    const { fingers, runtimes } = instance(db);
+    const online = Object.create(null);
+    for (const [sid, id] of fingers) {
+      if (ROOM_ID_PATTERN.test(id) && runtimes.get(id)?.presence.isOnline(sid, time)) online[sid] = id;
+    }
+    const { results } = await db.prepare(`SELECT p.id, ${ROOM_INFO_SQL}, coalesce(active.listeners, 0) AS online_count
+      FROM private_rooms AS p JOIN room AS r ON r.id = p.id
+      LEFT JOIN (
+        SELECT b.room_id, count(DISTINCT s.username) AS listeners
+        FROM json_each(?) AS live
+        JOIN private_room_sessions AS b ON b.sid_hash = live.key AND b.room_id = live.value
+        JOIN sessions AS s ON s.sid_hash = b.sid_hash
+        WHERE s.expires_at > ? AND s.username IN (SELECT value FROM json_each(?))
+        GROUP BY b.room_id
+      ) AS active ON active.room_id = p.id
+      WHERE (${OPEN_ROOM_SQL} OR json_extract(r.state_json, '$.lobbyListed') = 1)
+        AND (p.last_active_at > ? OR json_extract(r.state_json, '$.fixedRoom') = 1)
+      ORDER BY online_count DESC, p.last_active_at DESC, p.id`)
+      .bind(JSON.stringify(online), time, JSON.stringify(session.allowedNames), time - ROOM_ABSENCE_LIMIT).all();
+    return results.map(row => ({
+      id: row.id, name: row.name, requiresCode: !row.is_open, onlineCount: row.online_count,
+    }));
   }
 
   async function lease(db, row, time) {
@@ -215,36 +247,43 @@ export function createPlaybackSpaces({ bad, initialRoom }) {
       forget(env, session.sidHash);
       return null;
     }
+    if (data.action !== 'create' && data.action !== 'join' && data.action !== 'verify-invite') {
+      bad('unknown-space-action', '未知房间操作。');
+    }
+    const open = data.code === undefined || (typeof data.code === 'string' && !data.code.trim());
+    const id = data.action === 'create' ? randomUUID() : data.expectedRoomId;
+    if ((open || data.action === 'verify-invite') && (typeof id !== 'string' || !ROOM_ID_PATTERN.test(id))) {
+      bad('invalid-space', '请选择一起听房间或输入房间口令。');
+    }
+    const codeHash = open ? OPEN_PREFIX + id : validateCode(data.code);
+    if (!open) checkCodeAttempts(db, session.username);
     if (data.action === 'verify-invite') {
-      if (!ROOM_ID_PATTERN.test(data.expectedRoomId || '')) bad('invalid-space', '请选择当前的一起听房间。');
-      checkCodeAttempts(db, session.username);
-      const codeHash = await validateCode(data.code);
-      const room = await membership(db, session, time, data.expectedRoomId, true, codeHash);
+      const room = await membership(db, session, time, id, true, codeHash);
       if (!room) {
-        recordCodeMiss(db, session.username, time);
+        if (!open) recordCodeMiss(db, session.username, time);
         bad('room-invite-mismatch', '口令与当前房间不符，或你已离开此房间。', 404);
       }
       return publicRoom(room);
     }
-    if (data.action !== 'create' && data.action !== 'join') bad('unknown-space-action', '未知房间操作。');
-    const codeHash = validateCode(data.code);
-    checkCodeAttempts(db, session.username);
     let room;
     if (data.action === 'create') {
       const name = clean(data.name);
       if (!name || [...name].length > 24 || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(name)) bad('invalid-room-name', '房间名称需要 1 到 24 个字。');
-      if (await db.prepare('SELECT 1 FROM private_rooms WHERE code_hash = ?').bind(codeHash).first()) {
+      if (!open && await db.prepare('SELECT 1 FROM private_rooms WHERE code_hash = ?').bind(codeHash).first()) {
         recordCodeMiss(db, session.username, time);
         bad('room-code-taken', '这个房间码已被使用，请换一个。', 409);
       }
-      room = { id: randomUUID(), name, last_active_at: time };
+      room = { id, name, is_open: open };
+      const state = { ...initialRoom(time), roomName: name };
+      // Existing private rooms and old clients never opted in to discovery.
+      if (!open && data.listed === true) state.lobbyListed = true;
       const pause = await pauseSolo?.();
       await persistDeparture(env, session, time, room.id);
       try {
         const batch = await db.batch([
           db.prepare(`INSERT INTO room (id, revision, state_json)
             SELECT ?, 0, ? FROM sessions WHERE sid_hash = ? AND username = ? AND expires_at > ?`)
-            .bind(room.id, JSON.stringify({ ...initialRoom(time), roomName: name }), session.sidHash, session.username, time),
+            .bind(room.id, JSON.stringify(state), session.sidHash, session.username, time),
           db.prepare(`INSERT INTO private_rooms (id, code_hash, last_active_at)
             SELECT id, ?, ? FROM room WHERE id = ?`).bind(codeHash, time, room.id),
           bind(db, session, room.id, time),
@@ -252,20 +291,20 @@ export function createPlaybackSpaces({ bad, initialRoom }) {
         ]);
         if (!changed(batch[2])) bad('unauthorized', '请先输入名字登录。', 401);
       } catch (error) {
-        if (await db.prepare('SELECT 1 FROM private_rooms WHERE code_hash = ? AND id <> ?').bind(codeHash, room.id).first()) {
+        if (!open && await db.prepare('SELECT 1 FROM private_rooms WHERE code_hash = ? AND id <> ?').bind(codeHash, room.id).first()) {
           recordCodeMiss(db, session.username, time);
           bad('room-code-taken', '这个房间码已被使用，请换一个。', 409);
         }
         throw error;
       }
     } else {
-      room = await db.prepare(`SELECT p.id, json_extract(r.state_json, '$.roomName') AS name, p.last_active_at
+      room = await db.prepare(`SELECT p.id, ${ROOM_INFO_SQL}, p.last_active_at
         FROM private_rooms AS p JOIN room AS r ON r.id = p.id
         WHERE p.code_hash = ? AND (json_extract(r.state_json, '$.fixedRoom') = 1 OR p.last_active_at > ?)`)
         .bind(codeHash, time - ROOM_ABSENCE_LIMIT).first();
       if (!room || (data.expectedRoomId !== undefined && data.expectedRoomId !== room.id)) {
-        recordCodeMiss(db, session.username, time);
-        bad('room-code-not-found', '没有找到这个房间，请检查房间码。', 404);
+        if (!open) recordCodeMiss(db, session.username, time);
+        bad('room-code-not-found', open ? '房间已过期或需要口令，请刷新大厅。' : '口令不正确或房间已过期。', 404);
       }
       const pause = await pauseSolo?.();
       await persistDeparture(env, session, time, room.id);
@@ -278,5 +317,5 @@ export function createPlaybackSpaces({ bad, initialRoom }) {
   }
 
   async function current(db, session, time) { return publicRoom(await membership(db, session, time, null, true)); }
-  return { scope, forget, cleanup, current, change, membership, existing, bridgeRoom, hasScopedSession, activeSpace, renameSolo };
+  return { scope, forget, cleanup, lobby, current, change, membership, existing, bridgeRoom, hasScopedSession, activeSpace, renameSolo };
 }

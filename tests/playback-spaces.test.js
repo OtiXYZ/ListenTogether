@@ -16,7 +16,7 @@ const bilibili = { id: 'bilibili:BV1xK4y1C7V8', platform: 'bilibili', sourceId: 
 const origin = 'http://localhost:4180';
 const solo = '?space=solo';
 const inRoom = room => '?space=room&roomId=' + room.id;
-async function fixture(t, { usernames = '甲,乙,丙,旧端', playlist, searchTracks, resolveTrack, homeDaily, homeCharts, similarTracks, musicAccounts, random } = {}) {
+async function fixture(t, { usernames = '甲,乙,丙,旧端', playlist, searchTracks, loadBilibiliTrack, resolveTrack, homeDaily, homeCharts, similarTracks, musicAccounts, random } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'tongpin-playback-spaces-'));
   const dbPath = join(directory, 'room.sqlite');
   let now = Date.UTC(2026, 10, 12, 0, 0, 0);
@@ -32,6 +32,7 @@ async function fixture(t, { usernames = '甲,乙,丙,旧端', playlist, searchTr
       ...(homeCharts ? { homeCharts } : {}),
       ...(similarTracks ? { similarTracks } : {}),
       loadBilibiliLink: async () => bilibili,
+      loadBilibiliTrack,
       fetchBilibiliAudio: async () => new Response('media'),
       fetchLyrics: async () => ({ lrc: '[00:01]歌词' }),
       fetchArtwork: async () => ({ bytes: Buffer.from('cover'), contentType: 'image/png' }),
@@ -135,6 +136,136 @@ test('joining or creating pauses a sole solo listener while leaving an active se
   assert.equal(pausedAfterCreate.position, 10);
 });
 
+const lobbyPath = '/api/spaces?lobby=1';
+
+test('open rooms use distinct IDs, require an explicit join, and survive a restart without a code', async t => {
+  const f = await fixture(t);
+  const alice = await f.login('甲'), bob = await f.login('乙');
+  const create = { action: 'create', name: '晚风' };
+  assert.equal((await f.request(lobbyPath)).status, 401);
+  assert.deepEqual((await f.request(lobbyPath, bob)).data.rooms, []);
+  for (const code of [null, 42, [], 'ab', 'bad code']) {
+    assert.equal((await f.request('/api/spaces', alice, { ...create, code })).data.error.code, 'invalid-room-code');
+  }
+  const first = await f.request('/api/spaces', alice, create);
+  assert.equal(first.status, 201);
+  const { room } = first.data;
+  assert.deepEqual(room, { id: room.id, name: '晚风', requiresCode: false });
+  const second = (await f.request('/api/spaces', alice, { ...create, code: '  ' })).data.room;
+  assert.notEqual(second.id, room.id);
+  assert.equal(second.requiresCode, false);
+  const lobby = await f.request(lobbyPath, bob);
+  assert.equal(lobby.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(lobby.data.rooms, [{ ...second, onlineCount: 1 }, { ...room, onlineCount: 0 }]);
+  assert.equal((await f.request('/api/spaces', bob)).data.room, null);
+  assert.equal((await f.request('/api/room' + inRoom(room), bob)).status, 409);
+  const join = { action: 'join', expectedRoomId: room.id };
+  for (const expectedRoomId of [undefined, '', [room.id], 'shared', 'solo:甲']) {
+    assert.equal((await f.request('/api/spaces', bob, { ...join, expectedRoomId })).status, 400);
+  }
+  assert.equal((await f.request('/api/spaces', bob, { ...join, code: 'open:' + room.id })).status, 404);
+  assert.equal((await f.request('/api/spaces', bob, join, { origin: 'https://outside.invalid' })).status, 403);
+  const verify = { ...join, action: 'verify-invite' };
+  assert.equal((await f.request('/api/spaces', bob, verify)).status, 404);
+  assert.deepEqual((await f.request('/api/spaces', bob, join)).data.room, room);
+  assert.deepEqual((await f.request('/api/spaces', bob, verify)).data.room, room);
+  assert.deepEqual((await f.request('/api/spaces', alice, { ...join, code: '' })).data.room, room);
+  const path = '/api/room' + inRoom(room);
+  assert.equal((await f.request(path, bob, { action: 'rename', name: '清晨' })).status, 200);
+  assert.equal((await f.request(path, bob, { action: 'enqueue', trackId: STARTER_TRACKS[0].id })).status, 200);
+  f.restart();
+  const renamed = { ...room, name: '清晨' };
+  assert.deepEqual((await f.request('/api/spaces', alice)).data.room, renamed);
+  assert.equal((await f.request(path, alice)).data.room.current.id, STARTER_TRACKS[0].id);
+  assert.deepEqual((await f.request(lobbyPath, bob)).data.rooms[0], { ...renamed, onlineCount: 1 });
+  await f.request('/api/spaces', alice, { action: 'leave' });
+  assert.equal((await f.request(path, alice)).status, 409);
+});
+
+test('only explicitly listed coded rooms appear, with code, invite and rate checks intact', async t => {
+  const f = await fixture(t);
+  const alice = await f.login('甲'), bob = await f.login('乙'), carol = await f.login('丙');
+  const legacyCode = '旧的口令', code = '新的口令';
+  const hidden = (await f.request('/api/spaces', alice, { action: 'create', name: '旧房间', code: legacyCode })).data.room;
+  const listed = (await f.request('/api/spaces', bob, { action: 'create', name: '有锁', code, listed: true })).data.room;
+  assert.deepEqual(listed, { id: listed.id, name: '有锁' });
+  const renamed = { ...listed, name: '朋友聚会' };
+  await f.request('/api/room' + inRoom(listed), bob, { action: 'rename', name: renamed.name });
+  f.restart();
+  const lobby = await f.request(lobbyPath, carol);
+  assert.deepEqual(lobby.data.rooms, [{ ...renamed, requiresCode: true, onlineCount: 0 }]);
+  assert.equal((await f.request('/api/room' + inRoom(listed), carol)).status, 409);
+  const join = { action: 'join', expectedRoomId: listed.id };
+  for (const input of [undefined, '', '   ', legacyCode, '错误口令']) {
+    const result = await f.request('/api/spaces', alice, { ...join, code: input });
+    assert.equal(result.data.error.code, 'room-code-not-found');
+    assert.deepEqual((await f.request('/api/spaces', alice)).data.room, hidden);
+  }
+  assert.deepEqual((await f.request('/api/spaces', alice, { ...join, code })).data.room, renamed);
+  assert.deepEqual((await f.request('/api/spaces', alice, { action: 'join', code: legacyCode })).data.room, hidden);
+  assert.equal((await f.request('/api/spaces', carol, { action: 'create', name: '重名', code })).status, 409);
+  for (let i = 0; i < 7; i++) {
+    assert.equal((await f.request('/api/spaces', carol, { ...join, code: '猜错口令' })).status, 404);
+  }
+  assert.equal((await f.request('/api/spaces', carol, { ...join, code })).status, 429);
+  const open = (await f.request('/api/spaces', carol, { action: 'create', name: '随便听听' })).data.room;
+  await f.request('/api/spaces', carol, { action: 'leave' });
+  assert.deepEqual((await f.request('/api/spaces', carol, { action: 'join', expectedRoomId: open.id })).data.room, open);
+  assert.equal((await f.request('/api/spaces', carol, { ...join, code })).status, 429);
+  f.advance(60_000);
+  assert.deepEqual((await f.request('/api/spaces', carol, { ...join, code })).data.room, renamed);
+});
+
+test('lobby counts active accounts once, excludes revoked sessions and never activates a viewer', async t => {
+  const f = await fixture(t);
+  const alice = await f.login('甲'), otherDevice = await f.login('甲'), bob = await f.login('乙'), visitor = await f.login('丙');
+  const room = (await f.request('/api/spaces', alice, { action: 'create', name: '大家一起听' })).data.room;
+  const join = { action: 'join', expectedRoomId: room.id };
+  const count = async () => (await f.request(lobbyPath, visitor)).data.rooms[0].onlineCount;
+  await f.request('/api/spaces', otherDevice, join);
+  assert.equal(await count(), 1);
+  await f.request('/api/spaces', bob, join);
+  assert.equal(await count(), 2);
+  await f.request('/api/room' + solo, alice);
+  assert.equal(await count(), 2);
+  await f.request('/api/spaces', otherDevice, { action: 'leave' });
+  assert.equal(await count(), 1);
+  await f.db.prepare('DELETE FROM sessions WHERE username = ?').bind('乙').run();
+  assert.equal(await count(), 0);
+  await f.request('/api/spaces', alice, join);
+  assert.equal(await count(), 1);
+  f.advance(30_001);
+  assert.equal(await count(), 0);
+  assert.equal((await f.request('/api/spaces', visitor)).data.room, null);
+});
+
+test('lobby reads do not renew empty rooms or expose expired entries before the cleanup job runs', async t => {
+  const f = await fixture(t);
+  const alice = await f.login('甲'), bob = await f.login('乙'), visitor = await f.login('丙');
+  const open = (await f.request('/api/spaces', alice, { action: 'create', name: '临时房间' })).data.room;
+  const locked = (await f.request('/api/spaces', bob, { action: 'create', name: '口令房间', code: '临时口令', listed: true })).data.room;
+  const fixed = (await f.request('/api/spaces', visitor, { action: 'create', name: '固定房间' })).data.room;
+  await f.db.prepare("UPDATE room SET state_json = json_set(state_json, '$.fixedRoom', 1) WHERE id = ?").bind(fixed.id).run();
+  f.advance(1_000);
+  await f.request('/api/spaces', alice, { action: 'leave' });
+  f.restart();
+  const rooms = async () => (await f.request(lobbyPath, visitor)).data.rooms;
+  f.advance(ROOM_ABSENCE_LIMIT - 1_001);
+  assert.equal((await rooms()).length, 3);
+  f.advance(1);
+  assert.deepEqual(await rooms(), [{ ...open, onlineCount: 0 }, { ...fixed, onlineCount: 0 }]);
+  f.advance(1_000);
+  assert.deepEqual(await rooms(), [{ ...fixed, onlineCount: 0 }]);
+  assert.equal((await f.db.prepare('SELECT count(*) AS total FROM private_rooms').first()).total, 3);
+  await f.clean();
+  for (const [table, column] of [['room', 'id'], ['private_rooms', 'id'], ['private_room_sessions', 'room_id']]) {
+    assert.equal(await f.db.prepare(`SELECT 1 FROM ${table} WHERE ${column} IN (?, ?)`).bind(open.id, locked.id).first(), null);
+  }
+  const join = expectedRoomId => f.request('/api/spaces', alice, { action: 'join', expectedRoomId });
+  assert.equal((await join(open.id)).status, 404);
+  assert.deepEqual((await join(fixed.id)).data.room, fixed);
+});
+
 test('private room codes are unique and membership guards all playback entry points', async t => {
   const f = await fixture(t);
   const alice = await f.login('甲');
@@ -186,6 +317,103 @@ test('private room codes are unique and membership guards all playback entry poi
   assert.equal((await f.request('/api/spaces', bob, { action: 'leave' })).data.room, null);
   assert.equal((await f.request('/api/resolve' + inRoom(room) + '&trackId=' + ownTrack.id, bob)).status, 409);
   assert.equal((await f.request('/api/room' + inRoom(other), carol)).data.room.current, null);
+});
+
+const videoSearch = async () => ({ tracks: [{ ...bilibili, title: '合集', duration: 300 }],
+  platforms: [{ platform: 'bilibili', state: 'ok' }] });
+const searchVideo = '/api/search?platform=bilibili&q=合集';
+
+test('Bilibili search uses the selected part duration for the whole room and advances at its end', async t => {
+  let calls = 0;
+  const f = await fixture(t, { searchTracks: videoSearch, loadBilibiliTrack: async source => {
+    calls++;
+    assert.equal(source, bilibili.sourceId);
+    return bilibili;
+  } });
+  const alice = await f.login('甲');
+  const bob = await f.login('乙');
+  const { room } = (await f.request('/api/spaces', alice, { action: 'create', name: '分 P 房间', code: 'part-2026' })).data;
+  await f.request('/api/spaces', bob, { action: 'join', code: 'part-2026' });
+  const route = '/api/room' + inRoom(room);
+  const add = { action: 'enqueue', trackId: bilibili.id };
+  assert.equal((await f.request(searchVideo, alice)).data.tracks[0].duration, 300);
+  assert.equal((await f.request(route, bob, add)).status, 403);
+  assert.equal(calls, 0);
+  const first = (await f.request(route, alice, add)).data.room.current;
+  assert.equal(first.duration, 180);
+  assert.equal(first.title, bilibili.title);
+  assert.deepEqual((await f.request(route, bob)).data.room.current, first);
+  assert.equal((await f.request(route, alice, add)).data.error.code, 'already-queued');
+  assert.equal(calls, 1);
+  const next = STARTER_TRACKS[0];
+  await f.request(route, alice, { action: 'enqueue', trackId: next.id });
+  const active = (await f.request(route, alice, { action: 'play' })).data.room;
+  f.advance(180_000);
+  const ended = await f.request(route, bob, { action: 'ended', ...intent(active) });
+  assert.equal(ended.status, 200, JSON.stringify(ended.data));
+  assert.equal(ended.data.room.current.id, next.id);
+});
+
+test('Bilibili search validates the part before solo playback and reuses a saved part offline', async t => {
+  let details = { ...bilibili, sourceId: bilibili.sourceId + '-p2' };
+  let calls = 0;
+  const f = await fixture(t, { searchTracks: videoSearch, loadBilibiliTrack: async () => { calls++; return details; } });
+  const alice = await f.login('甲');
+  const route = '/api/room' + solo;
+  const send = action => f.request(route, alice, { action, trackId: bilibili.id });
+  await f.request(searchVideo, alice);
+  assert.equal((await send('select')).status, 502);
+  details = { ...bilibili, duration: 0 };
+  assert.equal((await send('play-next')).status, 502);
+  assert.equal((await f.request(route, alice)).data.room.current, null);
+  details = bilibili;
+  assert.equal((await send('play-next')).data.room.current.duration, 180);
+  const bob = await f.login('乙');
+  await f.request(searchVideo, bob);
+  await f.request('/api/favorites/bilibili' + solo, bob, { url: 'https://www.bilibili.com/video/' + bilibili.sourceId });
+  details = null;
+  const saved = await f.request(route, bob, { action: 'select', trackId: bilibili.id });
+  assert.equal(saved.data.room.current.duration, 180);
+  assert.equal(calls, 3);
+});
+
+test('appending a Bilibili part to a room playlist honors cancellation and stores only its verified duration', async t => {
+  const controller = new AbortController();
+  const f = await fixture(t, { searchTracks: videoSearch, loadBilibiliTrack: async () => {
+    controller.abort();
+    return bilibili;
+  } });
+  const alice = await f.login('甲');
+  const { room } = (await f.request('/api/spaces', alice, { action: 'create', name: '分 P 房间', code: 'part-2026' })).data;
+  const route = '/api/room' + inRoom(room);
+  await f.request(searchVideo, alice);
+  const create = { action: 'room-playlist-edit', operation: 'create', name: '一起听' };
+  const { playlist } = (await f.request(route, alice, create)).data;
+  const append = { action: 'room-playlist-edit', operation: 'append', playlistId: playlist.id, trackId: bilibili.id };
+  assert.equal((await f.request(route, alice, append, { signal: controller.signal })).status, 499);
+  const saved = (await f.request(route, alice, append)).data.playlist;
+  assert.equal(saved.version, playlist.version + 1);
+  assert.equal(saved.tracks[0].duration, 180);
+});
+
+test('pending Bilibili details do not block the room writer or outlive the search grant', { timeout: 4000 }, async t => {
+  const pending = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const f = await fixture(t, { searchTracks: videoSearch, loadBilibiliTrack: async () => {
+    started.resolve();
+    return pending.promise;
+  } });
+  const alice = await f.login('甲');
+  const { room } = (await f.request('/api/spaces', alice, { action: 'create', name: '分 P 房间', code: 'part-2026' })).data;
+  const route = '/api/room' + inRoom(room);
+  const search = await f.request(searchVideo, alice);
+  const result = f.request(route, alice, { action: 'enqueue', trackId: bilibili.id });
+  await Promise.race([started.promise, result.then(() => assert.fail('expected a detail lookup'))]);
+  assert.equal((await f.request(route, alice, { action: 'rename', name: '继续点歌' })).status, 200);
+  f.advance(search.data.searchExpiresAt - search.data.serverTime + 1);
+  pending.resolve(bilibili);
+  assert.equal((await result).status, 403);
+  assert.equal((await f.request(route, alice)).data.room.current, null);
 });
 
 test('private Bilibili media handles require current owner, scope and room binding', async t => {

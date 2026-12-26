@@ -198,6 +198,7 @@ html.lyrics-leaving .lyrics-page[open] { pointer-events:none; }
 .lp-more-dialog .lp-more-actions > button { width: 100%; }
 .lp-more-dialog .lp-more-actions > button > span { display: flex; flex: 1; align-items: center; justify-content: space-between; gap: 12px; }
 .lp-more-dialog .lp-timer-state { font-size: 12px; color: var(--theme-muted, #637064); }
+.lp-more-dialog #lp-lrc-note:not([hidden]) { display: block; margin: 0 12px 8px; line-height: 1.6; }
 .lp-lyric-pane{height:100%;min-height:0;position:relative;display:flex;flex-direction:column;text-align:left}
 .lp-lyric-heading{display:flex;align-items:center;justify-content:space-between;font-size:10px;letter-spacing:1px;color:#fff6;margin:0 4px 10px}
 .lp-lyric-label{font-size:8px;letter-spacing:2px}

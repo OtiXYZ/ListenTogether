@@ -113,6 +113,87 @@ async function addWebEntry(frontend) {
 const visited = new Set();
 const enhancedEntry = 'server/netease-enhanced-protocol.js';
 const enhancedPackage = 'node_modules/@neteasecloudmusicapienhanced/api';
+const bodianEntry = 'server/bodian-node.js';
+async function addKugouWorker(playlistEntry) {
+  const tools = 'tools/kugou-cloud';
+  const sdk = join(root, tools, 'node_modules/kugoumusicapi/package.json');
+  const installed = await lstat(sdk).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  });
+  if (!installed) {
+    console.warn('未安装可选的酷狗组件。已保留独立入口，可在 tools/kugou-cloud 中执行 npm ci 启用。');
+    return add(playlistEntry);
+  }
+  const result = await build({
+    absWorkingDir: root, entryPoints: [playlistEntry], outfile: playlistEntry,
+    platform: 'node', format: 'cjs', target: 'node22', bundle: true, write: false,
+    legalComments: 'inline', metafile: true, preserveSymlinks: true,
+    plugins: [{
+      // debug's optional terminal color probe would resolve outside the
+      // connector's lockfile. The reader has no stdout or stderr.
+      name: 'kugou-headless',
+      setup(plugin) {
+        plugin.onResolve({ filter: /^supports-color$/ }, () => ({ path: 'supports-color', namespace: 'headless' }));
+        plugin.onLoad({ filter: /.*/, namespace: 'headless' }, () => ({ contents: 'module.exports = false;' }));
+      },
+    }],
+  });
+  if (result.outputFiles.length !== 1 || Object.values(result.metafile.outputs).some(output =>
+    output.imports.some(item => !isBuiltin(item.path)))) {
+    throw new Error('The Kugou playlist reader must load without npm dependencies');
+  }
+
+  // Collect notices only for packages in the isolated reader's actual graph.
+  // Other SDK modules, local configuration and node_modules stay out of the archive.
+  const lock = JSON.parse(await regularFile(tools + '/package-lock.json'));
+  const packages = new Set();
+  for (const input of Object.keys(result.metafile.inputs)) {
+    if (input === playlistEntry || input === 'headless:supports-color') continue;
+    const directory = /^(.*node_modules\/(?:@[^/]+\/)?[^/]+)\//.exec(input)?.[1];
+    if (!directory?.startsWith(tools + '/') || !Object.hasOwn(lock.packages, directory.slice(tools.length + 1))) {
+      throw new Error('Unpinned dependency in Kugou playlist reader: ' + input);
+    }
+    packages.add(directory);
+  }
+  const notices = [];
+  for (const directory of [...packages].sort()) {
+    const dependency = directory.slice(tools.length + 1);
+    const files = (await readdir(join(root, directory))).filter(name => /^(licen[cs]e|notice)(\.(txt|md))?$/i.test(name)).sort();
+    const notice = async name => {
+      const path = join(root, directory, name);
+      if (await realpath(path) !== path || !(await lstat(path)).isFile()) throw new Error('Invalid SDK notice: ' + path);
+      return readFile(path, 'utf8');
+    };
+    const texts = await Promise.all(files.map(notice));
+    if (!texts.length) {
+      // agent-base and https-proxy-agent ship MIT notices inside README.md.
+      const text = (await notice('README.md')).match(/\(The MIT License\)[\s\S]+$/)?.[0];
+      if (!text) throw new Error('Missing SDK license: ' + directory);
+      texts.push(text);
+    }
+    notices.push(`${dependency.split('node_modules/').at(-1)}@${lock.packages[dependency].version}\n\n${texts.join('\n')}`);
+  }
+  await add(playlistEntry, result.outputFiles[0].contents);
+  await add(playlistEntry.replace(/\.cjs$/, '.NOTICES.txt'), notices.join('\n\n'));
+}
+
+async function bodianBundle() {
+  // Leave local modules in the normal dependency walk. In particular, the
+  // bundled adapter must use the same ProviderError class as the rest of the API.
+  const external = ['./search-helpers.js', './bodian.js'];
+  const result = await build({
+    absWorkingDir: root, entryPoints: [bodianEntry], outfile: bodianEntry,
+    bundle: true, write: false, platform: 'node', format: 'esm', target: 'node22',
+    metafile: true, preserveSymlinks: true, external,
+    banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
+  });
+  if (result.outputFiles.length !== 1 || Object.values(result.metafile.outputs).some(output =>
+    output.imports.some(item => !isBuiltin(item.path) && !external.includes(item.path)))) {
+    throw new Error('The Bodian search adapter must load without npm dependencies');
+  }
+  return result.outputFiles[0].contents;
+}
 
 async function enhancedBundle() {
   const result = await build({
@@ -147,7 +228,8 @@ async function serverModule(path) {
   if ((!path.startsWith('server/') && !shared) || extname(path) !== '.js') throw new Error(`Unexpected server dependency: ${path}`);
   visited.add(path);
   if (path === enhancedEntry) return enhancedBundle();
-  const source = shared ? (await regularFile(path)).toString('utf8') : await add(path);
+  const bundle = path === bodianEntry ? await bodianBundle() : undefined;
+  const source = shared ? (await regularFile(path)).toString('utf8') : await add(path, bundle);
   const imports = [
     ...[...source.matchAll(/^\s*(?:import|export)\s+(?:[^'";\n]*(?:\n[^'";]*)?\s+from\s*)?['"]([^'"]+)['"]/gm)].map(match => match[1]),
     ...[...source.matchAll(/\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g)].map(match => match[1]),
@@ -164,12 +246,17 @@ try {
   await mkdir(packageRoot, { mode: 0o755 });
   await import('./build-folia.mjs');
   await import('./build-liquid-glass.mjs');
-  await import('./package-source.mjs');
+  const { catalogSupportFiles, bodianNotices } = await import('./package-source.mjs');
   const frontend = await browserBundle();
   await publicFiles();
   await addWebEntry(frontend);
   await add('LICENSE');
   await serverModule('server/local-server.js');
+  for (const path of catalogSupportFiles) {
+    if (path.endsWith('.cjs') && path.startsWith('tools/kugou-cloud/')) await addKugouWorker(path);
+    else await add(path);
+  }
+  for (const [path, notice] of bodianNotices) await add(path, await readFile(join(root, 'node_modules', notice)));
   for (const entry of await readdir(join(root, 'drizzle'), { withFileTypes: true })) {
     if (entry.name.endsWith('.sql')) await add(`drizzle/${entry.name}`);
   }

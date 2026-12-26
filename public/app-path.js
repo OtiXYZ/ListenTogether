@@ -22,8 +22,11 @@ export const APP_BASE = paths.base;
 export const appPath = paths.appPath;
 export const appURL = paths.appURL;
 
-export function isBilibiliMediaURL(url) {
+export const isBilibiliMediaURL = url => isScopedMediaURL(url, '/api/bilibili/media/');
+export const isCatalogMediaURL = url => isScopedMediaURL(url, '/api/catalog/media/');
+
+function isScopedMediaURL(url, path) {
   return url.origin === new URL(appURL()).origin && !url.search && !url.hash
-    && url.pathname.startsWith(appPath('/api/bilibili/media/'))
-    && /^[a-f0-9]{32}$/.test(url.pathname.slice(appPath('/api/bilibili/media/').length));
+    && url.pathname.startsWith(appPath(path))
+    && /^[a-f0-9]{32}$/.test(url.pathname.slice(appPath(path).length));
 }

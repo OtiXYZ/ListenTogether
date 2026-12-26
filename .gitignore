@@ -38,6 +38,7 @@ yarn-error.log*
 .env*
 .dev.vars*
 *.pem
+*.p8
 
 # Checkout-local tool state
 /.wrangler/

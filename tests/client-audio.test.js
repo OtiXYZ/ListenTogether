@@ -585,6 +585,140 @@ class FakeClient {
   async onEnded(id, revision) { this.calls.push(['ended', id, revision]); }
 }
 
+test('a mismatched full source gets one fresh same-song resolution and follows the latest room seek', async t => {
+  for (const song of [track, track2]) await t.test(song.platform, async t => {
+    const client = new FakeClient({ currentId: song.id, current: song, connected: true, playing: true,
+      joinedRoomId: 'room', playbackScope: 'room', playbackVersion: 1 });
+    const audio = new FakeAudio();
+    audio.readyState = 4;
+    audio.duration = 30;
+    const requests = [];
+    let finish;
+    client.resolve = async (id, options) => {
+      requests.push({ id, fresh: options.fresh, quality: options.quality });
+      if (!options.fresh) return { kind: 'full', url: 'https://test.invalid/short.flac', quality: { lossless: true } };
+      return new Promise(resolve => { finish = resolve; });
+    };
+    const errors = [];
+    const player = new AudioPlayer(client, { audio, syncInterval: 0, storage: null, onError: e => errors.push(e) });
+    t.after(() => player.destroy());
+    await flush();
+    assert.equal(player.getStatus().state, 'recovering-source');
+    assert.equal(audio.plays, 0);
+    assert.deepEqual(requests, [{ id: song.id, fresh: undefined, quality: 'auto' },
+      { id: song.id, fresh: true, quality: 'high' }]);
+    audio.dispatchEvent(new Event('ended'));
+    client.emit({ playbackVersion: 2, expectedPosition: 42.5 });
+    audio.duration = 100.2;
+    finish({ kind: 'full', url: 'https://test.invalid/full.mp3', quality: { format: 'mp3' } });
+    await flush();
+    assert.equal(audio.currentTime, 42.5);
+    assert.equal(audio.plays, 1);
+    assert.equal(player.getStatus().state, 'playing');
+    assert.equal(player.getQualityPreference(), 'auto');
+    assert.equal(errors.length, 0);
+    assert.deepEqual(client.calls.map(([name]) => name), ['resolve', 'resolve']);
+  });
+});
+
+test('bad timelines cannot report ready, replay, or advance, even on cached recovery and late events', async t => {
+  for (const duration of [30, 105]) await t.test(String(duration), async t => {
+    const client = new FakeClient({ joinedRoomId: 'room', playbackScope: 'room', connected: true,
+      transition: { total: 2 }, expectedPosition: 0, playbackVersion: 4 });
+    client.reportReady = async () => client.calls.push(['ready']);
+    const diagnostics = [];
+    client.reportDiagnostic = (type, data) => {
+      if (data.code === 'AUDIO_TIMELINE_MISMATCH') diagnostics.push([type, data.duration, data.expectedDuration]);
+    };
+    const audio = new FakeAudio();
+    Object.assign(audio, { duration, readyState: 4 });
+    const player = new AudioPlayer(client, { audio, storage: null, syncInterval: 0 });
+    t.after(() => player.destroy());
+    await flush();
+    const status = player.getStatus();
+    assert.equal(status.code, 'AUDIO_TIMELINE_MISMATCH');
+    assert.match(status.message, /1:40/);
+    assert.deepEqual(diagnostics, [['source-recovery', duration, 100], ['media-error', duration, 100]]);
+    assert.match(status.message, duration === 30 ? /0:30/ : /1:45/);
+    client.emit({ playing: true, transition: null });
+    audio.duration = 100;
+    for (const event of ['durationchange', 'loadedmetadata', 'canplay', 'playing', 'ended']) audio.dispatchEvent(new Event(event));
+    await flush();
+    assert.equal(player.getStatus().state, 'error');
+    assert.equal(audio.plays, 0);
+    assert.deepEqual(client.calls.map(([action]) => action), ['resolve', 'resolve']);
+  });
+});
+
+test('duration changes ignore stale decoder metadata, tolerate rounding and revalidate the active media', async t => {
+  const client = new FakeClient({ joinedRoomId: 'room', playbackScope: 'room', playing: true, connected: true });
+  const audio = new FakeAudio();
+  audio.readyState = 4;
+  const player = new AudioPlayer(client, { audio, storage: null, syncInterval: 0 });
+  t.after(() => player.destroy());
+  await flush();
+  audio.currentSrc = 'https://test.invalid/previous.mp3';
+  audio.duration = 10;
+  audio.dispatchEvent(new Event('loadedmetadata'));
+  audio.dispatchEvent(new Event('durationchange'));
+  assert.equal(player.getStatus().state, 'playing');
+  audio.currentSrc = audio.src;
+  // Queued events from a previous load may fire before the new metadata.
+  Object.assign(audio, { duration: 0, readyState: 0 });
+  audio.dispatchEvent(new Event('loadedmetadata'));
+  audio.dispatchEvent(new Event('canplay'));
+  assert.equal(player.getStatus().state, 'playing');
+  audio.readyState = 4;
+  for (const duration of [Infinity, 97, 103]) {
+    audio.duration = duration;
+    audio.dispatchEvent(new Event('durationchange'));
+    assert.equal(player.getStatus().state, 'playing');
+  }
+  audio.duration = 20;
+  audio.dispatchEvent(new Event('durationchange'));
+  await flush();
+  assert.equal(player.getStatus().code, 'AUDIO_TIMELINE_MISMATCH');
+  assert.ok(audio.paused);
+  assert.equal(client.calls.length, 2);
+});
+
+test('a timeline retry cannot override a track change, a local pause or a shared pause', async t => {
+  for (const change of ['track', 'local', 'room']) await t.test(change, async t => {
+    const client = new FakeClient({ joinedRoomId: 'room', playbackScope: 'room', playing: true,
+      connected: true, playbackVersion: 1 });
+    const audio = new FakeAudio();
+    Object.assign(audio, { readyState: 4, duration: 28 });
+    let finish;
+    client.resolve = async (id, options) => {
+      if (options.fresh) return new Promise(resolve => { finish = resolve; });
+      return { kind: 'full', url: 'https://test.invalid/' + (id === track.id ? 'short' : 'next') };
+    };
+    const player = new AudioPlayer(client, { audio, storage: null, syncInterval: 0 });
+    t.after(() => player.destroy());
+    await flush();
+    assert.equal(player.getStatus().state, 'recovering-source');
+    audio.duration = 100;
+    if (change === 'track') client.emit({ current: track2, currentId: track2.id, playbackVersion: 2, expectedPosition: 4 });
+    else if (change === 'local') client.emit({ localRoomPaused: true });
+    else client.emit({ playing: false, playbackVersion: 2 });
+    finish({ kind: 'full', url: 'https://test.invalid/retry' });
+    await flush();
+    if (change === 'track') {
+      assert.equal(audio.src, 'https://test.invalid/next');
+      assert.equal(audio.currentTime, 4);
+      assert.equal(player.getStatus().currentId, track2.id);
+    } else {
+      assert.ok(audio.paused);
+      assert.equal(audio.plays, 0);
+      client.emit({ playing: true, localRoomPaused: false, playbackVersion: 3, expectedPosition: 21 });
+      await flush();
+      assert.equal(audio.currentTime, 21);
+    }
+    assert.equal(player.getStatus().state, 'playing');
+    assert.ok(client.calls.every(([action]) => action === 'resolve'));
+  });
+});
+
 test('returning to a buffered background restart does not seek for the restart cost itself', async t => {
   // The 45 s clock sample can expire long after returning to the foreground.
   const cases = [[.42], [.72], [1.123], [1.127, 13.5], [.72, 2], [1.1, 0]];

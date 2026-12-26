@@ -5,7 +5,7 @@ const MAX_EVENTS = 64;
 const MINUTE = 60_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SAFE_CODE = /^[A-Za-z0-9_.-]{1,64}$/;
-const TRACK_ID = /^(netease|qq|bilibili):[A-Za-z0-9_-]{1,80}$/;
+const TRACK_ID = /^(kugou|bodian|netease|qq|bilibili|apple):[A-Za-z0-9_-]{1,80}$/;
 const HOSTNAME = /^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
 const EVENT_TYPES = new Set([
   'session-start', 'sse-open', 'sse-error', 'sse-session-error', 'http-result', 'room-state',
@@ -15,7 +15,7 @@ const EVENT_TYPES = new Set([
 ]);
 const NUMBER_FIELDS = new Set([
   'currentTime', 'expectedPosition', 'drift', 'bufferedAhead', 'readyState', 'networkState',
-  'playbackRate', 'revision', 'playbackVersion', 'startAt', 'duration', 'rtt', 'clockOffset', 'serverWorkMs', 'status', 'mediaErrorCode',
+  'playbackRate', 'revision', 'playbackVersion', 'startAt', 'duration', 'expectedDuration', 'rtt', 'clockOffset', 'serverWorkMs', 'status', 'mediaErrorCode',
 ]);
 const BOOLEAN_FIELDS = new Set(['paused', 'playing', 'connected', 'hidden', 'shared', 'clockTrusted']);
 const STRING_FIELDS = {

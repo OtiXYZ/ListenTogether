@@ -22,7 +22,8 @@ test('diagnostics strip unknown and sensitive fields at every level', async () =
   Object.assign(batch.events[0], { message: 'secret' });
   Object.assign(batch.events[0].data, {
     token: 'secret', cookie: 'secret', url: 'https://cdn.example/a?vkey=secret', nested: { privateKey: 'secret' },
-    sourceHost: 'cdn.example.com', status: 200, shared: true, code: 'NETWORK_FAILURE', action: 'retry',
+    sourceHost: 'cdn.example.com', status: 200, shared: true, code: 'AUDIO_TIMELINE_MISMATCH', action: 'retry',
+    duration: 28, expectedDuration: 40,
   });
   let stored;
   const result = await handler(batch, { session, sink: { write: async entry => { stored = entry; } } });
@@ -33,6 +34,7 @@ test('diagnostics strip unknown and sensitive fields at every level', async () =
   assert.equal(stored.sessionTag, 'a'.repeat(16));
   assert.equal(stored.client.surface, 'web');
   assert.equal(stored.events[0].data.sourceHost, 'cdn.example.com');
+  assert.equal(stored.events[0].data.expectedDuration, 40);
   assert.equal(JSON.stringify(stored).includes('secret'), false);
   assert.equal(JSON.stringify(stored).includes(session.sidHash), false);
   assert.deepEqual(Object.keys(stored), ['receivedAt', 'user', 'sessionTag', 'clientId', 'batchId', 'client', 'events']);

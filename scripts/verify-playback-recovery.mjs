@@ -37,6 +37,7 @@ const mediaAvailable = new Map();
 const handler = createHandler({
   requireAccountDevice: false, homeCharts: async () => tracks, homeDaily: async () => [],
   searchTracks: async () => ({ tracks, platforms: [{ platform: 'bilibili', state: 'ok', total: tracks.length }] }),
+  loadBilibiliTrack: async sourceId => tracks.find(track => track.sourceId === sourceId),
   fetchLyrics: async () => ({ lrc: '[00:00]测试歌词' }),
   resolveTrack: async (track, { quality }) => {
     const index = tracks.findIndex(item => item.id === track.id);

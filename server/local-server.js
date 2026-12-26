@@ -10,9 +10,16 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseEnv } from 'node:util';
 import { createHandler, isXenoBridgePath } from './api.js';
 import { createWorkerDatabase } from './local-db.js';
+import { searchTracks } from './music-search.js';
+import { searchBodianNode } from './bodian-node.js';
+import { createKugouCloud, withKugouCloud } from './kugou-cloud.js';
+import { hasKugouSDK, callKugou } from './kugou-sdk-node.js';
+import { parseKugouCookie } from './kugou-login.js';
+import { readKugouPlaylistPage } from './kugou-playlist-node.js';
+import { createCatalogLibrary } from './catalog-library.js';
 import { createLocalMusicAccounts } from './music-account-service.js';
 import { NETEASE_BRIDGE_ORIGIN } from './netease-browser-bridge.js';
-import { resolveTrack } from './music-providers.js';
+import { importPlaylist, resolveTrack } from './music-providers.js';
 import { songUrlV1 } from './netease-enhanced-protocol.js';
 import { MemoryPresence } from './memory-presence.js';
 import { SessionCache } from './session-cache.js';
@@ -21,7 +28,12 @@ import { MAX_BATCH_BYTES, PLAYBACK_FEEDBACK_PATH } from './client-diagnostics.js
 import { LEGACY_ROOM_ID } from './playback-spaces.js';
 
 const WEB_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
-const PRIVATE_CONFIG_KEYS = ['ALLOWED_USERNAMES', 'NETEASE_MUSIC_COOKIE', 'QQ_MUSIC_COOKIE', 'NETEASE_LOGIN_TRANSPORT', 'PUBLIC_ORIGIN', 'PUBLIC_DIRECT_ORIGIN', 'PUBLIC_MUSIC_ORIGIN', 'COOKIE_PATH', 'SESSION_COOKIE_NAME', 'HOMEPAGE', 'LISTEN_TOGETHER_XENO_TOKEN', 'LISTEN_TOGETHER_XENO_ROOM_ID'];
+const PRIVATE_CONFIG_KEYS = [
+  'TONGPIN_KUGOU_CLOUD_FILE', 'TONGPIN_CATALOG_AUDIO_DIR', 'ALLOWED_USERNAMES', 'NETEASE_MUSIC_COOKIE', 'QQ_MUSIC_COOKIE', 'NETEASE_LOGIN_TRANSPORT',
+  'PUBLIC_ORIGIN', 'PUBLIC_DIRECT_ORIGIN', 'PUBLIC_MUSIC_ORIGIN', 'COOKIE_PATH', 'SESSION_COOKIE_NAME',
+  'HOMEPAGE', 'LISTEN_TOGETHER_XENO_TOKEN', 'LISTEN_TOGETHER_XENO_ROOM_ID',
+  'APPLE_MUSIC_TEAM_ID', 'APPLE_MUSIC_KEY_ID', 'APPLE_MUSIC_PRIVATE_KEY', 'APPLE_MUSIC_DEVELOPER_TOKEN',
+];
 
 /** Local operator configuration, never part of public/ or an API response. */
 export function localMusicEnvironment({ configPath = join(WEB_ROOT, '.local/music.env'), environment = process.env } = {}) {
@@ -184,7 +196,7 @@ async function staticResponse(pathname, request, response, publicRoot, homepage)
 
 /** Single-process runtime; all room mutations pass through the same durable API. */
 export function createLocalServer({
-  dbPath, database, handler = createHandler({ resolveTrack: (track, options) => resolveTrack(track, { ...options, neteaseSongUrl: songUrlV1 }) }),
+  dbPath, database, handler,
   publicRoot = join(WEB_ROOT, 'public'),
   env: extraEnv = {}, host = '0.0.0.0', port = 4180, eventInterval = 1000, keepaliveInterval = 15_000, diagnosticsDirectory,
 } = {}) {
@@ -198,12 +210,39 @@ export function createLocalServer({
   const publicHosts = new Map([canonicalOrigin, directOrigin, musicOrigin].filter(Boolean).map(origin => [origin.host, origin]));
   const homepage = extraEnv.HOMEPAGE || 'local.html';
   if (!['local.html', 'music.html'].includes(homepage)) throw new Error('Invalid HOMEPAGE');
+  const localLibrary = createCatalogLibrary(extraEnv.TONGPIN_CATALOG_AUDIO_DIR);
+  if (localLibrary) {
+    const mediaRoot = realpathSync(extraEnv.TONGPIN_CATALOG_AUDIO_DIR);
+    const assets = realpathSync(publicRoot);
+    if (!statSync(mediaRoot).isDirectory() || mediaRoot === assets || mediaRoot.startsWith(assets + sep)) {
+      throw new TypeError('授权音频库必须是静态资源目录以外的独立目录。');
+    }
+  }
+  const cloudPath = extraEnv.TONGPIN_KUGOU_CLOUD_FILE;
+  const cloud = createKugouCloud(cloudPath);
+  if (cloud) {
+    const config = resolve(cloudPath);
+    const assets = realpathSync(publicRoot);
+    const parent = realpathSync(dirname(config));
+    if (!config.endsWith('.json') || parent === assets || parent.startsWith(assets + sep)) {
+      throw new TypeError('酷狗云盘配置需要位于静态目录以外的独立 JSON 文件。');
+    }
+  }
+  const catalogLibrary = withKugouCloud(localLibrary, cloud);
+  const catalogProviders = { bodian: searchBodianNode, kugou: cloud?.search };
+  handler ??= createHandler({
+    ...(hasKugouSDK() && { callKugou, parseKugouCookie }),
+    importPlaylist: (input, options) => importPlaylist(input, { ...options, readKugouPlaylistPage }),
+    resolveTrack: (track, options) => resolveTrack(track, { ...options, neteaseSongUrl: songUrlV1 }),
+    searchTracks: (input, options) => searchTracks(input, { ...options, catalogProviders }),
+  });
   const db = database || createWorkerDatabase({ dbPath });
   const sessionCache = extraEnv.SESSION_CACHE || (typeof db.authRevision === 'number'
     ? new SessionCache({ revision: () => db.authRevision }) : null);
   const databasePath = db.path && db.path !== ':memory:' ? db.path : join(WEB_ROOT, '.local', 'tongpin.sqlite');
   const diagnosticLog = extraEnv.CLIENT_DIAGNOSTICS || createDiagnosticLog({ directory: diagnosticsDirectory || join(dirname(databasePath), 'diagnostics') });
   const env = { ...extraEnv, DB: db, SESSION_CACHE: sessionCache, CLIENT_DIAGNOSTICS: diagnosticLog, PRESENCE: extraEnv.PRESENCE || new MemoryPresence(), PLAYLIST_IMPORT_JOBS: typeof handler.startPlaylistImports === 'function' };
+  if (catalogLibrary) env.CATALOG_LIBRARY = catalogLibrary;
   const musicEnv = musicOrigin ? { ...env, COOKIE_PATH: '/' } : null;
   const connections = new Set();
   const connectionsBySpace = new Map();
@@ -403,7 +442,7 @@ export function createLocalServer({
           const refreshNeeded = result.ok && ((['/api/room', '/api/spaces', '/api/xeno/request'].includes(pathname) && incoming.method === 'POST') || (pathname === '/api/profile/avatar' && incoming.method === 'PUT') || ['/api/login', '/api/logout'].includes(pathname));
           try {
             if (controller.signal.aborted || outgoing.destroyed) { await result.body?.cancel(); return; }
-            await writeResponse(result, outgoing, incoming.method === 'HEAD', pathname.startsWith('/api/bilibili/media/'));
+            await writeResponse(result, outgoing, incoming.method === 'HEAD', /^\/api\/(bilibili|catalog)\/media\//.test(pathname));
             return;
           } finally {
             if (refreshNeeded) void queueRefresh(changedSpace);

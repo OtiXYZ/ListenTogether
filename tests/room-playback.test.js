@@ -15,7 +15,7 @@ const tracks = Array.from({ length: 103 }, (_, index) => ({
 const ids = rows => rows.map(track => track.id);
 const intent = room => ({ currentId: room.current?.id ?? null, playbackVersion: room.playbackVersion });
 
-async function fixture(t, { random = () => 0, availableTracks = tracks, readMusicPage } = {}) {
+async function fixture(t, { random = () => 0, availableTracks = tracks, readMusicPage, searchTracks } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'tongpin-room-pool-'));
   const dbPath = join(directory, 'room.sqlite');
   let time = Date.UTC(2026, 10, 23, 0, 0, 0);
@@ -24,6 +24,7 @@ async function fixture(t, { random = () => 0, availableTracks = tracks, readMusi
     env = { DB: new LocalDatabase({ dbPath }), PRESENCE: new MemoryPresence(), ALLOWED_USERNAMES: '甲,乙,丙' };
     handle = createHandler({ now: () => time, random,
       ...(readMusicPage ? { readMusicPage, searchTracks: async () => ({ tracks: [] }) } : {}),
+      ...(searchTracks ? { searchTracks } : {}),
       importPlaylist: async () => ({ platform: 'netease', id: '123', title: '测试池歌单', tracks: availableTracks, total: availableTracks.length }),
       resolveTrack: async () => ({ url: 'https://m10.music.126.net/test.mp3', kind: 'full' }),
       fetchLyrics: async () => ({ lrc: '[00:01]测试歌词' }),
@@ -63,6 +64,31 @@ async function fixture(t, { random = () => 0, availableTracks = tracks, readMusi
     get db() { return env.DB; },
   };
 }
+
+test('a zero-duration import cannot strand a shared queue, and a valid track advances at its exact end', async t => {
+  const songs = [{ ...tracks[0], duration: 0 }, { ...tracks[1], duration: 10.868 }, tracks[2]];
+  const f = await fixture(t, { availableTracks: songs, searchTracks: async () => ({
+    tracks: [tracks[0]], platforms: [{ platform: 'netease', state: 'ok' }],
+  }) });
+  const host = await f.login();
+  await f.load(host);
+  const path = await f.create(host);
+  const enqueue = song => ({ action: 'enqueue', trackId: song.id });
+  assert.equal((await f.request(path, host, enqueue(songs[0]))).data.error?.code, 'missing-duration');
+  assert.equal((await f.request(path, host)).data.room.current, null);
+  await f.mutate(path, host, enqueue(songs[1]));
+  await f.mutate(path, host, enqueue(songs[2]));
+  await f.mutate(path, host, { action: 'play' });
+  f.advance(10867);
+  assert.equal((await f.request(path, host)).data.room.current.id, songs[1].id);
+  f.advance(1);
+  assert.equal((await f.request(path, host)).data.room.current.id, songs[2].id);
+  const search = await f.request('/api/search?q=missing&platform=netease', host);
+  assert.equal(search.status, 200);
+  const repaired = await f.mutate(path, host, enqueue(songs[0]));
+  assert.equal(repaired.queue[0].duration, tracks[0].duration);
+  assert.equal((await f.request('/api/playlists', host)).data.playlists[0].tracks[0].duration, 0);
+});
 
 test('the first ready room listener starts the next track while an unready listener catches up to the same anchor', async t => {
   const f = await fixture(t);

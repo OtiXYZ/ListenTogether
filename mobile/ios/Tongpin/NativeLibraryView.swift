@@ -72,7 +72,7 @@ private struct NativePlaylist: Identifiable {
         name = value["name"] as? String ?? "未命名歌单"
         platform = value["platform"] as? String ?? "custom"
         let rows = value["tracks"] as? [Any] ?? []
-        tracks = rows.compactMap(MusicTrack.init)
+        tracks = MusicTrack.playlistTracks(value)
         cover = value["cover"] as? String ?? tracks.first?.cover ?? ""
         refreshOnOpen = value["refreshOnOpen"] as? Bool ?? false
         partial = value["partial"] as? Bool ?? false
@@ -81,7 +81,7 @@ private struct NativePlaylist: Identifiable {
         canOrganize = platform == "custom" && updatedAt != nil && rows.count == tracks.count
     }
 
-    var isImported: Bool { platform == "netease" || platform == "qq" }
+    var isImported: Bool { ["netease", "qq", "kugou"].contains(platform) }
     var isCustom: Bool { platform == "custom" }
 }
 
@@ -207,7 +207,7 @@ struct NativeLibraryView: View {
                     VStack(spacing: 10) {
                         Image(systemName: "music.note.list").font(.title2).foregroundStyle(theme.accent)
                         Text("每个人，都有自己的音乐私藏").font(.subheadline.weight(.semibold))
-                        Button("导入网易云 / QQ 歌单") { action = .importList }
+                        Button("导入网易云、QQ 或酷狗歌单") { action = .importList }
                             .font(.footnote.weight(.semibold))
                     }
                     .frame(maxWidth: .infinity)
@@ -406,6 +406,7 @@ private func libraryPlatformName(_ platform: String) -> String {
     switch platform {
     case "netease": "网易云"
     case "qq": "QQ 音乐"
+    case "kugou": "酷狗音乐"
     case "bilibili": "B 站"
     default: "自建歌单"
     }
@@ -444,7 +445,7 @@ private struct LibraryInputSheet: View {
     private var placeholder: String {
         switch action {
         case .create: "歌单名称"
-        case .importList: "粘贴网易云 / QQ 歌单分享链接"
+        case .importList: "粘贴网易云、QQ 或酷狗歌单分享链接"
         case .bilibili: "粘贴 B 站视频分享链接"
         }
     }
@@ -609,6 +610,10 @@ private struct NativeCollectionView: View {
                         Text("已保存 \(playlist.tracks.count) / \(playlist.total) 首，部分曲目未能读取。")
                             .font(.footnote).foregroundStyle(theme.muted)
                     }
+                    if playlist?.platform == "kugou", !tracks.isEmpty {
+                        Text("点播时由酷狗确认能否完整播放。标有「原曲页」的歌曲仅支持跳转查看。")
+                            .font(.footnote).foregroundStyle(theme.muted)
+                    }
                     if !refreshing { trackList }
                 }
                 .padding(20)
@@ -686,6 +691,7 @@ private struct NativeCollectionView: View {
                 Text(isBilibili ? "\(tracks.count) 条视频" : "\(tracks.count) 首歌曲")
                     .font(.caption).foregroundStyle(theme.muted)
                 if model.roomId == nil {
+                    let canPlay = !refreshing && tracks.contains { !$0.catalogOnly }
                     Button {
                         Task { await model.playCollection(collection.id) }
                     } label: {
@@ -695,8 +701,8 @@ private struct NativeCollectionView: View {
                             .background(theme.accent, in: Capsule())
                     }
                     .buttonStyle(.plain)
-                    .disabled(tracks.isEmpty || refreshing)
-                    .opacity(tracks.isEmpty || refreshing ? 0.6 : 1)
+                    .disabled(!canPlay)
+                    .opacity(canPlay ? 1 : 0.6)
                     .accessibilityIdentifier("library.play-all")
                 }
             }
@@ -780,15 +786,25 @@ private struct NativeCollectionView: View {
                             .font(.caption2.monospacedDigit())
                             .foregroundStyle(theme.muted)
                             .frame(width: 22)
-                        Button {
-                            Task {
-                                if model.roomId == nil { await model.playCollection(collection.id, startingAt: track) }
-                                else { await model.play(track) }
+                        if track.catalogOnly, let page = track.catalogPage {
+                            Link(destination: page) {
+                                HStack {
+                                    libraryTrackLabel(track, theme: theme)
+                                    Label("原曲页", systemImage: "arrow.up.right.square").font(.footnote).fixedSize()
+                                }
                             }
-                        } label: {
-                            libraryTrackLabel(track, theme: theme)
+                            .accessibilityIdentifier("library.source." + track.id)
+                        } else {
+                            Button {
+                                Task {
+                                    if model.roomId == nil { await model.playCollection(collection.id, startingAt: track) }
+                                    else { await model.play(track) }
+                                }
+                            } label: {
+                                libraryTrackLabel(track, theme: theme)
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                         if isBilibili {
                             NativeBilibiliPreviewButton(model: model, track: track)
                             NativeBilibiliQualityButton(model: model, track: track)

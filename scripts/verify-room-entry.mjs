@@ -44,6 +44,7 @@ async function run(n, mode) {
     await start(host);
     await playing(host);
     await guest.locator('.ms-tabs [data-ms-tab=room]').tap();
+    await guest.locator('[data-ms-action=lobby-join]').tap();
     const form = guest.locator('[data-listening-room-form=join]');
     await form.locator('[name=code]').fill(code);
     row.hostBefore = await host.evaluate(inspect);

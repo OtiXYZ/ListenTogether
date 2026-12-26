@@ -178,8 +178,33 @@ export function renderHomeMusicPage({ activeFeed, chartPlatform, feeds = {}, ...
     : results;
 }
 
+function renderRecentListening(recent, attr, image, icon, continuedTime) {
+  if (!recent) return '';
+  const { playlistId, trackId, title, artist, artwork, player } = recent;
+  const heading = playlistId ? '最近听的歌单' : '上次听的歌';
+  const label = playlistId ? '打开歌单' : player ? '打开播放器' : '定位歌曲';
+  const target = playlistId ? `${attr}-action="playlist" ${attr}-id="${escape(playlistId)}"`
+    : player ? `${attr}-action="player" ${attr}-id="${escape(trackId)}"`
+    : `${attr}-action="collection" ${attr}-view="history"`;
+  const meta = playlistId ? [heading, `${recent.count} 首`] : [heading, artist];
+  const detail = playlistId && recent.trackTitle ? `上次听到《${recent.trackTitle}》` : '';
+  return `<section class="tg-home-feature" aria-label="${heading}">
+    <div class="tg-feature-backdrop" aria-hidden="true">${image(artwork)}</div>
+    <div class="tg-feature-copy">
+      <h2 dir="auto">${escape(title)}</h2>
+      <p class="tg-feature-meta"><span>${escape(meta.filter(Boolean).join(' · '))}</span>${continuedTime ? `<span class="tg-feature-status">${continuedTime}</span>` : ''}</p>
+      ${detail ? `<p class="tg-feature-last-track">${escape(detail)}</p>` : ''}
+      <div class="tg-feature-actions">
+        <button type="button" class="tg-feature-play" ${target}${trackId ? ` ${attr}-focus-track="${escape(trackId)}"` : ''}
+          aria-label="${label}：${escape(title)}"><span>${label}</span>${icon('arrow')}</button>
+      </div>
+    </div>
+    <div class="tg-feature-art">${image(artwork)}</div>
+  </section>`;
+}
+
 export function renderListeningHome({
-  tracks, continuation, discoveries = {}, feeds = {}, image, icon, badge, currentId, queue,
+  tracks, continuation, recent, discoveries = {}, feeds = {}, image, icon, badge, currentId, queue,
   connected = true, scope = 'desktop', saveTrack = false, inRoom = false, coverLayout = false, headerSearch = false,
 }) {
   const attr = scope === 'mobile' ? 'data-ms' : 'data';
@@ -191,34 +216,14 @@ export function renderListeningHome({
   const undo = shelf => discoveries.lastHidden && (discoveries.lastHiddenShelf || 'discovery') === shelf
     ? `<button type="button" class="button outline" ${attr}-action="undo-discovery" aria-label="撤销少推荐：${escape(discoveries.lastHidden)}">撤销少推荐</button>` : '';
   if (coverLayout) {
-    const featured = continuedTrack || tracks[0];
-    const current = featured?.id === currentId;
-    const queued = Boolean(featured && (current || queue?.includes(featured.id)));
-    const action = continuedTrack ? 'continue' : inRoom ? 'add' : 'solo-play';
-    const label = continuedTrack ? '继续播放' : inRoom ? queued ? '已加入房间' : '点歌' : '播放';
-    const title = escape(featured?.title || '继续听');
-    const playbackNote = continuedSeconds ? continuedTime : '';
-    const feature = featured ? `
-      <section class="tg-home-feature" aria-label="${continuedTrack ? '继续听' : '推荐歌曲'}">
-        <div class="tg-feature-backdrop" aria-hidden="true">${featured ? image(featured) : ''}</div>
-        <div class="tg-feature-copy">
-          <h2>${title}</h2>
-          <p class="tg-feature-meta">${featured?.artist ? `<span>${escape(featured.artist)}</span>` : ''}${playbackNote ? `<span class="tg-feature-status">${playbackNote}</span>` : ''}</p>
-          <div class="tg-feature-actions">
-            <button type="button" class="tg-feature-play" ${attr}-action="${action}" ${attr}-id="${escape(featured?.id)}"
-              aria-label="${label}：${title}" ${!connected || (inRoom && queued && action === 'add') ? 'disabled' : ''}>${icon(action === 'add' ? 'plus' : 'play')}<span>${label}</span></button>
-          </div>
-        </div>
-        <div class="tg-feature-art">${featured ? image(featured) : icon('music')}</div>
-      </section>` : '';
-    const recommended = !continuedTrack && tracks.length > 1 ? [...tracks.slice(1), tracks[0]] : tracks;
+    const playbackNote = continuedSeconds && recent?.trackId === continuedTrack?.id ? continuedTime : '';
     return `<div class="listening-home tg-home">
       ${headerSearch ? '' : listeningSearch(attr, icon)}
-      ${feature}
+      ${renderRecentListening(recent, attr, image, icon, playbackNote)}
       <section class="listening-recommendations" data-home-shelf="for-you" aria-labelledby="${scope}-listening-recommendations">
         <h2 id="${scope}-listening-recommendations" tabindex="-1">为你推荐</h2>
         ${undo('for-you')}
-        ${recommended.length ? rows(recommended, { discovery: true, shelf: true, surface: 'for-you' }) : '<p class="listening-empty">可以先搜索一首想听的歌。</p>'}
+        ${tracks.length ? rows(tracks, { discovery: true, shelf: true, surface: 'for-you' }) : '<p class="listening-empty">可以先搜索一首想听的歌。</p>'}
       </section>
       <section class="listening-recommendations listening-discovery" data-home-shelf="discovery" aria-labelledby="${scope}-listening-discovery">
         <h2 id="${scope}-listening-discovery" tabindex="-1">发现新歌</h2>
@@ -261,29 +266,45 @@ export function renderListeningHome({
     </div>`;
 }
 
-export function renderPrivateRoomGate({ scope = 'desktop', connected = true } = {}) {
-  const prefix = `${scope}-listening-room`;
-  const unavailable = connected === false ? 'disabled' : '';
-  return `
-    <div class="listening-room-gate">
-      <form class="listening-room-card" method="post" data-listening-room-form="join" aria-labelledby="${prefix}-join">
-        <h2 id="${prefix}-join">加入房间</h2>
-        <label for="${prefix}-join-code">房间口令</label>
-        <input id="${prefix}-join-code" type="password" name="code" minlength="4" maxlength="128"
-          autocomplete="off" autocapitalize="none" spellcheck="false" required>
-        <p class="listening-room-feedback" role="status"></p>
-        <button type="submit" class="listening-room-submit" ${unavailable}>加入房间</button>
-      </form>
-      <form class="listening-room-card" method="post" data-listening-room-form="create" aria-labelledby="${prefix}-create">
-        <h2 id="${prefix}-create">创建房间</h2>
-        <label for="${prefix}-name">房间名称</label>
-        <input id="${prefix}-name" name="name" maxlength="48" autocomplete="off" required>
-        <label for="${prefix}-create-code">设置房间口令</label>
-        <input id="${prefix}-create-code" type="password" name="code" minlength="4" maxlength="128" aria-describedby="${prefix}-code-hint"
-          autocomplete="off" autocapitalize="none" spellcheck="false" required>
-        <p class="listening-room-code-hint" id="${prefix}-code-hint">4–64 个字符，不能包含空格。</p>
-        <p class="listening-room-feedback" role="status"></p>
-        <button type="submit" class="listening-room-submit" ${unavailable}>创建房间</button>
-      </form>
-    </div>`;
+export const roomSharingNotice = '房间成员可见彼此的昵称、头像和会员标识，并共享在线会员增益。';
+
+export function renderRoomLobby({ rooms, error, connected, icon }) {
+  const disabled = connected ? '' : 'disabled';
+  const message = !connected ? '正在重新连接…' : error || (!rooms ? '正在加载房间…' : !rooms.length ? '还没有房间，创建一个邀请朋友一起听吧。' : '');
+  return `<div class="room-lobby-toolbar">
+      <h2>全部房间${rooms ? `<span>${rooms.length}</span>` : ''}</h2>
+      <button type="button" class="ms-room-command" data-ms-action="lobby-join" aria-haspopup="dialog" ${disabled}>${icon('key')}口令加入</button>
+      <button type="button" class="ms-primary" data-ms-action="lobby-create" aria-haspopup="dialog" ${disabled}>${icon('plus')}创建房间</button>
+    </div>
+    <p class="room-lobby-notice">${icon('info')}${roomSharingNotice}</p>
+    ${message ? `<p class="room-lobby-message" role="status">${escape(message)}</p>` : ''}
+    <ul class="room-lobby-list" aria-label="全部房间">
+      ${(rooms || []).map(({ id, name, onlineCount, requiresCode }) => `
+        <li><button type="button" data-ms-action="lobby-room" data-ms-id="${escape(id)}" ${requiresCode ? 'aria-haspopup="dialog"' : ''} ${disabled}>
+          <span class="room-lobby-icon" ${onlineCount ? 'data-online' : ''}>${icon('room')}</span>
+          <span class="room-lobby-info">
+            <strong dir="auto">${escape(name)}</strong>
+            <small>${onlineCount ? `${onlineCount} 人在线` : '暂无人在线'}<span aria-hidden="true">·</span>${requiresCode ? icon('lock') + '需口令' : '免口令'}</small>
+          </span>
+          <span class="room-lobby-enter">加入${icon('arrow')}</span>
+        </button></li>`).join('')}
+    </ul>`;
+}
+
+export function renderRoomForm(action, room, icon) {
+  const create = action === 'create';
+  const title = create ? '创建房间' : room ? `加入「${escape(room.name)}」` : '口令加入';
+  return `<form class="listening-room-card" method="post" data-listening-room-form="${action}" aria-labelledby="room-entry-title">
+      <header><h2 id="room-entry-title">${title}</h2>
+        <button type="button" class="ms-icon-button" data-ms-action="lobby-close" aria-label="关闭">${icon('close')}</button>
+      </header>
+      ${create ? `<label for="room-entry-name">房间名称</label>
+        <input id="room-entry-name" name="name" maxlength="48" autocomplete="off" placeholder="会显示在一起听大厅" required autofocus>` : ''}
+      <label for="room-entry-code">房间口令${create ? '（可选）' : ''}</label>
+      <input id="room-entry-code" type="password" name="code" minlength="4" maxlength="128"
+        autocomplete="off" autocapitalize="none" spellcheck="false" ${create ? 'placeholder="留空则所有登录用户都能加入" aria-describedby="room-code-hint"' : 'required autofocus'}>
+      ${create ? '<p class="listening-room-code-hint" id="room-code-hint">房间名会显示在大厅。设置口令后，需凭口令或邀请链接加入。口令为 4–64 个字符，不能包含空格。</p>' : ''}
+      <p class="listening-room-feedback" role="alert"></p>
+      <button type="submit" class="listening-room-submit">${create ? '创建房间' : '加入房间'}</button>
+    </form>`;
 }

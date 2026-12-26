@@ -11,7 +11,8 @@ export function mediaArtworkURL(cover) {
   try {
     const url = new URL(cover);
     if (url.protocol !== 'https:' || url.username || url.password || url.port) return '';
-    if (!(TRACK_HOSTS.has(url.hostname) || url.hostname.endsWith('.music.126.net'))) return '';
+    const appleCover = /^is\d+(?:-ssl)?\.mzstatic\.com$/.test(url.hostname) && url.pathname.startsWith('/image/');
+    if (!(TRACK_HOSTS.has(url.hostname) || url.hostname.endsWith('.music.126.net') || appleCover)) return '';
     url.hash = '';
     return url.href.length <= 1000 ? url.href : '';
   } catch { return ''; }

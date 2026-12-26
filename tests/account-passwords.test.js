@@ -56,6 +56,20 @@ function cookieFrom(response, name = 'tongpin_music_sid') {
 
 const credentials = (username, password = PASSWORD) => ({ username, password, confirmPassword: password });
 
+test('public registration and login work past 30 accounts while device and name checks still apply', async t => {
+  const { db, post } = fixture(t);
+  for (let i = 0; i < 30; i++) {
+    await db.prepare('INSERT INTO user_accounts (username, created_at) VALUES (?, ?)').bind('听众' + i, TIME).run();
+  }
+  const signup = await post('/api/register', credentials(NEW_NAME));
+  assert.equal(signup.status, 200, JSON.stringify(signup.data));
+  const cookie = cookieFrom(signup, 'tongpin_client');
+  assert.equal((await post('/api/login', { username: NEW_NAME, password: PASSWORD })).status, 200);
+  assert.equal((await post('/api/register', credentials(NEW_NAME))).status, 409);
+  assert.equal((await post('/api/register', credentials('另一位听众'), { cookie })).status, 429);
+  assert.equal((await post('/api/register', credentials('另一位听众'))).status, 200);
+});
+
 test('registration confirms the password before creating the account and sign-in works on another device', async t => {
   const { db, request, post } = fixture(t);
   assert.equal((await request('/api/session')).data.passwordAuth, true);
