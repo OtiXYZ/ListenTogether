@@ -533,20 +533,23 @@ async function startupRequest(path, options, timeoutMs) {
 }
 
 async function readSession() {
-  const session = await startupRequest('/api/session?space=solo', undefined, androidShell ? 6000 : 12000);
+  const session = await startupRequest('/api/session?space=solo', undefined, 12000);
   passwordAuth = session.passwordAuth === true;
   previewPasswordEntry = !iosShell && session.previewPasswordEntry === true;
   return session;
 }
 
-async function openBrowserRoom() {
+async function openRoom() {
+  if (androidShell) renderAndroidConnection();
   try {
     const session = await readSession();
+    if (usageExiting || !hasAcceptedUsage()) return;
     if (session.user && session.passwordSetupRequired) renderLogin({ mode: 'setup', username: session.user.username, signedIn: true });
     else if (!session.user) renderLogin();
     else await startSession();
   } catch (error) {
     if (error?.status === 401) await returnToLogin();
+    else if (androidShell) renderAndroidConnection(true);
     else renderBrowserConnectionError();
   }
 }
@@ -554,34 +557,17 @@ async function openBrowserRoom() {
 function renderBrowserConnectionError() {
   $('#app').innerHTML = `<main class="boot-screen"><section><p role="status">暂时无法连接房间，请稍后重试。</p>
     <button type="button" class="button primary">重试连接</button></section></main>`;
-  $('.boot-screen button').addEventListener('click', openBrowserRoom, { once: true });
+  $('.boot-screen button').addEventListener('click', openRoom, { once: true });
 }
 
 function renderAndroidConnection(failed = false) {
-  const title = failed ? '暂时无法连接房间' : '正在连接房间…';
-  const detail = failed ? '请检查网络后重试。' : '正在获取房间状态，请稍候。';
+  const title = failed ? '暂时无法连接服务器' : '正在连接服务器…';
+  const detail = failed ? '请检查网络后重试。' : '正在检查登录状态，请稍候。';
   $('#app').innerHTML = `<main id="android-room-connection"><section aria-labelledby="android-connection-title">
     <span aria-hidden="true">${brand}</span><h1 id="android-connection-title">${title}</h1><p role="status">${detail}</p>
     ${failed ? '<button type="button" class="button primary" data-connection-retry>重试连接</button>' : '<p><progress aria-label="正在连接"></progress></p>'}
   </section></main>`;
-  $('#android-room-connection [data-connection-retry]')?.addEventListener('click', openAndroidRoom, { once: true });
-}
-
-async function openAndroidRoom() {
-  try {
-    await startSession();
-  } catch (error) {
-    if (error?.status === 401) {
-      try {
-        const session = await readSession();
-        if (!session.user) {
-          renderLogin();
-          return;
-        }
-      } catch { /* Keep the same session on a connection failure. */ }
-    }
-    renderAndroidConnection(true);
-  }
+  $('#android-room-connection [data-connection-retry]')?.addEventListener('click', openRoom, { once: true });
 }
 
 async function returnToLogin() {
@@ -633,7 +619,7 @@ async function returnToLogin() {
 }
 async function startSession(){
   if (usageExiting || !hasAcceptedUsage()) return;
-  if (androidShell) renderAndroidConnection();
+  if (androidShell) $('#android-room-connection [role="status"]').textContent = '正在获取房间状态，请稍候。';
   else $('#app').innerHTML='<div class="boot-screen">同频 · 正在连接房间…</div>';
   const client = new RoomClient({ soloFirst: true, deviceId: playerDevice, syncListeningStats: true, onError: error => { if (store === client) report(error); } });
   connectingClient=client;
@@ -2619,10 +2605,10 @@ async function submitPasswordForm(form) {
       await startupRequest('/api/login?space=solo', { method: 'POST', body: { username, password } }, 12000);
     }
     form.reset();
-    if (androidShell) await openAndroidRoom(); else await openBrowserRoom();
+    await openRoom();
   } catch (error) {
     if (error?.code === 'account-password-already-set' && form.hasAttribute('data-signed-in')) {
-      if (androidShell) await openAndroidRoom(); else await openBrowserRoom();
+      await openRoom();
     } else if (readyToLogin || error?.code === 'account-password-already-set') {
       renderLogin({ username, message: '账号已设置密码，请使用密码登录。' });
     } else {
@@ -2663,7 +2649,7 @@ document.addEventListener('submit',async event=>{
       const credentials = password ? { username, password } : { username };
       await startupRequest('/api/login?space=solo', { method: 'POST', body: credentials }, 10000);
       clearSessionVolume();
-      if (androidShell) await openAndroidRoom(); else await openBrowserRoom();
+      await openRoom();
     }
     else if(form.id==='register-form'){
       $('#register-error').textContent='';
@@ -2859,6 +2845,5 @@ watchUsageConsent({beforeExit:stopForUsageExit});
 // Existing APK readiness scripts recognize this local screen before consent is resolved.
 if (androidShell) renderAndroidConnection();
 if (await ensureUsageConsent({beforeExit:stopForUsageExit})) {
-  if (androidShell) await openAndroidRoom();
-  else await openBrowserRoom();
+  await openRoom();
 }

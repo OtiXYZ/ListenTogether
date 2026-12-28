@@ -136,7 +136,7 @@ test('entry points await consent before startup', async () => {
     'public/app.js', 'public/local-app.js',
     'mobile/android/app/src/main/java/xyz/otisuki/tongpin/MainActivity.java',
   ].map(path => readFile(new URL(`../${path}`, import.meta.url), 'utf8')));
-  assert.match(app, /if \(await ensureUsageConsent\([\s\S]*await openAndroidRoom\(\);[\s\S]*await openBrowserRoom\(\)/);
+  assert.match(app, /if \(await ensureUsageConsent\([\s\S]*await openRoom\(\)/);
   assert.match(local, /if \(await ensureUsageConsent\([\s\S]*await boot\(\)/);
   assert.ok(native.indexOf('source != web || !mainFrame') < native.indexOf('"TONGPIN_EXIT"'));
   assert.match(native, /"TONGPIN_EXIT"[\s\S]*json.length\(\) == 2 && Integer.valueOf\(1\).equals\(json.opt\("version"\)\)\) finish\(\)/);
@@ -175,13 +175,13 @@ test('the installed Android readiness script can reveal consent before any room 
     (c.window, document, c.window.location, c.window.MutationObserver);
   readiness(true, origin);
   let requests = 0;
-  const renderSource = appSource.slice(appSource.indexOf('function renderAndroidConnection('), appSource.indexOf('async function openAndroidRoom('));
-  const render = new Function('$', 'brand', 'openAndroidRoom', `${renderSource}; return renderAndroidConnection;`)
+  const renderSource = appSource.slice(appSource.indexOf('function renderAndroidConnection('), appSource.indexOf('async function returnToLogin('));
+  const render = new Function('$', 'brand', 'openRoom', `${renderSource}; return renderAndroidConnection;`)
     (selector => document.querySelector(selector), '', () => { requests++; });
   const startupSource = appSource.slice(appSource.lastIndexOf('watchUsageConsent({beforeExit:stopForUsageExit});'));
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-  const startup = new AsyncFunction('androidShell', 'renderAndroidConnection', 'ensureUsageConsent', 'stopForUsageExit', 'openAndroidRoom', 'openBrowserRoom', 'watchUsageConsent', startupSource);
-  const entering = startup(true, render, c.ensureUsageConsent, () => {}, () => { requests++; }, () => assert.fail('Android startup'), () => {});
+  const startup = new AsyncFunction('androidShell', 'renderAndroidConnection', 'ensureUsageConsent', 'stopForUsageExit', 'openRoom', 'watchUsageConsent', startupSource);
+  const entering = startup(true, render, c.ensureUsageConsent, () => {}, () => { requests++; }, () => {});
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(c.hasAcceptedUsage(), false);
   assert.equal(c.dialog().open, true);
@@ -192,4 +192,29 @@ test('the installed Android readiness script can reveal consent before any room 
   c.dialog().querySelector('[data-usage="accept"]').click();
   await entering;
   assert.equal(requests, 1);
+});
+
+test('Android and Web wait for the same session check before opening a room', async () => {
+  const app = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  const source = app.slice(app.indexOf('async function readSession('), app.indexOf('function renderBrowserConnectionError('));
+  for (const androidShell of [true, false]) {
+    const calls = [];
+    const session = { passwordAuth: true, user: null };
+    const startupRequest = async (path, options, timeout) => {
+      calls.push([path, timeout]);
+      return session;
+    };
+    const open = new Function('androidShell', 'startupRequest', 'renderLogin', 'startSession', 'renderAndroidConnection', `
+      let passwordAuth, previewPasswordEntry;
+      const iosShell = false, usageExiting = false, hasAcceptedUsage = () => true;
+      ${source}
+      return openRoom;
+    `)(androidShell, startupRequest, () => calls.push('login'), () => calls.push('room'), () => {});
+    await open();
+    assert.deepEqual(calls, [['/api/session?space=solo', 12000], 'login']);
+    calls.length = 0;
+    session.user = { username: 'demo' };
+    await open();
+    assert.deepEqual(calls, [['/api/session?space=solo', 12000], 'room']);
+  }
 });
