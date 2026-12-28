@@ -1,6 +1,8 @@
+import { equalizerTap } from './player-eq.js';
 /** Sample an optional, silent tap of local playback. The audio element keeps its original output. */
 export class LyricBeat {
   constructor() {
+    this.shared = undefined;
     this.audio = null;
     this.source = '';
     this.level = 0;
@@ -10,10 +12,17 @@ export class LyricBeat {
 
   attach(audio) {
     const source = audio?.currentSrc || '';
-    if (audio === this.audio && source === this.source) return;
+    const shared = equalizerTap(audio);
+    if (audio === this.audio && source === this.source && this.shared === shared) return;
     this.stop();
     this.audio = audio;
     this.source = source;
+    if (shared) {
+      this.shared = shared;
+      this.context = shared.context;
+      this.useAnalyser(shared.analyser);
+      return;
+    }
     const capture = audio?.captureStream || audio?.mozCaptureStream;
     const Context = globalThis.AudioContext || globalThis.webkitAudioContext;
     if (!source || !Context) return;
@@ -43,12 +52,16 @@ export class LyricBeat {
       analyser.fftSize = 2048;
       analyser.smoothingTimeConstant = .32;
       tap.connect(analyser);
-      this.analyser = analyser;
-      this.bins = new Uint8Array(analyser.frequencyBinCount);
-      this.firstBin = Math.max(1, Math.round(38 * analyser.fftSize / this.context.sampleRate));
-      this.lastBin = Math.max(this.firstBin + 2, Math.ceil(155 * analyser.fftSize / this.context.sampleRate));
+      this.useAnalyser(analyser);
       this.context.resume().catch(() => {});
     } catch { /* Keep the ambient background when audio analysis is unavailable. */ }
+  }
+
+  useAnalyser(analyser) {
+    this.analyser = analyser;
+    this.bins = new Uint8Array(analyser.frequencyBinCount);
+    this.firstBin = Math.max(1, Math.round(38 * analyser.fftSize / this.context.sampleRate));
+    this.lastBin = Math.max(this.firstBin + 2, Math.ceil(155 * analyser.fftSize / this.context.sampleRate));
   }
 
   resume() {
@@ -149,7 +162,8 @@ export class LyricBeat {
     this.request?.abort();
     this.request = null;
     this.stream?.getTracks().forEach(track => track.stop());
-    this.context?.close().catch(() => {});
+    if (!this.shared) this.context?.close().catch(() => {});
+    this.shared = undefined;
     this.audio = null;
     this.source = '';
     this.stream = this.context = this.analyser = this.bins = null;

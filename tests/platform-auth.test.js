@@ -1443,3 +1443,21 @@ test('retired QR images are evicted and late encoders cannot put a cancelled log
   await fill({ ...flow(), state: 'verification_required' });
   assert.equal(view.qrCache.size, 0);
 });
+
+test('membership status is an explicit query and only booleans from connected playback accounts are displayed', async () => {
+  const calls = [];
+  const manager = new PlatformAuthSession({ request: async path => {
+    calls.push(path);
+    return { accounts: { netease: { connected: true, member: true }, qq: { connected: true, member: false },
+      bilibili: { connected: true, member: 'true' }, kugou: { connected: false, member: true } } };
+  } });
+  await manager.open();
+  await manager.open({ membership: true });
+  assert.deepEqual(calls, ['/api/music-accounts', '/api/music-accounts?membership=1']);
+  const state = manager.getState();
+  assert.equal(state.accounts.netease.member, true);
+  assert.equal(state.accounts.qq.member, false);
+  assert.equal(state.accounts.bilibili.member, undefined);
+  assert.equal(state.accounts.kugou.member, undefined);
+  manager.destroy();
+});

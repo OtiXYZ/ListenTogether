@@ -1,13 +1,25 @@
 # 本地多人一起听
 
-项目路径：`$HOME/ListenTogether-project`。用户已指定先在本地运行，不发布 Sites；音源同时支持网易云音乐与 QQ 音乐。
+## 日常预览
 
-## 启动与连接
+用 Node.js 24 或以上安装项目依赖、构建网页资源后，在仓库根目录运行 `npm run preview`。服务已开时直接访问 [桌面](http://localhost:4181/) 或 [手机尺寸](http://localhost:4181/phone)。
 
-需要 Node.js 22.13 或以上。本地入口使用 Node 内置 HTTP 和 SQLite，不需要安装额外依赖，也不连接 Sites。
+交给用户试用的页面默认使用本机当前代码，`/api/` 请求通过 HTTPS 直连同频正式站。使用正式账号登录，歌单、收藏、房间和账号操作都会同步线上。站点会话只在预览进程的内存中转发，重启预览后需要重新登录。同一浏览器里请统一用 localhost，方便共享登录。服务仅监听本机。正式服务不可达时会显示连接失败，新增接口依赖线上服务支持。
+
+## 隔离测试
+
+自动注册、批量写入、多人和数据库迁移验证用独立服务，默认端口 4182。只在需要自托管后端时安装酷狗依赖。
 
 ```sh
-cd $HOME/ListenTogether
+npm ci --prefix tools/kugou-cloud --ignore-scripts
+npm run preview -- --isolated
+```
+
+本地测试账号和房间默认使用 `.local/shared-preview/data/room.sqlite`。测试账号目录位于数据库旁的 `music-accounts/`。通过 `TONGPIN_PREVIEW_DATABASE` 指向临时独立目录内的 SQLite 文件，可用 `TONGPIN_PREVIEW_PORT` 另选端口。请在独立浏览器上下文中运行自动测试。
+
+## 局域网开发
+
+```sh
 npm run dev:local
 ```
 

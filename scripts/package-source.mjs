@@ -26,22 +26,30 @@ export const bodianNotices = new Map([
 ]);
 const modulesPath = await realpath(join(root, 'node_modules'));
 const addedSources = [
+  'public/assets/qq-group.png',
+  'public/assets/tongpin-icon.png', 'public/assets/tongpin-touch.png', 'public/assets/tongpin-mark.svg',
+  'mobile/android/app/src/main/res/drawable-xxxhdpi/ic_tongpin_art.png',
+  'mobile/harmony/entry/src/main/resources/base/media/tongpin_mark.svg',
+  'mobile/ios/Tongpin/Assets.xcassets/AppIcon.appiconset/AppIcon-Tinted.png',
+  'mobile/ios/Tongpin/Assets.xcassets/TongpinBrand.imageset/Contents.json',
+  'mobile/ios/Tongpin/Assets.xcassets/TongpinBrand.imageset/TongpinBrand.png',
+  'mobile/ios/Tongpin/Assets.xcassets/TongpinBrand.imageset/TongpinBrand@2x.png',
+  'mobile/ios/Tongpin/Assets.xcassets/TongpinBrand.imageset/TongpinBrand@3x.png',
   ...catalogSupportFiles, ...bodianNotices.keys(),
-  'public/apple-music.js', 'public/apple-music-link.js', 'server/apple-music.js', 'server/apple-room-source.js',
   'tests/kugou-account-api.test.js', 'tests/kugou-cloud.test.js',
   'tests/kugou-connect.test.js', 'tests/kugou-discovery.test.js',
   'tests/kugou-library-client.test.js', 'tests/kugou-login.test.js',
   'tests/kugou-lyrics.test.js', 'tests/kugou-native-api.test.js',
   'tests/kugou-player.test.js', 'tests/kugou-playback-device.test.js', 'tests/kugou-playlist-api.test.js',
   'tests/kugou-playlist-client.test.js', 'tests/kugou-playlist-node.test.js',
-  'tests/kugou-playlist.test.js', 'tests/kugou.test.js',
+  'tests/kugou-playlist.test.js', 'tests/kugou-room-sharing.test.js', 'tests/kugou.test.js',
   'public/catalog-sources.js', 'server/bodian-node.js', 'server/bodian.js', 'server/kugou-cloud.js',
   'server/kugou-library.js', 'server/kugou-member.js', 'server/kugou-sdk-node.js', 'server/kugou-login.js',
   'server/kugou-discovery.js', 'server/kugou-lyrics.js', 'public/kugou-library.js', 'public/kugou-library.css', 'public/kugou-lrc.js',
   'server/kugou-playlist.js', 'server/kugou-playlist-node.js',
   'server/kugou.js', 'server/vendor/kugou-search.js', 'server/catalog-library.js', 'server/search-helpers.js',
   'LICENSE', 'public/AGPL-3.0.txt', 'public/folia-lyrics.js', 'public/open-source.html',
-  'scripts/build-folia.mjs', 'scripts/package-archive.mjs', 'scripts/package-source.mjs',
+  'scripts/build-folia.mjs', 'scripts/package-archive.mjs', 'scripts/package-source.mjs', 'scripts/preview.mjs', 'scripts/live-preview.mjs',
   'vendor/folia/TONGPIN-UPSTREAM.json', 'vendor/folia/index.html', 'vendor/folia/cadenza-word-bounds.patch',
   'vendor/folia/cappella-motion.patch', 'vendor/folia/cappella-presentation.patch',
   'vendor/folia/hanabi-lyric-collage.patch',
@@ -56,7 +64,11 @@ const addedSources = [
 const manifestName = 'SOURCE-FILES.json';
 const tracked = await readFile(join(root, manifestName), 'utf8').then(JSON.parse, error => {
   if (error.code !== 'ENOENT') throw error;
-  return execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean);
+  // During resource replacements, the index can still list removed Android drawables.
+  const listed = (...args) => execFileSync('git', ['ls-files', '-z', ...args], { cwd: root, encoding: 'utf8' })
+    .split('\0').filter(Boolean);
+  const removedDrawables = new Set(listed('--deleted', '--', 'mobile/android/app/src/main/res/drawable*/ic_tongpin*.xml'));
+  return listed().filter(file => !removedDrawables.has(file));
 });
 const excluded = /(?:^|\/)(?:\.local|\.git|node_modules|__pycache__|credentials?|secrets?|music-accounts)(?:\/|$)|\.(?:pem|key|p8|p12|pfx|jks|keystore|sqlite[\w-]*|db|log|apk|m4a|mp3|ogg|wav|flac|mp4|webm)(?:$|\/)/i;
 const sensitiveContents = /-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----|\bgh[pousr]_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{36,}|\bsk-[A-Za-z0-9_-]{30,}/;

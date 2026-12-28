@@ -12,6 +12,8 @@
 }
 .vip-badge-qq { color: #17643d; background: #dff2e5; }
 .vip-badge-netease { color: #a22f35; background: #fae4e4; }
+.vip-badge-kugou { color: #1f5fa8; background: #e2efff; }
+:root[data-theme="night"] .vip-badge-kugou { color: #a9d0ff; background: #1d3554; }
 .member-vip-badges { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 .track-vip-title { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
 .track-vip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

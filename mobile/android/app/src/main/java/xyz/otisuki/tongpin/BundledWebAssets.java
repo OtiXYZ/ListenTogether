@@ -22,6 +22,7 @@ final class BundledWebAssets implements AutoCloseable {
     private static final String NAME = "[A-Za-z0-9][A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+)*";
     private static final Pattern ROOT_FILE = Pattern.compile(NAME + "\\.(?:js|css)");
     private static final Pattern ICON = Pattern.compile("assets/" + NAME + "\\.svg");
+    private static final Pattern FONT_FILE = Pattern.compile("fonts/" + NAME + "\\.(?:woff2|txt)");
     private static final Pattern PLAYBACK_PREVIEW = Pattern.compile("playback-previews/" + NAME + "\\.webp");
     private static final String FOLIA_ENTRY = "folia/index.html";
     private static final Pattern FOLIA_FILE = Pattern.compile("folia/" + NAME + "\\.(?:js|css|json|txt)");
@@ -78,7 +79,7 @@ final class BundledWebAssets implements AutoCloseable {
     }
 
     static boolean validArchivePath(String path) {
-        return mimeType(path) != null;
+        return !FONT_FILE.matcher(path).matches() && mimeType(path) != null;
     }
 
     private static String mimeType(String path) {
@@ -86,6 +87,8 @@ final class BundledWebAssets implements AutoCloseable {
         if (MAIN.equals(path) || "open-source.html".equals(path) || FOLIA_ENTRY.equals(path)) return "text/html";
         if ("AGPL-3.0.txt".equals(path) || "vendor/qrcode.LICENSE.txt".equals(path)) return "text/plain";
         if ("vendor/qrcode.js".equals(path)) return "text/javascript";
+        if ("assets/qq-group.png".equals(path)) return "image/png";
+        if (FONT_FILE.matcher(path).matches()) return path.endsWith(".woff2") ? "font/woff2" : "text/plain";
         if (ROOT_FILE.matcher(path).matches()) return path.endsWith(".js") ? "text/javascript" : "text/css";
         if (PLAYBACK_PREVIEW.matcher(path).matches()) return "image/webp";
         if (FOLIA_FILE.matcher(path).matches() || FOLIA_ASSET.matcher(path).matches()) {
@@ -115,9 +118,12 @@ final class BundledWebAssets implements AutoCloseable {
         String file = request.isForMainFrame() ? MAIN : path.substring(mount.length());
         String mime = mimeType(file);
         if (mime == null || (!request.isForMainFrame() && MAIN.equals(file))) return null;
-        if (!files.contains(file)) return zip == null ? null : error(404, "Asset absent from bundle");
+        // The offline fonts ship with the APK and its licenses. Shared web updates
+        // must also fit older clients which have a smaller archive size limit.
+        boolean bundledFont = FONT_FILE.matcher(file).matches();
+        if (!bundledFont && !files.contains(file)) return zip == null ? null : error(404, "Asset absent from bundle");
         try {
-            InputStream input = zip == null ? assets.open(ROOT + "/" + file, AssetManager.ACCESS_STREAMING)
+            InputStream input = zip == null || bundledFont ? assets.open(ROOT + "/" + file, AssetManager.ACCESS_STREAMING)
                 : zip.getInputStream(zip.getEntry(file));
             if (input != null) return new WebResourceResponse(mime, "UTF-8", 200, "OK", HEADERS, input);
         } catch (IOException | IllegalStateException missing) {

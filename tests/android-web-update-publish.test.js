@@ -123,6 +123,15 @@ test('Android web publish accepts four-component release names', async t => {
   assert.deepEqual(await release.current(), current);
 });
 
+test('the contact image is accepted only by compatible Android web bundles', async t => {
+  const release = await fixture(t);
+  const image = ['assets/qq-group.png'];
+  await assert.rejects(release.publish(await release.stage(1, 66, 67, '2.1.3', image)), /contact QR image/);
+  await assert.rejects(release.publish(await release.stage(2, 67, 67, '2.1.3', ['assets/other.png'])), /Invalid Android web archive contents/);
+  await release.publish(await release.stage(3, 67, 67, '2.1.3', image));
+  assert.match((await release.current()).link, /^releases\/3-/);
+});
+
 test('Android web publish accepts Folia assets and requires their source notice', async t => {
   const release = await fixture(t);
   const files = ['folia/index.html', 'folia/assets/style-ABC_123.js', 'folia/THIRD-PARTY-LICENSES.txt'];

@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { createHandler } from '../server/api.js';
 import { LocalDatabase } from '../server/local-db.js';
 import { MemoryPresence } from '../server/memory-presence.js';
+import { prepareRoomDraw } from '../server/room-playback.js';
 
 const origin = 'http://localhost:4180';
 const tracks = Array.from({ length: 103 }, (_, index) => ({
@@ -300,6 +301,186 @@ test('shared random mode persists its pool and one stable server-selected next t
   room = await f.mutate(path, cookie, { action: 'room-playback-mode', mode: 'sequential' });
   assert.deepEqual(ids(room.queue), ids(tracks.slice(1, 5)), 'pool insertion order is restored when leaving random mode');
   assert.deepEqual(room.roomPlayback, { mode: 'sequential', pool: [], canNext: true });
+});
+
+test('ordinary random still draws uniformly by song even when the current requester dominates', () => {
+  const pool = ['甲', '甲', '甲', '甲', '甲', '乙'].map((requestedBy, i) => ({ ...tracks[i], requestedBy }));
+  const state = { current: pool[0], queue: [], roomPlayback: { mode: 'random', pool } };
+  for (let i = 0; i < 5; i++) {
+    prepareRoomDraw(state, () => (i + 0.5) / 5, { redraw: true });
+    assert.equal(state.queue[0].id, pool[i + 1].id);
+  }
+});
+
+test('fair random room gives equal intervals to requesters, then to their own songs', () => {
+  const pool = ['甲', '乙', '乙', '乙', '乙', '丙'].map((requestedBy, i) => ({ ...tracks[i], requestedBy }));
+  const state = { current: pool[0], queue: [], roomPlayback: { mode: 'fair-random', pool } };
+  // Exactly half of the person draws go to each remaining requester despite a 4:1 split.
+  const counts = new Map();
+  for (let i = 0; i < 8; i++) {
+    for (let j = 0; j < 4; j++) {
+      const draws = [(i + 0.5) / 8, (j + 0.5) / 4];
+      prepareRoomDraw(state, () => draws.shift(), { redraw: true });
+      const id = state.queue[0].id;
+      counts.set(id, (counts.get(id) ?? 0) + 1);
+    }
+  }
+  assert.deepEqual(pool.map(song => counts.get(song.id) ?? 0), [0, 4, 4, 4, 4, 16]);
+});
+
+test('weighted and balanced draws differ by person and give each of their songs equal chances', () => {
+  const pool = ['甲', '甲', '甲', '甲', '甲', '甲', '甲', '乙', '乙', '乙', '丙']
+    .map((requestedBy, i) => ({ ...tracks[i], requestedBy }));
+  // Sample evenly spaced midpoints on both axes to avoid flaky probability tests.
+  for (const [mode, intervals] of [['weighted-random', [473, 334, 193]], ['balanced-random', [1000, 1000, 1000]]]) {
+    const state = { current: pool[0], queue: [], roomPlayback: { mode, pool } };
+    const counts = new Map();
+    const steps = intervals.reduce((sum, n) => sum + n, 0);
+    for (let i = 0; i < steps; i++) {
+      for (let j = 0; j < 6; j++) {
+        const draws = [(i + 0.5) / steps, (j + 0.5) / 6];
+        prepareRoomDraw(state, () => draws.shift(), { redraw: true });
+        const id = state.queue[0].id;
+        counts.set(id, (counts.get(id) ?? 0) + 1);
+      }
+    }
+    const [alice, bob, carol] = intervals;
+    assert.deepEqual(pool.map(track => counts.get(track.id) ?? 0),
+      [0, ...Array(6).fill(alice), ...Array(3).fill(bob * 2), carol * 6], mode);
+  }
+});
+
+test('weighted draws recalculate from the remaining songs, while a retained draw stays stable', () => {
+  const pool = ['甲', '甲', '甲', '甲', '甲', '乙'].map((requestedBy, i) => ({ ...tracks[i], requestedBy }));
+  const state = { current: pool[0], queue: [], roomPlayback: { mode: 'weighted-random', pool } };
+  prepareRoomDraw(state, () => 0.6);
+  assert.equal(state.queue[0].requestedBy, '甲', 'four remaining songs have twice the weight of one');
+  state.roomPlayback.pool = [pool[0], state.queue[0], pool[5]];
+  prepareRoomDraw(state, () => assert.fail('preloaded selection should not be redrawn'));
+  prepareRoomDraw(state, () => 0.6, { redraw: true });
+  assert.equal(state.queue[0].requestedBy, '乙', 'the remaining songs now have equal weight');
+});
+
+async function threeMemberRoom(f) {
+  const members = [];
+  for (const name of ['甲', '乙', '丙']) members.push(await f.login(name));
+  const path = await f.create(members[0]);
+  for (const cookie of members.slice(1)) {
+    assert.equal((await f.request('/api/spaces', cookie, { action: 'join', code: 'Pool-room' })).status, 200);
+  }
+  for (const cookie of members) await f.load(cookie);
+  const add = (cookie, index) => f.mutate(path, cookie, { action: 'enqueue', trackId: tracks[index].id });
+  return { members, path, add };
+}
+
+test('switching between random modes redraws by the selected rule without losing pool edits or progress', async t => {
+  const f = await fixture(t, { random: () => 0 });
+  const { members: [alice, bob, carol], path, add } = await threeMemberRoom(f);
+  const switchTo = mode => f.mutate(path, alice, { action: 'room-playback-mode', mode });
+  await add(alice, 0);
+  await add(alice, 1);
+  await add(bob, 2);
+  await add(carol, 3);
+  const before = await f.mutate(path, alice, { action: 'seek', position: 3 });
+  let room = await switchTo('random');
+  assert.equal(room.queue[0].id, tracks[1].id, 'ordinary random permits the same requester twice');
+  room = await switchTo('fair-random');
+  assert.equal(room.roomPlayback.mode, 'fair-random');
+  assert.equal(room.queue[0].id, tracks[2].id, 'fair random counts the current requester');
+  assert.deepEqual(ids(room.roomPlayback.pool), ids(tracks.slice(0, 4)));
+  await f.mutate(path, alice, { action: 'remove', trackId: tracks[0].id });
+  await add(bob, 4);
+  for (const mode of ['weighted-random', 'balanced-random', 'random', 'fair-random', 'sequential']) {
+    room = await switchTo(mode);
+    assert.equal(room.roomPlayback.mode, mode);
+    assert.deepEqual(intent(room), intent(before));
+    assert.equal(room.position, 3);
+    assert.deepEqual(ids(mode === 'sequential' ? room.queue : room.roomPlayback.pool), ids(tracks.slice(1, 5)));
+  }
+});
+
+for (const mode of ['weighted-random', 'balanced-random']) {
+  test(`${mode} can repeat a requester, survives restart and shares the committed preview`, async t => {
+    const f = await fixture(t, { random: () => 0 });
+    const { members: [alice, bob, carol], path, add } = await threeMemberRoom(f);
+    await add(alice, 0);
+    await add(alice, 1);
+    await add(bob, 2);
+    await add(carol, 3);
+    let room = await f.mutate(path, alice, { action: 'room-playback-mode', mode });
+    assert.equal(room.queue[0].id, tracks[1].id);
+    f.restart();
+    room = (await f.request(path, bob)).data.room;
+    assert.equal(room.roomPlayback.mode, mode);
+    assert.equal(room.queue[0].id, tracks[1].id);
+    room = await f.mutate(path, bob, { action: 'vote', currentId: room.current.id });
+    if (room.votes.length) room = await f.mutate(path, alice, { action: 'vote', currentId: room.current.id });
+    assert.equal(room.current.id, tracks[1].id);
+    assert.deepEqual(ids(room.roomPlayback.pool), ids(tracks.slice(1, 4)));
+    assert.equal(room.queue[0].id, tracks[2].id);
+    assert.deepEqual((await f.request(path, carol)).data.room.queue, room.queue);
+  });
+}
+
+test('fair random rounds survive restart and skip exhausted requesters as the pool shrinks', async t => {
+  const f = await fixture(t);
+  const { members, path, add } = await threeMemberRoom(f);
+  for (const [i, owner] of [0, 0, 0, 0, 1, 1, 2].entries()) {
+    await add(members[owner], i);
+  }
+  let room = await f.mutate(path, members[0], { action: 'room-playback-mode', mode: 'fair-random' });
+  room = await f.mutate(path, members[0], { action: 'play', ...intent(room) });
+  const order = [room.current.requestedBy];
+  for (let i = 1; i < 7; i++) {
+    if (order.length === 2) f.restart();
+    f.advance(12_000);
+    room = await f.mutate(path, members[0], { action: 'ended', ...intent(room) });
+    order.push(room.current.requestedBy);
+    for (const cookie of members) {
+      if (room.transition) room = await f.mutate(path, cookie, { action: 'ready', ...intent(room) });
+    }
+    assert.equal(room.playing, true);
+  }
+  assert.deepEqual(order, ['甲', '乙', '丙', '甲', '乙', '甲', '甲']);
+  assert.deepEqual(room.queue, []);
+  assert.equal('playedRequesters' in room.roomPlayback, false);
+});
+
+test('redraws and removal do not spend turns and a late request cannot repeat a served member', async t => {
+  const f = await fixture(t);
+  const { members: [alice, bob, carol], path, add } = await threeMemberRoom(f);
+  await f.mutate(path, alice, { action: 'room-playback-mode', mode: 'fair-random' });
+  await add(alice, 0);
+  await add(alice, 1);
+  let room = await add(bob, 2);
+  assert.equal(room.queue[0].id, tracks[2].id);
+  room = await add(alice, 3);
+  assert.equal(room.queue[0].id, tracks[2].id);
+  await add(carol, 4);
+  room = await f.mutate(path, bob, { action: 'remove', trackId: tracks[2].id });
+  assert.equal(room.queue[0].id, tracks[4].id);
+  room = await add(bob, 5);
+  assert.equal(room.queue[0].id, tracks[4].id, 'first eligible requester in pool order wins with random=0');
+  room = await f.mutate(path, carol, { action: 'remove', trackId: tracks[4].id });
+  assert.equal(room.queue[0].id, tracks[5].id, 'deleting a preview did not consume the turn');
+});
+
+test('a new requester can join the round until the first draw of the next round is committed', async t => {
+  const f = await fixture(t);
+  const { members: [alice, bob, carol], path, add } = await threeMemberRoom(f);
+  await add(alice, 0);
+  await add(alice, 1);
+  await add(bob, 2);
+  await add(bob, 3);
+  let room = await f.mutate(path, alice, { action: 'room-playback-mode', mode: 'fair-random' });
+  room = await f.mutate(path, alice, { action: 'vote', currentId: room.current.id });
+  room = await f.mutate(path, bob, { action: 'vote', currentId: room.current.id });
+  assert.equal(room.current.requestedBy, '乙');
+  assert.equal(room.queue[0].requestedBy, '甲');
+  room = await add(carol, 4);
+  assert.equal(room.queue[0].requestedBy, '丙', 'previewing the next round did not reset this one');
+  room = await add(alice, 5);
+  assert.equal(room.queue[0].requestedBy, '丙');
 });
 
 test('pool edits are shared, preserve current playback, invalidate removed next tracks and authorize pool metadata', async t => {
@@ -782,4 +963,73 @@ test('a room tail cannot survive a restart or cross room membership', async t =>
   assert.equal((await f.request(path, other)).data.room.current.id, tracks[1].id);
   f.restart();
   assert.equal((await f.read()).current.id, tracks[1].id);
+});
+
+test('retired room actions cannot start a round or alter the queue', async t => {
+  const f = await fixture(t);
+  const user = await f.login();
+  await f.load(user);
+  const path = await f.create(user);
+  const read = async () => (await f.request(path, user)).data.room;
+  for (const action of ['scheduled-room', 'ballot-open', 'ballot-vote', 'ballot-nominate']) {
+    const result = await f.request(path, user, { action });
+    assert.equal(result.status, 400, action);
+  }
+  const mode = await f.request(path, user, { action: 'room-playback-mode', mode: 'turns' });
+  assert.equal(mode.status, 400);
+  const { suggestionId, tracks: choices } = (await f.request(path.replace('/room?', '/room-suggestions?'), user)).data;
+  assert.ok(choices.length);
+  await f.mutate(path, user, { action: 'enqueue', suggestionId, trackId: choices[0].id });
+  const add = n => f.mutate(path, user, { action: 'enqueue', trackId: tracks[n].id });
+  await add(8);
+  await add(9);
+  const room = await read();
+  assert.equal(room.roomPlayback.mode, 'sequential');
+  assert.deepEqual(ids(room.queue), ids(tracks.slice(8, 10)));
+  assert.equal(room.roomBallot, undefined);
+  assert.equal(room.schedule, undefined);
+  assert.equal(room.manageSchedule, undefined);
+});
+
+test('pre-removal rooms retain their queue and stop enforcing old rounds after restart', async t => {
+  const f = await fixture(t);
+  const user = await f.login();
+  await f.load(user);
+  const path = await f.create(user);
+  const id = new URL(path, origin).searchParams.get('roomId');
+  const add = n => f.mutate(path, user, { action: 'enqueue', trackId: tracks[n].id });
+  await add(0);
+  await add(1);
+  const row = await f.db.prepare('SELECT state_json FROM room WHERE id = ?').bind(id).first();
+  const saved = JSON.parse(row.state_json);
+  saved.roomTurns = true;
+  saved.scheduleOwner = '甲';
+  saved.scheduledRoom = { status: 'pending', due: 1 };
+  saved.ballot = { round: { id: 'obsolete', endsAt: 1 } };
+  await f.db.prepare('UPDATE room SET state_json = ?, revision = revision + 1 WHERE id = ?')
+    .bind(JSON.stringify(saved), id).run();
+  f.restart();
+  const restored = (await f.request(path, user)).data.room;
+  assert.equal(restored.roomPlayback.mode, 'sequential');
+  assert.equal(restored.current.id, tracks[0].id);
+  assert.deepEqual(ids(restored.queue), [tracks[1].id]);
+  for (const field of ['roomTurns', 'scheduledRoom', 'scheduleOwner', 'ballot']) assert.ok(!(field in restored));
+  assert.deepEqual(ids((await add(2)).queue), ids(tracks.slice(1, 3)));
+});
+
+test('room recommendations keep unknown availability and fill gaps using recent room playback', async () => {
+  const { chooseRoomSuggestions, roomSuggestionSources } = await import('../server/room-suggestions.js');
+  const state = { current: tracks[0], queue: [], recent: [{ artist: '另一位歌手' }] };
+  const sources = await roomSuggestionSources(state, async artist =>
+    artist === '另一位歌手' ? [tracks[3], tracks[4]] : [tracks[0], tracks[1], tracks[2], tracks[5]], item => item);
+  assert.equal(sources.length, 2);
+  const summary = Object.freeze({
+    [tracks[1].id]: Object.freeze({ checked: 3, playable: 0 }),
+    [tracks[3].id]: Object.freeze({ checked: 1, playable: 0, unknown: 1 }),
+  });
+  const result = chooseRoomSuggestions(state, sources, summary);
+  assert.equal(result.length, 3);
+  assert.ok(!ids(result).includes(tracks[1].id));
+  assert.ok(ids(result).includes(tracks[3].id));
+  assert.ok(ids(result).includes(tracks[2].id));
 });

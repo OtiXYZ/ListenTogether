@@ -267,7 +267,7 @@ export async function resolveBilibiliTrack(sourceId, options) {
     if (!url) continue;
     const lossless = /^flac$/i.test(stream.codecs);
     if (!lossless && options.allowLossyFallback === false) break;
-    const parameters = await probeAudio(stream, url, track.sourceUrl, options);
+    const parameters = options.metadataOnly ? {} : await probeAudio(stream, url, track.sourceUrl, options);
     if (options.signal?.aborted) throw error('REQUEST_ABORTED', '请求已取消。', 499);
     const bitrate = numberIn(stream.bandwidth, 1, 10_000_000) ? stream.bandwidth : null;
     const hires = lossless && (parameters.bitDepth > 16 || parameters.sampleRate > 48_000);

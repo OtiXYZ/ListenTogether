@@ -51,6 +51,9 @@ export function bodianCover(value) {
   return artwork.test(value) || hashed.test(value) ? value.replace(/^http:/, 'https:') : '';
 }
 
+// Discovery is narrower than playback. Keep saved Bodian IDs and licensed files usable.
+export const searchPlatforms = Object.freeze(['netease', 'qq', 'kugou', 'bilibili']);
+
 const catalogs = {
   kugou: { id: KUGOU_SOURCE_ID, cover: kugouCover, link: kugouSongURL, name: '酷狗音乐', referer: 'https://www.kugou.com/' },
   bodian: { id: BODIAN_SOURCE_ID, cover: bodianCover, link: bodianSongURL, name: '波点音乐', referer: 'https://h5app.kuwo.cn/' },
@@ -58,7 +61,15 @@ const catalogs = {
 
 export const catalogSource = platform => typeof platform === 'string' && Object.hasOwn(catalogs, platform) ? catalogs[platform] : null;
 
-export function catalogTrackLabel(track) {
+// Room requests change the queue action only. Keep catalogOnly intact for
+// personal playback, version matching and saved library metadata.
+export function roomKugouRequest(track, state) {
+  return state?.playbackScope === 'room' && state.sourceSharing?.kugou?.active === true
+    && track?.platform === 'kugou' && track.kugouRestricted === true && track.catalogOnly === true;
+}
+
+export function catalogTrackLabel(track, state) {
+  if (roomKugouRequest(track, state)) return '房间会员增益';
   if (!catalogSource(track?.platform)) return '';
   if (track.catalogOnly === true) return '仅曲目信息';
   if (track.catalogOrigin === 'kugou') return '酷狗点播';

@@ -72,10 +72,11 @@ dialog.welcome-guide {
 }
 [data-guide-platform="netease"] .wg-platform-mark { color: #b33742; background: #ffe5e6; }
 [data-guide-platform="bilibili"] .wg-platform-mark { color: #a73e72; background: #fce3ee; }
+:root[data-theme="resonance"] .wg-platform-mark { color: var(--theme-ink); background: var(--theme-soft); }
 .wg-platforms strong { font-size: 15px; font-weight: 600; }
 .wg-platforms small { display: block; color: var(--theme-muted); font-size: 12px; margin-top: 4px; }
 .welcome-guide h3, .wg-colors legend { font-size: 14px; font-weight: 600; padding: 0; margin: 0 0 10px; }
-.wg-colors { margin: 0 0 18px; padding: 0; border: 0; display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; min-width: 0; }
+.wg-colors { margin: 0 0 18px; padding: 0; border: 0; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px 6px; min-width: 0; }
 .wg-colors label { cursor: pointer; display: grid; justify-items: center; gap: 6px; font-size: 12px; }
 .wg-colors input {
   appearance: none;
@@ -109,17 +110,8 @@ dialog.welcome-guide {
   }
 }
 .welcome-guide [data-wg-back] { padding-inline: 8px; color: var(--theme-muted); }
-.theme-materials label small {
-  display: inline-block;
-  white-space: nowrap;
-  font-size: 11px;
-  background: var(--theme-warning-bg);
-  color: var(--theme-warning-ink);
-  padding: 2px 5px;
-  border-radius: 5px;
-}
-.theme-materials label { flex-wrap: wrap; }
 @media (max-width: 380px) {
+  .wg-colors { grid-template-columns: repeat(3, 1fr); }
   .welcome-guide .playback-effects-options input { width: 12px; }
   .welcome-guide .playback-effects-options strong { font-size: 11px; }
 }

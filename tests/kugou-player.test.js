@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { RoomClient } from '../public/room-client.js';
-import { AudioPlayer, WEAK_NETWORK_STORAGE_KEY } from '../public/audio-player.js';
+import { AudioPlayer, formatAudioQuality, WEAK_NETWORK_STORAGE_KEY } from '../public/audio-player.js';
 import { appURL } from '../public/app-path.js';
 
 const sourceId = 'ABCD0123456789EF'.repeat(2);
@@ -198,40 +198,11 @@ test('player validates queued Kugou media again before use and rejects wrong IDs
   assert.deepEqual(calls, [[id, 'auto'], [nextId, 'auto']]);
 });
 
-test('Apple room rejects a short Kugou stream before playback, makes bounded local retries and clears exclusions on manual choice', async t => {
-  const shared = { id: 'apple:21', sourceId: '21', platform: 'apple', duration: 100 };
-  const state = { current: shared, currentId: shared.id, scopeVersion: 1, playbackVersion: 5, playing: true,
-    playbackScope: 'room', appleRoomKugou: true, volume: .5, connected: true };
-  const audio = new FakeMedia(100, 4);
-  const calls = [];
-  const client = {
-    getState: () => state, getExpectedPosition: () => 37, subscribe() {},
-    async resolveTrack(trackId, { source, exclude = [] }) {
-      calls.push([source, exclude]);
-      if (calls.length === 1 || source === 'kugou') {
-        audio.duration = calls.length === 1 ? 30 : 100;
-        return { ...grant, trackId, resolvedPlatform: 'kugou', resolvedTrackId: id };
-      }
-      audio.duration = 100;
-      const platform = exclude.includes('qq') ? 'netease' : 'qq';
-      return { kind: 'full', url: 'https://test.invalid/' + platform, resolvedPlatform: platform };
-    },
-  };
-  const player = new AudioPlayer(client, { audio, syncInterval: 0 });
-  t.after(() => player.destroy());
-  await flush();
-  assert.equal(audio.plays, 1);
-  assert.equal(player.getStatus().resolvedPlatform, 'qq');
-  audio.error = { code: 2 };
-  audio.dispatchEvent(new Event('error'));
-  await flush();
-  assert.equal(player.getStatus().resolvedPlatform, 'netease');
-  assert.equal(audio.currentTime, 37);
-  assert.equal(await player.chooseAppleRoomSource('kugou'), true);
-  await flush();
-  assert.equal(player.getStatus().resolvedPlatform, 'kugou');
-  assert.equal(player.getStatus().sourceChoice, 'kugou');
-  assert.equal(player.getStatus().currentId, shared.id);
-  assert.equal(state.playbackVersion, 5);
-  assert.deepEqual(calls, [['auto', []], ['auto', ['kugou']], ['auto', ['kugou', 'qq']], ['kugou', []]]);
+test('Kugou room direct playback is identified in the quality details without exposing an address or a member badge', async t => {
+  const { player } = await fixture(t, { playback: { ...grant, roomDirect: true } });
+  const status = player.getStatus();
+  assert.match(formatAudioQuality(status), /酷狗房间直连/);
+  assert.doesNotMatch(formatAudioQuality(status, { compact: true }), /房间直连/);
+  assert.notEqual(status.shared, true);
+  assert.doesNotMatch(JSON.stringify(status), /https:|full\/test/);
 });

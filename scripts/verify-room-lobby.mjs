@@ -57,7 +57,7 @@ async function copyInvite(p) {
 }
 try {
   const a = await site.open(browser, '林间', 'classic', { viewport: { width: 1280, height: 800 } });
-  const b = await site.open(browser, '海风', 'glass', { hasTouch: true, viewport: { width: 390, height: 844 } });
+  const b = await site.open(browser, '海风', 'night', { hasTouch: true, viewport: { width: 390, height: 844 } });
   for (const p of [a, b]) p.on('pageerror', e => errors.push(e.message));
   await tab(a);
   await a.getByText(/还没有房间/).waitFor();

@@ -1,4 +1,4 @@
-// node scripts/verify-seek-clock.mjs <checkout> <empty-dir> [webkit|chromium] [wav44|aac] [glass|classic]
+// node scripts/verify-seek-clock.mjs <checkout> <empty-dir> [webkit|chromium] [wav44|aac] [night|classic]
 // TONGPIN_QA_SIGNAL=1 attaches the silent test meter. Default uses native playback.
 // Real time. Delay only the guest's room reads. Seek with the host's progress
 // slider shortly before the guest's most recent precise clock sample expires.
@@ -9,9 +9,9 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { browserFor, fixture, joinPair, playing, queue, start, testAudio } from './qa/listening-fixture.mjs';
 import { attachToneMeter, newSignal, observeSignal, signalPassed } from './qa/continuity-signal.mjs';
 
-const [source, out, engine = 'webkit', format = 'wav44', theme = 'glass'] = process.argv.slice(2);
+const [source, out, engine = 'webkit', format = 'wav44', theme = 'night'] = process.argv.slice(2);
 assert.ok(source && out && ['webkit', 'chromium'].includes(engine));
-assert.ok(['glass', 'classic'].includes(theme) && ['aac', 'wav44'].includes(format));
+assert.ok(['night', 'classic'].includes(theme) && ['aac', 'wav44'].includes(format));
 const meter = process.env.TONGPIN_QA_SIGNAL === '1';
 const duration = 220;
 const roles = ['host', 'guest'];
@@ -36,7 +36,7 @@ function capture() {
 }
 
 try {
-  const host = await site.open(browser, '校时甲', theme === 'glass' ? 'classic' : 'glass');
+  const host = await site.open(browser, '校时甲', theme === 'night' ? 'classic' : 'night');
   const guest = await site.open(browser, '校时乙', theme);
   const pair = [host, guest];
   result.browser = browser.version();

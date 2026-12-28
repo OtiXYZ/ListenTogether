@@ -49,7 +49,7 @@ async function run(mode) {
   const result = { mode, engine, catalogLeadSec, version: browser.version(), pass: false, errors: [] };
   checks.push(result);
   try {
-    const first = await lab.open(browser, '自然切歌甲', 'glass');
+    const first = await lab.open(browser, '自然切歌甲', 'night');
     pages.push(first);
     if (mode === 'room') {
       const peer = await lab.open(browser, '自然切歌乙', 'classic');

@@ -10,7 +10,8 @@ const publicRoot = join(root, 'public');
 const allowed = new Set(['music.html', 'lyrics-embed.html', 'open-source.html', 'AGPL-3.0.txt']);
 const extensions = new Set(['.js', '.css']);
 const nested = new Map([
-  ['assets', new Set(['.svg'])],
+  ['assets', new Set(['.svg', '.png'])],
+  ['fonts', new Set(['.woff2', '.txt'])],
   ['playback-previews', new Set(['.webp'])],
   ['vendor', new Set(['.js', '.txt'])],
   ['folia', new Set(['.html', '.js', '.css', '.json', '.txt'])],

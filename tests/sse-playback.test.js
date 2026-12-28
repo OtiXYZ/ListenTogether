@@ -494,28 +494,31 @@ test('room and user pauses remain authoritative during SSE fallback', async t =>
 // This keeps RoomClient/AudioPlayer real without requiring a browser DOM or a production session.
 async function installAppExpiryHandler(client, player) {
   const source = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  const cleanup = source.slice(source.indexOf('function clearPlaylistRepair()'), source.indexOf('function openPlaylistRepair('));
   const teardown = source.slice(source.indexOf('async function returnToLogin()'), source.indexOf('async function startSession()'));
   const listener = source.split('\n').find(line => line.startsWith("window.addEventListener('tongpin:session-expired'"));
-  assert.ok(teardown && listener, 'the app expiry entry points must be available');
+  assert.ok(cleanup && teardown && listener, 'the app expiry entry points must be available');
   const target = new EventTarget();
   const noop = () => {};
   let timerDestroyed = false;
-  let appleDestroyed = false;
   let discoveryCleared = false;
-  const context = vm.createContext({ window: target, returningToLogin: false, cancelSearch: noop, rememberRoomInvite: noop,
+  const context = vm.createContext({ window: target,
+    repairTask: { panel: { closest: () => null }, job: { dispose: noop } }, renderRepairProgress: noop,
+    returningToLogin: false, cancelSearch: noop, rememberRoomInvite: noop,
+    desktopWidget: { close: noop }, duoSpace: { reset: noop }, localMusic: null,
+    desktopLyrics: { stop: noop }, listeningReportsPanel: { close: noop }, updateReactions: noop,
     platformAuth: null, mobileShell: null, bilibiliLibrary: null, lyricsPage: { close: noop, update: noop },
-    sleepTimer: { destroy: () => { timerDestroyed = true; } },
-    appleMusic: { destroy: () => { appleDestroyed = true; } },
+    abLoop: null, sleepTimer: { destroy: () => { timerDestroyed = true; } },
     desktopVoteProgress: { destroy: noop },
     clearSessionVolume,
     document: { body: { classList: { remove: noop } }, querySelectorAll: () => [] },
     unsubscribe: null, audio: player, clearAndroidMediaState: noop, clearWebMediaState: noop,
-    store: client, state: client.getState(), androidShell: false, $: () => ({}),
+    store: client, state: client.getState(), androidShell: false, $: () => ({ close: noop }),
     resetDiscovery: () => { discoveryCleared = true; },
     readSession: async () => ({}), renderLogin: noop, renderBrowserConnectionError: noop });
-  vm.runInContext(`${teardown}\n${listener}`, context);
+  vm.runInContext(`${cleanup}\n${teardown}\n${listener}`, context);
   return { dispatch: event => target.dispatchEvent(event), context, timerDestroyed: () => timerDestroyed,
-    discoveryCleared: () => discoveryCleared, appleDestroyed: () => appleDestroyed };
+    discoveryCleared: () => discoveryCleared };
 }
 
 test('explicit SSE and HTTP authentication failures invoke app teardown and stop native audio', async t => {
@@ -542,11 +545,10 @@ test('explicit SSE and HTTP authentication failures invoke app teardown and stop
       assert.equal(f.client.getState().user, null);
       assert.equal(f.client.getState().connected, false);
       assert.equal(f.sources[0].closed, true);
+      assert.equal(app.context.repairTask, null);
       assert.equal(app.context.store, null);
       assert.equal(app.context.audio, null);
       assert.equal(app.timerDestroyed(), true);
-      assert.equal(app.appleDestroyed(), true);
-      assert.equal(app.context.appleMusic, null);
       assert.equal(app.discoveryCleared(), true);
       assert.equal(f.audio.paused, true);
       assert.equal(f.audio.src, '');

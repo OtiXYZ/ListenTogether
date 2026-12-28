@@ -6,6 +6,7 @@
  * - api-enhanced/module/search.js, 984cc021b8598cf94c22134f32a8426887fb2de7
  * - QQMusicApi/modules/search.py, 27861e51432ea6b6e88dc35c4e8c8e239c0339e8
  */
+import { catalogSource, searchPlatforms } from '../public/catalog-sources.js';
 import { searchKugou } from './kugou.js';
 import { kugouLinkHash, searchKugouLink } from './kugou-discovery.js';
 import { searchBodian } from './bodian.js';
@@ -14,7 +15,7 @@ import { neteaseSongDetailsURL, normalizeNetEaseTrack, normalizeQQTrack, Provide
 import { SEARCH_TIMEOUT_MS, aborted, unavailable, safeTotal, requestJson, tracksFrom } from './search-helpers.js';
 export { SEARCH_TIMEOUT_MS };
 
-// Only interactive searches on installations with Kugou discovery opt in.
+// Broader interactive searches opt in. Recommendations and integrations retain their own catalogs.
 const PLATFORMS = ['netease', 'qq'];
 const providers = { netease: searchNetEase, qq: searchQQ, bilibili: searchBilibili, kugou: searchKugou, bodian: searchBodian };
 const messages = {
@@ -49,6 +50,8 @@ async function searchNetEase(query, limit, options) {
         const track = missing.get(String(song?.id));
         if (!track) continue;
         const metadata = normalizeNetEaseTrack(song);
+        if (!track.releaseYear && metadata?.releaseYear) track.releaseYear = metadata.releaseYear;
+        if (!track.trackNumber && metadata?.trackNumber) track.trackNumber = metadata.trackNumber;
         if (!track.cover) track.cover = metadata?.cover || '';
         if (track.vip === undefined && typeof metadata?.vip === 'boolean') track.vip = metadata.vip;
       }
@@ -81,26 +84,32 @@ async function searchQQ(query, limit, options) {
 
 /** Returns at most `limit` songs, alternating the selected providers. */
 export async function searchTracks(input, { platform = 'all', limit = 20, signal, fetchImpl = fetch, catalogProviders,
-  kugouDiscovery = false } = {}) {
+  kugouDiscovery = false, includeCatalogs = false, includeVideos = false, providerDeadline } = {}) {
   if (typeof input !== 'string' || /[\u0000-\u001f\u007f]/.test(input)) throw new ProviderError('INVALID_SEARCH_QUERY', '请输入歌名或歌手。', 400);
   const query = input.trim();
   const hash = kugouDiscovery && ['all', 'kugou'].includes(platform) && kugouLinkHash(query);
   if (!query || (!hash && [...query].length > 80)) throw new ProviderError('INVALID_SEARCH_QUERY', '搜索词需要 1 到 80 个字。', 400);
-  if (platform !== 'all' && (typeof platform !== 'string' || !Object.hasOwn(providers, platform))) throw new ProviderError('INVALID_SEARCH_PLATFORM', '请选择有效的搜索平台。', 400);
+  if (platform !== 'all' && !searchPlatforms.includes(platform)) throw new ProviderError('INVALID_SEARCH_PLATFORM', '请选择有效的搜索平台。', 400);
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 30) throw new ProviderError('INVALID_SEARCH_LIMIT', '搜索数量需要在 1 到 30 首之间。', 400);
   if (signal?.aborted) throw aborted();
   if (hash) {
     const { tracks, total } = await searchKugouLink(hash, { signal, fetchImpl });
     return { query, platform, tracks, platforms: [{ platform: 'kugou', state: 'ok', total }] };
   }
-  const selected = platform === 'all' ? kugouDiscovery ? [...PLATFORMS, 'kugou'] : PLATFORMS : [platform];
+  const selected = platform === 'all' ? [
+    ...PLATFORMS,
+    ...(includeCatalogs ? searchPlatforms.filter(catalogSource) : kugouDiscovery ? ['kugou'] : []),
+    ...(includeVideos ? ['bilibili'] : []),
+  ] : [platform];
+  // A slow catalog must leave time for checking the returned playback grants.
+  const probe = signal && providerDeadline ? AbortSignal.any([signal, providerDeadline]) : providerDeadline || signal;
   const results = await Promise.all(selected.map(async name => {
     try {
       const search = catalogProviders?.[name] ?? providers[name];
-      const result = await search(query, limit, { signal, fetchImpl });
+      const result = await search(query, limit, { signal: probe, fetchImpl });
       return { name, ...result, state: 'ok' };
     } catch (error) {
-      if (signal?.aborted || error?.code === 'REQUEST_ABORTED') throw aborted();
+      if (signal?.aborted || (!providerDeadline?.aborted && error?.code === 'REQUEST_ABORTED')) throw aborted();
       return { name, tracks: [], total: null, state: 'error', message: messages[name] };
     }
   }));

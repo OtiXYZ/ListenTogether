@@ -533,3 +533,60 @@ test('legacy room sharing requires operator opt-in and platform accounts', async
     });
   }
 });
+
+test('replacing a verified account immediately removes the previous membership from room snapshots', async t => {
+  const f = await fixture(t);
+  const { a, b } = await f.prepare();
+  await f.waitForSharing(a);
+  f.bind(a, OWN);
+  const room = await f.room(b);
+  assert.equal(room.sourceSharing.netease.active, false);
+  assert.ok(!room.members.some(member => member.musicMembership?.netease));
+  assertNotShared(await f.resolve(b));
+  f.bind(a, SECOND_DONOR);
+  await f.waitForSharing(a);
+  assert.equal((await f.resolve(b)).data.url, secondDonorUrl);
+});
+
+test('a shared source with conflicting full and trial information is never issued', async t => {
+  const f = await fixture(t, { resolveDonor: (_track, _options, now) => ({ ...full(donorUrl, now), preview: { end: 30 } }) });
+  const { a, b } = await f.prepare();
+  await f.waitForSharing(a);
+  assertNotShared(await f.resolve(b));
+});
+
+test('manual account checks in solo distinguish positive, negative and unknown without activating room sharing', async t => {
+  const checks = [];
+  const f = await fixture(t, { legacySharing: false, checkMembership: async (platform, cookie) => {
+    checks.push(platform);
+    return membership(platform, cookie);
+  } });
+  const { a, b } = await f.prepare();
+  f.bind(a, 'unknown', 'qq');
+  f.bind(b, OWN);
+  const path = '/api/music-accounts?space=solo&membership=1';
+  const first = (await f.request(path, a)).data;
+  assert.equal(first.accounts.netease.member, true);
+  assert.equal(first.accounts.qq.member, undefined);
+  assertPrivate(first);
+  await f.request(path, a);
+  assert.equal(checks.length, 2);
+  const second = (await f.request(path, b)).data;
+  assert.equal(second.accounts.netease.member, false);
+  assert.equal(checks.length, 3);
+  assert.equal((await f.room(a)).sourceSharing, undefined);
+  f.bind(a, OWN);
+  assert.equal((await f.request(path, a)).data.accounts.netease.member, false);
+  assert.equal(checks.length, 4);
+});
+
+test('a membership result for the previous binding cannot be displayed after replacement', async t => {
+  const pending = Promise.withResolvers(), started = Promise.withResolvers();
+  const f = await fixture(t, { legacySharing: false, checkMembership: () => { started.resolve(); return pending.promise; } });
+  const { a } = await f.prepare();
+  const result = f.request('/api/music-accounts?membership=1', a);
+  await started.promise;
+  f.bind(a, OWN);
+  pending.resolve(true);
+  assert.equal((await result).status, 409);
+});

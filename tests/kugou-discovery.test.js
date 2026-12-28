@@ -200,7 +200,7 @@ test('RoomClient drops share parameters and unrelated recordings before adding a
       if (url.pathname === '/api/search') {
         assert.equal(url.searchParams.get('q'), 'kugou:' + hash);
         assert.equal(url.searchParams.get('platform'), 'kugou');
-        assert.equal(url.searchParams.has('storefront'), false);
+        assert.deepEqual([...url.searchParams.keys()], ['q', 'platform']);
         return Response.json({ platforms: [], tracks: [hash, 'F'.repeat(32)].map(sourceId => ({
           sourceId, id: 'kugou:' + sourceId, platform: 'kugou', title: '测试', catalogOnly: true,
         })) });
@@ -213,7 +213,7 @@ test('RoomClient drops share parameters and unrelated recordings before adding a
   t.after(() => client.disconnect());
   await client.connect();
   assert.equal(client.getState().kugouDiscovery, true);
-  const found = await client.searchTracks('分享 ' + linked + '&from=' + 'private'.repeat(15), { storefront: 'cn' });
+  const found = await client.searchTracks('分享 ' + linked + '&from=' + 'private'.repeat(15));
   assert.deepEqual(found.tracks.map(track => track.id), ['kugou:' + hash]);
   assert.deepEqual(await client.kugouDiscovery({ type: 'hot', q: 'private' }), { items: [{ id: '甲', title: '甲' }] });
 });

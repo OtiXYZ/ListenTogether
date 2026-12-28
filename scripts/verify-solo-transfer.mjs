@@ -68,7 +68,7 @@ async function trial(material, control, round) {
 try {
   for (let round = 1; round <= Number(rounds); round++) {
     for (const control of ['home', 'cover']) {
-      for (const material of ['classic', 'glass']) await trial(material, control, round);
+      for (const material of ['classic', 'night']) await trial(material, control, round);
     }
   }
 } finally { await browser.close(); }

@@ -19,12 +19,15 @@ const snapshot = page => page.evaluate(() => {
     return { action: el.getAttribute('aria-label'), pressed: el.getAttribute('aria-pressed'), disabled: el.disabled };
   };
   const subtitle = document.querySelector('.ms-mini-subtitle');
+  const progress = document.querySelector('.ms-mini-progress');
+  const rail = progress.getBoundingClientRect();
+  const edge = progress.firstElementChild.getBoundingClientRect().right;
   const cover = document.querySelector('.ms-current-cover img');
   return { status: audioStatus.state, track: state.currentId, version: state.playbackVersion,
     connected: state.connected, recovering: state.recoveringSync, awaiting: state.awaitingSync,
     sharedPlaying: state.playing, pausedHere: state.localRoomPaused || state.localSoloPaused,
     currentTime: a.currentTime, paused: a.paused, at: Date.now(), expected: state.expectedPosition,
-    miniPosition: parseFloat(document.querySelector('.ms-mini-progress i').style.width) / 100 * state.current.duration,
+    miniPosition: (edge - rail.left) / rail.width * state.current.duration,
     miniLabel: subtitle.textContent, clipped: subtitle.scrollWidth > subtitle.clientWidth,
     artwork: !cover ? 'absent' : !cover.complete ? 'pending' : !cover.naturalWidth ? 'broken'
       : cover.src.startsWith('data:image/svg+xml,') ? 'disc' : 'image',
@@ -71,7 +74,7 @@ async function run(theme, name, task) {
 const fail = r => r.fulfill({ status: 503, json: { error: { code: 'PROVIDER_UNREACHABLE', message: '音源暂时不可用。' } } });
 const active = p => p.waitForFunction(() => window.listeningQA().audioStatus.state === 'recovering-source');
 try {
-  for (const theme of ['classic', 'glass']) {
+  for (const theme of ['classic', 'night']) {
     for (const area of ['mini', 'immersive']) for (const scope of ['room', 'solo']) {
       const timings = ['release', 'expired', 'space'];
       if (scope === 'room') timings.push('replaced');

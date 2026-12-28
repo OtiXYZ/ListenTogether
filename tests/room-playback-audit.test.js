@@ -225,7 +225,7 @@ test('disabling shuffle restores the actual queue, including a replay added at t
 function androidControls(client, pending = false) {
   const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const context = {
-    window: {}, store: client, androidMediaState: {}, androidMediaCommandPending: pending,
+    window: {}, store: client, localMusic: null, androidMediaState: {}, androidMediaCommandPending: pending,
     androidShell: true, soloPlayIntent: {}, roomPreparationLabel,
     get state() { return client.getState(); },
     inSharedRoom: () => client.getState().playbackScope === 'room',

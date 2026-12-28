@@ -1,6 +1,6 @@
 import { BilibiliLibrary } from './bilibili-library.js';
 import { appPath, appURL } from './app-path.js';
-import { catalogSource, catalogTrackLabel } from './catalog-sources.js';
+import { catalogSource, catalogTrackLabel, roomKugouRequest } from './catalog-sources.js';
 import { RoomClient, clearSessionVolume, CATALOG, apiRequest, formatTime, playlistImportSummary, libraryPlaylists, canRefreshPlaylist, PLAYLIST_REFRESH_FALLBACK } from './room-client.js';
 import { AudioPlayer } from './audio-player.js';
 import { LyricsPage } from './lyrics-page.js';
@@ -70,7 +70,7 @@ async function run(button, operation) {
   finally { if (button?.isConnected) button.disabled = false; if (state) updateControls(); }
 }
 function trackById(id) { return CATALOG.find(track => track.id === id); }
-function platformName(platform) { return ({ netease: '网易云音乐', qq: 'QQ 音乐', kugou: '酷狗音乐', bodian: '波点音乐', bilibili: 'B 站', apple: 'Apple Music' })[platform] || '平台音源'; }
+function platformName(platform) { return ({ netease: '网易云音乐', qq: 'QQ 音乐', kugou: '酷狗音乐', bodian: '波点音乐', bilibili: 'B 站' })[platform] || '平台音源'; }
 function safeCover(value) {
   if (typeof value !== 'string' || !value.trim()) return '';
   try { const source = value.startsWith('/assets/') ? appPath(value) : value; const url = new URL(source, appURL('')); return ['https:', 'http:'].includes(url.protocol) ? url.href : ''; }
@@ -105,6 +105,10 @@ function renderAudioStatus() {
   if (state) updateControls();
   updateLyrics();
 }
+function paintRange(input) {
+  input.style.setProperty('--fill', (input.valueAsNumber / Number(input.max) * 100) + '%');
+}
+
 function render(next) {
   state = next;
   if (!state.user) return;
@@ -130,12 +134,14 @@ function render(next) {
   if (!seeking) {
     $('#progress').max = track?.duration || 1;
     $('#progress').value = state.expectedPosition || 0;
+    paintRange($('#progress'));
     $('#elapsed').textContent = formatTime(state.expectedPosition);
   }
   $('#duration').textContent = formatTime(track?.duration);
   const volume = $('#volume');
   volume.labels[0].hidden = !state.showVolumeSlider;
   if (document.activeElement !== volume) volume.value = Math.round(state.volume * 100);
+  paintRange(volume);
   $('#progress').setAttribute('aria-valuetext', `${formatTime($('#progress').value)}，共 ${formatTime(track?.duration)}`);
   const actual = player?.currentTime;
   $('#drift').textContent = audioStatus.state === 'playing' && Number.isFinite(actual) ? `本机偏差 ${Math.round((actual - (state.expectedPosition || 0)) * 1000)} ms` : '';
@@ -188,15 +194,15 @@ function renderLibrary() {
   const query = $('#song-search').value.trim().toLocaleLowerCase();
   const tracks = [...new Map(playlists.filter(playlist => !$('#playlist-select').value || playlist.id === $('#playlist-select').value).flatMap(playlist => playlist.tracks || []).map(track => [track.id, track])).values()].filter(track => `${track.title} ${track.artist} ${track.album}`.toLocaleLowerCase().includes(query));
   $('#library-count').textContent = `${tracks.length} 首`;
-  const key = JSON.stringify([tracks, state.currentId, state.current?.vip, state.queue, state.queueVip, state.connected]);
+  const key = JSON.stringify([tracks, state.currentId, state.current?.vip, state.queue, state.queueVip, state.connected, state.playbackScope, state.sourceSharing?.kugou?.active]);
   if (key === librarySignature) return;
   librarySignature = key;
   $('#library-list').innerHTML = tracks.length ? tracks.map((track, index) => {
     const queued = state.currentId === track.id || state.queue.includes(track.id);
     const id = esc(track.id);
     const bilibili = track.platform === 'bilibili' ? `<button class="add-button" data-preview="${id}" aria-label="试听 ${esc(track.title)}">▷</button><button class="add-button" data-unlike="${id}" aria-label="取消收藏 ${esc(track.title)}">♥</button>` : '';
-    const origin = catalogTrackLabel(track);
-    const restricted = track.catalogOnly === true;
+    const origin = catalogTrackLabel(track, state);
+    const restricted = track.catalogOnly === true && !roomKugouRequest(track, state);
     const original = restricted && catalogSource(track.platform)?.link(track.sourceId);
     const action = restricted
       ? original ? `<a class="original-track" href="${esc(original)}" target="_blank" rel="noopener noreferrer" aria-label="打开${esc(track.title)}的原曲页">原曲页 ↗</a>` : ''
@@ -337,6 +343,7 @@ $('#unlock').addEventListener('click', () => {
 });
 $('#progress').addEventListener('input', () => {
   seeking = true;
+  paintRange($('#progress'));
   $('#elapsed').textContent = formatTime($('#progress').value);
 });
 $('#progress').addEventListener('change', () => {
@@ -345,7 +352,10 @@ $('#progress').addEventListener('change', () => {
   if (client) run(null, () => client.seek(position));
 });
 $('#progress').addEventListener('pointercancel', () => { seeking = false; if (state) render(state); });
-$('#volume').addEventListener('input', () => client?.setVolume(Number($('#volume').value) / 100));
+$('#volume').addEventListener('input', event => {
+  paintRange(event.target);
+  client?.setVolume(event.target.valueAsNumber / 100);
+});
 $('#weak-network').addEventListener('change', event => player?.setWeakNetwork(event.target.checked));
 $('#vote-skip').addEventListener('click', () => run($('#vote-skip'), () => client.voteSkip()));
 $('#queue-list').addEventListener('click', event => {

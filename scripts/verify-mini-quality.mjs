@@ -20,7 +20,6 @@ const results = [];
 
 async function observe(round, theme) {
   const lab = await fixture({ source, duration: 45, encoding });
-  const useGlass = theme === 'glass';
   const row = { engine, round, theme, codec, faults: [], ok: false };
   const button = '.ms-mini-quality';
   let page;
@@ -34,16 +33,13 @@ async function observe(round, theme) {
     await playing(page);
     const badge = page.locator(button);
     await badge.waitFor();
-    if (useGlass) await badge.locator('canvas').first().waitFor({ state: 'attached' });
     await page.waitForTimeout(600);
     await page.evaluate(selector => {
       const { audio, store } = window.listeningQA();
       const media = audio.audio;
       const node = document.querySelector(selector);
-      const pane = node.querySelector(':scope > tongpin-glass-pane');
+      const pane = node.querySelector('.ms-mini-quality-label');
       const canvas = node.querySelector('canvas');
-      // WebKit's glass portal includes a style element. Exclude it when
-      // checking the displayed quality instead of reading its CSS.
       const text = () => Array.from(node.childNodes, child =>
         child.nodeType === Node.TEXT_NODE || child.matches?.('span') ? child.textContent : '').join('');
       const t = performance.now();
@@ -102,7 +98,7 @@ async function observe(round, theme) {
     row.checks = {
       visible: t.hit && t.width > 0 && t.height > 0 && !t.replaced.length,
       target: t.height >= 24 && t.width >= 24 && t.edges.every(Boolean),
-      mode: t.hadPane === useGlass && t.hadCanvas === useGlass,
+      mode: t.hadPane && !t.hadCanvas,
       steady: t.sameCanvas && !t.detached.length && !t.absent.length && !t.restored.length,
       player: t.active === t.frames && t.frames > 50 && t.sameTrack && t.sameMedia && !t.media.length && t.gain > 4500,
       actual: t.label === format + ' ' + kbps + 'k' && t.title === format + ' ' + kbps + 'kbps' && t.aria?.includes(t.title) && row.detail.includes(t.title),
@@ -120,7 +116,7 @@ async function observe(round, theme) {
 
 try {
   for (let i = 1; i <= +repeats; i++) {
-    for (const mode of i % 2 ? ['glass', 'classic'] : ['classic', 'glass']) {
+    for (const mode of i % 2 ? ['night', 'classic'] : ['classic', 'night']) {
       const r = await observe(i, mode);
       results.push(r);
       await writeFile(join(out, 'results.json'), JSON.stringify(results, null, 2) + '\n');

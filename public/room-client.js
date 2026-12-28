@@ -1,14 +1,19 @@
-import { catalogSource, KUGOU_SOURCE_ID, kugouStreamURL, kugouLinkHash } from './catalog-sources.js';
-import { appleMusicLinkId, isAppleMusicLink } from './apple-music-link.js';
+import { catalogSource, searchPlatforms, KUGOU_SOURCE_ID, kugouStreamURL, kugouLinkHash } from './catalog-sources.js';
 import { appPath, appURL } from './app-path.js';
 import { PlaybackDiagnostics } from './playback-diagnostics.js';
 import { ServerClock } from './playback-sync.js';
 import { resolveQQPublicSource } from './qq-public-source.js';
+import { ListeningReportsRecorder } from './listening-reports-recorder.js';
 import { AccountListeningTime } from './listening-stats.js';
+import { usesRoomPool } from './room-playback.js';
 
 /** Browser state adapter. Music metadata is fetched here; audio bytes never are. */
 export const CATALOG = [];
 export const MEMBERS = [];
+
+function supportedPlatform(platform) {
+  return Boolean(catalogSource(platform)) || ['netease', 'qq', 'bilibili'].includes(platform);
+}
 
 export const voteThreshold = (count = MEMBERS.length) => Math.floor(Math.max(1, Number(count) || 1) / 2) + 1;
 export function formatTime(seconds) {
@@ -69,7 +74,7 @@ const browserStorage = (name = 'localStorage') => { try { return globalThis[name
 const browserSessionStorage = () => typeof window === 'undefined' ? null : browserStorage('sessionStorage');
 const storedVolume = value => Number.isFinite(value) ? clamp(value, 0, 1) : null;
 const pendingPlaylistImport = job => job.status === 'queued' || job.status === 'running';
-const scopedPlaybackRequest = /^\/api\/(?:bootstrap|room|room-recaps|room-playlists|room-suggestions|music-page|resolve|artwork|lyrics|versions|favorites(?:\/bilibili)?|history)(?:\?|$)/;
+const scopedPlaybackRequest = /^\/api\/(?:bootstrap|room|room-recaps|room-playlists|room-suggestions|room-readiness|music-page|resolve|artwork|lyrics|versions|favorites(?:\/bilibili)?|history)(?:\?|$)/;
 
 export function soloDeviceId(storage, navigation = globalThis.performance) {
   const key = 'tongpin-solo-output-device';
@@ -153,16 +158,13 @@ export class ApiError extends Error {
 
 // A preload belongs to the requested queue entry, which may not yet be current.
 export function checkedKugouURL(resolved, trackId) {
-  // In a room, bind the grant to both the shared Apple song and the
-  // matched Kugou recording. A direct request still requires its exact hash.
-  const apple = typeof trackId === 'string' && /^apple:[1-9]\d{0,19}$/.test(trackId);
-  const recordingId = apple ? resolved?.resolvedTrackId : trackId;
   const url = kugouStreamURL(resolved?.url, { account: resolved?.accountSource === true, lossless: resolved?.accountSource === true
     && resolved.quality?.format === 'flac' && resolved.quality.lossless === true });
   if (!url || resolved.source !== 'kugou' || resolved.kind !== 'full' || resolved.preview
-    || Object.hasOwn(resolved, 'mediaPath') || typeof recordingId !== 'string'
-    || !recordingId.startsWith('kugou:') || !KUGOU_SOURCE_ID.test(recordingId.slice('kugou:'.length))
-    || (apple && resolved.resolvedPlatform !== 'kugou')
+    || Object.hasOwn(resolved, 'mediaPath') || typeof trackId !== 'string'
+    || !trackId.startsWith('kugou:') || !KUGOU_SOURCE_ID.test(trackId.slice('kugou:'.length))
+    || (resolved.resolvedPlatform != null && resolved.resolvedPlatform !== 'kugou')
+    || (resolved.resolvedTrackId != null && resolved.resolvedTrackId !== trackId)
     || resolved.trackId !== trackId) {
     throw new ApiError('酷狗音乐未返回这首歌的有效完整音源。', { code: 'INVALID_AUDIO_URL' });
   }
@@ -262,6 +264,8 @@ export class RoomClient {
     this._savedListeningSeconds = 0;
     this._pendingListeningSeconds = 0;
     this._pendingListeningWith = new Map();
+    if (syncListeningStats) this.listeningReports = new ListeningReportsRecorder(
+      (path, options) => this._request(path, options), () => this._serverClock.now());
     this._accountListening = new AccountListeningTime({
       request: (path, options) => apiRequest(path, { ...options, fetchImpl: this._fetch }),
       storage, now: () => this._serverClock.now(), clock,
@@ -315,6 +319,7 @@ export class RoomClient {
       if (this._visibilityTarget?.hidden) {
         this._resetRoomNetwork();
         this._saveListeningTime();
+        void this.listeningReports?.flush(true);
         void this._accountListening.sync({ force: true, keepalive: true });
       }
     };
@@ -412,14 +417,19 @@ export class RoomClient {
     const observing = this._needsSoloTakeover();
     const startAt = Number.isFinite(room.startAt) ? room.startAt : null;
     return clone({
-      appleRoomKugou: this._appleRoomKugou === true,
+      recordingSources: this._recordingSources === true,
+      serverNow: this._serverClock.now(),
       currentId: observing ? null : room.current?.id ?? null,
       playbackScope: this._soloFirst && !this._joinedRoom ? 'solo' : 'room',
       initialPosition: observing ? null : room.position,
       soloOutput: this._soloFirst && !this._joinedRoom ? room.soloOutput : undefined,
+      gaplessFrom: room.gaplessFrom,
       soloFinishedNaturally: !observing && !this._joinedRoom && room.soloFinishedNaturally === true,
       current: observing ? null : room.current,
       queue: !observing && room.queue.length ? [room.queue[0].id] : [],
+      nextDuration: observing ? null : room.queue[0]?.duration,
+      repeatOne: room.playbackOrder?.repeat === 'one',
+      sleepAfterTrack: room.sleepAfterTrack === true,
       playing: !observing && Boolean(room.playing),
       transition: observing ? null : room.transition || null,
       startAt,
@@ -430,6 +440,7 @@ export class RoomClient {
       revision: room.revision,
       playbackVersion: Number.isFinite(room.playbackVersion) ? room.playbackVersion : null,
       members: (room.members || []).map(({ id }) => ({ id })),
+      sourceCoverage: room.sourceCoverage || null,
       sourceSharing: room.sourceSharing || null,
       connected: this._connected,
       recoveringSync: this._recoveringSync(),
@@ -462,8 +473,7 @@ export class RoomClient {
       ? sample.seconds : expectedPosition;
     return clone({
       kugouDiscovery: this._kugouDiscovery === true,
-      appleRoomKugou: this._appleRoomKugou === true,
-      appleMusicConfigured: this._appleMusicConfigured === true,
+      recordingSources: this._recordingSources === true,
       currentId: room.current?.id ?? null,
       current: room.current,
       queue: room.queue.map(track => track.id),
@@ -486,6 +496,7 @@ export class RoomClient {
       listenedSeconds: this._syncListeningStats ? this._accountListening.totalSeconds : this._savedListeningSeconds + this._pendingListeningSeconds,
       votes: room.votes || [],
       lastVoteSkip: room.lastVoteSkip || null,
+      reactions: room.reactions || null,
       liked: this._library.favorites.map(track => track.id),
       bilibiliVideos: this._library.favorites.filter(track => track.platform === 'bilibili'),
       history: this._library.history.map(track => track.id),
@@ -503,8 +514,10 @@ export class RoomClient {
       playbackVersion: Number.isFinite(room.playbackVersion) ? room.playbackVersion : null,
       threshold: room.threshold || voteThreshold(room.members?.length),
       members: room.members || [],
+      readiness: room.readiness || null,
       activities: Array.isArray(room.activities) ? room.activities : [],
       serverNow,
+      sourceCoverage: room.sourceCoverage || null,
       sourceSharing: room.sourceSharing || null,
       connected: this._connected,
       recoveringSync: this._recoveringSync(),
@@ -548,6 +561,7 @@ export class RoomClient {
       return;
     }
     this._saveListeningTime();
+    this.listeningReports?.reset(username);
     this._listeningUsername = username;
     this._savedListeningSeconds = username ? this._readListeningStats().totalSeconds : 0;
     this._pendingListeningSeconds = 0;
@@ -645,6 +659,8 @@ export class RoomClient {
   _canApplyRoom(room, serverTime) {
     if (!room || !Number.isFinite(room.revision) || room.revision < this._room.revision) return false;
     if (Number.isFinite(room.playbackVersion) && Number.isFinite(this._room.playbackVersion) && room.playbackVersion < this._room.playbackVersion) return false;
+    if (room.revision === this._room.revision && room.reactions?.run === this._room.reactions?.run
+      && room.reactions?.sequence < this._room.reactions?.sequence) return false;
     return !(room.revision === this._room.revision && Number.isFinite(serverTime) && serverTime < this._roomServerTime);
   }
 
@@ -884,7 +900,9 @@ export class RoomClient {
     return rooms;
   }
   createRoom({ name, code } = {}) { return this._changeSpace({ action: 'create', name, code, listed: true }); }
-  joinRoom(code, expectedRoomId) { return this._changeSpace({ action: 'join', code, ...(expectedRoomId ? { expectedRoomId } : {}) }); }
+  joinRoom(code, expectedRoomId) {
+    return this._changeSpace({ action: 'join', code, ...(expectedRoomId ? { expectedRoomId } : {}) });
+  }
   resumeRoom() {
     if (this._joinedRoom && !this._scopeSuspended && this._room.revision >= 0) return Promise.resolve(this.getState());
     return this._changeSpace();
@@ -1154,7 +1172,8 @@ export class RoomClient {
     if (!Number.isFinite(room?.revision)) throw new ApiError('服务器没有返回可用的房间状态。', { code: 'INVALID_RESPONSE' });
     const changed = room.revision > this._room.revision
       || (Number.isFinite(room.playbackVersion) && room.playbackVersion > this._room.playbackVersion);
-    const fresh = changed || (Number.isFinite(data.serverTime) && data.serverTime > this._roomServerTime);
+    const fresh = changed || room.reactions?.sequence > (this._room.reactions?.sequence ?? 0)
+      || (Number.isFinite(data.serverTime) && data.serverTime > this._roomServerTime);
     if (!this._canApplyRoom(room, data.serverTime)) return false;
     // A replayed packet cannot extend grace or reconnect the shared timeline.
     if (!fresh && (stream || Number.isFinite(this._lastRoomConfirmation))) {
@@ -1172,8 +1191,7 @@ export class RoomClient {
     if (!data?.user?.username || !Number.isFinite(data?.room?.revision)) throw new ApiError('服务器没有返回可用的房间状态。', { code: 'INVALID_RESPONSE' });
     // Older servers omit this flag. Only skip SSE on a declared polling-only host.
     this._kugouDiscovery = data.kugouDiscovery === true;
-    this._appleRoomKugou = data.appleRoomKugou === true;
-    this._appleMusicConfigured = data.appleMusicConfigured === true;
+    this._recordingSources = data.recordingSources === true;
     this._roomEventsSupported = data.roomEvents !== false;
     this._diagnostics?.setFeedbackOwner?.(data.user.username);
     this._setListeningUser(data.user.username);
@@ -1190,6 +1208,7 @@ export class RoomClient {
     this._saveListeningTime();
     this._accountListening.persist();
     this._accountListening.setUser(null);
+    this.listeningReports?.reset(null);
     try { this._diagnostics?.stop(); } catch { /* Session teardown still owns the room and media lifecycle. */ }
     ++this._generation;
     ++this._favoriteRead;
@@ -1369,7 +1388,8 @@ export class RoomClient {
   /** A read-only refresh is safe to repeat; mutations are never retried automatically. */
   refresh() { return this._poll(true); }
 
-  async refreshLibrary() {
+  // A provider import can also change favorites and source availability.
+  async refreshAccountLibrary() {
     const generation = this._generation, scope = this._scopeGeneration;
     const data = await this._request('/api/bootstrap', {});
     if (generation !== this._generation || scope !== this._scopeGeneration || data.user?.username !== this._user?.username) return;
@@ -1460,6 +1480,7 @@ export class RoomClient {
 
   _renameLocalUser(username) {
     const previous = this._listeningUsername;
+    this.listeningReports?.reset(username);
     this._accountListening.rename(username);
     if (previous && previous !== username) {
       const stats = this._readListeningStats();
@@ -1507,6 +1528,8 @@ export class RoomClient {
       if (scope !== this._scopeGeneration || session !== this._generation) {
         throw new ApiError('登录或播放环境已更新，请重试。', { code: 'SESSION_CHANGED' });
       }
+      if (action.action === 'ended' && action.gaplessNext && data.gaplessFrom === action.playbackVersion
+        && data.room?.current?.id === action.gaplessNext) data.room.gaplessFrom = data.gaplessFrom;
       this._acceptRoomSnapshot(data);
       if (resumeSolo && data.room?.playbackVersion === this._room.playbackVersion) this._localSoloPaused = false;
       this._emit();
@@ -1515,7 +1538,7 @@ export class RoomClient {
       if (scope !== this._scopeGeneration || session !== this._generation) throw error;
       // Finishing a buffer load can race with a vote or the shared start.
       // A failed provider probe is handled in the source picker and must not interrupt current audio.
-      if (action.action === 'replace-source') {
+      if (['replace-source', 'room-reaction', 'room-replay'].includes(action.action)) {
         if (error.status === 401 || inactivePlaybackSpace(error)) this._handleFailure(error);
       } else if ((action.action !== 'ready' || error.status !== 409)
         && !this._supersededSyncFailure(error, confirmationAtStart)) this._handleFailure(error);
@@ -1547,12 +1570,25 @@ export class RoomClient {
     return this._roomAction({ action: 'ready', currentId, playbackVersion, ...(fastSolo ? { fastSolo: true } : {}) });
   }
   replaceSoloSource(trackId, quality) { return this._roomAction({ action: 'replace-source', trackId, quality }); }
-  async songVersions(trackId, { quality = 'auto', signal, candidates = [] } = {}) {
+  async songVersions(trackId, { quality = 'auto', signal, candidates = [], alternativesOnly = false, remember = true } = {}) {
     const query = new URLSearchParams({ trackId, quality });
-    for (const id of candidates.slice(0, 6)) query.append('candidate', id);
+    if (alternativesOnly) query.set('alternatives', '1');
+    for (const id of candidates.slice(0, 12)) query.append('candidate', id);
     const result = await this._request(`/api/versions?${query}`, { signal }, 20_000);
     if (!Array.isArray(result?.tracks)) throw new ApiError('服务器没有返回歌曲来源，请重试。', { code: 'INVALID_RESPONSE' });
-    return result.tracks;
+    const tracks = result.tracks.filter(track => searchPlatforms.includes(track?.platform)
+      || (track?.id === trackId && supportedPlatform(track.platform)));
+    if (!alternativesOnly && remember) {
+      for (const { availability, quality: issued, ...track } of tracks) {
+        if (track.id === trackId || track.id !== `${track.platform}:${track.sourceId}`
+          || (catalogSource(track.platform) && availability !== 'available')) continue;
+        this._searchTracks.delete(track.id);
+        this._searchTracks.set(track.id, track);
+      }
+      while (this._searchTracks.size > 160) this._searchTracks.delete(this._searchTracks.keys().next().value);
+      this._rebuildCatalog();
+    }
+    return tracks;
   }
   _transportBatch() {
     const batch = this._transport;
@@ -1616,7 +1652,16 @@ export class RoomClient {
     return this._transportAction({ action: 'seek', position: Math.max(0, position) });
   }
   addTrack(trackId, { pageId } = {}) { return this._roomAction({ action: 'enqueue', trackId, pageId }); }
-  roomSuggestions(signal) { return this._request('/api/room-suggestions', { signal }, 10_000); }
+  playDuoTrack(trackId, duoId) {
+    return this._roomAction({ action: this._joinedRoom || !this._soloFirst ? 'enqueue' : 'select', trackId, duoId });
+  }
+  checkRoomReadiness(data, signal) {
+    return this._request('/api/room-readiness', { method: 'POST', signal,
+      body: { ...data, username: this._user?.username } }, 9000);
+  }
+  roomSuggestions(signal) {
+    return this._request('/api/room-suggestions', { signal }, 10_000);
+  }
   addRoomSuggestion(trackId, suggestionId) {
     return this._roomAction({ action: 'enqueue', trackId, suggestionId });
   }
@@ -1637,9 +1682,9 @@ export class RoomClient {
     if (!this._soloFirst || this._joinedRoom) return Promise.reject(new ApiError('请先返回独听。', { code: 'SOLO_REQUIRED' }));
     return this._roomAction({ action: 'select', trackId });
   }
-  playSoloCollection(playlistId, trackId) {
+  playSoloCollection(playlistId, trackId, smart) {
     if (!this._soloFirst || this._joinedRoom) return Promise.reject(new ApiError('请先返回独听。', { code: 'SOLO_REQUIRED' }));
-    return this._roomAction({ action: 'play-list', playlistId, ...(trackId ? { trackId } : {}) });
+    return this._roomAction({ action: 'play-list', playlistId, ...(smart ? { smart } : {}), ...(trackId ? { trackId } : {}) });
   }
   playSoloNext(trackId) {
     if (!this._soloFirst || this._joinedRoom) return Promise.reject(new ApiError('请先返回独听。', { code: 'SOLO_REQUIRED' }));
@@ -1683,15 +1728,8 @@ export class RoomClient {
     return this._roomAction(action);
   }
   /** Full-platform song search; local playlist filtering stays entirely in the UI. */
-  async searchTracks(query, { platform = 'all', storefront, signal } = {}) {
+  async searchTracks(query, { platform = 'all', signal } = {}) {
     if (!this._active || !this._user) throw new ApiError('请先进入房间再搜索歌曲。', { code: 'ROOM_OFFLINE' });
-    const appleId = ['all', 'apple'].includes(platform) && appleMusicLinkId(query);
-    if (appleId) {
-      query = 'apple:' + appleId;
-      platform = 'apple';
-    } else if (isAppleMusicLink(query)) {
-      throw new ApiError('请在综合或 Apple Music 中粘贴一条有效的 Apple Music 单曲链接。', { code: 'INVALID_APPLE_MUSIC_LINK' });
-    }
     const songHash = this._kugouDiscovery && ['all', 'kugou'].includes(platform) && kugouLinkHash(query);
     if (typeof query !== 'string' || !query.trim() || (!songHash && [...query.trim()].length > 80) || /[\u0000-\u001f\u007f-\u009f]/u.test(query)) throw new ApiError('请输入1到80个字的歌名、歌手或专辑。', { code: 'INVALID_SEARCH_QUERY' });
     if (songHash) {
@@ -1699,7 +1737,7 @@ export class RoomClient {
       query = 'kugou:' + songHash;
       platform = 'kugou';
     }
-    if (!catalogSource(platform) && !['all', 'netease', 'qq', 'bilibili', 'apple'].includes(platform)) throw new ApiError('请选择有效的音乐平台。', { code: 'INVALID_SEARCH_PLATFORM' });
+    if (platform !== 'all' && !searchPlatforms.includes(platform)) throw new ApiError('请选择有效的音乐平台。', { code: 'INVALID_SEARCH_PLATFORM' });
     this._searchController?.abort();
     const controller = new AbortController();
     const sequence = ++this._searchSequence;
@@ -1707,12 +1745,11 @@ export class RoomClient {
     if (signal?.aborted) abort(); else signal?.addEventListener('abort', abort, { once: true });
     this._searchController = controller;
     try {
-      const region = storefront && ['apple', 'all'].includes(platform) ? `&storefront=${encodeURIComponent(storefront)}` : '';
-      const data = await this._request(`/api/search?q=${encodeURIComponent(query.trim())}&platform=${encodeURIComponent(platform)}${region}`, { signal: controller.signal });
+      const data = await this._request(`/api/search?q=${encodeURIComponent(query.trim())}&platform=${encodeURIComponent(platform)}`, { signal: controller.signal });
       if (controller.signal.aborted || sequence !== this._searchSequence) throw new DOMException('搜索已取消。', 'AbortError');
       if (!data || !Array.isArray(data.tracks) || !Array.isArray(data.platforms)) throw new ApiError('平台暂时没有返回有效搜索结果。', { code: 'INVALID_RESPONSE' });
-      const sourcePatterns = { kugou: catalogSource('kugou').id, bodian: catalogSource('bodian').id, netease: /^\d{1,24}$/, qq: /^[a-zA-Z0-9]{1,40}$/, apple: /^[1-9]\d{0,19}$/, bilibili: /^BV[A-Za-z0-9]{10}(?:-p[2-9]|-p[1-9]\d{1,3})?$/ };
-      const tracks = data.tracks.filter(track => track && (!songHash || track.sourceId === songHash) && (!appleId || track.sourceId === appleId)
+      const sourcePatterns = { kugou: catalogSource('kugou').id, netease: /^\d{1,24}$/, qq: /^[a-zA-Z0-9]{1,40}$/, bilibili: /^BV[A-Za-z0-9]{10}(?:-p[2-9]|-p[1-9]\d{1,3})?$/ };
+      const tracks = data.tracks.filter(track => track && (!songHash || track.sourceId === songHash)
         && Object.hasOwn(sourcePatterns, track.platform) && sourcePatterns[track.platform].test(String(track.sourceId || ''))
         && typeof track.id === 'string' && track.id === `${track.platform}:${track.sourceId}` && (platform === 'all' || track.platform === platform)).slice(0, 60);
       for (const track of tracks) {
@@ -1727,7 +1764,7 @@ export class RoomClient {
       }
       while (this._searchTracks.size > 160) this._searchTracks.delete(this._searchTracks.keys().next().value);
       this._rebuildCatalog();
-      return clone({ ...data, tracks });
+      return clone({ ...data, tracks, platforms: data.platforms.filter(item => searchPlatforms.includes(item?.platform)) });
     } catch (error) {
       if (error.status === 401) this._handleFailure(error);
       throw error;
@@ -1737,6 +1774,12 @@ export class RoomClient {
     }
   }
   removeTrack(trackId) { return this._roomAction({ action: 'remove', trackId }); }
+  sendRoomReaction(action, payload) {
+    const requestId = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('');
+    return this._roomAction({ ...payload, action, requestId, sentAt: Math.floor(this._serverClock.now()), roomId: this._joinedRoom?.id,
+      currentId: this._room.current?.id, playbackVersion: this._room.playbackVersion });
+  }
+
   voteSkip() { return this._roomAction({ action: 'vote', currentId: this._room.current?.id ?? null }); }
   setRoomName(name) { return this._roomAction({ action: 'rename', name }); }
   readRoomRecaps(before, signal) {
@@ -1756,15 +1799,19 @@ export class RoomClient {
     if ((this._soloFirst && !this._joinedRoom) || this._scopeChanging || this._spaceOperation) {
       return Promise.reject(new ApiError('请先进入一起听房间。', { code: 'ROOM_REQUIRED' }));
     }
-    if (!['sequential', 'random'].includes(mode)) {
+    if (mode !== 'sequential' && !usesRoomPool(mode)) {
       return Promise.reject(new ApiError('请选择有效的房间播放方式。', { code: 'INVALID_ROOM_MODE' }));
     }
     return this._roomAction({ action: 'room-playback-mode', mode });
   }
-  async onEnded(currentId, revision, playbackVersion, decodedDurationMs) {
+  async onEnded(currentId, revision, playbackVersion, decodedDurationMs, handoff, gaplessTicket) {
+    const gaplessNext = typeof handoff === 'string' ? handoff : null;
+    const overlap = handoff && typeof handoff === 'object' ? handoff : null;
     const scope = this._scopeGeneration;
     const session = this._generation;
     const result = await this._roomAction({ action: 'ended', currentId, revision,
+      ...(gaplessNext && this._soloFirst && !this._joinedRoom && { gaplessNext, ...(gaplessTicket && { gaplessTicket }) }),
+      ...(overlap && this._soloFirst && !this._joinedRoom && this._deviceId ? { overlap } : {}),
       ...(Number.isFinite(playbackVersion) ? { playbackVersion } : {}),
       ...(Number.isSafeInteger(decodedDurationMs) ? { decodedDurationMs } : {}) });
     // If the last decoder disappears, issue one read at the agreed cutoff.
@@ -1933,8 +1980,36 @@ export class RoomClient {
     if (emit) this._emit();
     return playlist;
   }
+  smartPlaylistLibrary() {
+    const { favorites, history, playlists } = this._library;
+    return {
+      favorites, history, events: [],
+      collections: playlists.map(list => ({
+        origin: list.platform === 'custom' ? 'custom' : 'imported', tracks: list.tracks || [],
+      })),
+    };
+  }
+  smartPlaylists(action, owner, data = {}, signal) {
+    return this._request('/api/smart-playlists', { method: 'POST', body: { ...data, action, owner }, signal });
+  }
   createPlaylist(name, requestId, source) {
     return this._requestPlaylist('/api/playlists', 'POST', { name, requestId, source });
+  }
+  async repairPlaylist(id, body, signal) {
+    const path = `/api/playlists/${encodeURIComponent(id)}/repair`;
+    const result = await this._request(path, { method: 'POST', body, signal }, 22000);
+    if (result.playlist) this._applySavedPlaylist(result.playlist, { mustExist: false });
+    if (result.removed === id) {
+      this._playlistVersion++;
+      this._library.playlists = this._library.playlists.filter(item => item.id !== id);
+      if (this._view === `playlist:${id}`) {
+        this._cancelPlaylistOpen();
+        this._view = 'queue';
+      }
+      this._rebuildCatalog();
+      this._emit();
+    }
+    return result;
   }
   async organizePlaylist(id, body) {
     const path = `/api/playlists/${encodeURIComponent(id)}/organize`;
@@ -2047,7 +2122,10 @@ export class RoomClient {
     await this.refreshLibrary();
     return { ok: true, ...data };
   }
-  async resolveTrack(trackId, { signal, quality = 'auto', preview = false, fresh = false, source = 'auto', exclude = [] } = {}) {
+  async resolveTrack(trackId, { signal, quality = 'auto', localPreload = false, onlinePreload = false, preview = false, fresh = false, match } = {}) {
+    if (typeof trackId !== 'string' || !supportedPlatform(trackId.split(':', 1)[0])) {
+      throw new ApiError('此音乐平台已不可用，请切换音源。', { code: 'INVALID_TRACK' });
+    }
     const generation = this._generation;
     const scopeGeneration = this._scopeGeneration;
     const username = this._user?.username;
@@ -2064,14 +2142,9 @@ export class RoomClient {
       && this._room.current?.id === trackId;
     try {
       try {
-        const apple = trackId.startsWith('apple:');
-        const choice = apple ? `&source=${encodeURIComponent(source)}` + (this._appleRoomKugou ? '&kugou=1' : '')
-          + (exclude.length ? '&exclude=' + encodeURIComponent(exclude.join(',')) : '') : '';
-        const resolved = await this._request(`/api/resolve?trackId=${encodeURIComponent(trackId)}&quality=${encodeURIComponent(quality)}${choice}${preview ? '&preview=1' : ''}${fresh ? '&refresh=1' : ''}`, { signal: controller.signal });
+        const choice = match ? `&match=${encodeURIComponent(match)}` : '';
+        const resolved = await this._request(`/api/resolve?trackId=${encodeURIComponent(trackId)}&quality=${encodeURIComponent(quality)}${choice}${localPreload ? '&localPreload=1' : onlinePreload ? '&onlinePreload=1' : ''}${preview ? '&preview=1' : ''}${fresh ? '&refresh=1' : ''}`, { signal: controller.signal });
         if (resolved?.source === 'kugou' || resolved?.resolvedPlatform === 'kugou') {
-          if (apple && (!this._appleRoomKugou || !valid() || (this._soloFirst && !this._joinedRoom) || exclude.includes('kugou'))) {
-            throw new ApiError('本机音源已更改，请重新加载。', { code: 'INVALID_AUDIO_SOURCE' });
-          }
           return { ...resolved, url: checkedKugouURL(resolved, trackId) };
         }
         const catalog = catalogSource(trackId.split(':', 1)[0]);
@@ -2093,7 +2166,7 @@ export class RoomClient {
         return resolved;
       } catch (error) {
         const track = this._room.current;
-        if (error.code !== 'AUDIO_UNAVAILABLE' || error.status !== 422 || !valid() || track?.platform !== 'qq'
+        if (match || error.playback?.platformLogin === 'rejected' || error.code !== 'AUDIO_UNAVAILABLE' || error.status !== 422 || !valid() || track?.platform !== 'qq'
           || track.id !== `qq:${track.sourceId}` || typeof this._resolvePublicQQ !== 'function') throw error;
         unsubscribe = this.subscribe(() => { if (!valid()) controller.abort(); });
         // The device asks QQ's official public endpoint for this same song.

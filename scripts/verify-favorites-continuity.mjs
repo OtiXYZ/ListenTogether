@@ -61,7 +61,7 @@ async function exercise(theme) {
   async function heart(number, view = page, preview) {
     const menu = view.locator('.tg-menu-items[data-menu-open]:visible, .tg-track-menu-popup:visible');
     const row = view.locator('#ms-collection-results .ms-track').nth(number - 1);
-    const trigger = row.locator('tongpin-glass-menu button:visible, .tg-menu-fallback button[popovertarget]:visible').first();
+    const trigger = row.locator('.tg-menu-fallback button[popovertarget]:visible').first();
     await row.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
     await wait(230);
     await trigger.tap();
@@ -266,7 +266,7 @@ async function record(fn, theme) {
   }
 }
 try {
-  for (const theme of ['classic', 'glass']) {
+  for (const theme of ['classic', 'night']) {
     if (cases !== 'video') await record(exercise, theme);
     if (cases !== 'songs') await record(withVideo, theme);
   }

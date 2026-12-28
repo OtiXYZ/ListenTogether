@@ -66,7 +66,7 @@ export async function fulfillAudio(route, wave, contentType = 'audio/wav') {
 }
 
 export async function fixture({ source, duration = 220, count = 20, dbPath = ':memory:', port = 0, platform = 'bilibili', encoding,
-  resolveFault, streamFault, requestHook, onDiagnostics, loadBilibiliLink, homeCharts = async () => [] } = {}) {
+  resolveFault, streamFault, recognitionFetch, desktopLyrics, requestHook, onDiagnostics, loadBilibiliLink, homeCharts = async () => [] } = {}) {
   const root = resolve(source || '.');
   const load = file => import(pathToFileURL(join(root, file)));
   const { createHandler } = await load('server/api.js');
@@ -89,7 +89,7 @@ export async function fixture({ source, duration = 220, count = 20, dbPath = ':m
   const media = new Map();
   const attempts = Array(count).fill(0);
   const handler = createHandler({
-    requireAccountPassword: true, fetchArtwork: artwork,
+    requireAccountPassword: true, fetchArtwork: artwork, recognitionFetch,
     loadBilibiliLink,
     loadBilibiliTrack: async sourceId => tracks.find(track => track.sourceId === sourceId),
     homeCharts, homeDaily: async () => ({ status: 'ready', tracks: [] }),
@@ -123,7 +123,7 @@ export async function fixture({ source, duration = 220, count = 20, dbPath = ':m
         new Response(body, { status: range ? 206 : 200, headers });
     },
   });
-  const app = createLocalServer({ dbPath, host: '127.0.0.1', port, handler, publicRoot: join(root, 'public'),
+  const app = createLocalServer({ dbPath, desktopLyrics, host: '127.0.0.1', port, handler, publicRoot: join(root, 'public'),
     env: { HOMEPAGE: 'music.html', COOKIE_PATH: '/', CLIENT_DIAGNOSTICS: {
       // Keep test identities, sessions and batch identifiers out of receipts.
       write: ({ events }) => onDiagnostics?.(events),
@@ -158,9 +158,8 @@ export async function fixture({ source, duration = 220, count = 20, dbPath = ':m
     await page.addInitScript(theme => {
       // Folia creates same-origin iframes. Don't reset a user's live settings
       // on a theme switch, a reload or when opening the full-screen player.
-      if (window !== window.top || localStorage.getItem('tongpin-interface')) return;
-      localStorage.setItem('tongpin-interface', JSON.stringify({ material: theme }));
-      localStorage.setItem('tongpin-theme', 'blue');
+      if (window !== window.top || localStorage.getItem('tongpin-theme')) return;
+      localStorage.setItem('tongpin-theme', theme === 'night' ? 'night' : 'blue');
     }, material);
     if (register) {
       const response = await context.request.post(origin + '/api/register?space=solo', {
@@ -182,7 +181,6 @@ export async function fixture({ source, duration = 220, count = 20, dbPath = ':m
       await report.locator('footer button').click();
       await report.waitFor({ state: 'hidden' });
     }
-    if (material === 'glass') await page.waitForFunction(() => document.documentElement.hasAttribute('data-tongpin-glass'));
     return page;
   }
   return { app, origin, tracks, attempts, open };

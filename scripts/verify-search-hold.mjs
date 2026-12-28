@@ -146,7 +146,7 @@ async function attempt(round, theme, key) {
 
 try {
   for (let n = 1; n <= +runs; n++) {
-    for (const theme of ['classic', 'glass']) for (const key of modes) await attempt(n, theme, key);
+    for (const theme of ['classic', 'night']) for (const key of modes) await attempt(n, theme, key);
   }
 } finally {
   await browser.close();

@@ -10,7 +10,7 @@ const browser = await browserFor(engine);
 const report = { engine, rows: [], ok: false };
 const save = () => writeFile(file, JSON.stringify(report, null, 2) + '\n');
 try {
-  for (const theme of ['classic', 'glass']) {
+  for (const theme of ['classic', 'night']) {
     const lab = await fixture({ source, count: 10, duration: 90 });
     const pages = [];
     try {

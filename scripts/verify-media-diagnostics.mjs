@@ -34,7 +34,7 @@ async function probe(theme) {
   try {
     const host = await site.open(browser, '日志房主' + theme, theme);
     pair.push(host);
-    const guest = await site.open(browser, '日志听众' + theme, theme === 'glass' ? 'classic' : 'glass');
+    const guest = await site.open(browser, '日志听众' + theme, theme === 'night' ? 'classic' : 'night');
     pair.push(guest);
     for (const page of pair) page.on('pageerror', err => summary.errors.push(err.name));
     // Keep the other page's batches out of the test endpoint. No external services.
@@ -276,7 +276,7 @@ async function probe(theme) {
 }
 
 try {
-  for (const theme of mode === 'scheduled' ? ['classic'] : ['classic', 'glass']) await probe(theme);
+  for (const theme of mode === 'scheduled' ? ['classic'] : ['classic', 'night']) await probe(theme);
   assert.deepEqual(summary.errors, []);
   summary.ok = true;
 } finally {

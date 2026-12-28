@@ -1,0 +1,260 @@
+/* Let the current sleeve carry the colour. Keep beat and lyric effects active. */
+html[data-theme="resonance"] .lyrics-page {
+  --lp-white: var(--theme-ink);
+  --lp-progress-track: rgb(255 255 255 / 14%);
+  --lp-control-hover: rgb(255 255 255 / 8%);
+  color: var(--lp-white);
+  background: var(--theme-canvas);
+  font-family: inherit;
+}
+
+html[data-theme="resonance"] .lyrics-page .lp-backdrop {
+  background: var(--resonance-sky);
+}
+
+html[data-theme="resonance"] .lyrics-page .lp-art-haze {
+  opacity: .08;
+  filter: blur(90px) saturate(.68);
+}
+
+html[data-theme="resonance"] .lyrics-page .lp-color-cloud {
+  opacity: calc(.09 + var(--lp-beat, 0) * .04);
+}
+
+html[data-theme="resonance"] .lyrics-page .lp-cover-scene {
+  filter: saturate(.4) brightness(.42);
+}
+
+html[data-theme="resonance"] .lyrics-page .lp-art,
+html[data-theme="resonance"] .lp-art[data-artwork-pending] + .lp-art-pending {
+  border-radius: 22px;
+  outline: 1px solid rgb(255 255 255 / 10%);
+  outline-offset: -1px;
+  box-shadow: 0 16px 52px -12px color-mix(in srgb, var(--lp-color-1) 30%, transparent);
+}
+
+/* Retain the image, its alt text and its dimensions while showing a missing sleeve. */
+html[data-theme="resonance"] .lp-art-frame:has(.lp-art[data-artwork-placeholder]) .lp-art { opacity: 0; }
+html[data-theme="resonance"] .lp-art-frame:has(.lp-art[data-artwork-placeholder])::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 22px;
+  background: var(--resonance-aurora);
+  pointer-events: none;
+}
+
+html[data-theme="resonance"] .lp-back {
+  background-color: var(--theme-panel);
+  border-radius: 50%;
+}
+
+html[data-theme="resonance"] .lp-back svg { stroke-width: 1.8; }
+
+html[data-theme="resonance"] :is(.lp-context, .lp-room, .lp-artist, .lp-times, .lp-volume, .lp-kicker) {
+  color: var(--theme-muted);
+  letter-spacing: 0;
+}
+
+html[data-theme="resonance"] .lp-audio-note:not([data-playback-failed], [data-interrupted]) {
+  color: var(--theme-muted);
+}
+
+html[data-theme="resonance"] .lp-audio-note {
+  letter-spacing: .04em;
+  line-height: 1.7;
+  text-wrap: balance;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+html[data-theme="resonance"] .lyrics-page:not([data-square-cover]) .lp-volume[hidden] + .lp-tools .lp-audio-note {
+  margin-top: clamp(12px, 2vh, 18px);
+}
+
+html[data-theme="resonance"] :is(.lp-times, .lp-context, .lp-room, .lp-kicker) {
+  font-size: 11px;
+  font-weight: 500;
+}
+
+html[data-theme="resonance"] .lp-context { max-width: 42%; }
+html[data-theme="resonance"] .lp-art-caption { display: none; }
+html[data-theme="resonance"] .lyrics-page .lp-title { letter-spacing: 0; }
+html[data-theme="resonance"] .lp-times {
+  font-variant-numeric: tabular-nums;
+  font-weight: 350;
+}
+html[data-theme="resonance"] .lp-elapsed { color: var(--theme-ink); }
+
+@media (min-height: 700px) {
+  html[data-theme="resonance"] .lp-times { font-size: 13px; }
+  html[data-theme="resonance"] .lp-artist { font-size: 15px; }
+  html[data-theme="resonance"] .lp-audio-note { font-size: 11px; }
+}
+
+/* Keep the sleeve and the controls in the viewport on short landscape displays. */
+@media (min-width: 761px) and (max-height: 740px) {
+  html[data-theme="resonance"] .lyrics-page[data-effects="classic"] .lp-body {
+    grid-template-rows: minmax(0, 1fr);
+  }
+  html[data-theme="resonance"] .lyrics-page[data-effects="classic"] .lp-left {
+    display: grid;
+    min-height: 0;
+    height: 100%;
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+  html[data-theme="resonance"] .lyrics-page[data-effects="classic"] .lp-art-wrap {
+    display: grid;
+    place-items: center;
+    container-type: size;
+  }
+  html[data-theme="resonance"] .lyrics-page[data-effects="classic"] .lp-art-frame {
+    width: min(100cqw, 100cqh);
+  }
+  html[data-theme="resonance"] .lyrics-page[data-effects="classic"] .lp-art { width: 100%; }
+}
+
+html[data-theme="resonance"] .lyrics-page {
+  --lp-play-size: 50px;
+  --lp-bar-padding: 4px;
+  --lp-bar-height: calc(var(--lp-play-size) + 2 * var(--lp-bar-padding));
+}
+html[data-theme="resonance"] .lyrics-page .lp-transport {
+  grid-template-columns: 1fr 1fr auto 1fr 1fr;
+  padding-block: var(--lp-bar-padding);
+  background: var(--theme-panel);
+  border-radius: 999px;
+  box-shadow: var(--resonance-edge);
+}
+
+html[data-theme="resonance"] .lyrics-page .lp-play {
+  width: var(--lp-play-size);
+  height: var(--lp-play-size);
+  background: var(--theme-ink);
+  color: var(--theme-canvas);
+}
+
+@media (max-height: 520px) {
+  html[data-theme="resonance"] .lyrics-page {
+    --lp-play-size: 44px;
+    --lp-bar-padding: 0px;
+  }
+}
+
+html[data-theme="resonance"] .lyrics-page .lp-play:enabled:hover { background: #fff; }
+html[data-theme="resonance"] .lp-play svg { width: 54%; height: 54%; }
+html[data-theme="resonance"] .lyrics-page .lp-like-current { color: var(--theme-ink); }
+html[data-theme="resonance"] .lyrics-page .lp-like-current.liked .icon {
+  fill: currentColor;
+  stroke: currentColor;
+}
+
+html[data-theme="resonance"] .lyrics-page input.lp-range { accent-color: var(--lp-white); }
+html[data-theme="resonance"] .lp-range::-webkit-slider-runnable-track {
+  background: linear-gradient(to right, var(--lp-white) var(--fill, 0%), var(--lp-progress-track) var(--fill, 0%));
+}
+html[data-theme="resonance"] .lp-range::-webkit-slider-thumb {
+  background: var(--lp-white);
+  box-shadow: 0 0 0 2px var(--theme-canvas);
+}
+html[data-theme="resonance"] .lp-range::-moz-range-track { background: var(--lp-progress-track); }
+html[data-theme="resonance"] .lp-range::-moz-range-progress { background: var(--lp-white); }
+html[data-theme="resonance"] .lp-range::-moz-range-thumb {
+  background: var(--lp-white);
+  box-shadow: 0 0 0 2px var(--theme-canvas);
+}
+
+html[data-theme="resonance"] .lyrics-page .lp-line {
+  letter-spacing: 0;
+  font-weight: 600;
+  color: var(--theme-subtle);
+  filter: none;
+}
+
+html[data-theme="resonance"] .lyrics-page .lp-line.is-near { color: var(--theme-muted); }
+html[data-theme="resonance"] .lyrics-page .lp-line:is(.is-current, .is-pending, :enabled:hover) {
+  color: var(--lp-white);
+  text-shadow: none;
+}
+
+html[data-theme="resonance"] .lp-line-time,
+html[data-theme="resonance"] .lyrics-page .lp-follow {
+  color: var(--lp-white);
+  border: none;
+  border-radius: 999px;
+  background: var(--theme-panel);
+}
+
+html[data-theme="resonance"] .lp-more-dialog {
+  border: none;
+  border-radius: 22px;
+  box-shadow: var(--resonance-edge), 0 12px 40px var(--theme-shadow);
+}
+
+/* On a phone the album itself is the landscape. Preserve the split desktop
+   grid, effects presets and short landscape controls. */
+@media (max-width: 760px) and (orientation: portrait) {
+  html[data-theme="resonance"] .lyrics-page[data-single-pane][data-effects="classic"]:not([data-square-cover]) {
+    --sleeve-fade: linear-gradient(#000 46%, #000b 67%, transparent 95%);
+  }
+  /* The volume slider and status share the space below the bar. Android
+     already pads the dialog for its navigation area. */
+  html[data-theme="resonance"] .lyrics-page[data-single-pane][data-effects="classic"]:not([data-square-cover]) .lp-body {
+    margin-bottom: 0;
+  }
+  html[data-theme="resonance"] .lyrics-page[data-single-pane][data-effects="classic"]:not([data-square-cover]) .lp-extras {
+    display: flow-root;
+    box-sizing: border-box;
+    min-height: calc(var(--lp-bar-height) - var(--tp-safe-bottom, 0px));
+    padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  }
+  html[data-theme="resonance"] .lyrics-page[data-single-pane][data-effects="classic"]:not([data-square-cover]) .lp-header {
+    position: relative;
+    isolation: isolate;
+    z-index: 2;
+  }
+  html[data-theme="resonance"] .lyrics-page[data-single-pane][data-effects="classic"]:not([data-square-cover]) .lp-header::before {
+    background: linear-gradient(#050508b8, transparent);
+    height: 145%;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  html[data-theme="resonance"] .lyrics-page[data-single-pane][data-effects="classic"]:not([data-square-cover]) .lp-art-wrap {
+    width: 100vw;
+    /* Fade in place to keep the sleeve flush with both sides during the view switch. */
+    transform: none;
+    align-self: stretch;
+    padding: 0;
+    container-type: normal;
+    justify-self: center;
+  }
+  html[data-theme="resonance"] .lyrics-page[data-single-pane][data-effects="classic"]:not([data-square-cover]) .lp-art-frame {
+    position: absolute;
+    inset: calc(-84px - env(safe-area-inset-top, 0px)) 0 -73px;
+    width: 100%;
+    aspect-ratio: auto;
+    -webkit-mask-image: var(--sleeve-fade);
+    mask-image: var(--sleeve-fade);
+  }
+  html[data-theme="resonance"] .lyrics-page[data-single-pane][data-effects="classic"]:not([data-square-cover]) .lp-art {
+    object-fit: cover;
+    object-position: 50% 45%;
+    border-radius: 0;
+    box-shadow: none;
+    outline: none;
+  }
+  html[data-theme="resonance"] .lyrics-page[data-single-pane][data-effects="classic"]:not([data-square-cover]) .lp-details {
+    position: relative;
+    color: var(--theme-ink);
+  }
+  html[data-theme="resonance"] .lyrics-page[data-single-pane][data-effects="classic"]:not([data-square-cover]) .lp-kicker { display: none; }
+  html[data-theme="resonance"] .lyrics-page[data-single-pane][data-effects="classic"]:not([data-square-cover]) .lp-title {
+    font-weight: 600;
+    font-size: clamp(24px, 7.5vw, 34px);
+  }
+  html[data-theme="resonance"] .lyrics-page .lp-context {
+    font-size: 13px;
+    color: #fff;
+    text-shadow: 0 1px 8px #0008;
+  }
+}

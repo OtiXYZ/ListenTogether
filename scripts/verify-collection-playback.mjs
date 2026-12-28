@@ -11,7 +11,7 @@ const browser = await browserFor(engine);
 const site = await fixture({ source, duration: 32, count: 45, platform: 'netease' });
 const results = [];
 try {
-  for (const theme of ['classic', 'glass']) {
+  for (const theme of ['classic', 'night']) {
     const page = await site.open(browser, '操作中换歌' + theme, theme, {
       viewport: { width: 360, height: 720 }, hasTouch: true,
     });
@@ -30,7 +30,7 @@ try {
     await library.getByRole('button', { name: /菜单验证歌单/ }).tap();
     const row = page.locator('#ms-collection-results .ms-track').last();
     await row.waitFor();
-    const trigger = row.locator('tongpin-glass-menu button:visible, .tg-menu-fallback button[popovertarget]:visible').first();
+    const trigger = row.locator('.tg-menu-fallback button[popovertarget]:visible').first();
     const menu = page.locator('.tg-menu-items[data-menu-open]:visible, .tg-track-menu-popup:visible');
     const target = site.tracks[44].id;
     async function open() {

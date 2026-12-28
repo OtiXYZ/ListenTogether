@@ -92,9 +92,10 @@ export class FoliaLyrics {
   tick(clock, stamp, readBands) {
     if (!this.frame) return;
     const previous = this.lastClock;
-    const continuous = previous?.playing && clock.playing && previous.reducedMotion === clock.reducedMotion;
+    const sameOffset = previous?.offsetMs === clock.offsetMs;
+    const continuous = sameOffset && previous?.playing && clock.playing && previous.reducedMotion === clock.reducedMotion;
     if (continuous && stamp - this.clockSentAt < frameInterval && Math.abs(previous.seconds - clock.seconds) < .2) return;
-    if (!clock.playing && previous?.seconds === clock.seconds && previous.playing === clock.playing
+    if (sameOffset && !clock.playing && previous?.seconds === clock.seconds && previous.playing === clock.playing
       && previous.reducedMotion === clock.reducedMotion && previous.beat === clock.beat) return;
     this.lastClock = { ...clock, requestId: this.track.requestId, bands: readBands?.() };
     this.clockSentAt = stamp;

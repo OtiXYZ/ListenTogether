@@ -10,7 +10,7 @@ const EVENT_TYPES = new Set(['session-start', 'sse-open', 'sse-error', 'sse-sess
 const NUMBERS = new Set(['currentTime', 'expectedPosition', 'drift', 'bufferedAhead', 'readyState', 'networkState', 'playbackRate', 'revision', 'playbackVersion', 'startAt', 'duration', 'expectedDuration', 'rtt', 'clockOffset', 'serverWorkMs', 'status', 'mediaErrorCode']);
 const BOOLEANS = new Set(['paused', 'playing', 'connected', 'hidden', 'shared', 'clockTrusted']);
 const STRINGS = {
-  trackId: /^(kugou|bodian|netease|qq|bilibili|apple):[A-Za-z0-9_-]{1,80}$/,
+  trackId: /^(kugou|bodian|netease|qq|bilibili):[A-Za-z0-9_-]{1,80}$/,
   code: /^[A-Za-z0-9_.-]{1,64}$/, action: /^[A-Za-z0-9_.-]{1,64}$/,
   sourceHost: /^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/,
   resolveStage: /^(track-details|audio-format|audio-url)$/,

@@ -14,13 +14,14 @@ enum NativePreferences {
 }
 
 enum NativeTheme: String, CaseIterable, Identifiable {
-    case green, blue, pink, yellow, night
+    case resonance, green, blue, pink, yellow, night
 
-    static func palette(_ name: String) -> NativeTheme { NativeTheme(rawValue: name) ?? .green }
+    static let defaultTheme: NativeTheme = .resonance
 
     var id: String { rawValue }
     var name: String {
         switch self {
+        case .resonance: "星律"
         case .green: "薄荷绿"
         case .blue: "雾蓝"
         case .pink: "浅粉"
@@ -33,18 +34,29 @@ enum NativeTheme: String, CaseIterable, Identifiable {
     var panel: Color { Color(hex: values.1) }
     var soft: Color { Color(hex: values.2) }
     var tint: Color { Color(hex: values.3) }
-    var line: Color { Color(hex: values.4) }
+    var line: Color { self == .resonance ? .white.opacity(0.06) : Color(hex: values.4) }
     var ink: Color { Color(hex: values.5) }
     var muted: Color { Color(hex: values.6) }
     var accent: Color { Color(hex: values.7) }
     var art: Color { Color(hex: values.8) }
-    var hero: Color { tint }
-    var dark: Bool { self == .night }
-    var onAccent: Color { self == .night ? Color(hex: 0x222327) : .white }
-    var colorScheme: ColorScheme { self == .night ? .dark : .light }
+    var hero: Color { self == .resonance ? panel : tint }
+    var dark: Bool { self == .night || self == .resonance }
+    var onAccent: Color {
+        switch self {
+        case .resonance: canvas
+        case .night: Color(hex: 0x222327)
+        default: .white
+        }
+    }
+    var colorScheme: ColorScheme { dark ? .dark : .light }
+    var pageTitle: Font { self == .resonance ? .system(size: 30, weight: .semibold) : .system(size: 28, weight: .bold) }
+    var statistic: Font { self == .resonance ? .title2.weight(.light).monospacedDigit() : .headline.monospacedDigit() }
+    var selectedIndicator: Color { self == .resonance ? Color(hex: 0xB9A6FF) : accent }
+    func cardRadius(_ standard: CGFloat) -> CGFloat { self == .resonance ? 22 : standard }
 
     private var values: (UInt, UInt, UInt, UInt, UInt, UInt, UInt, UInt, UInt) {
         switch self {
+        case .resonance: (0x07070A, 0x121118, 0x19181F, 0x23222B, 0x202027, 0xF3F1F6, 0xB5B1C1, 0xF3F1F6, 0x2C2A35)
         case .green: (0xF8FAF6, 0xFCFDFB, 0xEEF4ED, 0xDEEADE, 0xDCE6DB, 0x27352A, 0x516352, 0x3F654A, 0xCBDED0)
         case .blue: (0xF5F8FB, 0xFCFDFF, 0xECF2F9, 0xDCE8F5, 0xDBE4EF, 0x233347, 0x4C5F75, 0x3B6188, 0xCBDCED)
         case .pink: (0xFCF7F8, 0xFFFDFD, 0xFAEFF2, 0xF3DFE6, 0xEFDEE4, 0x3E2B34, 0x6E505E, 0x895068, 0xEDCDD8)
@@ -131,7 +143,7 @@ private enum LibraryAction: String, Identifiable {
 
 struct NativeLibraryView: View {
     @ObservedObject var model: NativeAppModel
-    @AppStorage(NativePreferences.theme) private var theme: NativeTheme = .green
+    @AppStorage(NativePreferences.theme) private var theme: NativeTheme = .defaultTheme
     @State private var collection: LibraryCollection?
     @State private var action: LibraryAction?
     @State private var notice: String?
@@ -355,7 +367,7 @@ private struct NativeLibraryTabHeader<Actions: View>: View {
     var body: some View {
         HStack {
             VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.system(size: 28, weight: .bold)).accessibilityAddTraits(.isHeader)
+                Text(title).font(theme.pageTitle).accessibilityAddTraits(.isHeader)
                 if let subtitle { Text(subtitle).font(.footnote).foregroundStyle(theme.muted) }
             }
             Spacer(minLength: 0)
@@ -432,7 +444,7 @@ private struct LibraryInputSheet: View {
     let action: LibraryAction
     var titleOverride: String? = nil
     let submit: (LibraryAction, String, Bool, String) async throws -> Void
-    @AppStorage(NativePreferences.theme) private var theme: NativeTheme = .green
+    @AppStorage(NativePreferences.theme) private var theme: NativeTheme = .defaultTheme
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
     @State private var refreshOnOpen = false
@@ -556,7 +568,7 @@ struct NativePlaylistSnapshotView: View {
 private struct NativeCollectionView: View {
     @ObservedObject var model: NativeAppModel
     let collection: LibraryCollection
-    @AppStorage(NativePreferences.theme) private var theme: NativeTheme = .green
+    @AppStorage(NativePreferences.theme) private var theme: NativeTheme = .defaultTheme
     @Environment(\.dismiss) private var dismiss
     @State private var filter = ""
     @State private var refreshing = false
@@ -786,7 +798,7 @@ private struct NativeCollectionView: View {
                             .font(.caption2.monospacedDigit())
                             .foregroundStyle(theme.muted)
                             .frame(width: 22)
-                        if track.catalogOnly, let page = track.catalogPage {
+                        if track.catalogOnly, !model.canRequestInRoom(track), let page = track.catalogPage {
                             Link(destination: page) {
                                 HStack {
                                     libraryTrackLabel(track, theme: theme)
@@ -915,7 +927,7 @@ private struct NativePlaylistOrganizer: View {
     let onSave: (String) -> Void
     private let targets: [NativePlaylist]
     private let duplicates: [Int: Int]
-    @AppStorage(NativePreferences.theme) private var theme: NativeTheme = .green
+    @AppStorage(NativePreferences.theme) private var theme: NativeTheme = .defaultTheme
     @Environment(\.dismiss) private var dismiss
     @State private var order: [Int]
     @State private var selected = Set<Int>()
@@ -1116,7 +1128,7 @@ private struct NativeAddToPlaylistView: View {
     @ObservedObject var model: NativeAppModel
     let playlist: NativePlaylist
 
-    @AppStorage(NativePreferences.theme) private var theme: NativeTheme = .green
+    @AppStorage(NativePreferences.theme) private var theme: NativeTheme = .defaultTheme
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var results: [MusicTrack] = []
@@ -1192,9 +1204,11 @@ private struct NativeAddToPlaylistView: View {
 
 struct NativeProfileView: View {
     @ObservedObject var model: NativeAppModel
-    @AppStorage(NativePreferences.theme) private var theme: NativeTheme = .green
+    @AppStorage(NativePreferences.theme) private var theme: NativeTheme = .defaultTheme
     @State private var showSettings = false
     @State private var showAbout = false
+    @State private var showDownloads = false
+    @State private var showContact = false
     @State private var showFeedback = false
     @State private var sendingFeedback = false
     @State private var feedbackMessage: String?
@@ -1219,7 +1233,7 @@ struct NativeProfileView: View {
                         statistic(model.favorites.count, "喜欢的音乐") { collection = .favorites }
                         statistic(model.history.count, "最近播放") { collection = .history }
                         VStack(spacing: 6) {
-                            Text(String(format: "%.2f", model.listenedSeconds / 3600)).font(.headline.monospacedDigit())
+                            Text(String(format: "%.2f", model.listenedSeconds / 3600)).font(theme.statistic)
                             Text("已听小时").font(.caption2).foregroundStyle(theme.muted)
                         }
                         .frame(maxWidth: .infinity, minHeight: 44)
@@ -1238,6 +1252,16 @@ struct NativeProfileView: View {
                     }
                     .disabled(sendingFeedback)
                     .accessibilityIdentifier("profile.feedback")
+                    Divider().overlay(theme.line)
+                    Button { showDownloads = true } label: {
+                        NativeOptionRow("App 下载", icon: "arrow.down.to.line", theme: theme)
+                    }
+                    .accessibilityIdentifier("profile.downloads")
+                    Divider().overlay(theme.line)
+                    Button { showContact = true } label: {
+                        NativeOptionRow("联系我", icon: "envelope", theme: theme)
+                    }
+                    .accessibilityIdentifier("profile.contact")
                     Divider().overlay(theme.line)
                     Button { showAbout = true } label: {
                         NativeOptionRow("关于", icon: "info.circle", theme: theme)
@@ -1260,6 +1284,8 @@ struct NativeProfileView: View {
         .tint(theme.accent)
         .sheet(isPresented: $showSettings) { NativeSettingsView(model: model) }
         .sheet(isPresented: $showAbout) { NativeAboutView(model: model) }
+        .sheet(isPresented: $showDownloads) { NativeDownloadsView(theme: theme) }
+        .sheet(isPresented: $showContact) { NativeContactView(theme: theme) }
         .sheet(item: $collection) { NativeCollectionView(model: model, collection: $0) }
         .confirmationDialog("发送播放情况？", isPresented: $showFeedback, titleVisibility: .visible) {
             Button("发送反馈") { Task { await sendFeedback() } }
@@ -1272,7 +1298,7 @@ struct NativeProfileView: View {
     private func statistic(_ count: Int, _ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 6) {
-                Text(String(count)).font(.headline.monospacedDigit())
+                Text(String(count)).font(theme.statistic)
                 Text(title).font(.caption2).foregroundStyle(theme.muted)
             }
             .frame(maxWidth: .infinity, minHeight: 44)
@@ -1320,7 +1346,7 @@ struct NativeProfileView: View {
 struct NativeSettingsView: View {
     @ObservedObject var model: NativeAppModel
     @Environment(\.dismiss) private var dismiss
-    @AppStorage(NativePreferences.theme) private var theme: NativeTheme = .green
+    @AppStorage(NativePreferences.theme) private var theme: NativeTheme = .defaultTheme
     @AppStorage(NativePreferences.miniGradient) private var miniGradient = true
     @AppStorage(NativePreferences.showVolume) private var showVolume = false
     @AppStorage(NativePreferences.defaultVolume) private var defaultVolume = 1.0
@@ -1455,7 +1481,7 @@ struct NativeSettingsView: View {
                         .overlay { Capsule().strokeBorder(option.line) }
                         Text(option.name)
                         Spacer()
-                        if theme == option { Image(systemName: "checkmark").foregroundStyle(theme.accent) }
+                        if theme == option { Image(systemName: "checkmark").foregroundStyle(theme.selectedIndicator) }
                     }
                 }
                 .buttonStyle(.plain)
@@ -1498,8 +1524,8 @@ struct NativeSettingsView: View {
             VStack(spacing: 0, content: content)
                 .font(.subheadline)
                 .padding(.horizontal, 14)
-                .background(theme.panel, in: RoundedRectangle(cornerRadius: 14))
-                .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(theme.line) }
+                .background(theme.panel, in: RoundedRectangle(cornerRadius: theme.cardRadius(14)))
+                .overlay { RoundedRectangle(cornerRadius: theme.cardRadius(14)).strokeBorder(theme.line) }
                 .buttonStyle(.plain)
         }
     }
@@ -1532,7 +1558,7 @@ private struct NativeOptionRow: View {
 }
 
 private struct NativeLyricsStyleView: View {
-    @AppStorage(NativePreferences.theme) private var theme: NativeTheme = .green
+    @AppStorage(NativePreferences.theme) private var theme: NativeTheme = .defaultTheme
     @AppStorage(NativePreferences.lyricsStyle) private var lyricsStyle = "tempera"
     @AppStorage("tongpin.player.showTranslation") private var showTranslation = false
     static let styles = [
@@ -1625,7 +1651,7 @@ private func imageFromDataURL(_ value: String, prefix: String) -> UIImage? {
 private struct NativeAvatarSettingsView: View {
     @ObservedObject var model: NativeAppModel
     @Environment(\.dismiss) private var dismiss
-    @AppStorage(NativePreferences.theme) private var theme: NativeTheme = .green
+    @AppStorage(NativePreferences.theme) private var theme: NativeTheme = .defaultTheme
     @State private var color = "#3F654A"
     @State private var text = ""
     @State private var photo: PhotosPickerItem?
@@ -1773,10 +1799,104 @@ private struct NativeRenameView: View {
     }
 }
 
+private struct NativeDownloadsView: View {
+    private let downloadVersion = "2.2.0"
+    let theme: NativeTheme
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    package("macOS", "Apple 芯片 · \(downloadVersion) 测试版", "DMG", "https://music.otisuki.xyz/app-downloads/Tongpin-\(downloadVersion)-Mac-arm64.dmg")
+                    Divider().overlay(theme.line)
+                    package("Windows", "x64 · \(downloadVersion) 自解压测试版", "EXE", "https://music.otisuki.xyz/app-downloads/Tongpin-\(downloadVersion)-Windows-x64.exe")
+                    Divider().overlay(theme.line)
+                    package("Android", "手机和平板 · \(downloadVersion)", "APK", "https://music-direct.otisuki.xyz/music/downloads/Tongpin-Android-latest.apk")
+                }
+                .padding(20).frame(maxWidth: 440)
+            }
+            .background(theme.canvas)
+            .foregroundStyle(theme.ink).tint(theme.accent)
+            .navigationTitle("App 下载")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("返回") { dismiss() } } }
+        }
+        .preferredColorScheme(theme.colorScheme)
+    }
+
+    private func package(_ platform: String, _ detail: String, _ format: String, _ url: String) -> some View {
+        Link(destination: URL(string: url)!) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(platform).font(.headline).foregroundStyle(theme.ink)
+                    Text(detail).font(.caption).foregroundStyle(theme.muted)
+                }
+                Spacer()
+                Label("下载 \(format)", systemImage: "arrow.down.to.line").font(.subheadline).fixedSize()
+            }
+            .frame(minHeight: 44)
+        }
+    }
+}
+
+private struct NativeContactView: View {
+    let theme: NativeTheme
+    @Environment(\.dismiss) private var dismiss
+    @State private var copied = ""
+    @State private var original = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    contactRow("我的 QQ", number: "2593956137")
+                    Divider().overlay(theme.line)
+                    contactRow("QQ 群号", number: "203610804")
+                    Button { original.toggle() } label: {
+                        Image("qq-group").resizable()
+                            .aspectRatio(contentMode: original ? .fit : .fill)
+                            .frame(width: 260, height: original ? 260 * 2289 / 1284 : 260)
+                            .scaleEffect(original ? 1 : 1.28)
+                            .clipShape(RoundedRectangle(cornerRadius: 16))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(original ? "收起原图" : "查看群二维码原图")
+                    Text(original ? "再次点击图片可收起原图。" : "用 QQ 扫码加群，点击二维码查看原图。")
+                        .font(.footnote).foregroundStyle(theme.muted)
+                }
+                .padding(20).frame(maxWidth: 440)
+            }
+            .background(theme.canvas)
+            .foregroundStyle(theme.ink).tint(theme.accent)
+            .navigationTitle("联系我")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("返回") { dismiss() } } }
+        }
+        .preferredColorScheme(theme.colorScheme)
+    }
+
+    private func contactRow(_ title: String, number: String) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.caption).foregroundStyle(theme.muted)
+                Text(number).font(.headline.monospacedDigit()).textSelection(.enabled)
+            }
+            Spacer()
+            Button(copied == number ? "已复制" : "复制") {
+                UIPasteboard.general.string = number
+                copied = number
+            }
+            .buttonStyle(.bordered)
+            .accessibilityLabel(copied == number ? "已复制" : "复制" + title)
+        }
+    }
+}
+
 private struct NativeAboutView: View {
     @ObservedObject var model: NativeAppModel
     @Environment(\.dismiss) private var dismiss
-    @AppStorage(NativePreferences.theme) private var theme: NativeTheme = .green
+    @AppStorage(NativePreferences.theme) private var theme: NativeTheme = .defaultTheme
     @AppStorage("tongpin.agreementAccepted") private var accepted = false
     @State private var confirmRevoke = false
 
@@ -1785,10 +1905,7 @@ private struct NativeAboutView: View {
             List {
                 Section {
                     VStack(spacing: 12) {
-                        Image(systemName: "waveform").font(.system(size: 32, weight: .semibold))
-                            .foregroundStyle(theme.accent)
-                            .frame(width: 66, height: 66)
-                            .background(theme.tint, in: RoundedRectangle(cornerRadius: 17))
+                        BrandMark(size: 66, radius: 17)
                         Text("同频").font(.title2.bold())
                     }
                     .frame(maxWidth: .infinity).padding(.vertical, 18)
@@ -1883,7 +2000,7 @@ private func validatedHTTPS(_ value: Any?, hosts: Set<String>) -> URL? {
 
 struct NativeMusicAccountsView: View {
     @ObservedObject var model: NativeAppModel
-    @AppStorage(NativePreferences.theme) private var theme: NativeTheme = .green
+    @AppStorage(NativePreferences.theme) private var theme: NativeTheme = .defaultTheme
     @State private var loading = true
     @State private var accounts: [String: Any] = [:]
     @State private var support: [String: Bool] = [:]
@@ -2006,7 +2123,7 @@ struct NativeMusicAccountsView: View {
 
 private struct NativeQQDailyAuthorizationView: View {
     @ObservedObject var model: NativeAppModel
-    @AppStorage(NativePreferences.theme) private var theme: NativeTheme = .green
+    @AppStorage(NativePreferences.theme) private var theme: NativeTheme = .defaultTheme
     @State private var credential = ""
     @State private var changingCredential = false
     @State private var confirmDisconnect = false
@@ -2083,7 +2200,7 @@ private struct NativeAccountLoginView: View {
     @ObservedObject var model: NativeAppModel
     let provider: MusicAccountProvider
     let onQQConnected: () async -> Void
-    @AppStorage(NativePreferences.theme) private var theme: NativeTheme = .green
+    @AppStorage(NativePreferences.theme) private var theme: NativeTheme = .defaultTheme
     @Environment(\.dismiss) private var dismiss
     @State private var attempt = UUID()
     @State private var flowID: String?
@@ -2381,7 +2498,7 @@ struct NativeBilibiliQualityButton: View {
 struct NativeSaveTrackView: View {
     @ObservedObject var model: NativeAppModel
     let track: MusicTrack
-    @AppStorage(NativePreferences.theme) private var theme: NativeTheme = .green
+    @AppStorage(NativePreferences.theme) private var theme: NativeTheme = .defaultTheme
     @Environment(\.dismiss) private var dismiss
     @State private var working = false
     @State private var error: String?

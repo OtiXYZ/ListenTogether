@@ -28,6 +28,7 @@ private struct PlayerPalette: Equatable {
     let secondary: UInt
     let background: UInt
 
+    static let resonance = Self(accent: 0x121118, secondary: 0x0D0C12, background: 0x07070A)
     static let neutral = Self(accent: 0x494C54, secondary: 0x3C3F46, background: 0x25272B)
 
     var webColors: [String] {
@@ -103,7 +104,7 @@ struct NativeMiniPlayer: View {
     @ObservedObject var model: NativeAppModel
     var openPlayer: () -> Void
     @AppStorage(NativePreferences.miniGradient) private var miniGradient = true
-    @AppStorage(NativePreferences.theme) private var theme: NativeTheme = .green
+    @AppStorage(NativePreferences.theme) private var theme: NativeTheme = .defaultTheme
     @State private var showQueue = false
 
     var body: some View {
@@ -127,8 +128,8 @@ struct NativeMiniPlayer: View {
                 VStack(alignment: .trailing, spacing: 3) {
                     Text(platformName(track.platform)).font(.system(size: 9, weight: .semibold))
                         .padding(.horizontal, 5).padding(.vertical, 2)
-                        .foregroundStyle(sourceTint(track.platform))
-                        .background(sourceTint(track.platform).opacity(0.1), in: Capsule())
+                        .foregroundStyle(theme == .resonance ? theme.ink : sourceTint(track.platform))
+                        .background(theme == .resonance ? theme.soft : sourceTint(track.platform).opacity(0.1), in: Capsule())
                     if let quality = model.playbackQuality, !quality.isEmpty {
                         Text(quality).font(.system(size: 8, weight: .medium)).foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -213,7 +214,7 @@ struct NativePlaybackView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(NativePreferences.lyricsStyle) private var lyricStyle = "tempera"
-    @AppStorage(NativePreferences.theme) private var appTheme: NativeTheme = .green
+    @AppStorage(NativePreferences.theme) private var appTheme: NativeTheme = .defaultTheme
     @AppStorage("tongpin.player.showTranslation") private var showTranslation = false
     @AppStorage(NativePreferences.showVolume) private var showVolume = false
     @State private var showsLyrics = false
@@ -321,7 +322,7 @@ struct NativePlaybackView: View {
 
     private var coverURL: URL? { NativeArtwork.url(from: model.current?.cover) }
     private var currentCover: PlayerCover? { cover?.url == coverURL ? cover : nil }
-    private var palette: PlayerPalette { currentCover?.palette ?? .neutral }
+    private var palette: PlayerPalette { appTheme == .resonance ? .resonance : currentCover?.palette ?? .neutral }
 
     private struct LyricRequest: Equatable {
         let trackID: String
@@ -352,7 +353,7 @@ struct NativePlaybackView: View {
             ZStack {
                 LinearGradient(colors: [Color(hex: palette.accent), Color(hex: palette.secondary), Color(hex: palette.background)],
                                startPoint: .topLeading, endPoint: .bottomTrailing)
-                if let currentCover {
+                if let currentCover, appTheme != .resonance {
                     Image(decorative: currentCover.image, scale: 1).resizable().scaledToFill()
                         .frame(width: geometry.size.width + 120, height: geometry.size.height + 120)
                         .clipped().blur(radius: 63).saturation(0.92)
@@ -437,8 +438,8 @@ struct NativePlaybackView: View {
                     }
                 }
                 .frame(width: max(50, square), height: max(50, square))
-                .clipShape(RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.15), lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: appTheme.cardRadius(12)))
+                .overlay(RoundedRectangle(cornerRadius: appTheme.cardRadius(12)).strokeBorder(.white.opacity(0.15), lineWidth: 1))
                 .shadow(color: .black.opacity(0.33), radius: 24, y: 15)
                 .accessibilityLabel("专辑封面")
                 .transition(.opacity)
@@ -453,11 +454,12 @@ struct NativePlaybackView: View {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(playbackStatus)
-                        .font(.system(size: 8, weight: .semibold)).tracking(2.4)
+                        .font(.system(size: appTheme == .resonance ? 11 : 8, weight: .semibold))
+                        .tracking(appTheme == .resonance ? (playbackStatus == "NOW PLAYING" ? 1.6 : 0) : 2.4)
                         .lineLimit(1, reservesSpace: true)
                         .foregroundStyle(playerPaper.opacity(0.58))
-                    Text(track.title).font(.system(size: 27, weight: .semibold)).lineLimit(1)
-                    Text(track.artist).font(.system(size: 13)).lineLimit(1)
+                    Text(track.title).font(.system(size: appTheme == .resonance ? 30 : 27, weight: .semibold)).lineLimit(1)
+                    Text(track.artist).font(.system(size: appTheme == .resonance ? 15 : 13)).lineLimit(1)
                         .foregroundStyle(playerPaper.opacity(0.75))
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -746,7 +748,7 @@ private struct PlayerPaneCenter: PreferenceKey {
 
 private struct NativePlaybackQueue: View {
     @ObservedObject var model: NativeAppModel
-    @AppStorage(NativePreferences.theme) private var theme: NativeTheme = .green
+    @AppStorage(NativePreferences.theme) private var theme: NativeTheme = .defaultTheme
     @Environment(\.dismiss) private var dismiss
     @State private var confirmClear = false
     @State private var editMode: EditMode = .inactive
@@ -915,7 +917,7 @@ private struct NativeEmbeddedLyrics: UIViewRepresentable {
     var layer = "lyrics"
     var wheelCenterY: Double? = nil
     let palette: [String]
-    var theme = "green"
+    var theme = NativeTheme.defaultTheme.rawValue
     var avatar: NativeLyricAvatar? = nil
     var canSeek = false
     var onSeek: ((Double) -> Void)? = nil

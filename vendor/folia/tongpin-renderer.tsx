@@ -40,6 +40,7 @@ type FrequencyBands = { bass?: number; lowMid?: number; mid?: number; vocal?: nu
 type ClockMessage = {
   type: 'tongpin:folia-clock';
   seconds: number;
+  offsetMs?: number;
   playing: boolean;
   beat?: number;
   bands?: FrequencyBands;
@@ -53,7 +54,7 @@ type ColorsMessage = { type: 'tongpin:folia-colors'; colors: Palette; trackId?: 
 type LayoutMessage = { type: 'tongpin:folia-layout'; wheelCenterY: number; requestId: number };
 type PendoloOptionsMessage = { type: 'tongpin:folia-pendolo-options'; pendoloDensity: number; smoothPendolo?: boolean; requestId: number };
 type CappellaOptionsMessage = CappellaOptions & { type: 'tongpin:folia-cappella-options'; requestId: number };
-type Clock = { seconds: number; received: number; playing: boolean; rate: number; sampleHorizon: number };
+type Clock = { seconds: number; offsetMs?: number; received: number; playing: boolean; rate: number; sampleHorizon: number };
 
 const DEFAULT_SAMPLE_HORIZON = 0.25;
 const MAX_SAMPLE_HORIZON = 1;
@@ -277,12 +278,14 @@ function TongpinRenderer() {
       } else if (data.type === 'tongpin:folia-clock' && Number.isFinite(data.seconds)) {
         if (!activeTrack.current || (data.trackId && activeTrack.current.track.id !== data.trackId)) return;
         const play = data.playing === true;
-        const seconds = Math.max(0, data.seconds);
+        // The host already shifted the lyric cursor. Only shift the bounds here.
+        const offsetMs = Number.isFinite(data.offsetMs) ? data.offsetMs! : 0;
+        const seconds = Math.max(0 - offsetMs / 1000, data.seconds);
         const rate = typeof data.rate === 'number' && Number.isFinite(data.rate) ? Math.max(0.5, Math.min(2, data.rate)) : 1;
         const sampleHorizon = typeof data.sampleHorizon === 'number' && Number.isFinite(data.sampleHorizon)
           ? Math.max(DEFAULT_SAMPLE_HORIZON, Math.min(MAX_SAMPLE_HORIZON, data.sampleHorizon))
           : DEFAULT_SAMPLE_HORIZON;
-        clock.current = { seconds, received: performance.now(), playing: play, rate, sampleHorizon };
+        clock.current = { seconds, offsetMs, received: performance.now(), playing: play, rate, sampleHorizon };
         setPlaying(play);
         setReducedMotion(data.reducedMotion === true);
         const beat = play && !data.reducedMotion && Number.isFinite(data.beat) ? Math.max(0, Math.min(1, data.beat!)) : 0;
@@ -312,7 +315,7 @@ function TongpinRenderer() {
       const sample = clock.current;
       // Stop extrapolation when the host stops sending updates, such as during a background tab suspend.
       const elapsed = sample.playing ? Math.max(0, Math.min(sample.sampleHorizon, (now - sample.received) / 1000)) * sample.rate : 0;
-      const seconds = Math.min(track?.track.duration || Number.POSITIVE_INFINITY, sample.seconds + elapsed);
+      const seconds = Math.min((track?.track.duration || Number.POSITIVE_INFINITY) - (sample.offsetMs ?? 0) / 1000, sample.seconds + elapsed);
       currentTime.set(seconds);
       const index = findLineIndex(lines, seconds);
       if (previousIndex !== index) {

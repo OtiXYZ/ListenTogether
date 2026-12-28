@@ -1,4 +1,4 @@
-// node scripts/verify-room-tail.mjs <checkout> <new-report.json> [chromium|webkit] [glass|classic]
+// node scripts/verify-room-tail.mjs <checkout> <new-report.json> [chromium|webkit] [night|classic]
 // Four real-time tracks on a loopback server. Probe the decoded signal before
 // the silent output. Frequencies identify the actual audio, even if the UI
 // and the worklet disagree about when a new track started.
@@ -8,8 +8,8 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { browserFor, createWave, fixture, joinPair, playing, queue, start } from './qa/listening-fixture.mjs';
 import { attachToneMeter } from './qa/continuity-signal.mjs';
 
-const [source, output, host = 'chromium', theme = 'glass'] = process.argv.slice(2);
-assert.ok(source && output && ['chromium', 'webkit'].includes(host) && ['classic', 'glass'].includes(theme));
+const [source, output, host = 'chromium', theme = 'night'] = process.argv.slice(2);
+assert.ok(source && output && ['chromium', 'webkit'].includes(host) && ['classic', 'night'].includes(theme));
 const rate = 44100, duration = 12, delay = 550;
 const engines = [host, host === 'chromium' ? 'webkit' : 'chromium', 'webkit'];
 const markers = [0, 1, 2, 3].map(i => ({ intro: 2100 + i * 100, body: 250 + i * 100, tail: 1400 + i * 100 }));

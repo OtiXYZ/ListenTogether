@@ -1,0 +1,61 @@
+#song-search-form:not([hidden]) {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+#song-search-form .search-field { min-width: 0; flex: 1; }
+#song-recognition-open {
+  flex: none;
+  min-height: 46px;
+  padding: 0 11px;
+  color: var(--theme-accent);
+  background: var(--theme-soft);
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 600;
+}
+#song-recognition-open:not([hidden]) { display: inline-flex; gap: 5px; align-items: center; }
+#song-recognition-open:hover { background: var(--theme-tint); }
+.room-search-sheet #song-recognition-open { min-height: 42px; }
+#search-results .solo-search-actions [data-action="like"] { min-width: 36px; padding-inline: 8px; }
+#search-results .solo-search-actions [aria-pressed="true"] .icon { fill: currentColor; color: var(--theme-accent); }
+dialog.song-recognition [hidden] { display: none !important; }
+dialog.song-recognition { width: min(408px, calc(100vw - 24px)); max-height: calc(100dvh - 28px); overflow: auto; }
+.song-recognition .dialog-header .icon-button { min-width: 44px; min-height: 44px; }
+.song-recognition .dialog-body { text-align: center; }
+.song-recognition [role="status"] { display: block; overflow-wrap: anywhere; font-size: 19px; outline: none; }
+.song-recognition progress { width: 80%; height: 6px; accent-color: var(--theme-accent); }
+.song-recognition .dialog-body p { font-size: 14px; line-height: 1.7; white-space: pre-line; overflow-wrap: anywhere; margin: 12px 0 24px; }
+.song-recognition-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.song-recognition-actions .button { min-height: 46px; flex: auto; }
+.song-recognition-mark {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 5px;
+  width: 88px;
+  height: 88px;
+  border-radius: 50%;
+  background: var(--theme-soft);
+  color: var(--theme-accent);
+  margin: 0 auto 20px;
+}
+.song-recognition-mark i { width: 4px; height: 14px; border-radius: 4px; background: currentColor; }
+.song-recognition-mark i:nth-child(even) { height: 30px; animation-delay: -350ms; }
+.song-recognition-mark i:nth-child(3) { height: 46px; }
+@media (prefers-reduced-motion: no-preference) {
+  .song-recognition:has(progress:not([hidden])) i { animation: recognition-bars 700ms ease-in-out infinite alternate; }
+  .song-recognition:has(progress:not([hidden])) i:nth-child(even) { animation-delay: -450ms; }
+}
+@keyframes recognition-bars { to { transform: scaleY(.42); } }
+@media (max-width: 420px) {
+  #song-search-form { gap: 5px; }
+  #song-search-form .search-field { gap: 5px; padding-left: 8px; }
+  #song-recognition-open { padding: 0 7px; gap: 3px; }
+  #song-search-form .search-submit { padding-inline: 8px; }
+  #search-results .search-result:has([data-action="like"]) { flex-wrap: wrap; justify-content: flex-end; }
+  #search-results .search-result:has([data-action="like"]) > .queue-track { flex-basis: 100%; }
+}
+@media (max-height: 500px) {
+  .song-recognition-mark { display: none; }
+}

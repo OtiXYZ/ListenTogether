@@ -1,14 +1,14 @@
 const normalize = value => String(value ?? '').normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
-const artists = value => [...new Set(normalize(value).split(/ +[/&] +|, +|[、；;]/).map(normalize).filter(Boolean))].sort().join('\n');
+const artists = value => [...new Set(normalize(value).split(/ +[/&] +|[,、;]/).map(normalize).filter(Boolean))].sort().join('\n');
 
 // An album can name a special edition even when the track title is unqualified.
-const edition = value => [...new Set(normalize(value).match(/\b(?:live|remaster(?:ed)?|acoustic|instrumental|karaoke|demo|remix|edit)\b|现场|演唱会|翻唱|重制|伴奏|纯音乐|混音/g) || [])].sort().join('\n');
+const edition = value => [...new Set(normalize(value).match(/\b(?:live|remaster(?:ed)?|acoustic|instrumental|karaoke|demo|remix|edit)\b|\b(?:piano version|re-recorded|unplugged|slowed|sped up|cover)\b|现场|演唱会|翻唱|重制|伴奏|纯音乐|混音|重录|不插电|钢琴版|加速版|降调版|升调版/g) || [])].sort().join('\n');
 
 function recordingKey(track) {
   const title = normalize(track?.title);
   const artist = artists(track?.artist);
   const duration = Number(track?.duration);
-  if (!title || !artist || !Number.isFinite(duration) || duration <= 0) return null;
+  if (!title || title === '未命名歌曲' || !artist || artist === '未知艺术家' || !Number.isFinite(duration) || duration <= 0) return null;
   return JSON.stringify([title, artist, edition(`${track.title} ${track.album ?? ''}`)]);
 }
 
@@ -17,7 +17,7 @@ export function sameRecording(first, second) {
   const key = recordingKey(first);
   const shorter = Math.min(Number(first?.duration), Number(second?.duration));
   return Boolean(key && key === recordingKey(second) &&
-    Math.abs(Number(first.duration) - Number(second.duration)) <= Math.min(4, shorter * .02));
+    Math.abs(Number(first.duration) - Number(second.duration)) <= Math.min(3, shorter * .02));
 }
 
 export function groupSongVersions(tracks) {
@@ -45,4 +45,18 @@ export function soloKugouLookup(track, state) {
 export function availableAlternatives(track, options) {
   return options.filter(option => option?.id && option.id !== track.id && !option.catalogOnly
     && option.availability === 'available' && sameRecording(track, option));
+}
+
+// Compare issued audio, never the requested preference or a membership badge.
+export function compareSources(a, b) {
+  const first = a.quality || {};
+  const second = b.quality || {};
+  if (Boolean(first.lossless) !== Boolean(second.lossless)) return first.lossless ? -1 : 1;
+  if (first.lossless) {
+    const tiers = { jymaster: 3, hires: 2, lossless: 1 };
+    return (tiers[second.level] || 1) - (tiers[first.level] || 1)
+      || (second.bitDepth || 0) - (first.bitDepth || 0)
+      || (second.sampleRate || 0) - (first.sampleRate || 0);
+  }
+  return (second.bitrate || 0) - (first.bitrate || 0);
 }

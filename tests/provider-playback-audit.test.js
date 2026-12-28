@@ -4,7 +4,6 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resolveTrack } from '../server/music-providers.js';
-import { createAppleRoomResolver } from '../server/apple-room-source.js';
 import { resolveBilibiliTrack, streamBilibiliAudio } from '../server/bilibili.js';
 import { resolveKugou } from '../server/kugou.js';
 import { resolveKugouMember } from '../server/kugou-member.js';
@@ -56,16 +55,6 @@ function qqFixture(rows) {
     return Response.json({ code: 0, req_0: { code: 0, data } });
   };
 }
-
-test('Apple room can explicitly request an anonymous QQ grant without sending a cookie', async () => {
-  const room = createAppleRoomResolver({ now: Date.now, normalizeTrack: row => row,
-    searchTracks: async () => ({ tracks: [qq] }) });
-  const apple = { ...qq, platform: 'apple', sourceId: '7', id: 'apple:7' };
-  const result = await room(apple, { preferred: 'qq', signal: new AbortController().signal,
-    resolve: track => resolveTrack(track, { cookie: null, fetchImpl: qqFixture([{}]) }) });
-  assert.equal(result.resolvedTrackId, qq.id);
-  assert.equal(result.kind, 'full');
-});
 
 test('QQ examines each exact file independently and never upgrades unclear restrictions', async () => {
   const first = { purl: 'unrelated.mp3' };

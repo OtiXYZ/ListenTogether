@@ -6,6 +6,7 @@ import { readKugouLyricFiles } from './kugou-lrc.js';
 import { LyricBeat } from './lyric-beat.js';
 import { desktopEffectsMedia, readPlaybackEffects, watchPlaybackEffects } from './playback-effects.js';
 import { guardTransportPress, hasPlaybackFailure, playbackControl, playbackNotice } from './playback-actions.js';
+import { LyricOffset, lyricSeconds, lyricSeekSeconds } from './lyric-offset.js';
 import { dismissDialog, openSlidingDialog } from './dialog-slide.js';
 
 const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -30,6 +31,7 @@ const glyphs = {
 const icon = name => `<svg viewBox="0 0 24 24" aria-hidden="true">${glyphs[name]}</svg>`;
 const formatTime = value => `${Math.floor(Math.max(0, Number(value) || 0) / 60)}:${String(Math.floor(Math.max(0, Number(value) || 0) % 60)).padStart(2, '0')}`;
 const cappellaThemeAvatars = {
+  resonance: { icon: 'disc', label: '星律唱片', color: '#121118', ink: '#F3F1F6' },
   green: { icon: 'headphones', label: '薄荷绿耳机', color: '#cbded0', ink: '#31553c' },
   blue: { icon: 'disc', label: '雾蓝唱片', color: '#cbdced', ink: '#2e4f73' },
   pink: { icon: 'music', label: '浅粉音符', color: '#edcdd8', ink: '#733f56' },
@@ -86,8 +88,8 @@ const previewLyrics = `[00:00.00]把窗外的风声调小
 
 /** A view of the existing player. Opening or switching panes never creates audio. */
 export class LyricsPage {
-  constructor({ onPlay, onSeek, onVolume, onNext, onPrevious, onQueue, onSleepTimer, onVersions, onQuality, onUnlock, onAccounts, onFeedback, onLocalRoomPause, onMusicPage, fetchLyrics, getAudio, playbackPath = path => path } = {}) {
-    this.callbacks = { onPlay, onSeek, onVolume, onNext, onPrevious, onQueue, onSleepTimer, onVersions, onQuality, onUnlock, onAccounts, onFeedback, onLocalRoomPause, onMusicPage };
+  constructor({ onPlay, onSeek, onVolume, onNext, onPrevious, onQueue, onABLoop, onDesktopLyrics, onSleepTimer, onVersions, onDetails, onQuality, onUnlock, onAccounts, onFeedback, onLocalRoomPause, onMusicPage, fetchLyrics, getAudio, playbackPath = path => path } = {}) {
+    this.callbacks = { onPlay, onSeek, onVolume, onNext, onPrevious, onQueue, onABLoop, onDesktopLyrics, onSleepTimer, onVersions, onDetails, onQuality, onUnlock, onAccounts, onFeedback, onLocalRoomPause, onMusicPage };
     this.getAudio = getAudio;
     this.playbackPath = playbackPath;
     this.fetchLyrics = fetchLyrics || (async (id, signal) => {
@@ -106,6 +108,7 @@ export class LyricsPage {
     this.pendingLyric = null;
     this.mode = 'cover';
     this.centeredDesktop = document.documentElement.hasAttribute('data-tongpin-lyrics-layout');
+    this.theme = document.documentElement.dataset.theme;
     this.viewAnimations = [];
     this.cache = new Map();
     this.dialog = document.createElement('dialog');
@@ -119,22 +122,23 @@ export class LyricsPage {
       <div class="lp-body"><div class="lp-controls-backdrop" aria-hidden="true"></div><section class="lp-left" aria-label="专辑与播放控件">
         <div class="lp-art-wrap"><div class="lp-art-frame"><img class="lp-art" alt="" width="600" height="600" decoding="async"><span class="lp-art-pending" aria-hidden="true">${icon('wave')}</span></div><span class="lp-art-caption">A LITTLE MUSIC, A LITTLE CLOSER.</span></div>
         <div class="lp-details">
-          <div class="lp-track"><span class="lp-kicker">NOW PLAYING</span><h1 class="lp-title"></h1><div class="lp-track-meta"><p class="lp-artist"></p></div></div>
-          <div class="lp-controls"><label class="lp-sr" for="lp-progress">播放进度</label><input id="lp-progress" class="lp-range lp-progress" type="range" min="0" max="1" value="0" step="0.1" data-tp-glass-ignore><div class="lp-times"><span class="lp-elapsed">0:00</span><span class="lp-duration">0:00</span></div>
+          <div class="lp-track"><span class="lp-kicker">NOW PLAYING</span><h1 class="lp-title"></h1><div class="lp-track-meta"><p class="lp-artist"></p></div>
+            <button class="lp-switch" type="button" data-lp="switch-view" aria-label="切换到歌词">
+              <span class="lp-switch-to-lyrics" aria-hidden="true">${icon('lyrics')}</span>
+              <span class="lp-switch-to-cover" aria-hidden="true">${icon('cover')}</span>
+            </button>
+          </div>
+          <div class="lp-controls"><label class="lp-sr" for="lp-progress">播放进度</label><input id="lp-progress" class="lp-range lp-progress" type="range" min="0" max="1" value="0" step="0.1"><div class="lp-times"><span class="lp-elapsed">0:00</span><span class="lp-duration">0:00</span></div>
             <div class="lp-transport">
-              <button class="lp-switch" type="button" data-lp="switch-view" aria-label="切换到歌词">
-                <span class="lp-switch-to-lyrics" aria-hidden="true">${icon('lyrics')}</span>
-                <span class="lp-switch-to-cover" aria-hidden="true">${icon('cover')}</span>
-              </button>
+              <button class="lp-icon" type="button" data-lp="queue" aria-label="播放列表" title="播放列表" aria-haspopup="dialog"${onQueue ? '' : ' hidden'}>${icon('list')}</button>
               <button class="lp-icon" type="button" data-lp="previous" aria-label="上一首" title="上一首" hidden>${icon('previous')}</button>
               <button class="lp-play" data-lp="play" aria-label="播放">${icon('play')}</button>
               <button class="lp-icon" data-lp="next" aria-label="投票切换下一首" title="投票切歌">${icon('next')}</button>
-              <button class="lp-icon" type="button" data-lp="queue" aria-label="播放列表" title="播放列表" aria-haspopup="dialog"${onQueue ? '' : ' hidden'}>${icon('list')}</button>
-            </div>
-            <div class="lp-volume">${icon('volume')}<label class="lp-sr" for="lp-volume">本机音量</label><input id="lp-volume" class="lp-range" type="range" min="0" max="100" value="65"></div>
-            <div class="lp-tools">
-              <p class="lp-audio-note" role="status"></p>
               <button type="button" class="lp-icon lp-more-toggle" data-lp="more" aria-label="更多" title="更多" aria-haspopup="dialog" aria-controls="lp-more-dialog" aria-expanded="false">${icon('more')}</button>
+            </div>
+            <div class="lp-extras">
+              <div class="lp-volume">${icon('volume')}<label class="lp-sr" for="lp-volume">本机音量</label><input id="lp-volume" class="lp-range" type="range" min="0" max="100" value="65"></div>
+              <div class="lp-tools"><p class="lp-audio-note" role="status"></p></div>
             </div>
           </div>
         </div>
@@ -163,9 +167,13 @@ export class LyricsPage {
         <button type="button" data-lp-more="album" hidden>查看专辑</button>
         <button type="button" data-lp-more="radio" hidden>单曲电台</button>
         <button type="button" data-lp-more="local-room-pause" hidden>仅暂停本机</button>
+        <button type="button" data-lp-more="desktop" hidden>${icon('lyrics')}<span>桌面歌词</span></button>
+        <button type="button" data-lp-more="ab-loop" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10V8a3 3 0 0 1 3-3h13m-4-4 4 4-4 4M20 14v2a3 3 0 0 1-3 3H4m4 4-4-4 4-4"/></svg><span>A-B 循环<small class="lp-ab-state"></small></span></button>
         <button type="button" data-lp-more="sleep" hidden>${icon('timer')}<span>睡眠定时<small class="lp-timer-state">未开启</small></span></button>
         <button type="button" data-lp-more="versions" hidden>${icon('source')}<span>切换音源</span></button>
+        <button type="button" data-lp-more="details" hidden aria-haspopup="dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7v.5"/></svg><span>播放详情</span></button>
         <button type="button" data-lp-more="quality" hidden>${icon('quality')}<span>本机播放音质</span></button>
+        <button type="button" data-lp-more="offset" aria-haspopup="dialog" disabled>${icon('lyrics')}<span>歌词时间校准<small class="lp-timer-state"></small></span></button>
         <button type="button" data-lp-more="local-lrc" aria-describedby="lp-lrc-note" hidden>${icon('lyrics')}<span>载入本机歌词</span></button>
         <small id="lp-lrc-note" class="lp-timer-state" role="status" hidden></small>
         <button type="button" data-lp-more="reset-lrc" hidden>${icon('source')}<span>恢复酷狗歌词</span></button>
@@ -173,6 +181,11 @@ export class LyricsPage {
         <button type="button" data-lp-more="feedback" hidden>${icon('feedback')}<span>Bug 反馈</span></button>
       </div>`;
     document.body.append(this.moreDialog);
+    this.offset = new LyricOffset(this.moreDialog, () => this.playbackPresentation(), () => {
+      this.clearLyricSelection();
+      this.lyricSeekAvailable = undefined;
+      if (this.dialog.open) this.renderProgress();
+    });
     this.moreDialog.addEventListener('click', event => { void this.handleMoreClick(event); });
     this.moreDialog.addEventListener('close', () => this.$('[data-lp="more"]').setAttribute('aria-expanded', 'false'));
     this.dialog.dataset.mode = this.mode;
@@ -189,6 +202,7 @@ export class LyricsPage {
     this.motionCaption = this.$('.lp-motion-caption');
     this.reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
     this.narrow = matchMedia('(max-width: 760px)');
+    this.portrait = matchMedia('(orientation: portrait)');
     this.wideWeb = android ? null : desktopEffectsMedia();
     this.applyEffects(readPlaybackEffects());
     watchPlaybackEffects(effects => this.applyEffects(effects));
@@ -199,8 +213,10 @@ export class LyricsPage {
     const updateLayout = () => { this.stopViewAnimations(); this.syncPanes(); updateMotion(); };
     document.addEventListener('tongpin:appearance-change', () => {
       const centered = document.documentElement.hasAttribute('data-tongpin-lyrics-layout');
-      if (centered === this.centeredDesktop) return;
+      const theme = document.documentElement.dataset.theme;
+      if (centered === this.centeredDesktop && theme === this.theme) return;
       this.centeredDesktop = centered;
+      this.theme = theme;
       this.stopViewAnimations();
       this.syncPanes();
       if (!this.dialog.open) return;
@@ -209,6 +225,7 @@ export class LyricsPage {
     });
     this.reducedMotion.addEventListener('change', updateMotion);
     this.narrow.addEventListener('change', updateLayout);
+    this.portrait.addEventListener('change', updateLayout);
     this.wideWeb?.addEventListener('change', updateLayout);
     document.addEventListener('visibilitychange', updateMotion);
     guardTransportPress(this.dialog, () => this.state);
@@ -227,6 +244,7 @@ export class LyricsPage {
     });
     this.dialog.addEventListener('close', () => {
       if (this.dialog.open) return;
+      this.offset.reset();
       this.moreDialog.close();
       this.clearLyricSelection();
       document.documentElement.classList.remove('lyrics-open', 'lyrics-entering');
@@ -358,15 +376,31 @@ export class LyricsPage {
     this.dialog.toggleAttribute('data-blur-controls', desktopKinetic && this.effects.blurControls === true);
     this.$('.lp-art-wrap').inert = singlePane && this.mode === 'lyrics';
     this.$('.lp-lyric-pane').inert = (singlePane || desktopKinetic) && this.mode === 'cover';
-    const more = this.$('[data-lp="more"]');
-    const songActions = desktopKinetic && this.centeredDesktop;
-    const moreParent = this.$(songActions ? '.lp-track' : '.lp-tools');
-    if (more.parentElement !== moreParent) {
-      const focused = document.activeElement === more;
-      moreParent.append(more);
-      if (focused) more.focus({ preventScroll: true });
-    }
     this.dialog.dataset.classicBeat = String(this.effects.style === 'classic' && this.effects.classicBeat);
+    const square = this.effects.portraitLayout === 'square' && this.theme === 'resonance'
+      && !kinetic && this.narrow.matches && this.portrait.matches;
+    if (square !== this.dialog.hasAttribute('data-square-cover')) this.placeCoverControls(square);
+  }
+
+  // Move the existing buttons so only one set can receive input, in visual tab order.
+  placeCoverControls(square) {
+    const transport = this.$('.lp-transport');
+    const toggle = this.$('.lp-switch');
+    const queue = this.$('[data-lp="queue"]');
+    const more = this.$('[data-lp="more"]');
+    const focused = this.dialog.ownerDocument.activeElement;
+    this.dialog.toggleAttribute('data-square-cover', square);
+    if (square) {
+      transport.prepend(toggle);
+      transport.append(queue);
+      this.$('.lp-tools').append(more);
+    } else {
+      this.$('.lp-track').append(toggle);
+      transport.prepend(queue);
+      transport.append(more);
+    }
+    if (focused === toggle || focused === queue || focused === more) focused.focus({ preventScroll: true });
+    if (this.moreDialog.open) this.positionMore();
   }
 
   stopViewAnimations() {
@@ -554,8 +588,10 @@ export class LyricsPage {
     }
     if (kinetic && this.mode === 'cover' && this.effects.floatCover) this.moveCover(seconds, kick, stamp, animate);
     else this.coverMotionTime = undefined;
+    const offsetMs = this.offset?.ms || 0;
+    const cursor = this.lyricTime(seconds);
     if (folia) {
-      const clock = { seconds, playing: animate && (!audio || Boolean(reading)), beat: kick,
+      const clock = { seconds: cursor, offsetMs, playing: animate && (!audio || Boolean(reading)), beat: kick,
         reducedMotion: still, rate: audio?.playbackRate || 1, trackId: this.state.track?.id };
       let bands;
       const readBands = reading ? () => bands ??= this.beat.bands() : undefined;
@@ -563,13 +599,15 @@ export class LyricsPage {
       if (this.mode === 'lyrics') this.folia.tick(clock, stamp, readBands);
       else if (this.folia.lastClock?.playing) this.folia.tick({ ...clock, playing: false, beat: 0 }, stamp);
     }
-    const index = motionLyrics && presentation.observed ? currentLyricIndex(this.lines, seconds) : -1;
+    const index = motionLyrics && presentation.observed ? currentLyricIndex(this.lines, cursor) : -1;
+    if (motionLyrics) this.offset?.update(index, presentation.following);
     if (showMotionLyrics) {
       const text = this.lines[index]?.text ?? '';
       if (this.motionCaption.textContent !== text) this.motionCaption.textContent = text;
     }
     if (motionLyrics && (kinetic || (showMotionLyrics && this.folia.failed))) {
-      this.kinetic.render(seconds, index, this.state.track?.duration || 0, kick, still);
+      const end = lyricSeconds(this.state.track?.duration || 0, offsetMs);
+      this.kinetic.render(cursor, index, end, kick, still);
     }
     if (animate) {
       this.effectsFrame ||= requestAnimationFrame(now => {
@@ -612,6 +650,15 @@ export class LyricsPage {
       this.follow({ scroll: false });
     }
     const previousUser = this.state.user;
+    const sameId = state.track && this.state.track && state.track.id === this.state.track.id;
+    const sourceChanged = sameId && (state.track.platform !== this.state.track.platform
+      || state.track.sourceId !== this.state.track.sourceId);
+    if (previousUser?.username !== state.user?.username || sourceChanged) {
+      this.abort?.abort();
+      this.cache.clear();
+      this.loadedId = null;
+      this.offset.reset();
+    }
     const previousColor = this.state.userColor;
     this.state = state;
     this.playbackPresentation();
@@ -623,6 +670,12 @@ export class LyricsPage {
         this.syncFolia();
       }
     }
+  }
+
+  // Shared hook for per-track offsets (seconds), independent of transport time.
+  lyricTime(seconds) {
+    const adjusted = lyricSeconds(seconds, this.offset?.ms);
+    return this.adjustLyricTime?.(this.state.track, adjusted) ?? adjusted;
   }
 
   /** A local display cursor; the authoritative room clock is never changed. */
@@ -678,9 +731,13 @@ export class LyricsPage {
       void this.applyArtwork(cover, proxy);
     }
     if (trackChanged) this.loadLyrics(track);
-    this.$('.lp-context').textContent = this.preview ? '设计预览 · 原创示例' : members ? `${members} 人正在同频` : '一起听，慢慢来';
-    if (solo && !this.preview) this.$('.lp-context').textContent = '独自听';
-    this.$('.lp-kicker').textContent = preparationLabel || (this.preview || presentation.playing ? 'NOW PLAYING' : presentation.following ? '已暂停' : '本机未播放');
+    const context = this.$('.lp-context');
+    const contextLabel = this.preview ? '设计预览 · 原创示例' : solo ? '独自听'
+      : members ? `${members} 人正在同频` : '一起听，慢慢来';
+    if (context.textContent !== contextLabel) context.textContent = contextLabel;
+    const kicker = this.$('.lp-kicker');
+    const playbackLabel = preparationLabel || (this.preview || presentation.playing ? 'NOW PLAYING' : presentation.following ? '已暂停' : '本机未播放');
+    if (kicker.textContent !== playbackLabel) kicker.textContent = playbackLabel;
     const play = this.$('[data-lp="play"]');
     const takeover = this.state.soloNeedsTakeover;
     const failed = connected && !localRoomPaused && !takeover && !preparationLabel && hasPlaybackFailure(track.id, status);
@@ -699,14 +756,13 @@ export class LyricsPage {
     this.$('[data-lp="next"]').setAttribute('aria-label', nextLabel);
     this.$('[data-lp="next"]').title=nextLabel;
     const soloControls = solo && !this.preview;
-    this.$('.lp-transport').toggleAttribute('data-solo-controls', soloControls);
     const previous = this.$('[data-lp="previous"]');
     previous.hidden = !soloControls;
     previous.disabled = !connected || !canPrevious;
     this.$('[data-lp="queue"]').disabled = this.preview;
     for (const destination of ['artist', 'album', 'radio']) {
       const browse = this.moreDialog.querySelector(`[data-lp-more="${destination}"]`);
-      browse.hidden = this.preview || !this.callbacks.onMusicPage || track.platform === 'apple'
+      browse.hidden = this.preview || !this.callbacks.onMusicPage
         || (destination !== 'radio' && !['qq', 'netease'].includes(track.platform)
           && !(track.platform === 'kugou' && this.state.kugouDiscovery));
       browse.disabled = !connected;
@@ -715,19 +771,22 @@ export class LyricsPage {
     localControl.hidden = this.preview || solo || !this.callbacks.onLocalRoomPause;
     localControl.disabled = Boolean(localRoomPaused && !connected);
     localControl.textContent = localRoomPaused ? '跟回房间' : '仅暂停本机';
+    this.moreDialog.querySelector('[data-lp-more="desktop"]').hidden = !soloControls || !this.callbacks.onDesktopLyrics;
+    this.moreDialog.querySelector('[data-lp-more="ab-loop"]').hidden = !soloControls || !this.callbacks.onABLoop;
     this.moreDialog.querySelector('[data-lp-more="sleep"]').hidden = !soloControls || !this.callbacks.onSleepTimer;
     const versions = this.moreDialog.querySelector('[data-lp-more="versions"]');
-    const appleRoom = !solo && !this.preview && track.platform === 'apple';
-    versions.hidden = (!soloControls && !appleRoom) || !this.callbacks.onVersions;
-    const sourceName = { apple: 'Apple Music', netease: '网易云', qq: 'QQ 音乐', kugou: '酷狗音乐' }[status.resolvedPlatform];
-    const versionsLabel = appleRoom ? (sourceName ? `本机音源 · ${sourceName}` : '本机音源') : '切换音源';
+    const roomSources = !solo && !this.preview && this.state.recordingSources;
+    versions.hidden = (!soloControls && !roomSources) || !this.callbacks.onVersions;
+    const sourceName = { netease: '网易云', qq: 'QQ 音乐', kugou: '酷狗音乐', bodian: '波点音乐', bilibili: 'B 站' }[status.resolvedPlatform || track.platform];
+    const versionsLabel = roomSources ? (sourceName ? `本机音源 · ${sourceName}` : '本机音源') : '切换音源';
     const versionText = this.moreDialog.querySelector('[data-lp-more="versions"] span');
     if (versionText.textContent !== versionsLabel) versionText.textContent = versionsLabel;
     versions.disabled = !connected || takeover || Boolean(preparationLabel);
+    this.moreDialog.querySelector('[data-lp-more="details"]').hidden = this.preview || !this.callbacks.onDetails;
     this.moreDialog.querySelector('[data-lp-more="quality"]').hidden = this.preview || !this.callbacks.onQuality;
     this.updateLocalLyricsMenu(track);
     this.moreDialog.querySelector('[data-lp-more="accounts"]').hidden = this.preview || !this.callbacks.onAccounts
-      || !failed || (track.platform !== 'apple' && status.code !== 'KUGOU_LOGIN_EXPIRED' && (status.code !== 'AUDIO_UNAVAILABLE' || status.resolveStage !== 'audio-url'
+      || !failed || (status.code !== 'KUGOU_LOGIN_EXPIRED' && (status.code !== 'AUDIO_UNAVAILABLE' || status.resolveStage !== 'audio-url'
       || !['missing', 'incomplete', 'rejected'].includes(status.platformLogin)));
     this.moreDialog.querySelector('[data-lp-more="feedback"]').hidden = this.preview || !this.callbacks.onFeedback
       || Boolean(preparationLabel) || !hasPlaybackFailure(track.id, status);
@@ -799,12 +858,20 @@ export class LyricsPage {
     }
     if (button.hidden || button.disabled) return;
     const action = button.dataset.lpMore;
+    const offsetKey = this.offset.key;
     if (action === 'local-lrc') {
       this.chooseLocalLyrics();
       return;
     }
     await dismissDialog(this.moreDialog);
     if (!this.dialog.open || button.hidden || button.disabled) return;
+    if (action === 'offset') {
+      if (offsetKey && this.offset.key === offsetKey) {
+        this.follow();
+        this.offset.open();
+      }
+      return;
+    }
     if (action === 'reset-lrc') {
       const track = this.state.track;
       if (track?.platform === 'kugou' && this.cache.get(track.id)?.localFile) {
@@ -815,7 +882,7 @@ export class LyricsPage {
       return;
     }
     if (['artist', 'album', 'radio'].includes(action)) { this.callbacks.onMusicPage?.(action); return; }
-    const callback = { 'local-room-pause': 'onLocalRoomPause', sleep: 'onSleepTimer', versions: 'onVersions', quality: 'onQuality', accounts: 'onAccounts', feedback: 'onFeedback' }[action];
+    const callback = { 'local-room-pause': 'onLocalRoomPause', 'ab-loop': 'onABLoop', desktop: 'onDesktopLyrics', sleep: 'onSleepTimer', versions: 'onVersions', details: 'onDetails', quality: 'onQuality', accounts: 'onAccounts', feedback: 'onFeedback' }[action];
     this.callbacks[callback]?.();
   }
 
@@ -856,7 +923,7 @@ export class LyricsPage {
       this.cache.set(track.id, { ...data, localFile: true });
       if (this.cache.size > 30) this.cache.delete(this.cache.keys().next().value);
       this.updateLocalLyricsMenu(track);
-      this.setLyrics(data);
+      this.setLyrics(this.cache.get(track.id));
       await dismissDialog(this.moreDialog);
     };
     input.click();
@@ -934,6 +1001,7 @@ export class LyricsPage {
   }
 
   async loadLyrics(track, force = false) {
+    this.offset.reset();
     this.clearLyricSelection();
     this.abort?.abort();
     this.abort = new AbortController();
@@ -967,6 +1035,8 @@ export class LyricsPage {
   }
 
   setLyrics(data) {
+    if (!this.preview) this.onDesktopData?.(data);
+    this.offset?.reset();
     this.lines = data.instrumental ? [] : parseLrc(data.lrc || '');
     this.wordLyrics = data.wordLyrics;
     this.lyricsLoading = false;
@@ -982,6 +1052,7 @@ export class LyricsPage {
         item.time !== null && line.time !== null && Math.abs(item.time - line.time) < .15)?.text;
       return text === line.text ? undefined : text;
     });
+    if (!this.preview) this.offset?.bind(this.state.user, this.state.track, data, this.lines, this.translations);
     this.renderLyrics();
   }
 
@@ -1046,10 +1117,13 @@ export class LyricsPage {
     if (canSeek !== this.lyricSeekAvailable) {
       this.lyricSeekAvailable = canSeek;
       this.dialog.querySelectorAll('.lp-line').forEach((button, i) => {
-        button.disabled = !canSeek || !this.validLyricTime(this.lines[i]?.time);
+        const time = this.lyricTarget(this.lines[i]?.time);
+        button.disabled = !canSeek || !this.validLyricTime(time);
+        if (Number.isFinite(time)) button.querySelector('.lp-line-time').textContent = formatTime(time);
       });
     }
-    const index = presentation.observed ? currentLyricIndex(this.lines, elapsed) : -1;
+    const index = presentation.observed ? currentLyricIndex(this.lines, this.lyricTime(elapsed)) : -1;
+    this.offset?.update(index, presentation.following);
     if (index === this.active) {
       if (resumedFollowing && !this.browsing && index >= 0) this.scrollCurrent(false);
       return;
@@ -1115,13 +1189,18 @@ export class LyricsPage {
       && !preparationLabel && !soloNeedsTakeover && presentation.following);
   }
 
+  lyricTarget(time) {
+    return Number.isFinite(time) ? lyricSeekSeconds(time, this.offset?.ms) : null;
+  }
+
   validLyricTime(time) {
     return Number.isFinite(time) && time >= 0 && time <= this.state.track?.duration;
   }
 
   selectLyric(index) {
     const line = this.lines[index];
-    if (!Number.isInteger(index) || !this.validLyricTime(line?.time) || !this.canSeekLyrics()) {
+    const target = this.lyricTarget(line?.time);
+    if (!Number.isInteger(index) || !this.validLyricTime(target) || !this.canSeekLyrics()) {
       if (this.pendingLyric) this.follow({ scroll: false });
       return;
     }
@@ -1132,7 +1211,7 @@ export class LyricsPage {
     if (confirmed) {
       this.browsing = false;
       this.$('.lp-follow').hidden = true;
-      this.seek(line.time);
+      this.seek(target);
       return;
     }
     // Keep this row still while the listener decides whether to confirm the seek.
@@ -1141,7 +1220,7 @@ export class LyricsPage {
     const button = this.$(`[data-line="${index}"]`);
     button.classList.add('is-pending');
     button.setAttribute('aria-pressed', 'true');
-    button.setAttribute('aria-label', `${line.text}，${formatTime(line.time)}，再次点击跳转`);
+    button.setAttribute('aria-label', `${line.text}，${formatTime(target)}，再次点击跳转`);
     button.querySelector('.lp-line-time').hidden = false;
     this.$('.lp-follow').hidden = false;
   }

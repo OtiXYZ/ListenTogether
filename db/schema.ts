@@ -8,6 +8,13 @@ export const sessions = sqliteTable("sessions", {
   lastSeen: integer("last_seen").notNull(),
 }, (table) => [index("sessions_presence_idx").on(table.lastSeen), index("sessions_expiry_idx").on(table.expiresAt)]);
 
+export const smartPlaylists = sqliteTable("smart_playlists", {
+  username: text("username").notNull(),
+  id: text("id").notNull(),
+  ruleJson: text("rule_json").notNull(),
+  revision: integer("revision").notNull(),
+}, table => [primaryKey({ columns: [table.username, table.id] })]);
+
 export const userPlaylists = sqliteTable("user_playlists", {
   id: text("id").primaryKey(),
   username: text("username").notNull(),
@@ -69,6 +76,13 @@ export const retiredNames = sqliteTable("retired_names", {
   username: text("username").primaryKey(),
   retiredAt: integer("retired_at").notNull(),
 });
+
+export const songRecognitionQuota = sqliteTable("song_recognition_quota", {
+  day: integer("day").notNull(),
+  account: text("account").notNull(),
+  minute: integer("minute").notNull(),
+  attempts: integer("attempts").notNull(),
+}, (table) => [primaryKey({ columns: [table.day, table.account, table.minute] })]);
 
 export const registrationThrottle = sqliteTable("registration_throttle", {
   clientHash: text("client_hash").primaryKey(),

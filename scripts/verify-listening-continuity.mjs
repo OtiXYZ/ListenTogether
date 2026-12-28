@@ -31,7 +31,7 @@ const expiry = process.env.TONGPIN_QA_EXPIRE_CLOCK === '1'
   ? { reads: 0, delayMs: 58, staleAt: null, trustedAgainAt: null, corrections: [] } : null;
 const tones = new Map(lab.tracks.map(({ id }, i) => [id, [220, 262, 330, 392][i % 4]]));
 const roles = ['host', 'guest', 'solo'];
-const materials = process.env.TONGPIN_REVERSE_THEMES ? ['glass', 'classic', 'classic'] : ['classic', 'glass', 'glass'];
+const materials = process.env.TONGPIN_REVERSE_THEMES ? ['night', 'classic', 'classic'] : ['classic', 'night', 'night'];
 const report = { requestedSeconds: Number(seconds), trackSeconds: Number(duration), engine, browser: browser.version(),
   expiry,
   guestBrowser: guestBrowser.version(), format: encoding?.format || 'WAV', sampleRate: encoding ? 44100 : 8000,
@@ -55,7 +55,7 @@ const snapshot = () => {
     mediaMatches: !!a.currentSrc && a.currentSrc === audio._url && audio._currentId === live.currentId,
     signal: window.qaTone && { state: window.qaTone.probe.state, error: window.qaTone.error, rows: window.qaTone.rows.splice(0) },
     titleMatches: !!live.current && mini?.textContent.includes(live.current.title),
-    glass: document.documentElement.hasAttribute('data-tongpin-glass'), events: window.qaEvents.splice(0) };
+    night: document.documentElement.dataset.theme === 'night', events: window.qaEvents.splice(0) };
 };
 
 function observe(role, sample, now) {
@@ -64,7 +64,7 @@ function observe(role, sample, now) {
   const expected = lab.tracks[session.tracks.length];
   if (meter) observeSignal(session.signal, sample.signal, Number(duration), tones);
   session.samples++;
-  if (sample.glass !== (session.theme === 'glass')) session.wrongTheme++;
+  if (sample.night !== (session.theme === 'night')) session.wrongTheme++;
   if (sample.room !== (role !== 'solo')) session.wrongSpace++;
   if (!sample.connected) session.offline++;
   for (const event of sample.events) {

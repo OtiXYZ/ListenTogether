@@ -23,7 +23,7 @@ const report = { engine, browser: browser.version(), mode, duration, count, even
   requests: [], confirmed: [], advance: [], observations: [], expected: lab.tracks.slice(1).map(t => t.id).reverse(), passed: false };
 const save = () => writeFile(output, JSON.stringify(report, null, 2) + '\n');
 try {
-  const page = await lab.open(browser, '独听顺序复验', mode === 'normal' ? 'classic' : 'glass');
+  const page = await lab.open(browser, '独听顺序复验', mode === 'normal' ? 'classic' : 'night');
   await queue(page, count);
   page.on('pageerror', e => report.errors.push(e.name));
   page.on('response', async response => {

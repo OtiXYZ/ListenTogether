@@ -4,7 +4,7 @@ import UIKit
 
 struct NativeAppView: View {
     @StateObject private var model: NativeAppModel
-    @AppStorage("tongpin.theme") private var themeName = "green"
+    @AppStorage(NativePreferences.theme) private var palette: NativeTheme = .defaultTheme
     @AppStorage("tongpin.player.miniGradient") private var miniGradient = true
     @AppStorage("tongpin.agreementAccepted") private var consent = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -19,7 +19,6 @@ struct NativeAppView: View {
     @State private var registering = false
     @State private var homeFeedPath: [NativeHomeFeed] = []
 
-    private var palette: NativeTheme { .palette(themeName) }
     private var connectedHomeDailyFeeds: [NativeHomeFeed] {
         [.qqDaily, .neteaseDaily].filter { model.homeFeeds[$0]?.connected == true }
     }
@@ -37,7 +36,7 @@ struct NativeAppView: View {
         .background(palette.canvas.ignoresSafeArea())
         .foregroundStyle(palette.ink)
         .tint(palette.accent)
-        .preferredColorScheme(palette.dark ? .dark : .light)
+        .preferredColorScheme(palette.colorScheme)
         .task(id: consent) { if consent, model.username == nil { await model.start() } }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active && model.tab == 0 && consent { Task { await model.loadHomeDailyFeeds() } }
@@ -81,16 +80,15 @@ struct NativeAppView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 HStack(spacing: 12) {
-                    Image(systemName: "waveform").font(.title2.bold()).foregroundStyle(palette.accent)
-                        .frame(width: 50, height: 50).background(palette.tint, in: RoundedRectangle(cornerRadius: 15))
+                    BrandMark(size: 50, radius: palette.cardRadius(15))
                     Text("同频").font(.title2.bold())
                 }
-                Text("把耳机里的世界，\n分你一半。").font(.system(size: 35, weight: .bold)).padding(.top, 38)
+                Text("把耳机里的世界，\n分你一半。").font(palette == .resonance ? palette.pageTitle : .system(size: 35, weight: .bold)).padding(.top, 38)
                 Text("在一起听大厅找个房间，或邀请朋友一起听歌。")
                     .foregroundStyle(palette.muted).lineSpacing(7)
                 TextField("你的昵称", text: $model.loginName).textInputAutocapitalization(.never)
                     .autocorrectionDisabled().submitLabel(.go).padding(15)
-                    .background(palette.panel, in: RoundedRectangle(cornerRadius: 13))
+                    .background(palette.panel, in: RoundedRectangle(cornerRadius: palette == .resonance ? 27 : 13))
                     .accessibilityIdentifier("login.name")
                     .onSubmit { if consent { submitLogin() } }
                 HStack(spacing: 6) {
@@ -139,6 +137,11 @@ struct NativeAppView: View {
                     tab(2, "我的音乐", "music.note.list", "library")
                     tab(3, "我的", "person.crop.circle", "profile")
                 }.padding(.horizontal, 9).padding(.top, 3)
+                    .padding(.bottom, palette == .resonance ? 6 : 0)
+                    .background {
+                        if palette == .resonance { Capsule().fill(.ultraThinMaterial) }
+                    }
+                    .padding(.horizontal, palette == .resonance ? 12 : 0)
             }
             .background {
                 if miniGradient {
@@ -158,6 +161,11 @@ struct NativeAppView: View {
             }.foregroundStyle(model.tab == index ? palette.accent : palette.muted)
                 .padding(.top, 8)
                 .frame(maxWidth: .infinity, minHeight: 48).contentShape(Rectangle())
+                .overlay(alignment: .bottom) {
+                    if palette == .resonance && model.tab == index {
+                        Circle().fill(palette.selectedIndicator).frame(width: 4, height: 4).accessibilityHidden(true)
+                    }
+                }
         }.buttonStyle(.plain)
         .accessibilityIdentifier("tab." + id)
         .accessibilityAddTraits(model.tab == index ? .isSelected : [])
@@ -165,7 +173,7 @@ struct NativeAppView: View {
 
     private func header(_ title: String, subtitle: String? = nil) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.system(size: 28, weight: .bold)).accessibilityAddTraits(.isHeader)
+            Text(title).font(palette.pageTitle).accessibilityAddTraits(.isHeader)
             if let subtitle { Text(subtitle).font(.footnote).foregroundStyle(palette.muted) }
         }.frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 16)
@@ -193,8 +201,8 @@ struct NativeAppView: View {
                         Label("搜索歌名、歌手或专辑", systemImage: "magnifyingglass")
                             .font(.subheadline).foregroundStyle(palette.muted)
                             .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
-                            .padding(.horizontal, 14).background(palette.panel, in: RoundedRectangle(cornerRadius: 15))
-                            .overlay { RoundedRectangle(cornerRadius: 15).strokeBorder(palette.line) }
+                            .padding(.horizontal, 14).background(palette.panel, in: RoundedRectangle(cornerRadius: palette.cardRadius(15)))
+                            .overlay { RoundedRectangle(cornerRadius: palette.cardRadius(15)).strokeBorder(palette.line) }
                     }.buttonStyle(.plain).accessibilityIdentifier("home.search")
                     if model.roomId == nil, let current = model.current {
                         sectionTitle("继续听")
@@ -217,7 +225,7 @@ struct NativeAppView: View {
                                 Image(systemName: model.playsElsewhere ? "arrow.down.to.line" : model.isPlaying ? "waveform" : "play.fill")
                                     .font(.system(size: 14, weight: .semibold)).foregroundStyle(palette.accent)
                                     .frame(width: 38, height: 38).background(palette.panel, in: Circle())
-                            }.padding(10).background(palette.hero, in: RoundedRectangle(cornerRadius: 14))
+                            }.padding(10).background(palette.hero, in: RoundedRectangle(cornerRadius: palette.cardRadius(14)))
                         }.buttonStyle(.plain).accessibilityIdentifier("home.continue")
                     }
                     platformMusic
@@ -262,7 +270,7 @@ struct NativeAppView: View {
         let cover = NativeArtwork.url(from: report?.tracks.first?.cover)
         return NavigationLink(value: feed) {
             HomeFeedTile(motif: HomeFeedMotif(feed: feed), title: feed.kindTitle, provider: provider,
-                         date: report?.updatedAt ?? .now, coverURL: cover, dark: palette.dark)
+                         date: report?.updatedAt ?? .now, coverURL: cover, palette: palette)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)
@@ -314,7 +322,7 @@ struct NativeAppView: View {
                 HStack(spacing: 4) {
                     roomTab("一起听", selected: !roomInfo) { roomInfo = false }
                     roomTab("房间", selected: roomInfo) { roomInfo = true }
-                }.padding(4).background(palette.soft, in: RoundedRectangle(cornerRadius: 12))
+                }.padding(4).background(palette.soft, in: RoundedRectangle(cornerRadius: palette == .resonance ? 23 : 12))
                     .padding(.horizontal, 20).padding(.bottom, 12)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
@@ -412,7 +420,7 @@ struct NativeAppView: View {
                                     Button("投票切歌") { Task { await model.next() } }
                                         .buttonStyle(NativeActionStyle(palette: palette)).disabled(!model.canNext)
                                 }
-                            }.padding(15).background(palette.hero, in: RoundedRectangle(cornerRadius: 16))
+                            }.padding(15).background(palette.hero, in: RoundedRectangle(cornerRadius: palette.cardRadius(16)))
                             sectionTitle("\(model.usesRandomRoomPool ? "点歌池" : "接下来播放") · \(model.roomTracks.count)")
                             if model.usesRandomRoomPool {
                                 Text("按点歌先后展示。下一首随机抽取，播完或投票切歌后自动移除。")
@@ -447,17 +455,29 @@ struct NativeAppView: View {
             })) {
                 Text("按点歌顺序").tag("sequential")
                 Text("随机播放").tag("random")
+                Text("公平随机").tag("fair-random")
+                Text("加权随机").tag("weighted-random")
+                Text("均衡随机").tag("balanced-random")
             }
-            .pickerStyle(.segmented)
+            .pickerStyle(.menu)
+            .labelsHidden()
             .disabled(model.isChangingRoomPlayback)
             .accessibilityIdentifier("room.playbackMode")
-            Text(model.usesRandomRoomPool
-                 ? "所有人共用一个点歌池，播过自动移除，可随时加歌或移除；下一首从剩余歌曲中统一随机选出。"
-                 : "按点歌先后依次播放。切换为随机播放后，当前歌曲和待播歌曲会加入点歌池。")
+            Text(roomPlaybackDescription)
                 .font(.footnote).foregroundStyle(palette.muted)
         }
         .modifier(RoomCard(palette: palette))
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.23), value: model.roomPlaybackMode)
+    }
+
+    private var roomPlaybackDescription: String {
+        switch model.roomPlaybackMode {
+        case "random": return "从点歌池中随机抽一首，每首歌机会相同。播过自动移除。"
+        case "fair-random": return "先随机抽人，再随机抽歌。每人每轮一首，播过自动移除。"
+        case "weighted-random": return "按每人剩余歌数的平方根抽人，再随机抽歌。点得越多，机会越大。"
+        case "balanced-random": return "每次等概率抽人，再随机抽歌。同一个人可以连续抽中。"
+        default: return "按点歌先后依次播放。切换为随机播放后，当前歌曲和待播歌曲会加入点歌池。"
+        }
     }
 
     private var roomHistory: some View {
@@ -513,7 +533,7 @@ struct NativeAppView: View {
         VStack(alignment: .leading, spacing: 10) {
             sectionTitle("会员增益")
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 95), spacing: 8)], spacing: 8) {
-                ForEach([("netease", "网易云"), ("qq", "QQ 音乐"), ("bilibili", "B 站")], id: \.0) { platform in
+                ForEach([("netease", "网易云"), ("qq", "QQ 音乐"), ("bilibili", "B 站"), ("kugou", "酷狗音乐")], id: \.0) { platform in
                     let active = model.roomSourceSharing?[platform.0]
                     let status = active.map { $0 ? "已开启" : "暂无在线会员" } ?? "状态暂不可用"
                     VStack(alignment: .leading, spacing: 5) {
@@ -538,8 +558,8 @@ struct NativeAppView: View {
         } label: {
             Text(title).font(.subheadline.weight(.semibold))
                 .frame(maxWidth: .infinity, minHeight: 38)
-                .foregroundStyle(selected ? palette.accent : palette.muted)
-                .background(selected ? palette.panel : .clear, in: RoundedRectangle(cornerRadius: 8))
+                .foregroundStyle(selected ? (palette == .resonance ? palette.onAccent : palette.accent) : palette.muted)
+                .background(selected ? (palette == .resonance ? palette.accent : palette.panel) : .clear, in: RoundedRectangle(cornerRadius: palette == .resonance ? 19 : 8))
         }.buttonStyle(.plain)
     }
 
@@ -577,7 +597,8 @@ private struct HomeFeedTile: View {
     let provider: String
     let date: Date
     let coverURL: URL?
-    let dark: Bool
+    let palette: NativeTheme
+    private var dark: Bool { palette.dark }
     @State private var artwork: HomeFeedArtwork?
     @State private var tileSize: CGSize = .zero
     @State private var inkFrames = InkFrames()
@@ -602,8 +623,8 @@ private struct HomeFeedTile: View {
     }
 
     private func tile(cover: HomeFeedArtwork?) -> some View {
-        let colors = motif.colors(dark: dark)
-        let outline = RoundedRectangle(cornerRadius: 16)
+        let colors = motif.colors(palette: palette)
+        let outline = RoundedRectangle(cornerRadius: palette.cardRadius(16))
         let hasCover = cover != nil
         let borderInk = hasCover ? Color.white : colors.accent
         func ink(for frame: CGRect, fallback: Color) -> Color {
@@ -838,14 +859,15 @@ private enum HomeFeedMotif {
         }
     }
 
-    func colors(dark: Bool) -> Colors {
-        switch (self, dark) {
-        case (.record, false): Colors(0xEAF7F1, 0xC8EDE0, 0x183C33, 0x245E50, 0xD5F0E5)
-        case (.record, true): Colors(0x1D332D, 0x275046, 0xE8FFF6, 0xA3DECD, 0x315B50)
-        case (.waveform, false): Colors(0xFFEFEA, 0xF7D3CE, 0x532B31, 0x863D4A, 0xF9DDD8)
-        case (.waveform, true): Colors(0x3E2930, 0x623A42, 0xFFF0F2, 0xF2B8BE, 0x70434B)
-        case (.chart, false): Colors(0xFFF5DF, 0xF8E0AB, 0x4C351B, 0x745023, 0xFAE8C0)
-        case (.chart, true): Colors(0x393021, 0x594622, 0xFFF2D8, 0xF4D49A, 0x66512B)
+    func colors(palette: NativeTheme) -> Colors {
+        if palette == .resonance { return Colors(0x121118, 0x19181F, 0xF3F1F6, 0xB5B1C1, 0x23222B) }
+        switch (self, palette.dark) {
+        case (.record, false): return Colors(0xEAF7F1, 0xC8EDE0, 0x183C33, 0x245E50, 0xD5F0E5)
+        case (.record, true): return Colors(0x1D332D, 0x275046, 0xE8FFF6, 0xA3DECD, 0x315B50)
+        case (.waveform, false): return Colors(0xFFEFEA, 0xF7D3CE, 0x532B31, 0x863D4A, 0xF9DDD8)
+        case (.waveform, true): return Colors(0x3E2930, 0x623A42, 0xFFF0F2, 0xF2B8BE, 0x70434B)
+        case (.chart, false): return Colors(0xFFF5DF, 0xF8E0AB, 0x4C351B, 0x745023, 0xFAE8C0)
+        case (.chart, true): return Colors(0x393021, 0x594622, 0xFFF2D8, 0xF4D49A, 0x66512B)
         }
     }
 
@@ -1154,8 +1176,8 @@ private struct NativeRoomLobby: View {
 private struct RoomCard: ViewModifier {
     let palette: NativeTheme
     func body(content: Content) -> some View {
-        content.padding(15).background(palette.panel, in: RoundedRectangle(cornerRadius: 15))
-            .overlay { RoundedRectangle(cornerRadius: 15).strokeBorder(palette.line) }
+        content.padding(15).background(palette.panel, in: RoundedRectangle(cornerRadius: palette.cardRadius(15)))
+            .overlay { RoundedRectangle(cornerRadius: palette.cardRadius(15)).strokeBorder(palette.line) }
     }
 }
 
@@ -1163,9 +1185,13 @@ struct NativeActionStyle: ButtonStyle {
     let palette: NativeTheme
     var prominent = false
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 44)
-            .foregroundStyle(prominent && !palette.dark ? .white : palette.ink)
-            .background(prominent ? (palette.dark ? palette.tint : palette.accent) : palette.soft, in: RoundedRectangle(cornerRadius: 10))
+        let whiteCapsule = palette == .resonance
+        let filled = prominent && (whiteCapsule || !palette.dark)
+        return configuration.label.font((whiteCapsule ? Font.callout : .subheadline).weight(.semibold))
+            .frame(maxWidth: .infinity, minHeight: whiteCapsule ? 54 : 44)
+            .foregroundStyle(filled ? palette.onAccent : palette.ink)
+            .background(prominent ? (filled ? palette.accent : palette.tint) : palette.soft,
+                        in: RoundedRectangle(cornerRadius: whiteCapsule ? 27 : 10))
             .opacity(configuration.isPressed ? 0.75 : 1)
     }
 }
@@ -1177,6 +1203,7 @@ struct NativeSearchView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var input: Bool
     @State private var expandedVersions = Set<String>()
+    @State private var showRecognition = false
 
     private var local: Bool { model.searchPlatform == "local" }
     private var results: [MusicTrack] {
@@ -1201,6 +1228,18 @@ struct NativeSearchView: View {
                     TextField(local ? "搜索我的音乐" : "搜索歌名、歌手或专辑", text: $model.searchText)
                         .focused($input).submitLabel(.search).autocorrectionDisabled()
                         .onSubmit(submit).accessibilityIdentifier("search.query")
+                    if !local && model.searchPlatform != "bilibili" {
+                        Button {
+                            input = false
+                            showRecognition = true
+                        } label: {
+                            Image(systemName: "waveform").frame(width: 44, height: 44)
+                        }
+                        .accessibilityLabel("听歌识曲")
+                        .sheet(isPresented: $showRecognition) {
+                            NativeSongRecognition(model: model, palette: palette)
+                        }
+                    }
                     Button("搜索", action: submit).font(.subheadline.bold()).padding(10)
                         .background(palette.soft, in: RoundedRectangle(cornerRadius: 8)).accessibilityIdentifier("search.submit")
                 }.padding(9).padding(.leading, 7).background(palette.panel, in: RoundedRectangle(cornerRadius: 12))
@@ -1209,15 +1248,12 @@ struct NativeSearchView: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
                             filter("综合", "all"); filter("网易云", "netease"); filter("QQ 音乐", "qq")
-                            filter("酷狗", "kugou"); filter("波点", "bodian")
+                            filter("酷狗", "kugou")
                         }
                     }
                 }
                 if model.searchPlatform == "kugou" {
                     Text("点播时由酷狗确认能否完整播放。标有「原曲页」的歌曲仅支持跳转查看。")
-                        .font(.caption).foregroundStyle(palette.muted)
-                } else if model.searchPlatform == "bodian" {
-                    Text("仅授权曲库中的歌曲可在同频播放或点歌，其他歌曲可打开原曲页。")
                         .font(.caption).foregroundStyle(palette.muted)
                 }
                 if model.searchPlatform == "bilibili", !results.isEmpty {
@@ -1311,7 +1347,7 @@ private struct NativeSongRow: View {
     private var inRoom: Bool { model.roomId != nil }
 
     var body: some View {
-        if let page = track.catalogPage, track.catalogOnly || (fromSearch && model.searchPlatform != "local" && !track.catalogPlayable) {
+        if let page = track.catalogPage, !model.canRequestInRoom(track), track.catalogOnly || (fromSearch && model.searchPlatform != "local" && !track.catalogPlayable) {
             Link(destination: page) {
                 HStack(spacing: 11) {
                     Artwork(url: track.cover, size: 49).clipShape(.rect(cornerRadius: 8))

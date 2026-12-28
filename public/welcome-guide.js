@@ -51,7 +51,6 @@ export function showWelcomeGuide(auth, returnTo) {
   if (!auth || auth.destroyed || document.querySelector('.welcome-guide[open]')) return;
   const guide = document.createElement('dialog');
   guide.className = 'welcome-guide';
-  guide.setAttribute('data-tp-glass-ignore', '');
   guide.setAttribute('aria-labelledby', 'wg-heading');
   guide.setAttribute('aria-describedby', 'wg-description');
   guide.innerHTML = `<header>

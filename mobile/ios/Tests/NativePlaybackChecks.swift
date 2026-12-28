@@ -42,6 +42,25 @@ for fields in invalid {
 for host in ["evil", "fsandroid.evil", "user@fsandroid", "fsmobile"] {
     precondition(!accepted(grant(host)))
 }
+var shared = grant("fsmobile.tx")
+shared["shared"] = true
+precondition(accepted(shared))
+var unboundShared = grant("fsmobile.tx", account: false)
+unboundShared["shared"] = true
+precondition(!accepted(unboundShared))
+var roomDirect = grant("sharefs", account: false)
+roomDirect["roomDirect"] = true
+roomDirect["playbackVersion"] = 7
+precondition(accepted(roomDirect))
+var invalidShared = mobile
+invalidShared["shared"] = 1
+precondition(!accepted(invalidShared))
+var invalidDirect = mobile
+invalidDirect["roomDirect"] = "true"
+precondition(!accepted(invalidDirect))
+var invalidVersion = mobile
+invalidVersion["playbackVersion"] = true
+precondition(!accepted(invalidVersion))
 
 for seconds in [177.0, 180, 183] {
     precondition(NativePlaybackChecks.matchesDuration(seconds, expected: 180))

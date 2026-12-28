@@ -18,7 +18,7 @@ const lab = await fixture({ source, count: delays.length, duration: 7, async str
 const save = () => writeFile(output, JSON.stringify(report, null, 2) + '\n');
 
 try {
-  const page = await lab.open(browser, '准备时间', 'glass');
+  const page = await lab.open(browser, '准备时间', 'night');
   let slow = false;
   await page.route('**/api/room?*', async route => {
     if (slow) await wait(350);

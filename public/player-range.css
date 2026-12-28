@@ -1,0 +1,117 @@
+/* Retain native range semantics, keyboard steps and touch handling. Keep
+   engine-specific selectors separate so an unknown pseudo won't drop both. */
+:root input[type="range"] {
+  --rail: var(--theme-line, #d5dce2);
+  --ink: var(--theme-accent, #3e6389);
+  --cap: var(--theme-panel, white);
+  --start: 0%;
+  --end: var(--fill, 0%);
+  --track: linear-gradient(to right, var(--rail) 0 var(--start), var(--ink) var(--start) var(--end), var(--rail) var(--end));
+  --handle: radial-gradient(circle, var(--ink) 0 2px, var(--cap) 2.5px);
+  --lift: 0 1px 3px #0a223133, 0 2px 7px #0a223110;
+  -webkit-appearance: none;
+  appearance: none;
+  box-sizing: border-box;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  margin-inline: 0;
+  height: 32px;
+  cursor: pointer;
+  outline-offset: 2px;
+  accent-color: var(--ink);
+}
+.lyrics-page input[type="range"].lp-range {
+  --ink: var(--lp-white, #fffbf3);
+  --rail: var(--lp-progress-track, #fff4);
+  --cap: #fff;
+  --handle: #fff;
+  height: 26px;
+}
+#ms-mini-volume { --fill: 65%; }
+.player-eq input[type="range"] {
+  --start: min(50%, var(--fill, 50%));
+  --end: max(50%, var(--fill, 50%));
+  height: 40px;
+}
+.player-eq-bank input[type="range"] {
+  --track: linear-gradient(to top, var(--rail) 0 var(--start), var(--ink) var(--start) var(--end), var(--rail) var(--end));
+  --handle: linear-gradient(var(--ink),var(--ink)) center / 10px 2px no-repeat, var(--cap);
+  height: clamp(120px, 22dvh, 184px);
+  writing-mode: vertical-lr;
+  direction: rtl;
+}
+@media (max-width:365px) {
+  .player-eq-bank input[type="range"] { height: 98px; }
+}
+input[type="range"]:focus-visible {
+  outline: 2px solid var(--ink);
+  border-radius: 6px;
+}
+input[type="range"]:disabled { cursor: default; opacity: .52; }
+input[type="range"]:is(:active, :focus-visible):enabled {
+  --lift: 0 0 0 4px color-mix(in srgb, var(--ink) 16%, transparent), 0 2px 6px #0a223133;
+}
+@media (hover: hover) {
+  input[type="range"]:hover:enabled { --scale: 1.12; }
+}
+input[type="range"]:active:enabled { --scale: 1.06; }
+
+:root input[type="range"]::-webkit-slider-runnable-track {
+  block-size: 5px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--track);
+}
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  margin-top: -5.5px;
+  box-sizing: border-box;
+  inline-size: 16px;
+  block-size: 16px;
+  border: 1.5px solid var(--ink);
+  border-radius: 50%;
+  background: var(--handle);
+  box-shadow: var(--lift);
+  transform: scale(var(--scale, 1));
+}
+.player-eq-bank input[type="range"]::-webkit-slider-thumb {
+  margin: 0 0 0 -7.5px;
+  width: 20px;
+  height: 14px;
+  border-radius: 5px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  input[type="range"]::-webkit-slider-thumb { transition: transform .14s, box-shadow .14s; }
+}
+
+input[type="range"]::-moz-range-track {
+  block-size: 5px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--track);
+}
+input[type="range"]::-moz-range-thumb {
+  appearance: none;
+  box-sizing: border-box;
+  inline-size: 16px;
+  block-size: 16px;
+  border: 1.5px solid var(--ink);
+  border-radius: 50%;
+  background: var(--handle);
+  box-shadow: var(--lift);
+  transform: scale(var(--scale, 1));
+}
+.player-eq-bank input[type="range"]::-moz-range-thumb {
+  width: 20px;
+  height: 14px;
+  border-radius: 5px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  input[type="range"]::-moz-range-thumb { transition: transform .14s, box-shadow .14s; }
+}
+
+@media (forced-colors: active) {
+  input[type="range"] { --ink: Highlight; --cap: Canvas; --rail: GrayText; forced-color-adjust: none; }
+}

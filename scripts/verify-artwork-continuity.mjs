@@ -30,8 +30,7 @@ async function observe(page, name, prefix) {
         const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
         return { selector, hit: element.contains(hit), size: [Math.round(r.width), Math.round(r.height)],
           visible: r.y >= 0 && r.bottom <= innerHeight && r.x >= 0 && r.right <= innerWidth,
-          opacity: Number(getComputedStyle(element).opacity), disabled: element.disabled,
-          glass: !!element.querySelector('tongpin-glass-pane[data-glass-ready]') };
+          opacity: Number(getComputedStyle(element).opacity), disabled: element.disabled };
       });
     const image = panel.querySelector('.lp-art');
     const haze = panel.querySelector('.lp-art-haze');
@@ -127,7 +126,7 @@ async function run(theme, viewport) {
   }
 }
 try {
-  for (const theme of ['classic', 'glass']) {
+  for (const theme of ['classic', 'night']) {
     for (const viewport of [{ width: 390, height: 834 }, { width: 1200, height: 675 }]) await run(theme, viewport);
   }
 } finally {

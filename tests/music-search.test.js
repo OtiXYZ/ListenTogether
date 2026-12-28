@@ -8,6 +8,13 @@ const json = value => new Response(JSON.stringify(value), { headers: { 'content-
 const netResult = (songs, count = songs.length) => ({ code: 200, result: { songs, songCount: count } });
 const qqResult = (songs, count = songs.length) => ({ code: 0, req_0: { code: 0, data: { body: { item_song: { items: songs, total_num: count } }, meta: { ret: 0 } } } });
 
+test('provider release dates and track positions survive search when supplied', async () => {
+  const result = await searchTracks('测试', { fetchImpl: async url => url.includes('163.com')
+    ? json(netResult([{ ...net(), publishTime:Date.parse('2024-01-01T00:00:00+08:00'), no:7 }]))
+    : json(qqResult([{ ...qq(), time_public:'2025-08-09', index_album:4 }])) });
+  assert.deepEqual(result.tracks.map(t => [t.releaseYear,t.trackNumber]), [[2024,7],[2025,4]]);
+});
+
 test('real song routes use anonymous fixed official Web requests and canonical namespaced metadata', async () => {
   const calls = [];
   const result = await searchTracks('  歌名 & 歌手  ', { limit: 10, fetchImpl: async (url, init) => {
@@ -163,4 +170,35 @@ test('a later exact QQ duplicate supplies the missing VIP badge without changing
     qq(), { ...qq(), title: 'later', pay: { pay_month: 1, pay_play: 1 } },
   ])) });
   assert.deepEqual(result.tracks.map(t => [t.title, t.vip]), [['测试歌曲', true]]);
+});
+
+test('interactive aggregate search interleaves all enabled catalogs and isolates provider failures', async () => {
+  const names = ['netease', 'qq', 'kugou', 'bilibili'];
+  const catalogProviders = Object.fromEntries(names.map(platform => [platform, async () => {
+    if (platform === 'qq') throw new Error('down');
+    return { tracks: [1, 2].map(id => ({ platform, id })), total: 2 };
+  }]));
+  let bodianCalls = 0;
+  catalogProviders.bodian = async () => { bodianCalls++; return { tracks: [], total: 0 }; };
+  await assert.rejects(searchTracks('测试', { platform: 'bodian', catalogProviders }), { code: 'INVALID_SEARCH_PLATFORM' });
+  const result = await searchTracks('测试', { platform: 'all', includeCatalogs: true, includeVideos: true, catalogProviders, limit: 5 });
+  assert.equal(bodianCalls, 0);
+  assert.deepEqual(result.platforms.map(item => item.platform), names);
+  assert.equal(result.platforms[1].state, 'error');
+  assert.deepEqual(result.tracks.map(item => item.platform), ['netease', 'kugou', 'bilibili', 'netease', 'kugou']);
+  assert.deepEqual((await searchTracks('测试', { catalogProviders })).platforms.map(item => item.platform), ['netease','qq']);
+});
+
+test('a slow catalog timing out leaves the other services usable for matching', async () => {
+  const deadline = new AbortController();
+  const pending = searchTracks('测试', { providerDeadline: deadline.signal, catalogProviders: {
+    netease: async () => ({ tracks: [{ id: 'netease:1' }], total: 1 }),
+    qq: async (query, limit, { signal }) => new Promise((_, reject) => {
+      signal.addEventListener('abort', () => reject(Object.assign(new Error(), { code: 'REQUEST_ABORTED' })), { once: true });
+    }),
+  } });
+  deadline.abort();
+  const result = await pending;
+  assert.deepEqual(result.tracks, [{ id: 'netease:1' }]);
+  assert.deepEqual(result.platforms.map(item => item.state), ['ok', 'error']);
 });

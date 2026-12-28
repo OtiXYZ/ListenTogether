@@ -29,16 +29,15 @@ const browser = await browserFor(engine);
 const cases = [];
 
 // Estimate contrast from the median fill and the darkest/lightest 1% in
-// the interior. Exclude the glass rim and shadow. This is a blank-message
+// the interior. Exclude the rim and shadow. This is a blank-message
 // detector, not a general text accessibility score.
 async function measure(page, path) {
   const box = await page.locator('#toast').evaluate(e => {
     const r = e.getBoundingClientRect();
-    const pane = e.querySelector(':scope > tongpin-glass-pane');
     return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height),
       centered: Math.abs(r.x + r.width / 2 - innerWidth / 2) < 1,
       inView: r.x >= 0 && r.y >= 0 && r.right <= innerWidth && r.bottom <= innerHeight,
-      ready: pane?.hasAttribute('data-glass-ready') || false, alpha: Number(getComputedStyle(e).opacity),
+      alpha: Number(getComputedStyle(e).opacity),
       status: e.getAttribute('role'), letters: e.textContent.length };
   });
   const png = await page.screenshot({ path, scale: 'css' });
@@ -72,36 +71,20 @@ try {
   const layouts = [[390, 'green'], [390, 'blue'], [390, 'pink'], [390, 'yellow'], [320, 'night']];
   if (!android) layouts.push([1200, 'blue']);
   for (const [width, palette] of layouts) {
-    for (const material of ['classic', 'glass', 'fallback']) {
+    for (const material of ['classic']) {
       const key = [material, palette, width].join('-');
       const test = { key, steps: [], submissions: 0, errors: [], pass: false };
       cases.push(test);
       const site = await fixture({ source, count: 3, duration: 80, requestHook });
       let page;
       try {
-        const mode = material === 'classic' ? material : 'glass';
         page = await site.open(browser, '消息复验', 'classic', {
           viewport: { width, height: width === 320 ? 620 : 720 }, hasTouch: width < 500, isMobile: android,
           reducedMotion: animate ? 'no-preference' : 'reduce',
         });
         page.on('pageerror', e => test.errors.push(e.name));
-        if (material === 'fallback') {
-          await page.addInitScript(() => {
-            const get = HTMLCanvasElement.prototype.getContext;
-            HTMLCanvasElement.prototype.getContext = function (kind, ...args) {
-              return kind === 'webgl2' ? null : get.call(this, kind, ...args);
-            };
-          });
-          await page.reload();
-          await page.locator('body.session-active').waitFor();
-        }
-        await page.evaluate(async ([theme, material]) => {
-          const api = await import('./theme.js');
-          api.setTheme(theme);
-          api.setAppearance(material);
-        }, [palette, mode]);
+        await page.evaluate(async theme => (await import('./theme.js')).setTheme(theme), palette);
         if (android) await page.locator('html[data-tongpin-android] body.compact-music-ui').waitFor();
-        if (mode === 'glass') await page.locator('html[data-tongpin-glass]').waitFor();
         await queue(page, 2);
         await start(page);
         await playing(page);
@@ -126,7 +109,7 @@ try {
           }).observe(owner, { attributes: true, attributeFilter: ['class'] });
           new MutationObserver(records => {
             for (const record of records) for (const n of record.removedNodes) {
-              if (n.localName === 'tongpin-glass-pane') state.removals++;
+              if (n.nodeType === Node.ELEMENT_NODE) state.removals++;
             }
           }).observe(owner, { childList: true });
         });
@@ -150,8 +133,7 @@ try {
         });
         Object.assign(test, end);
         test.pass = test.steps.every(s => s.pass) && !test.errors.length && !end.removals && end.continuing && test.submissions === 2
-          && (!animate || (end.entries.length > 0 && end.entries.every(sample => sample.alpha === 1 && sample.centerError < 1)))
-          && (material === 'glass' ? test.steps.some(s => s.ready) : test.steps.every(s => !s.ready));
+          && (!animate || (end.entries.length > 0 && end.entries.every(sample => sample.alpha === 1 && sample.centerError < 1)));
       } catch (error) {
         test.errors.push(error.message.split('\n')[0].slice(0, 130));
       } finally {

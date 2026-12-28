@@ -1,0 +1,90 @@
+.duo-space {
+  color: var(--theme-ink);
+  background: var(--theme-panel);
+  overflow-wrap: anywhere;
+}
+.duo-space .dialog-body { min-width: 0; }
+.duo-space :is(.duo-content, form, label, section, .duo-song) {
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  gap: 12px;
+  min-width: 0;
+}
+.duo-space .duo-content { gap: 16px; }
+.duo-space :is(section, form) {
+  padding: 16px;
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--theme-soft) 73%, transparent);
+  border: 1px solid var(--theme-line);
+}
+.duo-space .duo-hero {
+  background: linear-gradient(125deg, var(--theme-hero), var(--theme-hero-end));
+}
+.duo-space :is(h3, p, strong, small, label) { margin: 0; color: inherit; text-align: start; }
+.duo-space h3 { font-size: 16px; }
+.duo-space :is(p, small, [role=status]) {
+  color: var(--theme-muted);
+  font-size: 13px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+}
+.duo-space :is(strong, small) { display: block; }
+.duo-space :is(.duo-heading, .duo-actions, nav) { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.duo-space .duo-heading { justify-content: space-between; }
+.duo-space .duo-heading strong { font-size: 18px; }
+.duo-space .duo-actions [role=status] { flex: 1; }
+.duo-space .duo-song {
+  border-top: 1px solid var(--theme-line);
+  padding-top: 12px;
+  font-size: 14px;
+}
+.duo-space button[data-duo]:not(.icon-button), .duo-space button[type=submit] {
+  color: var(--theme-accent);
+  border: 1px solid var(--theme-border);
+  border-radius: 16px;
+  background: var(--theme-panel);
+  font-size: 13px;
+  min-height: 40px;
+  padding: 6px 13px;
+  line-height: 1.4;
+  cursor: pointer;
+  font-weight: 600;
+}
+.duo-space nav button { flex: 1; }
+.duo-space button[data-duo]:is(.duo-main, [aria-pressed=true]), .duo-space button[type=submit].duo-main {
+  --tp-coat: var(--theme-accent);
+  --tp-coat-line: var(--theme-accent);
+  color: var(--theme-on-accent);
+  background: var(--theme-accent);
+  border-color: transparent;
+}
+.duo-space button[data-duo=unlink] { color: var(--theme-danger-ink); }
+.duo-space :focus-visible { outline: 2px solid var(--theme-accent); outline-offset: 2px; }
+.duo-space label { gap: 6px; font-size: 14px; }
+.duo-space .text-input {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--theme-ink);
+  background: var(--theme-panel);
+  font-size: 16px;
+}
+.duo-space textarea.text-input { height: auto; padding: 10px; resize: vertical; }
+.duo-space .duo-metrics, .duo-space .duo-calendar {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 94px), 1fr));
+  gap: 10px;
+  font-size: 12px;
+}
+.duo-space .duo-metrics strong { font-size: 18px; margin-bottom: 5px; }
+.duo-space .duo-calendar { max-height: 220px; overflow: auto; }
+.duo-space .duo-calendar > div { padding: 8px; background: var(--theme-tint); border-radius: 10px; }
+.duo-space .duo-calendar small { font-size: 12px; }
+@media (max-width: 460px) {
+  .duo-space :is(section, form) { padding: 12px; }
+  .duo-space button[data-duo]:not(.icon-button) { padding-inline: 9px; }
+  .duo-space .duo-metrics { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .duo-space .duo-metrics strong { font-size: 15px; }
+}
+
+.duo-space .duo-content[hidden] { display: none; }

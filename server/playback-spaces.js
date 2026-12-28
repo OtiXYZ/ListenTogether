@@ -306,6 +306,7 @@ export function createPlaybackSpaces({ bad, initialRoom }) {
         if (!open) recordCodeMiss(db, session.username, time);
         bad('room-code-not-found', open ? '房间已过期或需要口令，请刷新大厅。' : '口令不正确或房间已过期。', 404);
       }
+      if (data.expectedScheduleId !== undefined) bad('invalid-invite', '请使用新的房间邀请。', 409);
       const pause = await pauseSolo?.();
       await persistDeparture(env, session, time, room.id);
       const bound = pause ? (await db.batch([bind(db, session, room.id, time), pause]))[0] : await bind(db, session, room.id, time).run();

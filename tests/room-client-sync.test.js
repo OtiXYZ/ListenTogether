@@ -66,6 +66,24 @@ test('background playlist import keeps its receipt through an older poll and ref
   } finally { client.disconnect(); }
 });
 
+test('provider favorites and discovery refresh together without replacing the playlist-only read', async () => {
+  const paths = [];
+  const client = new RoomClient({ ...clientOptions, fetchImpl: async path => {
+    paths.push(path);
+    if (path === '/api/playlists') return json({ playlists: [] });
+    return json(envelope(paths.length === 1 ? {} : { kugouDiscovery: true, favorites: [track] }));
+  } });
+  try {
+    await client.connect();
+    await client.refreshAccountLibrary();
+    assert.deepEqual(client.getState().liked, [track.id]);
+    assert.equal(client.getState().kugouDiscovery, true);
+    await client.refreshLibrary();
+    assert.deepEqual(paths, ['/api/bootstrap', '/api/bootstrap', '/api/playlists']);
+    assert.deepEqual(client.getState().liked, [track.id]);
+  } finally { client.disconnect(); }
+});
+
 test('an in-flight library refresh cannot overwrite a newer custom playlist edit or lose an imported list', async () => {
   const original = { id: 'custom-playlist', platform: 'custom', name: '收藏', tracks: [], updatedAt: 10 };
   const edited = { ...original, tracks: [track], updatedAt: 11 };
@@ -666,4 +684,35 @@ test('a new player hides the remote song and starts only an explicit local selec
     assert.equal(sent.playbackVersion, 1);
     client.disconnect();
   }
+});
+
+test('solo network handoff forwards the preload receipt only at decoder end', async t => {
+  const ticket = 'b'.repeat(32);
+  let body, lookups = 0;
+  const client = new RoomClient({ ...clientOptions, soloFirst: true, deviceId: 'a'.repeat(32),
+    fetchImpl: async (path, options) => {
+      const url = new URL(path, 'http://localhost');
+      if (url.pathname === '/api/resolve') {
+        lookups++;
+        assert.equal(url.searchParams.get('trackId'), 'qq:2');
+        assert.equal(url.searchParams.get('onlinePreload'), '1');
+        assert.ok(!url.searchParams.has('localPreload'));
+        assert.equal(url.searchParams.get('space'), 'solo');
+        assert.equal(url.searchParams.get('device'), 'a'.repeat(32));
+        return json({ kind: 'full', url: 'https://fixture.invalid/2', gapless: true, gaplessTicket: ticket });
+      }
+      if (options.body) body = JSON.parse(options.body);
+      return json(envelope({ playbackScope: 'solo', room: room({ soloOutput: 'local', queue: [{ id: 'qq:2', duration: 200 }] }) }));
+    } });
+  t.after(() => client.disconnect());
+  await client.connect();
+  const next = await client.resolveTrack('qq:2', { onlinePreload: true });
+  await client.onEnded(track.id, 1, 1, undefined, 'qq:2', next.gaplessTicket);
+  assert.equal(lookups, 1);
+  assert.equal(body.gaplessNext, 'qq:2');
+  assert.equal(body.gaplessTicket, ticket);
+  assert.equal(body.decoderEnd, true);
+  await client.onEnded(track.id, 1, 1);
+  assert.equal(body.gaplessTicket, undefined);
+  assert.equal(body.gaplessNext, undefined);
 });

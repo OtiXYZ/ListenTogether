@@ -52,7 +52,12 @@ async function inventory() {
   async function walk(directory = '') {
     for (const item of await readdir(join(source, directory), { withFileTypes: true })) {
       const path = directory ? `${directory}/${item.name}` : item.name;
-      if (item.isDirectory() && directories.has(path)) await walk(path);
+      // Large offline fonts and their notices belong to the APK, outside the web archive.
+      if (path === 'fonts' && item.isDirectory()) continue;
+      // Older APKs fetch this image from the web origin and reject PNGs in assets/.
+      if (path === 'assets/qq-group.png' && item.isFile()) {
+        if (Number(minArg) > 66) entries.push(path);
+      } else if (item.isDirectory() && directories.has(path)) await walk(path);
       else if (item.isFile() && path.length <= 128 && permitted.test(path)) entries.push(path);
       else throw new Error(`Unexpected web asset ${path}`);
     }

@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>开始识曲后自动向同频和 AudD 发送环境声音，识别成功即停止，最多采集 8 秒。</string>
   <key>CFBundleDisplayName</key>
   <string>同频</string>
   <key>CFBundleName</key>

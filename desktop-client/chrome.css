@@ -1,0 +1,151 @@
+/* Native controls sit above the existing palette, including the login art. */
+html::before {
+  content: '';
+  position: fixed;
+  inset: 0 0 auto;
+  height: 14px;
+  -webkit-app-region: drag;
+  z-index: 10000;
+}
+.login-art, .mobile-shell .ms-rail-brand, .mobile-shell .ms-header,
+.mobile-shell .ms-queue-rail > header {
+  -webkit-app-region: drag;
+}
+button, input, select, a, textarea, [role=button], [contenteditable], dialog,
+.ms-tabs > button, .ms-header-actions, .ms-header button, .ms-header input,
+.ms-tabs > a, [data-ms-action], .login-art a, .ms-tabs > :not(.ms-rail-brand) {
+  -webkit-app-region: no-drag;
+}
+.session-active .mobile-shell .ms-page .ms-header {
+  border-bottom: 0;
+  background: color-mix(in srgb, var(--theme-canvas) 76%, transparent);
+  backdrop-filter: blur(20px) saturate(125%);
+}
+@media (min-width: 721px) {
+  html body.session-active:not(.compact-music-ui) .mobile-shell .ms-tabs {
+    padding-block-start: 52px;
+  }
+  html body.session-active:not(.compact-music-ui) .mobile-shell .ms-rail-brand {
+    padding-block-end: 18px;
+  }
+  html body.session-active:not(.compact-music-ui) .mobile-shell .ms-page .ms-header {
+    padding-block: 23px 18px;
+  }
+  .login-art .brand { margin-block-start: 20px; }
+  @media (max-width: 1000px) {
+    .login-art .brand { margin-inline-start: 42px; }
+  }
+}
+
+html body .lyrics-page[open] > .lp-header { -webkit-app-region: drag; }
+html body .lyrics-page[open] .lp-header > .lp-back { -webkit-app-region: no-drag; }
+
+/* Windows shares one row with the native minimize, maximize and close buttons.
+   The window overlay is outside Blink, so reserve its width even when the page
+   loads a more specific header shorthand after this stylesheet. */
+html[data-tp-windows] {
+  --tp-caption-end: calc(var(--tp-window-buttons, 144px) + 18px);
+  --tp-toolbar-height: calc(var(--tp-window-height, 64px) + 12px);
+}
+html[data-tp-windows]::before {
+  height: 6px;
+}
+html[data-tp-windows] body.session-active .mobile-shell .ms-tabs {
+  padding-block-start: 0;
+}
+html[data-tp-windows] body.session-active .mobile-shell .ms-rail-brand {
+  height: var(--tp-toolbar-height);
+  flex: none;
+  padding-block: 0 12px;
+  gap: 10px;
+}
+html[data-tp-windows] .ms-rail-brand img {
+  display: none;
+}
+html[data-tp-windows] .ms-rail-brand::before {
+  content: "";
+  width: 30px;
+  height: 30px;
+  background: currentColor;
+  -webkit-mask: url("./assets/tongpin-mark.svg") center / 138% no-repeat;
+  mask: url("./assets/tongpin-mark.svg") center / 138% no-repeat;
+}
+html[data-tp-windows] body.session-active .mobile-shell .ms-page .ms-header {
+  /* Use the actual page width throughout the queue slide and on maximize.
+     Half of the unused space is a conservative estimate of the right gutter. */
+  --page-gutter: max(0px, (100vw - var(--ms-rail-width) - 100%) / 2);
+  padding-inline-end: max(var(--ms-side-gap), var(--tp-caption-end) - var(--page-gutter));
+  padding-block: 10px 22px;
+  min-height: var(--tp-toolbar-height);
+  align-items: center;
+}
+html[data-tp-windows] body.session-active .mobile-shell .ms-page .ms-header-actions {
+  margin-right: 0;
+  flex-shrink: 0;
+}
+html[data-tp-windows] .ms-header > div:first-of-type :is(h1,p),
+html[data-tp-windows] .lp-context {
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+html[data-tp-windows] .ms-header > div:first-of-type:has(p) {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+html[data-tp-windows] .mobile-shell .ms-header p {
+  margin-top: 3px;
+}
+html[data-tp-windows] body .mobile-shell .ms-profile-dialog > .ms-header {
+  align-items: center;
+  padding-block: 10px 22px;
+  padding-inline-end: max(20px, var(--tp-caption-end) - max(0px, (100vw - 680px) / 2));
+  min-height: var(--tp-toolbar-height);
+}
+html[data-tp-windows] body .lyrics-page[open] > .lp-header {
+  padding-inline: clamp(20px, 3vw, 44px) var(--tp-caption-end);
+  min-height: var(--tp-window-height, 64px);
+  height: var(--tp-window-height, 64px);
+}
+html[data-tp-windows] body .lyrics-page[open] .lp-context {
+  max-width: calc(50vw - var(--tp-caption-end) - 50px);
+}
+html[data-tp-windows] body .lyrics-page[open] :is(button, input, a) {
+  -webkit-app-region: no-drag;
+}
+html[data-tp-windows] body.session-active .mobile-shell .ms-queue-rail[aria-hidden=false] {
+  padding-top: var(--tp-window-height, 64px);
+}
+html[data-tp-windows] body .mobile-shell .ms-queue-rail > header {
+  padding-block: 10px 16px;
+}
+html[data-tp-windows] body .mobile-shell .ms-queue-rail > header button {
+  -webkit-app-region: no-drag;
+}
+@media (max-width: 980px) {
+  html[data-tp-windows] body.session-active .mobile-shell .ms-page .ms-header h1 {
+    font-size: 24px;
+  }
+}
+html[data-tp-windows] body .login-art .brand { margin: 0; }
+html[data-tp-windows] body .login-panel { padding-block-start: var(--tp-window-height, 64px); }
+html[data-tp-windows] body.session-active dialog.song-search-dialog[open] {
+  height: min(720px, 100dvh - var(--tp-window-height, 64px) - 16px);
+  inset-block-start: calc(var(--tp-window-height, 64px) - 16px);
+}
+
+.desktop-connection {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 32px;
+  background: var(--theme-canvas, #f5f8fb);
+  text-align: center;
+  -webkit-app-region: drag;
+}
+.desktop-connection .brand-mark { margin-inline: auto; }
+.desktop-connection h1 { margin: 18px 0 8px; font-size: 22px; }
+.desktop-connection p { margin: 0 0 20px; color: var(--theme-muted, #556476); font-size: 16px; }
+.desktop-connection button { font-size: 14px; min-width: 84px; border-radius: 10px; min-height: 44px; -webkit-app-region: no-drag; }
+.desktop-connection progress { width: 88px; height: 6px; accent-color: var(--theme-accent, #3c6284); }

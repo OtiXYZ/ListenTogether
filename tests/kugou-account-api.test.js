@@ -604,3 +604,37 @@ test('device verification and enrollment interruptions retain their client messa
     assert.equal(f.calls.length, 0);
   }
 });
+
+test('Kugou auto marks a lower grant and checks 320 when the lossless request yielded only 128', async () => {
+  const attempts = [];
+  const result = await resolveKugouMember(song, { account, quality: 'auto', callKugou: async (_, { quality }) => {
+    attempts.push(quality);
+    return quality === '320' ? { ...grant, hash: 'CD'.repeat(16), fileSize: 7200000, bitRate: 320 } : grant;
+  } });
+  assert.deepEqual(attempts, ['flac', '320']);
+  assert.equal(result.quality.bitrate, 320000);
+  assert.equal(result.qualityLimited, true);
+  assert.match(result.fallbackReason, /酷狗/);
+  const lower = await resolveKugouMember(song, { account, quality: 'lossless', callKugou: async (_, { quality }) =>
+    quality === 'flac' ? grant : { status: 2 } });
+  assert.equal(lower.quality.bitrate, 128000);
+  assert.equal(lower.kind, 'full');
+});
+
+test('a private Kugou membership grant cannot enter the room direct URL cache', async t => {
+  const f = await fixture(t);
+  const { room } = await f.request('spaces', f.a, { action: 'create', name: '回归' }, 201);
+  await f.request('spaces', f.b, { action: 'join', expectedRoomId: room.id });
+  const scope = 'space=room&roomId=' + room.id;
+  await f.request('search?q=test&platform=all&' + scope, f.a);
+  const result = await f.request('room?' + scope, f.a, { action: 'enqueue', trackId: id });
+  assert.equal(result.room.current.id, id);
+  const path = 'resolve?trackId=' + id + '&quality=standard&' + scope;
+  const mine = await f.request(path, f.a);
+  assert.equal(mine.accountSource, true);
+  assert.equal(mine.roomDirect, undefined);
+  const count = f.calls.length;
+  const denied = await f.request(path, f.b, null, 422);
+  noSecrets(denied);
+  assert.equal(f.calls.length, count);
+});

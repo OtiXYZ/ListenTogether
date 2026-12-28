@@ -1,11 +1,11 @@
 const paletteKey = 'tongpin-theme';
+const fontKey = 'tongpin-font';
 const appearanceKey = 'tongpin-interface';
-const defaultTheme = 'blue';
+const defaultTheme = 'resonance';
 let initialized = false;
 let preferences = {};
 
 export const appearanceChange = 'tongpin:appearance-change';
-export const appearanceRetry = 'tongpin:retry-glass';
 export const interfaceExperiments = [
   { id: 'progress-bar', label: '常规播放器进度条' },
   { id: 'home-layout', label: '封面卡片式首页', defaultEnabled: true },
@@ -15,12 +15,26 @@ export const interfaceExperiments = [
 ];
 
 export const themes = [
+  { id: 'resonance', name: '星律' },
   { id: 'green', name: '薄荷绿' },
   { id: 'blue', name: '雾蓝' },
   { id: 'pink', name: '浅粉' },
   { id: 'yellow', name: '奶油黄' },
   { id: 'night', name: '夜间' },
 ];
+
+export const fonts = [
+  { id: 'default', name: '系统字体' },
+  { id: 'yuan-sc', name: 'YuanSC' },
+  { id: 'xiaolai', name: '小赖字体' },
+];
+
+function applyFont(value) {
+  const font = fonts.find(({ id }) => id === value) ?? fonts[0];
+  document.documentElement.dataset.font = font.id;
+  document.dispatchEvent(new Event(appearanceChange));
+  return font.id;
+}
 
 function applyTheme(value) {
   const theme = themes.some(({ id }) => id === value) ? value : defaultTheme;
@@ -49,7 +63,7 @@ function readPreferences() {
 
 function applyPreferences(value) {
   const root = document.documentElement;
-  preferences = { material: value.material === 'glass' ? 'glass' : 'classic' };
+  preferences = {};
   for (const { id, defaultEnabled = false } of interfaceExperiments) {
     preferences[id] = typeof value[id] === 'boolean' ? value[id] : defaultEnabled;
     root.toggleAttribute(`data-tongpin-${id}`, experimentEnabled(id));
@@ -60,12 +74,19 @@ function applyPreferences(value) {
 export function initializeTheme() {
   if (initialized) return;
   initialized = true;
+  applyFont(readStorage(fontKey));
   applyTheme(readStorage(paletteKey));
-  applyPreferences(readPreferences());
+  const saved = readPreferences();
+  applyPreferences(saved);
+  if (Object.hasOwn(saved, 'material')) {
+    const { material, ...rest } = saved;
+    writeStorage(appearanceKey, JSON.stringify(rest));
+  }
   window.addEventListener('storage', event => {
     try { if (event.storageArea !== window.localStorage) return; }
     catch { return; }
     if (event.key === paletteKey || event.key === null) applyTheme(readStorage(paletteKey));
+    if (event.key === fontKey || event.key === null) applyFont(readStorage(fontKey));
     if (event.key === appearanceKey || event.key === null) applyPreferences(readPreferences());
   });
 }
@@ -74,12 +95,12 @@ export function setTheme(value) {
   writeStorage(paletteKey, applyTheme(value));
 }
 
-export function canUseAppearanceOptions() {
-  return !document.documentElement.hasAttribute('data-tongpin-ios');
+export function setFont(value) {
+  writeStorage(fontKey, applyFont(value));
 }
 
-export function selectedAppearance() {
-  return canUseAppearanceOptions() && preferences.material === 'glass' ? 'glass' : 'classic';
+export function canUseAppearanceOptions() {
+  return !document.documentElement.hasAttribute('data-tongpin-ios');
 }
 
 export function experimentEnabled(id) {
@@ -89,11 +110,6 @@ export function experimentEnabled(id) {
 function savePreferences(value) {
   applyPreferences(value);
   writeStorage(appearanceKey, JSON.stringify(preferences));
-}
-
-export function setAppearance(value) {
-  if (!canUseAppearanceOptions() || (value !== 'glass' && value !== 'classic')) return;
-  savePreferences({ ...preferences, material: value });
 }
 
 export function setExperiment(id, enabled) {

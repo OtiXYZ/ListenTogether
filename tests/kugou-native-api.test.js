@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHandler } from '../server/api.js';
+import { MemoryPresence } from '../server/memory-presence.js';
 import { LocalD1 } from '../server/local-db.js';
 import { ProviderError } from '../server/music-providers.js';
 
@@ -21,12 +22,15 @@ const noLinks = value => assert.doesNotMatch(JSON.stringify(value), /sharefs\.ku
 function fixture(t, row = song) {
   const DB = new LocalD1({ dbPath: ':memory:' });
   t.after(() => DB.close());
-  const env = { DB, ALLOWED_USERNAMES: '甲,乙' };
+  const env = { DB, ALLOWED_USERNAMES: '甲,乙', PRESENCE: new MemoryPresence() };
   const network = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected network request'); });
   t.after(() => assert.equal(network.mock.callCount(), 0));
   const grants = [];
+  let beforeGrant;
   let allowed = true;
+  let clock = Date.now();
   const makeHandler = () => createHandler({
+    now: () => clock,
     async searchTracks(_, { platform }) {
       const tracks = platform === 'kugou'
         ? [{ ...row, sourceUrl: forged.url, url: forged.url, catalogOrigin: 'kugou', catalogOnly: false }]
@@ -39,8 +43,9 @@ function fixture(t, row = song) {
       const segment = 'abcdef'[grants.length % 6].repeat(32);
       const url = `https://sharefs.kugou.com/209912312359/${segment}/v3/${'f'.repeat(32)}/yp/full/test.mp3`;
       grants.push({ track, signal, url });
+      if (beforeGrant) await beforeGrant();
       if (!allowed) throw new ProviderError('AUDIO_UNAVAILABLE', '无完整播放权限。', 422);
-      return { kind: 'full', trackId: track.id, source: 'kugou', url, quality: { label: '酷狗音乐' }, expiresAt: Date.now() + 90_000 };
+      return { kind: 'full', trackId: track.id, source: 'kugou', url, quality: { label: '酷狗音乐' }, expiresAt: clock + 90_000 };
     },
   });
   let handle = makeHandler();
@@ -52,14 +57,14 @@ function fixture(t, row = song) {
     }), env);
     return { response, status: response.status, data: await response.json() };
   }
-  async function login(username = '甲') {
-    const result = await request('/api/login', null, { username });
+  async function login(username = '甲', scope = '') {
+    const result = await request('/api/login' + scope, null, { username });
     assert.equal(result.status, 200);
     return result.response.headers.get('set-cookie').split(';')[0];
   }
   const enqueue = cookie => request('/api/room', cookie, { ...forged, action: 'enqueue', trackId: id, track: forged });
   const persisted = () => ['room', 'user_playlists', 'user_library'].map(table => DB.database.prepare(`SELECT * FROM ${table}`).all());
-  return { request, login, enqueue, grants, persisted, revoke() { allowed = false; }, restart() { handle = makeHandler(); } };
+  return { request, login, enqueue, grants, persisted, advance(ms) { clock += ms; }, delayGrant(fn) { beforeGrant = fn; }, revoke() { allowed = false; }, restart() { handle = makeHandler(); } };
 }
 
 function unavailable(result) {
@@ -150,4 +155,112 @@ test('Kugou resolves independently per listener and never persists a temporary U
   noLinks(playlist);
   unavailable(await f.request(resolvePath, guest));
   unavailable(await f.enqueue(owner));
+});
+
+async function startRoom(t) {
+  const f = fixture(t);
+  const owner = await f.login('甲', '?space=solo'), guest = await f.login('乙', '?space=solo');
+  const { room } = (await f.request('/api/spaces', owner, { action: 'create', name: '晚风' })).data;
+  const joined = await f.request('/api/spaces', guest, { action: 'join', expectedRoomId: room.id });
+  assert.equal(joined.status, 200, JSON.stringify(joined.data.error));
+  const query = '?space=room&roomId=' + room.id;
+  const route = '/api/room' + query;
+  await f.request(searchPath + '&' + query.slice(1), owner);
+  const added = await f.request(route, owner, { action: 'enqueue', trackId: id });
+  assert.equal(added.status, 200, JSON.stringify(added.data.error));
+  assert.equal(added.data.room.current.id, id);
+  return { ...f, owner, guest, route, path: resolvePath + '&' + query.slice(1) };
+}
+
+test('a named room uses one public Kugou direct URL for the current full recording only', async t => {
+  const f = await startRoom(t);
+  const before = f.grants.length;
+  const [a, b] = await Promise.all([f.request(f.path, f.owner), f.request(f.path, f.guest)]);
+  assert.equal(a.status, 200, JSON.stringify(a.data.error));
+  assert.equal(b.status, 200, JSON.stringify(b.data.error));
+  assert.equal(f.grants.length, before + 1);
+  assert.equal(a.data.url, f.grants.at(-1).url);
+  assert.equal(a.data.url, b.data.url);
+  assert.equal(a.data.roomDirect, true);
+  assert.equal(b.data.roomDirect, true);
+  assert.equal(b.data.accountSource, undefined);
+  assert.equal(b.data.mediaPath, undefined);
+  assert.match(b.response.headers.get('cache-control'), /no-store/);
+  noLinks([(await f.request(f.route, f.guest)).data, f.persisted()]);
+  const retry = await f.request(f.path + '&refresh=1', f.guest);
+  assert.equal(retry.status, 200);
+  assert.notEqual(retry.data.url, b.data.url);
+  assert.equal(retry.data.roomDirect, undefined);
+  assert.equal((await f.request(f.path, f.owner)).data.url, a.data.url);
+  assert.equal((await f.request('/api/spaces', f.guest, { action: 'leave' })).status, 200);
+  const left = await f.request(f.path, f.guest);
+  assert.equal(left.status, 409);
+  noLinks(left.data);
+});
+
+test('Kugou room direct URLs are isolated across rooms and private previews', async t => {
+  const f = await startRoom(t);
+  const first = await f.request(f.path, f.owner);
+  const preview = await f.request(f.path + '&preview=1', f.guest);
+  assert.equal(preview.data.roomDirect, undefined);
+  assert.notEqual(preview.data.url, first.data.url);
+  const { room } = (await f.request('/api/spaces', f.guest, { action: 'create', name: '另一间' })).data;
+  const q = 'space=room&roomId=' + room.id;
+  await f.request(searchPath + '&' + q, f.guest);
+  const added = await f.request('/api/room?' + q, f.guest, { action: 'enqueue', trackId: id });
+  assert.equal(added.status, 200);
+  const second = await f.request(resolvePath + '&' + q, f.guest);
+  assert.equal(second.status, 200);
+  assert.equal(second.data.roomDirect, true);
+  assert.notEqual(first.data.url, second.data.url);
+  assert.equal((await f.request(f.path, f.owner)).data.url, first.data.url);
+});
+
+test('a late public URL cannot enter a new playback version of the same recording', async t => {
+  const f = await startRoom(t);
+  const started = Promise.withResolvers(), resume = Promise.withResolvers();
+  f.delayGrant(() => { started.resolve(); return resume.promise; });
+  const snapshot = (await f.request(f.route, f.owner)).data.room;
+  const pending = f.request(f.path, f.guest);
+  await started.promise;
+  const oldURL = f.grants.at(-1).url;
+  const seek = await f.request(f.route, f.owner, { action: 'seek', currentId: id,
+    position: 12, playbackVersion: snapshot.playbackVersion });
+  resume.resolve();
+  assert.equal(seek.status, 200, JSON.stringify(seek.data.error));
+  const stale = await pending;
+  assert.equal(stale.status, 409);
+  noLinks(stale.data);
+  const replacement = await f.request(f.path, f.guest);
+  assert.equal(replacement.status, 200);
+  assert.notEqual(replacement.data.url, oldURL);
+  assert.equal(replacement.data.playbackVersion, seek.data.room.playbackVersion);
+});
+
+test('room access is checked again after the provider replies and a listener leaves', async t => {
+  const f = await startRoom(t);
+  const started = Promise.withResolvers(), resume = Promise.withResolvers();
+  f.delayGrant(() => { started.resolve(); return resume.promise; });
+  const pending = f.request(f.path, f.guest);
+  await started.promise;
+  const left = await f.request('/api/spaces', f.guest, { action: 'leave' });
+  resume.resolve();
+  assert.equal(left.status, 200);
+  const denied = await pending;
+  assert.equal(denied.status, 409);
+  noLinks(denied.data);
+  assert.equal((await f.request(f.path, f.owner)).status, 200);
+});
+
+test('a room recording is resolved again after the public grant expires', async t => {
+  const f = await startRoom(t);
+  const first = await f.request(f.path, f.owner);
+  assert.equal(first.status, 200);
+  f.advance(91_000);
+  const result = await f.request(f.path, f.guest);
+  assert.equal(result.status, 200, JSON.stringify(result.data.error));
+  assert.equal(result.data.roomDirect, true);
+  assert.notEqual(result.data.url, first.data.url);
+  assert.ok(result.data.expiresAt > first.data.expiresAt);
+  assert.equal((await f.request(f.path, f.owner)).data.url, result.data.url);
 });

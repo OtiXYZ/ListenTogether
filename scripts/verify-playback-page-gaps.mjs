@@ -123,7 +123,7 @@ async function run(round, mode) {
   const row = { round, mode, engine, codec, versions: browsers.map(b => b.version()), passed: false,
     samples: [], writes: [], errors: [] };
   try {
-    for (const [side, material] of ['classic', 'glass'].entries()) {
+    for (const [side, material] of ['classic', 'night'].entries()) {
       const page = await lab.open(browsers[side] || browsers[0], '前台复验' + side, material);
       pages.push(page);
       page.on('pageerror', e => row.errors.push(e.name));

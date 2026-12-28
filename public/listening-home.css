@@ -434,6 +434,8 @@ html[data-tongpin-android] .ms-home-page > .listening-home:not(.tg-home)
   font-size: .8rem;
 }
 #version-options .search-result { align-items: center; }
+#version-options .platform-badge { font-size: 13px; gap: 5px; padding: 2px 4px; }
+#version-options .platform-badge i { width: 16px; height: 16px; font-size: 10px; }
 .ms-home-feed-page .listening-platform-action[aria-pressed="true"] {
   border-color: var(--theme-accent);
   background: var(--theme-tint);
@@ -531,7 +533,6 @@ html[data-tongpin-android] .ms-home-page > .listening-home:not(.tg-home)
   background: var(--tg-soft, var(--theme-soft));
   color: var(--theme-muted);
   --tp-coat: var(--tg-soft, var(--theme-soft));
-  --glass-tint: var(--tg-soft, var(--theme-soft));
 }
 .mobile-shell .ms-page:has(> .ms-home-page > .tg-home) .listening-search svg {
   width: 17px;
@@ -635,7 +636,6 @@ html[data-tongpin-android] .ms-home-page > .listening-home:not(.tg-home)
 .mobile-shell .tg-feature-play {
   --tp-coat: color-mix(in srgb, #17212e 74%, var(--tg-feature-primary));
   --tp-coat-line: #ffffff69;
-  --tp-glass-focus: #fff;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -724,7 +724,6 @@ html[data-tongpin-android] .ms-home-page > .listening-home:not(.tg-home)
   background: var(--tp-coat);
   color: #fff;
 }
-.tg-album-shelf .listening-art > span:has(> tongpin-glass-pane[data-glass-ready]) { background: transparent; }
 .tg-album-shelf .listening-art > span svg { width: 15px; height: 15px; }
 .tg-album-shelf .listening-copy { grid-column: 1; padding: 0 1px; gap: 3px; }
 .tg-album-shelf .listening-copy strong { font-size: 14px; font-weight: 680; }
@@ -732,7 +731,6 @@ html[data-tongpin-android] .ms-home-page > .listening-home:not(.tg-home)
 .tg-album-shelf .listening-copy > small:nth-child(3) { color: var(--theme-subtle); }
 .tg-track-actions { position: relative; z-index: 1; flex-shrink: 0; }
 .tg-album-shelf .tg-track-actions { position: absolute; top: 8px; right: 8px; }
-tongpin-glass-menu { display: block; }
 .tg-track-actions .tg-menu-trigger, .tg-menu-fallback summary {
   display: inline-grid;
   place-items: center;
@@ -747,13 +745,9 @@ tongpin-glass-menu { display: block; }
   font: 600 21px/1 system-ui, sans-serif;
   cursor: pointer;
   backdrop-filter: blur(10px);
-  --glass-tint: #17212e;
 }
 .tg-track-actions .tg-menu-trigger:focus-visible,
 .tg-menu-fallback summary:focus-visible { outline: 2px solid var(--theme-accent); outline-offset: 3px; }
-.tg-track-actions:has(> tongpin-glass-menu > button):not(:has(.tg-menu-fallback:is([open], :focus-within), .tg-menu-items[data-menu-open])) > .tg-menu-fallback,
-.tg-track-actions:has(.tg-menu-fallback:is([open], :focus-within), .tg-menu-items[data-menu-open]) > tongpin-glass-menu { display: none; }
-.tg-track-actions .tg-menu-trigger[data-glass-tone="light"] { color: #15202d; }
 .tg-track-actions:not(.tg-album-shelf *) :is(.tg-menu-trigger, summary) {
   width: 44px;
   height: 44px;
@@ -761,14 +755,10 @@ tongpin-glass-menu { display: block; }
   background: transparent;
   color: var(--theme-muted);
   backdrop-filter: none;
-  --glass-tint: var(--theme-panel);
 }
 .tg-track-actions:not(.tg-album-shelf *) :is(.tg-menu-trigger, summary):is(:hover, :focus-visible, [aria-expanded="true"]) {
   background: var(--theme-soft);
   color: var(--theme-ink);
-}
-.tg-track-actions:not(.tg-album-shelf *) .tg-menu-trigger:not(:is(:hover, :focus-visible, :active, [aria-expanded="true"], [data-glass-morphing])) > canvas {
-  opacity: 0;
 }
 @media (hover: hover) and (pointer: fine) {
   .tg-album-shelf .listening-track .tg-track-actions { opacity: .85; }
@@ -784,7 +774,7 @@ tongpin-glass-menu { display: block; }
   border-radius: 15px;
   background: var(--theme-panel);
   color: var(--theme-ink);
-  box-shadow: var(--tp-glass-lift, 0 5px 18px var(--theme-shadow));
+  box-shadow: 0 5px 18px var(--theme-shadow);
 }
 .tg-menu-items[popover] {
   position: fixed;
@@ -819,7 +809,6 @@ details.tg-menu-fallback .tg-menu-items { margin-top: 6px; }
 @media (min-width: 721px) and (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
   [data-tongpin-home-layout] { --tg-shelf-action-height: 34px; }
 }
-/* Glass menus are portaled outside the shelf. Match only the two home shelves. */
 [data-tongpin-home-layout] .tg-track-menu-popup:is([data-track-menu-owner^="for-you:"], [data-track-menu-owner^="discovery:"]) {
   min-width: 132px;
 }

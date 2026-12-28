@@ -55,7 +55,7 @@ function grant(response, track, requestedQuality, now) {
   const average = size * 8 / duration / 1000;
   const bitrate = kbps > 0 && Math.abs(kbps - average) < kbps * 0.2 ? Math.round(kbps * 1000) : undefined;
   const level = lossless ? 'lossless' : bitrate >= 256000 ? 'high' : 'standard';
-  const qualityLimited = requestedQuality === 'hires' || (requestedQuality === 'lossless' && !lossless)
+  const qualityLimited = requestedQuality === 'hires' || (['auto', 'lossless'].includes(requestedQuality) && !lossless)
     || (requestedQuality === 'high' && level === 'standard');
   const quality = { level, format, lossless, label: lossless ? '酷狗无损' : level === 'high' ? '酷狗高品质' : '酷狗音乐', ...(bitrate && { bitrate }) };
   return { source: 'kugou', accountSource: true, kind: 'full', trackId: track.id, url, quality, expiresAt: now() + 60000,
@@ -66,14 +66,24 @@ export async function resolveKugouMember(track, { callKugou, account, quality, s
   if (!account || !kugouCandidate(track, { account: true }) || !Number.isSafeInteger(Number(track.kugouMixId))
       || (track.albumId && !Number.isSafeInteger(Number(track.albumId)))) throw unavailable();
   const levels = quality === 'standard' ? ['128'] : quality === 'high' ? ['320','128'] : ['flac','320','128'];
+  let fallback;
   for (const level of levels) {
+    if (signal?.aborted) throw new ProviderError('REQUEST_ABORTED', '请求已取消。', 499);
     try {
       const result = await callKugou('song_url', { hash: track.sourceId, album_audio_id: track.kugouMixId, album_id: track.albumId || 0,
         quality: level, free_part: false }, { signal, account });
-      return grant(result, track, quality, now);
+      if (signal?.aborted) throw new ProviderError('REQUEST_ABORTED', '请求已取消。', 499);
+      const source = grant(result, track, quality, now);
+      // A FLAC request can silently return the standard file. Keep that grant
+      // while checking the remaining higher MP3 tier, never request 128 twice.
+      if (source.quality.lossless || source.quality.level === 'high') return source;
+      if (!fallback || (source.quality.bitrate || 0) > (fallback.quality.bitrate || 0)) fallback = source;
+      if (level !== 'flac') break;
     } catch (error) {
+      if (fallback && !signal?.aborted && error?.code === 'AUDIO_UNAVAILABLE' && error.status === 422) break;
       if (signal?.aborted || error?.code !== 'AUDIO_UNAVAILABLE' || error.status !== 422) throw error;
     }
   }
+  if (fallback && fallback.expiresAt > now()) return fallback;
   throw unavailable();
 }

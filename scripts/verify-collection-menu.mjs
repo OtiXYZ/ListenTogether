@@ -11,7 +11,7 @@ const browser = await browserFor(engine);
 const site = await fixture({ source, platform: 'netease', count: 45 });
 const results = [];
 try {
-  for (const theme of ['classic', 'glass']) {
+  for (const theme of ['classic', 'night']) {
     const page = await site.open(browser, '菜单测试' + theme, theme,
       { viewport: { width: 320, height: 620 }, hasTouch: true });
     page.setDefaultTimeout(6000);
@@ -26,7 +26,7 @@ try {
     const row = page.locator('#ms-collection-results .ms-track').last();
     await row.waitFor();
     assert.equal(await row.locator('.ms-track-index').textContent(), '45');
-    const trigger = row.locator('tongpin-glass-menu button:visible, .tg-menu-fallback button[popovertarget]:visible').first();
+    const trigger = row.locator('.tg-menu-fallback button[popovertarget]:visible').first();
     const menu = page.locator('.tg-menu-items[data-menu-open]:visible, .tg-track-menu-popup:visible');
     const inspect = async stage => {
       await page.waitForTimeout(300);
@@ -38,7 +38,7 @@ try {
           const paint = svg && getComputedStyle(svg);
           const title = item.textContent.trim();
           return {
-            title, glass: popup.classList.contains('tg-track-menu-popup'), label: item.getAttribute('aria-label'), opens: item.getAttribute('aria-haspopup'),
+            title, label: item.getAttribute('aria-label'), opens: item.getAttribute('aria-haspopup'),
             disabled: item.matches(':disabled, [aria-disabled="true"], [data-disabled]'),
             icon: !!svg && box.width >= 12 && box.height >= 12 && (paint.stroke !== 'none' || paint.fill !== 'none'),
             filled: !!paint && paint.fill !== 'none', width: box?.width, color: getComputedStyle(item).color,
@@ -91,7 +91,6 @@ try {
     await row.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
     await page.waitForTimeout(300);
     await page.screenshot({ path: join(output, theme + '-rotated.png') });
-    if (theme === 'glass') await row.locator('tongpin-glass-menu button:visible').first().waitFor();
     const point = await trigger.evaluate(el => {
       const b = el.getBoundingClientRect();
       const x = b.x + b.width / 2, y = b.y + b.height / 2;
@@ -114,14 +113,7 @@ try {
     await page.setViewportSize({ width: 320, height: 620 });
     await page.waitForTimeout(200);
     await row.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
-    if (theme === 'glass') {
-      // After the action the browser may focus the native fallback. Blur
-      // deliberately to also exercise the hydrated menu in its disabled state.
-      await row.evaluate(el => { if (el.contains(document.activeElement)) document.activeElement.blur(); });
-      await row.locator('tongpin-glass-menu button:visible').first().tap();
-    } else {
-      await trigger.tap();
-    }
+    await trigger.tap();
     await menu.waitFor();
     const disabled = await inspect('queued');
     const blocked = await menu.getByText('已是下一首', { exact: true }).boundingBox();
@@ -135,8 +127,7 @@ try {
     await page.keyboard.press('Escape');
     await assertFocus();
     const items = [...initial, ...favorite, ...landscape, ...disabled];
-    const consistent = (theme === 'classic' || [...landscape, ...disabled].every(x => x.glass))
-      && items.every(x => x.icon && !x.clipped && x.label === x.title + '：连续播放 45')
+    const consistent = items.every(x => x.icon && !x.clipped && x.label === x.title + '：连续播放 45')
       && items.filter(x => x.title === '存到歌单').every(x => x.opens === 'dialog')
       && initial.some(x => x.title === '收藏' && !x.filled)
       && favorite.some(x => x.title === '取消收藏' && x.filled)

@@ -1,5 +1,5 @@
 // Only for the signed-in, isolated Android debug fixture on its home tab.
-// node scripts/verify-android-search-return.mjs <file.json> emulator-NNNN <CDP port> <classic|glass> [runs]
+// node scripts/verify-android-search-return.mjs <file.json> emulator-NNNN <CDP port> <classic|night> [runs]
 // Repeats a native Back while the result page is disappearing. A separate
 // unhandled Back is probed via JS without asking Android to finish the app.
 import assert from 'node:assert/strict';
@@ -13,7 +13,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 const [file, serial, port, material, runs = '3'] = process.argv.slice(2);
 assert.match(serial, /^emulator-\d+$/);
 assert.match(port, /^\d+$/);
-assert.ok(['classic', 'glass'].includes(material));
+assert.ok(['classic', 'night'].includes(material));
 assert.ok(Number.isSafeInteger(+runs) && +runs > 0);
 const shell = (...args) => execFileSync('adb', ['-s', serial, 'shell', ...args], { encoding: 'utf8' });
 const active = () => shell('dumpsys', 'activity', 'activities').split('\n')
@@ -42,8 +42,7 @@ const tap = async el => {
 };
 try {
   await page.locator('body.session-active').waitFor();
-  await page.evaluate(async mode => (await import('./theme.js')).setAppearance(mode), material);
-  await page.waitForFunction(mode => document.documentElement.hasAttribute('data-tongpin-glass') === (mode === 'glass'), material);
+  await page.evaluate(async mode => (await import('./theme.js')).setTheme(mode === 'night' ? 'night' : 'blue'), material);
   await wait(900);
   await page.locator('.ms-tabs [data-ms-tab=home]').click();
   const take = page.locator('.ms-home-page .listening-continue');

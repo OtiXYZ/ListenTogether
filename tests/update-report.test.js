@@ -6,7 +6,7 @@ import { showUpdateReport } from '../public/update-report.js';
 function fixture(t) {
   const { window } = new JSDOM('<!doctype html><body></body>', { url: 'https://example.test/' });
   t.after(() => window.close());
-  for (const name of ['document', 'localStorage']) {
+  for (const name of ['window', 'document', 'localStorage', 'getComputedStyle', 'Event']) {
     const old = Object.getOwnPropertyDescriptor(globalThis, name);
     Object.defineProperty(globalThis, name, { value: window[name], configurable: true });
     t.after(() => old ? Object.defineProperty(globalThis, name, old) : delete globalThis[name]);
@@ -26,22 +26,51 @@ test('report is scoped to the listener, remembers the edition and can be reviewe
   const show = fixture(t);
   localStorage.setItem('tongpin-update-report:旧用户', '2026-12-26.2');
   const first = show('旧用户');
-  assert.match(first.textContent, /2\.1\.2 更新报告/);
-  assert.match(first.textContent, /QQ 音乐 VIP 标识/);
-  assert.match(first.textContent, /0 秒/);
-  assert.match(first.textContent, /暂未开放/);
-  assert.match(first.textContent, /加载时也能取消播放/);
-  assert.match(first.textContent, /房间播放更稳定/);
+  assert.match(first.textContent, /2\.2\.0 更新报告/);
+  assert.match(first.textContent, /后台查询全部/);
+  assert.match(first.textContent, /智能歌单/);
+  assert.match(first.textContent, /投票再来一次/);
+  assert.match(first.textContent, /交叉淡化/);
   assert.equal(show('旧用户', { review: true }), first);
   first.querySelector('footer button').click();
   assert.equal(show('旧用户'), null);
-  assert.equal(localStorage.getItem('tongpin-update-report:旧用户'), '2026-12-27.1');
-  const other = show('其他听众', {}, { appleMusicConfigured: true, kugouDiscovery: true });
-  assert.match(other.textContent, /自己的订阅/);
-  assert.match(other.textContent, /扫码连接酷狗/);
-  assert.doesNotMatch(other.textContent, /暂未开放/);
+  assert.equal(localStorage.getItem('tongpin-update-report:旧用户'), '2026-12-29.1');
+  const other = show('其他听众', {}, { kugouDiscovery: true });
+  assert.match(other.textContent, /换个字体/);
   other.querySelector('header button').click();
   assert.ok(show('旧用户', { review: true }));
+});
+
+test('returning listeners can switch to 星律 at the top of the report without changing the font', t => {
+  const show = fixture(t);
+  localStorage.setItem('tongpin-update-report:回访', '2026-12-27.1');
+  document.documentElement.dataset.theme = 'blue';
+  localStorage.setItem('tongpin-theme', 'blue');
+  localStorage.setItem('tongpin-font', 'xiaolai');
+  const report = show('回访');
+  const content = report.querySelector('section');
+  assert.equal(content.firstElementChild, report.querySelector('.update-theme'));
+  assert.match(content.children[1].textContent, /系统字体、YuanSC 或小赖字体/);
+  assert.equal(document.documentElement.dataset.theme, 'blue');
+  report.querySelector('[data-switch-theme]').click();
+  assert.equal(document.documentElement.dataset.theme, 'resonance');
+  assert.equal(localStorage.getItem('tongpin-theme'), 'resonance');
+  assert.equal(localStorage.getItem('tongpin-font'), 'xiaolai');
+  assert.equal(show('回访'), null);
+  const review = show('回访', { review: true });
+  assert.equal(review.querySelector('[data-switch-theme]'), null);
+  assert.match(review.textContent, /YuanSC/);
+});
+
+test('acknowledging the recommendation keeps the selected theme', t => {
+  const show = fixture(t);
+  document.documentElement.dataset.theme = 'green';
+  localStorage.setItem('tongpin-theme', 'green');
+  const report = show('保留薄荷绿');
+  assert.ok(report.querySelector('[data-switch-theme]'));
+  report.querySelector('footer button').click();
+  assert.equal(document.documentElement.dataset.theme, 'green');
+  assert.equal(localStorage.getItem('tongpin-theme'), 'green');
 });
 
 test('guide replaces the first report, room invites defer it without consuming it', t => {

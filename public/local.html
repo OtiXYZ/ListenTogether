@@ -3,10 +3,11 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#f6f5f0">
+  <meta name="theme-color" content="#07070A">
   <meta name="description" content="同频本地房间，在不同设备上一起听网易云、QQ 音乐与酷狗音乐。">
   <title>同频 · 本地一起听</title>
-  <link rel="icon" href="./assets/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="./assets/tongpin-mark.svg" type="image/svg+xml" sizes="any">
+  <link rel="apple-touch-icon" href="./assets/tongpin-touch.png" sizes="180x180">
   <link rel="stylesheet" href="./themes.css">
   <link rel="stylesheet" href="./local.css">
   <link rel="stylesheet" href="./playlist-import-status.css">
@@ -14,12 +15,14 @@
   <link rel="stylesheet" href="./vip-badges.css">
   <link rel="stylesheet" href="./usage-consent.css">
   <script type="module" src="./local-app.js"></script>
-  <script type="module" src="./liquid-glass-ui.js"></script>
   <link rel="stylesheet" href="./bilibili-library.css" />
+  <link rel="stylesheet" href="./resonance.css" />
+  <link rel="stylesheet" href="./resonance-player.css" />
+  <link rel="stylesheet" href="./player-range.css">
 </head>
 <body>
   <header class="topbar">
-    <a class="brand" href="./" aria-label="同频首页"><span class="brand-wave" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>同频<small>LISTEN TOGETHER</small></span></a>
+    <a class="brand" href="./" aria-label="同频首页"><span class="brand-mark" aria-hidden="true"></span><span>同频<small>LISTEN TOGETHER</small></span></a>
     <div class="top-status"><span id="connection" class="connection" role="status">正在连接…</span><button id="open-playback-page" class="text-button" aria-haspopup="dialog">播放页</button><button id="sign-out" class="text-button" hidden>切换身份</button></div>
   </header>
   <dialog id="playback-settings-screen" class="playback-settings-screen" aria-labelledby="playback-settings-screen-title"></dialog>

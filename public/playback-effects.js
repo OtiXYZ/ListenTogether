@@ -8,6 +8,7 @@ export const foliaModes = [
 ];
 const defaultEffects = {
   style: 'classic', foliaMode: 'tempera', showTranslation: true,
+  portraitLayout: 'full',
   floatCover: false, classicBeat: true, blurControls: true,
   pendoloSmooth: true, pendoloDensity: 50,
   cappellaStickers: false,
@@ -19,6 +20,7 @@ function normalizeEffects(value) {
   const toggle = key => typeof value?.[key] === 'boolean' ? value[key] : defaultEffects[key];
   return {
     style: ['classic', 'kinetic', 'folia'].includes(value?.style) ? value.style : defaultEffects.style,
+    portraitLayout: value?.portraitLayout === 'square' ? 'square' : defaultEffects.portraitLayout,
     foliaMode: foliaModes.some(([mode]) => mode === value?.foliaMode) ? value.foliaMode : defaultEffects.foliaMode,
     showTranslation: toggle('showTranslation'),
     floatCover: toggle('floatCover'),
@@ -159,6 +161,9 @@ function renderEffectSetting({ name, label, description, range }) {
 function syncPlaybackEffectSettings(view) {
   if (!view) return;
   const effects = readPlaybackEffects();
+  for (const radio of view.querySelectorAll('[name="portrait-layout"]')) {
+    radio.checked = radio.value === effects.portraitLayout;
+  }
   const applicable = effectSettings.filter(option => !option.applies || option.applies(effects.style, effects.foliaMode));
   const entry = view.querySelector('[data-playback-effect-settings-entry]');
   if (entry) entry.disabled = applicable.length === 0;
@@ -175,6 +180,7 @@ function syncPlaybackEffectSettings(view) {
     if (range) {
       const percent = `${effects[key]}%`;
       input.value = effects[key];
+      input.style.setProperty('--fill', percent);
       input.setAttribute('aria-valuetext', percent);
       input.closest('label').querySelector('output').value = percent;
     } else {
@@ -190,15 +196,34 @@ function syncPlaybackEffectSettings(view) {
     if (target.type === 'checkbox') updateEffect(target, target.checked);
   };
   container.oninput = ({ target }) => {
-    if (target.type === 'range') updateEffect(target, target.valueAsNumber);
+    if (target.type === 'range') {
+      target.style.setProperty('--fill', target.value + '%');
+      updateEffect(target, target.valueAsNumber);
+    }
   };
 }
+
+const portraitLayouts = [
+  ['full', '全屏封面', '底部留一栏高度'],
+  ['square', '经典方形封面', '「更多」另起一行'],
+];
 
 const playbackPageContent = {
   page: ['播放页', `<div class="playback-page-options">
     <button type="button" data-playback-page="effects"><span>播放动效</span></button>
     <button type="button" data-playback-page="settings" data-playback-effect-settings-entry disabled><span>播放动效设置</span></button>
-  </div>`],
+  </div>
+  <fieldset class="playback-effects-options playback-layout-options">
+    <legend>手机竖屏布局</legend>
+    ${portraitLayouts.map(([value, label, description]) => `
+      <label>
+        <span class="playback-layout-preview" data-layout="${value}" aria-hidden="true"><i></i></span>
+        <span><input type="radio" name="portrait-layout" value="${value}">
+          <span><strong>${label}</strong><small>${description}</small></span>
+        </span>
+      </label>`).join('')}
+  </fieldset>
+  <p class="playback-layout-scope">在星律主题的「经典 · AM 风格」下生效。</p>`],
   effects: ['播放动效', `<div class="playback-effects-picker">${playbackEffectsOptions}</div>`],
   settings: ['播放动效设置', '<div class="playback-effect-settings"></div>'],
 };
@@ -270,6 +295,10 @@ export function createPlaybackSettingsScreen(dialog, { rootBackLabel }) {
     else dialog.close();
   }
 
+  dialog.addEventListener('change', ({ target }) => {
+    if (target.name !== 'portrait-layout' || !target.checked) return;
+    savePlaybackEffects({ ...readPlaybackEffects(), portraitLayout: target.value });
+  });
   dialog.addEventListener('click', event => {
     const button = event.target.closest('button');
     if (!button || button.disabled) return;

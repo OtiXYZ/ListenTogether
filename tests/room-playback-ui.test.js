@@ -53,9 +53,17 @@ test('room playback mode uses a room action and rejects an invalid mode before m
   t.after(() => client.disconnect());
   await client.connect();
   await client.setRoomPlaybackMode('random');
-  assert.deepEqual(posts, [{ action: 'room-playback-mode', mode: 'random' }]);
+  await client.setRoomPlaybackMode('fair-random');
+  await client.setRoomPlaybackMode('weighted-random');
+  await client.setRoomPlaybackMode('balanced-random');
+  assert.deepEqual(posts, [
+    { action: 'room-playback-mode', mode: 'random' },
+    { action: 'room-playback-mode', mode: 'fair-random' },
+    { action: 'room-playback-mode', mode: 'weighted-random' },
+    { action: 'room-playback-mode', mode: 'balanced-random' },
+  ]);
   await assert.rejects(client.setRoomPlaybackMode('shuffle'), { code: 'INVALID_ROOM_MODE' });
-  assert.equal(posts.length, 1);
+  assert.equal(posts.length, 4);
 });
 
 function shell(changes = {}) {
@@ -115,6 +123,21 @@ test('room settings and next availability distinguish pool mode from solo playba
   assert.match(roomPlaybackSettings('random'), /播过自动移除/);
   assert.doesNotMatch(roomPlaybackSettings('random'), /池内歌曲会保留/);
   assert.match(roomPlaybackSettings(), /value="sequential" checked/);
+  const fair = roomPlaybackSettings('fair-random');
+  assert.match(fair, /value="fair-random" checked/);
+  assert.equal(fair.match(/ checked/g).length, 1);
+  assert.match(fair, /每首歌机会相同/);
+  assert.match(fair, /每人每轮一首/);
+  assert.deepEqual([...fair.matchAll(/<strong>([^<]+)<\/strong>/g)].map(match => match[1]),
+    ['按点歌顺序播放', '随机播放', '公平随机', '加权随机', '均衡随机']);
+  for (const mode of ['fair-random', 'weighted-random', 'balanced-random']) {
+    const html = roomPlaybackSettings(mode);
+    assert.equal(html.match(/ checked/g).length, 1);
+    assert.ok(html.includes(`value="${mode}" checked`));
+    const ui = shell({ roomPlayback: { mode, pool: tracks, canNext: true } });
+    assert.match(ui.renderRoom(), /点歌池 <span>3<\/span>/);
+    assert.equal(roomTrackAdded(ui.state, tracks[2].id), true);
+  }
   assert.equal(roomCanAdvance({ queue: ['a'], roomPlayback: { canNext: false } }), false);
   assert.equal(roomCanAdvance({ queue: [], roomPlayback: { canNext: true } }), true);
   assert.equal(roomTrackAdded({ playbackScope: 'solo', currentId: 'a', queue: ['b'], roomPlayback: { mode: 'random', pool: [{ id: 'c' }] } }, 'c'), false);

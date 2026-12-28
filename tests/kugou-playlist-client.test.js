@@ -135,6 +135,30 @@ test('Kugou artist and album rows offer one explicit versions action, never bulk
   assert.deepEqual(calls, [restricted]);
 });
 
+test('Kugou room requests follow membership changes without enabling solo or metadata-only rows', () => {
+  const track = { ...restricted, kugouRestricted: true };
+  const album = { ...list, tracks: [track, restricted] };
+  const view = shell('room');
+  const state = view.state;
+  const body = {};
+  const panel = Object.assign(Object.create(MusicPagePanel.prototype), {
+    dialog: { querySelector: () => body }, client: { getState: () => state },
+    page: { platform: 'kugou', view: 'album', tracks: album.tracks }, stack: [], escape: String,
+  });
+  for (const active of [false, true, false]) {
+    state.sourceSharing = { kugou: { active } };
+    const { rows } = view.renderCollection(album);
+    assert.equal(rows[0].includes('data-ms-action="add"'), active);
+    assert.doesNotMatch(rows[1], /data-ms-action="add"/);
+    panel.render();
+    assert.equal((body.innerHTML.match(/data-music-page="queue"/g) || []).length, active ? 1 : 0);
+  }
+  const solo = shell('solo');
+  solo.state.sourceSharing = { kugou: { active: true } };
+  assert.doesNotMatch(solo.renderCollection(album).rows[0], /data-ms-action="(solo-add|play-collection)"/);
+  assert.equal(track.catalogOnly, true);
+});
+
 test('a restricted-only collection has no bulk play and copies retain removal and source labels', () => {
   const view = shell();
   const { frame } = view.renderCollection({ ...list, tracks: [restricted] });

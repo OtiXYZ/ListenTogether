@@ -75,7 +75,7 @@ async function sample(page, stage, frequency, count = 4) {
   console.log(stage, frequency, pass, frames.map(f => f.hz));
 }
 try {
-  const solo = await site.open(browser, '音频独听', 'glass');
+  const solo = await site.open(browser, '音频独听', 'night');
   await queue(solo, 3);
   if (earlyMeter) await meter(solo, 'solo');
   await start(solo);
@@ -109,7 +109,7 @@ try {
   await solo.context().close();
   await save();
   const host = await site.open(browser, '音频甲', 'classic');
-  const guest = await site.open(browser, '音频乙', 'glass');
+  const guest = await site.open(browser, '音频乙', 'night');
   await joinPair(host, guest);
   await queue(host, 3);
   const meterPair = () => Promise.all([meter(host, 'host'), meter(guest, 'guest')]);
@@ -131,7 +131,7 @@ try {
   await playing(guest, 1);
   await host.waitForTimeout(500);
   await pair('rejoined', 262, 262);
-  await guest.evaluate(() => import('/theme.js').then(theme => theme.setAppearance('classic')));
+  await guest.evaluate(() => import('/theme.js').then(theme => theme.setTheme('blue')));
   await pair('change-theme', 262, 262);
   assert.ok(result.checks.filter(c => c.stage.startsWith('503-')).every(c => c.frames.some(f => !f.connected)),
     'Did not inject solo control outage');

@@ -251,6 +251,9 @@ final class LocalAppServer: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         for name in ["accept", "content-type", "range"] {
             if let value = request.headers[name] { upstream.setValue(value, forHTTPHeaderField: name) }
         }
+        if apiPath == "/api/song-recognition", request.method == "POST" {
+            upstream.setValue(request.headers["x-audd-consent"], forHTTPHeaderField: "X-AudD-Consent")
+        }
         upstream.setValue(remoteBaseURL.origin, forHTTPHeaderField: "Origin")
         upstream.setValue(remoteBaseURL.absoluteString, forHTTPHeaderField: "Referer")
         upstream.setValue("application/json, text/event-stream, */*", forHTTPHeaderField: "Accept")

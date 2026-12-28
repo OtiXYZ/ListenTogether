@@ -691,9 +691,15 @@ test('scoped SSE sees only the selected playback space and closes when its bindi
 test('an immediate SSE update reads only that playback space and shares work only for identical credentials', async t => {
   const backend = testHandler();
   const checks = [];
-  const handler = (request, env, options) => {
+  // Each new stream queues a post-registration snapshot. The last one
+  // (solo) runs after the room subscriptions on the same refresh queue.
+  const registered = Promise.withResolvers();
+  let soloReads = 0;
+  const handler = async (request, env, options) => {
     if (options?.passivePresence) checks.push({ cookie: request.headers.get('cookie'), url: request.url });
-    return backend(request, env, options);
+    const response = await backend(request, env, options);
+    if (options?.passivePresence && request.url.endsWith('/api/room?space=solo') && ++soloReads === 2) registered.resolve();
+    return response;
   };
   const f = await fixture(t, { handler, eventInterval: 10_000 });
   const alice = await f.login('柠七');
@@ -712,12 +718,14 @@ test('an immediate SSE update reads only that playback space and shares work onl
   const outside = await events(t, `${f.origin}/api/room/events?space=room&roomId=${other.id}`, otherRoom);
   const personal = await events(t, `${f.origin}/api/room/events?space=solo`, solo);
   await Promise.all([identical, duplicate, sameAccount, outside, personal].map(stream => stream.next(event => event.type === 'room')));
-  await delay(30);
+  const timeout = setTimeout(() => registered.reject(new Error('Missing post-registration snapshot')), 3000);
+  try { await registered.promise; } finally { clearTimeout(timeout); }
   checks.length = 0;
   const updated = await post(`/api/room${scope}`, alice, { action: 'rename', name: '验证分流' });
   assert.equal(updated.status, 200, JSON.stringify(updated.data));
   await Promise.all([identical, duplicate, sameAccount].map(stream => stream.next(event => event.data.room?.roomName === '验证分流')));
-  assert.deepEqual(checks.map(item => item.cookie).sort(), [alice, secondSession].sort());
+  const bindings = new Map([[alice, 'first'], [secondSession, 'second'], [otherRoom, 'outside'], [solo, 'solo']]);
+  assert.deepEqual(checks.map(item => bindings.get(item.cookie)).sort(), ['first', 'second']);
   assert.ok(checks.every(item => item.url.endsWith(`/api/room${scope}`)));
   assert.ok([...outside.received, ...personal.received].every(event => event.data.room?.roomName !== '验证分流'));
 

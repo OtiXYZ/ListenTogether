@@ -10,7 +10,7 @@ const browser = await browserFor(engine);
 const lab = await fixture({ source, platform: 'netease', count: 8 });
 const checks = [];
 try {
-  for (const theme of ['classic', 'glass']) {
+  for (const theme of ['classic', 'night']) {
     const p = await lab.open(browser, '榜单触控' + theme, theme, { viewport: { width: 870, height: 510 } });
     p.setDefaultTimeout(5000);
     const errors = [];

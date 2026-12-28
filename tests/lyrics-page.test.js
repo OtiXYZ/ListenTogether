@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { JSDOM } from 'jsdom';
 import { parseLrc, currentLyricIndex, LyricsPage } from '../public/lyrics-page.js';
 import { appURL } from '../public/app-path.js';
 import { FoliaLyrics } from '../public/folia-lyrics.js';
@@ -330,6 +331,39 @@ test('design preview also requires two activations and never calls the room seek
   assert.deepEqual(calls, []);
 });
 
+test('square cover restores the old controls in portrait and keeps the same buttons across rotation', t => {
+  const { window } = new JSDOM(`<dialog open>
+    <div class="lp-art-wrap"></div><div class="lp-lyric-pane"></div>
+    <div class="lp-track"><button class="lp-switch" data-lp="switch-view"></button></div>
+    <div class="lp-transport">
+      <button data-lp="queue"></button><button data-lp="previous"></button>
+      <button data-lp="play"></button><button data-lp="next"></button><button data-lp="more"></button>
+    </div><div class="lp-tools"></div></dialog>`);
+  t.after(() => window.close());
+  const dialog = window.document.querySelector('dialog');
+  const page = Object.assign(Object.create(LyricsPage.prototype), {
+    dialog, $: selector => dialog.querySelector(selector), moreDialog: { open: false },
+    mode: 'cover', theme: 'resonance', narrow: { matches: true }, portrait: { matches: true },
+    effects: { style: 'classic', portraitLayout: 'square' },
+  });
+  const buttons = () => [...page.$('.lp-transport').children].map(button => button.dataset.lp);
+  const more = page.$('[data-lp="more"]');
+  more.focus();
+  page.syncPanes();
+  assert.deepEqual(buttons(), ['switch-view', 'previous', 'play', 'next', 'queue']);
+  assert.equal(page.$('.lp-tools button'), more);
+  assert.equal(window.document.activeElement, more);
+  page.portrait.matches = false;
+  page.syncPanes();
+  assert.deepEqual(buttons(), ['queue', 'previous', 'play', 'next', 'more']);
+  assert.equal(page.$('.lp-transport').lastElementChild, more);
+  assert.equal(window.document.activeElement, more);
+  page.portrait.matches = true;
+  page.syncPanes();
+  assert.equal(dialog.querySelectorAll('[data-lp]').length, 6);
+  assert.equal(page.$('.lp-tools button'), more);
+});
+
 test('one button alternates the cover and lyrics without seeking or replacing the control', t => {
   const { page, calls, click } = lyricPageFixture();
   const previousFrame = globalThis.requestAnimationFrame;
@@ -348,12 +382,9 @@ test('one button alternates the cover and lyrics without seeking or replacing th
   page.dialog.toggleAttribute = (name, on) => { page.dialog[name] = on; };
   page.dialog.hasAttribute = name => page.dialog[name] === true;
   const cover = {}, lyrics = {};
-  const tools = {};
-  const more = { parentElement: tools };
   const find = page.$;
   const controls = new Map([
     ['.lp-art-wrap', cover], ['.lp-lyric-pane', lyrics],
-    ['.lp-tools', tools], ['[data-lp="more"]', more],
   ]);
   page.$ = selector => controls.get(selector) ?? find(selector);
   page.refreshEffects = () => {};

@@ -61,7 +61,7 @@ async function run(name, options, test) {
   const pages = [];
   try {
     const setup = async (shared = true) => {
-      for (const material of shared ? ['classic', 'glass'] : ['glass']) {
+      for (const material of shared ? ['classic', 'night'] : ['night']) {
         const id = pages.length;
         const page = await lab.open(browser, '时序测试' + id, material);
         pages.push(page);

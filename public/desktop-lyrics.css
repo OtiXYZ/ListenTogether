@@ -1,0 +1,59 @@
+.desktop-lyrics-dialog {
+  width: min(432px, 100vw - 24px);
+  max-height: min(88dvh, 740px);
+  padding: 20px 24px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  font-size: 14px;
+  accent-color: var(--theme-accent);
+  background: var(--theme-panel);
+  color: var(--theme-ink);
+}
+.desktop-lyrics-dialog header,
+.desktop-lyrics-dialog label,
+.desktop-lyrics-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.desktop-lyrics-dialog h2 { font-size: 18px; margin: 0; font-weight: 650; }
+.desktop-lyrics-dialog header button { min-height: 40px; color: var(--theme-accent); font-weight: 600; }
+.desktop-lyrics-preview {
+  display: grid;
+  place-content: center;
+  min-height: 112px;
+  margin-top: 14px;
+  padding: 14px;
+  background: color-mix(in srgb, var(--theme-accent) 20%, #10171e);
+  color: white;
+  border-radius: 12px;
+  font-weight: 600;
+  text-align: center;
+  line-height: 1.38;
+  overflow-wrap: anywhere;
+}
+.desktop-lyrics-preview small { font-size: .68em; color: #d3e2ea; }
+.desktop-lyrics-actions { flex-wrap: wrap; gap: 8px; }
+.desktop-lyrics-actions .button { min-height: 40px; font-size: 13px; flex: 1; }
+.desktop-lyrics-dialog fieldset { margin: 16px 0 0; padding: 0; border: none; min-width: 0; }
+.desktop-lyrics-dialog legend { color: var(--theme-muted); font-size: 12px; padding: 0 0 5px; }
+.desktop-lyrics-dialog label { min-height: 42px; border-bottom: 1px solid var(--theme-line); font-size: 13px; cursor: pointer; }
+.desktop-lyrics-dialog input { margin: 0; cursor: pointer; }
+.desktop-lyrics-dialog fieldset label:last-child { border-bottom: none; }
+.desktop-lyrics-dialog .ms-switch-track { pointer-events: none; }
+.desktop-lyrics-dialog input[type=color]::-webkit-color-swatch { border: 1px solid var(--theme-border); border-radius: 8px; }
+.desktop-lyrics-dialog [hidden] { display: none !important; }
+.desktop-lyrics-dialog input[type=color] { flex: 0 0 48px; width: 48px; height: 28px; border: none; background: none; }
+.desktop-lyrics-dialog input[type=range] { min-width: 0; flex: 1; }
+.desktop-lyrics-dialog output { min-width: 46px; text-align: end; font-variant-numeric: tabular-nums; }
+.desktop-lyrics-dialog p { margin: 12px 0; font-size: 13px; line-height: 1.6; }
+.desktop-lyrics-dialog .desktop-lyrics-help { color: var(--theme-muted); font-size: 12px; margin-bottom: 0; }
+@media (max-width: 480px) {
+  .desktop-lyrics-dialog { padding: 16px; }
+  .desktop-lyrics-dialog label { min-height: 44px; }
+  .desktop-lyrics-dialog fieldset { margin-top: 12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .desktop-lyrics-dialog[data-dialog-slide], .desktop-lyrics-dialog::backdrop { transition: none !important; }
+}
