@@ -44,16 +44,15 @@
             android:theme="@android:style/Theme.NoDisplay" />
         <activity
             android:name=".NetEaseActivity"
+            android:configChanges="keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize"
             android:exported="false"
-            android:process=":netease"
-            android:screenOrientation="portrait" />
+            android:process=":netease" />
         <activity
             android:name=".MainActivity"
             android:launchMode="singleTop"
             android:enableOnBackInvokedCallback="true"
             android:configChanges="keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize"
-            android:exported="true"
-            android:screenOrientation="portrait">
+            android:exported="true">
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />

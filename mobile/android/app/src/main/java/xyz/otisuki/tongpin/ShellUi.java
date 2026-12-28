@@ -1,7 +1,11 @@
 package xyz.otisuki.tongpin;
 
+import android.animation.ValueAnimator;
 import android.app.Activity;
+import android.content.pm.ActivityInfo;
 import android.content.res.ColorStateList;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
 import android.os.Build;
 import android.view.DisplayCutout;
@@ -17,6 +21,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -28,6 +33,17 @@ final class ShellUi {
 
     final FrameLayout browser;
     final Button action;
+
+    private static boolean isTablet(Activity activity) {
+        return activity.getResources().getConfiguration().smallestScreenWidthDp >= 600;
+    }
+
+    static void applyOrientation(Activity activity) {
+        // Use the shortest side so rotating a tablet never pins it to portrait.
+        if (!isTablet(activity)) {
+            activity.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+        }
+    }
 
     ShellUi(Activity activity, String label, String actionLabel) {
         LinearLayout root = new LinearLayout(activity);
@@ -89,6 +105,11 @@ final class ShellUi {
                 | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         }
         WindowManager.LayoutParams attributes = window.getAttributes();
+        // The player keeps its previous orientation for the first WebView
+        // frame. A second system rotation would spin that frame twice.
+        if (isTablet(activity) && ValueAnimator.areAnimatorsEnabled()) {
+            attributes.rotationAnimation = WindowManager.LayoutParams.ROTATION_ANIMATION_JUMPCUT;
+        }
         attributes.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
         window.setAttributes(attributes);
         window.setStatusBarColor(Color.TRANSPARENT);
@@ -103,13 +124,16 @@ final class ShellUi {
         FrameLayout surface = new FrameLayout(activity);
         surface.setBackgroundColor(ROOM_SURFACE);
         surface.setOnApplyWindowInsetsListener((view, insets) -> {
-            // Keep the dock in its original position even with navigation hidden.
-            // Only the keyboard changes the usable height of the WebView.
+            // A hidden tablet taskbar can still report its full expanded height.
+            // Keep stable side cutouts, but only reserve visible bars below the player.
             if (Build.VERSION.SDK_INT >= 30) {
                 android.graphics.Insets bars = insets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
                 int keyboard = insets.getInsets(WindowInsets.Type.ime()).bottom;
                 view.setPadding(bars.left, 0, bars.right, keyboard);
-                webInsets.changed(bars.top, keyboard == 0 ? bars.bottom : 0);
+                int bottom = isTablet(activity)
+                    ? insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()).bottom
+                    : bars.bottom;
+                webInsets.changed(bars.top, keyboard == 0 ? bottom : 0);
                 return WindowInsets.CONSUMED;
             }
             DisplayCutout cutout = insets.getDisplayCutout();
@@ -122,12 +146,52 @@ final class ShellUi {
                 keyboard ? bottom : 0);
             webInsets.changed(
                 Math.max(insets.getStableInsetTop(), cutout == null ? 0 : cutout.getSafeInsetTop()),
-                keyboard ? 0 : Math.max(insets.getStableInsetBottom(), cutout == null ? 0 : cutout.getSafeInsetBottom()));
+                keyboard ? 0 : Math.max(isTablet(activity) ? bottom : insets.getStableInsetBottom(),
+                    cutout == null ? 0 : cutout.getSafeInsetBottom()));
             return insets.consumeSystemWindowInsets().consumeDisplayCutout();
         });
         activity.setContentView(surface);
         hideMainNavigation(window);
         return surface;
+    }
+
+    // The first frame after a turn can still be the old WebView buffer clipped
+    // to the new surface. Keep it at its original physical coordinates until
+    // Chromium has actually submitted the counter-rotated component positions.
+    static void retainRotationFrame(Activity activity, WebView web, FrameLayout surface, int oldRotation) {
+        int turn = (oldRotation - activity.getWindowManager().getDefaultDisplay().getRotation() + 4) % 4;
+        int width = web.getWidth(), height = web.getHeight();
+        if ((turn != 1 && turn != 3) || width == 0 || height == 0
+                || !isTablet(activity)
+                || !ValueAnimator.areAnimatorsEnabled()) return;
+        // Limit the one-frame buffer to 8 MiB, including on high-density panels.
+        float scale = Math.min(1f, 1440f / Math.max(width, height));
+        Bitmap frame = Bitmap.createBitmap(Math.max(1, Math.round(width * scale)),
+            Math.max(1, Math.round(height * scale)), Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(frame);
+        canvas.scale(scale, scale);
+        web.draw(canvas);
+        ImageView cover = new ImageView(surface.getContext());
+        cover.setScaleType(ImageView.ScaleType.FIT_XY);
+        cover.setImageBitmap(frame);
+        cover.setRotation(turn == 1 ? 90 : -90);
+        cover.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        surface.addView(cover, new FrameLayout.LayoutParams(width, height, Gravity.CENTER));
+        Runnable release = () -> {
+            surface.removeView(cover);
+            cover.setImageDrawable(null);
+        };
+        cover.postDelayed(release, 450);
+        cover.postOnAnimation(() -> {
+            if (!web.isAttachedToWindow()) return;
+            web.postVisualStateCallback(0, new WebView.VisualStateCallback() {
+                @Override public void onComplete(long id) {
+                    if (!cover.isAttachedToWindow()) return;
+                    cover.removeCallbacks(release);
+                    cover.animate().alpha(0f).setDuration(95).withEndAction(release).start();
+                }
+            });
+        });
     }
 
     static void hideMainNavigation(Window window) {

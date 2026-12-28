@@ -1586,6 +1586,9 @@
     padding-inline-end: var(--ms-open-queue-width);
     transition: padding-inline-end var(--ms-queue-motion);
   }
+  .responsive-listening-ui:not(.compact-music-ui) .mobile-shell[data-queue-reflow] {
+    --ms-queue-motion: 0s;
+  }
   .responsive-listening-ui:not(.compact-music-ui) .mobile-shell[data-queue-open] {
     --ms-open-queue-width: var(--ms-queue-width);
   }

@@ -1,4 +1,5 @@
 import { syncAudioChoice } from './audio-choice.js';
+import { watchTabletRotation } from './tablet-motion.js';
 import { canUseLocalMusic } from './local-music.js';
 import { roomReactionEntry } from './room-reactions.js';
 import { RoomReadiness, readinessControl } from './room-readiness.js';
@@ -360,11 +361,13 @@ export class MobileShell {
     this.queueRailMedia = window.matchMedia('(min-width: 980px)');
     this.onResize = () => {
       if (this.queueRailOpen && !this.wideQueue) {
+        const offset = this.queueRail.querySelector('.ms-sheet-list')?.scrollTop;
         this.setQueueRail(false, false);
-        if (this.visible) this.openQueue();
+        if (this.visible) this.openQueue({ restoreOffset: offset ?? 0 });
       } else if (this.sheet?.open && !this.sheet.hasAttribute('data-player-queue') && (!this.visible || this.wideQueue)) {
+        const offset = this.sheet.querySelector('.ms-sheet-list')?.scrollTop;
         this.sheet.close();
-        if (this.wideQueue) this.openQueue();
+        if (this.wideQueue) this.openQueue({ restoreOffset: offset ?? 0 });
       }
     };
     this.media.addEventListener('change', this.onResize);
@@ -566,9 +569,11 @@ export class MobileShell {
       }
     });
     this.root.append(this.profileDialog);
+    this.stopRotation = watchTabletRotation(this.root);
   }
 
   destroy() {
+    this.stopRotation?.();
     cancelAnimationFrame(this.miniProgressFrame);
     this.localMusic?.destroy();
     this.readiness.clear();
@@ -1399,7 +1404,8 @@ export class MobileShell {
       this.libraryMode = 'overview';
     }
     if (this.libraryMode !== 'overview') {
-      const playlist = this.libraryMode === 'playlist' && playlists.find(p => `playlist:${p.id}` === state.view);
+      const playlist = this.libraryMode === 'playlist'
+        ? playlists.find(p => `playlist:${p.id}` === state.view) : null;
       if (this.libraryMode === 'playlist' && !playlist) this.libraryMode = 'overview';
       else return this.renderCollection(playlist);
     }
@@ -2011,9 +2017,17 @@ export class MobileShell {
     repeat.setAttribute('title', `切换为${REPEAT_LABELS[NEXT_REPEAT[mode]]}`);
   }
 
-  openQueue({ modal = false } = {}) {
+  openQueue({ modal = false, restoreOffset } = {}) {
+    // A breakpoint change moves an already open queue. Don't animate the entire
+    // page width again while Android is rotating the window.
+    const moving = restoreOffset !== undefined;
     if (this.wideQueue && !modal) {
+      if (moving) this.root.setAttribute('data-queue-reflow', '');
       this.setQueueRail(!this.queueRailOpen);
+      if (moving) {
+        this.queueRail.querySelector('.ms-sheet-list').scrollTop = restoreOffset;
+        requestAnimationFrame(() => requestAnimationFrame(() => this.root?.removeAttribute('data-queue-reflow')));
+      }
       return;
     }
     if (this.sheet.open) return;
@@ -2021,7 +2035,8 @@ export class MobileShell {
     this.roomSuggestions.update(this.state, true);
     this.renderQueue(this.sheet);
     this.readiness.paint(this.sheet);
-    openSlidingDialog(this.sheet, 'bottom');
+    openSlidingDialog(this.sheet, 'bottom', { immediate: moving });
+    if (moving) this.sheet.querySelector('.ms-sheet-list').scrollTop = restoreOffset;
     this.updateQueueToggle();
   }
 

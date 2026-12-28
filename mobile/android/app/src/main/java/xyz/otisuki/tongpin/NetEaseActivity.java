@@ -55,6 +55,7 @@ public final class NetEaseActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        ShellUi.applyOrientation(this);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         ShellUi ui = new ShellUi(this, "网易云音乐 · 官网", "返回同频");
         ui.action.setOnClickListener(view -> finish());

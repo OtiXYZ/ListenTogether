@@ -12,6 +12,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.net.Uri;
 import android.net.http.SslError;
@@ -88,6 +89,7 @@ public final class MainActivity extends Activity {
     private WebAssetUpdates.Bundle selectedWeb;
     private boolean checkingWebReadiness;
     private FrameLayout surface;
+    private int displayRotation;
     private LoadingPanel loading;
     private WebView web;
     private String pageReadiness;
@@ -144,6 +146,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        ShellUi.applyOrientation(this);
         if (state == null) receiveInvite(getIntent());
         else {
             pendingInvite = state.getString("pendingRoomInvite");
@@ -151,6 +154,7 @@ public final class MainActivity extends Activity {
         }
         updates = new AppUpdates(this, this::focusedForeground);
         surface = ShellUi.mainSurface(this, this::updateWebInsets);
+        displayRotation = getWindowManager().getDefaultDisplay().getRotation();
         loading = new LoadingPanel(this, this::startWebLoad);
         startupUpdates = new StartupUpdates(this, loading, mainThread, this::canPresentUpdates, this::openWebBundle, updates);
         surface.addView(loading, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -471,6 +475,19 @@ public final class MainActivity extends Activity {
 
     private PageLoad matchingLoad(WebView source, Uri uri) {
         return currentLoad(pageLoad) && pageLoad.view == source && pageLoad.location.equals(uri) ? pageLoad : null;
+    }
+
+    @Override public void onConfigurationChanged(Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        int rotation = getWindowManager().getDefaultDisplay().getRotation();
+        if (rotation != displayRotation && web != null && web.isAttachedToWindow()
+                && pageLoad != null && pageLoad.done && connectorPage()) {
+            ShellUi.retainRotationFrame(this, web, surface, displayRotation);
+        }
+        displayRotation = rotation;
+        // The Activity and WebView survive rotation. Request the new window's
+        // taskbar and cutout measurements without reloading the player.
+        surface.requestApplyInsets();
     }
 
     private void updateWebInsets(int top, int bottom) {

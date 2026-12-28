@@ -367,8 +367,9 @@
          <div class="lp-details">
            <div class="lp-track"><span class="lp-kicker">NOW PLAYING</span><h1 class="lp-title"></h1><div class="lp-track-meta"><p class="lp-artist"></p></div>
              <button class="lp-switch" type="button" data-lp="switch-view" aria-label="切换到歌词">
-@@ -229,6 +275,25 @@
+@@ -231,7 +277,26 @@
      this.wideWeb?.addEventListener('change', updateLayout);
+     this.tabletLandscape.addEventListener('change', updateLayout);
      document.addEventListener('visibilitychange', updateMotion);
      guardTransportPress(this.dialog, () => this.state);
 +    this.dialog.addEventListener('pointerup', event => {
