@@ -502,8 +502,10 @@ async function installAppExpiryHandler(client, player) {
   const noop = () => {};
   let timerDestroyed = false;
   let discoveryCleared = false;
+  let noticesStopped = false;
   const context = vm.createContext({ window: target,
     repairTask: { panel: { closest: () => null }, job: { dispose: noop } }, renderRepairProgress: noop,
+    siteNotices: { stop: () => { noticesStopped = true; } },
     returningToLogin: false, cancelSearch: noop, rememberRoomInvite: noop,
     desktopWidget: { close: noop }, duoSpace: { reset: noop }, localMusic: null,
     desktopLyrics: { stop: noop }, listeningReportsPanel: { close: noop }, updateReactions: noop,
@@ -518,7 +520,7 @@ async function installAppExpiryHandler(client, player) {
     readSession: async () => ({}), renderLogin: noop, renderBrowserConnectionError: noop });
   vm.runInContext(`${cleanup}\n${teardown}\n${listener}`, context);
   return { dispatch: event => target.dispatchEvent(event), context, timerDestroyed: () => timerDestroyed,
-    discoveryCleared: () => discoveryCleared };
+    discoveryCleared: () => discoveryCleared, noticesStopped: () => noticesStopped };
 }
 
 test('explicit SSE and HTTP authentication failures invoke app teardown and stop native audio', async t => {
@@ -546,6 +548,8 @@ test('explicit SSE and HTTP authentication failures invoke app teardown and stop
       assert.equal(f.client.getState().connected, false);
       assert.equal(f.sources[0].closed, true);
       assert.equal(app.context.repairTask, null);
+      assert.equal(app.noticesStopped(), true);
+      assert.equal(app.context.siteNotices, null);
       assert.equal(app.context.store, null);
       assert.equal(app.context.audio, null);
       assert.equal(app.timerDestroyed(), true);

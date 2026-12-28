@@ -184,6 +184,11 @@ export async function staticResponse(pathname, request, response, publicRoot, ho
     status = 206;
     response.setHeader('content-range', `bytes ${start}-${end}/${details.size}`);
   }
+  if (file === join(root,'admin.html')) {
+    response.setHeader('Content-Security-Policy', "frame-ancestors 'none'; connect-src 'self'");
+    response.setHeader('X-Frame-Options','DENY');
+    response.setHeader('Referrer-Policy','no-referrer');
+  }
   response.writeHead(status, {
     'content-type': TYPES[extname(file).toLowerCase()] || 'application/octet-stream',
     'content-length': details.size === 0 ? 0 : end - start + 1,

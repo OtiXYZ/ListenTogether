@@ -22,6 +22,7 @@ export const TONGPIN_VERSION = '2.2.0';
 export const ANDROID_DOWNLOAD_URL = 'https://music-direct.otisuki.xyz/music/downloads/Tongpin-Android-latest.apk';
 
 const GLYPHS = {
+  siteBell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9Zm-8 12a2.3 2.3 0 0 0 4 0"/>',
   home: '<path d="m3 10 9-7 9 7v10h-6v-6H9v6H3z"/>',
   room: '<path d="M4 11a8 8 0 0 1 16 0v6a3 3 0 0 1-3 3h-1v-8h4M4 12h4v8H7a3 3 0 0 1-3-3z"/>',
   music: '<path d="M9 18V5l12-2v13M9 9l12-2"/><ellipse cx="6" cy="18" rx="3" ry="3"/><ellipse cx="18" cy="16" rx="3" ry="3"/>',
@@ -1664,6 +1665,7 @@ export class MobileShell {
         </div>
         <div class="ms-profile-options">
           <button type="button" data-ms-action="listening-reports" aria-haspopup="dialog"><span class="ms-option-icon">${icon('chart')}</span><span>听歌报告</span>${icon('arrow')}</button>
+          ${profileOption('site-notices', '同频公告', 'siteBell')}
           <button type="button" data-ms-action="personal-settings" aria-haspopup="dialog"><span class="ms-option-icon">${icon('settings')}</span><span>设置</span>${icon('arrow')}</button>
           ${this.inRoom ? profileOption('settings', '房间设置', 'settings') : ''}
           <button type="button" data-ms-action="bug-feedback" aria-labelledby="ms-feedback-label" aria-describedby="ms-feedback-hint"><span class="ms-option-icon">${icon('feedback')}</span><span id="ms-feedback-label">Bug 反馈</span><small id="ms-feedback-hint">发送播放情况</small></button>
@@ -2337,6 +2339,7 @@ export class MobileShell {
       this.root.querySelector('[data-ms-action="bug-feedback"]')?.focus();
       return;
     }
+    if (action === 'site-notices') { this.callbacks.onSiteNotices?.(); return; }
     if (action === 'update-report') { this.callbacks.onUpdateReport?.(); return; }
     if (action === 'check-update') { this.callbacks.onCheckUpdate?.(); return; }
     if (action === 'app-downloads') { this.callbacks.onAppDownloads?.(); return; }

@@ -149,3 +149,37 @@ export const roomRecapTracks = sqliteTable("room_recap_tracks", {
   startedAt: integer("started_at").notNull(),
   trackJson: text("track_json").notNull(),
 }, table => [primaryKey({ columns: [table.roomId, table.sequence] })]);
+
+export const siteNotices = sqliteTable("site_notices", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  requestId: text("request_id").notNull().unique(),
+  title: text("title").notNull(),
+  content: text("content").notNull(),
+  category: text("category").notNull(),
+  publishedAt: integer("published_at").notNull(),
+  expiresAt: integer("expires_at"),
+  withdrawnAt: integer("withdrawn_at"),
+}, table => [index("site_notices_live").on(table.withdrawnAt,table.id)]);
+
+export const noticeReceipts = sqliteTable("notice_receipts", {
+  noticeId: integer("notice_id").notNull().references(() => siteNotices.id),
+  username: text("username").notNull(),
+  deliveredAt: integer("delivered_at").notNull(),
+  readAt: integer("read_at"),
+  confirmedAt: integer("confirmed_at"),
+}, table => [
+  primaryKey({ columns: [table.noticeId, table.username] }),
+  index("notice_receipts_user").on(table.username),
+]);
+
+export const panelOperator = sqliteTable("panel_operator", {
+  id: integer("id").primaryKey().notNull(),
+  name: text("name"),
+  verifier: text("verifier"),
+  setupHash: text("setup_hash"),
+  setupUntil: integer("setup_until"),
+}, t => [
+  check("single_panel_operator",sql`${t.id}=1`),
+  check("panel_operator_state",sql`(${t.name} is not null and ${t.verifier} is not null and ${t.setupHash} is null and ${t.setupUntil} is null)
+      or (${t.name} is null and ${t.verifier} is null and ${t.setupHash} is not null and ${t.setupUntil} is not null)`),
+]);
