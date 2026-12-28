@@ -61,7 +61,7 @@ const library = page.locator('.ms-library-page');
 const playlist = library.getByRole('button', { name: /含 45 首的验收歌单/ }).first();
 const rows = page.locator('#ms-collection-results .ms-track');
 const last = rows.last();
-const trigger = last.locator('tongpin-glass-menu button:visible, .tg-menu-fallback button[popovertarget]:visible').first();
+const trigger = last.locator('.tg-menu-fallback button[popovertarget]:visible').first();
 const popup = page.locator('.tg-menu-items[data-menu-open]:visible, .tg-track-menu-popup:visible');
 async function restored() {
   await popup.waitFor({ state: 'hidden' });
@@ -71,13 +71,11 @@ async function restored() {
 
 try {
   await page.locator('body.session-active').waitFor();
-  for (let i = 1; i <= +rounds; i++) for (const theme of ['classic', 'glass']) {
+  for (let i = 1; i <= +rounds; i++) for (const theme of ['classic', 'night']) {
     const run = { theme, round: i };
     result.runs.push(run);
     const tag = i + '-' + theme;
-    await page.evaluate(async material => (await import('./theme.js')).setAppearance(material), theme);
-    await page.waitForFunction(material => document.documentElement.hasAttribute('data-tongpin-glass') ===
-      (material === 'glass'), theme);
+    await page.evaluate(async material => (await import('./theme.js')).setTheme(material === 'night' ? 'night' : 'blue'), theme);
     if (!await library.isVisible()) await tap(page.locator('.ms-tabs [data-ms-tab=library]'));
     await library.waitFor();
     if (!await playlist.count()) {
@@ -100,7 +98,7 @@ try {
     await tap(trigger);
     await popup.waitFor();
     await page.waitForTimeout(350);
-    run.glass = await popup.evaluate(el => el.classList.contains('tg-track-menu-popup'));
+    run.nativeMenu = await popup.evaluate(el => el.classList.contains('tg-menu-items'));
     run.items = await popup.evaluate(el => [...el.querySelectorAll('button,[role=menuitem]')].map(item => {
       const svg = item.querySelector('svg')?.getBoundingClientRect();
       return {
@@ -132,7 +130,7 @@ try {
     run.afterBack = await restored();
     await capture(tag + '-back');
     await save();
-    assert.equal(run.glass, theme === 'glass');
+    assert.ok(run.nativeMenu);
     assert.ok(run.afterBack, 'One Back must leave the playlist open with focus in row 45');
     assert.ok(run.items.length === (run.current ? 3 : 4) && run.items.every(item => item.icon && item.named && item.height >= 43.8));
     await tap(trigger);

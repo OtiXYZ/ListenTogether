@@ -1,6 +1,6 @@
 // Isolated, signed-in QA emulator on the Home tab. Use serve-android-continuity.mjs
 // and verify-android-session.mjs first. No changes to device Wi-Fi or system volume.
-// node scripts/verify-android-background.mjs <file.json> emulator-NNNN <mode> [glass|classic]
+// node scripts/verify-android-background.mjs <file.json> emulator-NNNN <mode> [night|classic]
 // Use 90 s songs except for natural (18 s). Each run picks a fresh result.
 // TONGPIN_QA_TRACE=1 also records bounded, sanitized diagnostics including drift corrections.
 // Optional TONGPIN_QA_FOREGROUND_SECONDS=35 observes later heartbeat clock samples. Use 180 s songs.
@@ -19,7 +19,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 
-const [file, serial, mode = 'cycle', material = 'glass'] = process.argv.slice(2);
+const [file, serial, mode = 'cycle', material = 'night'] = process.argv.slice(2);
 const drain = process.env.TONGPIN_QA_DRAIN;
 if (drain) assert.ok(mode === 'double' && ['open', 'hung'].includes(drain) && process.env.TONGPIN_QA_TRACE === '1');
 const repeatStart = process.env.TONGPIN_QA_REPEAT_START === '1';
@@ -30,7 +30,7 @@ const modes = { cycle: [2100, 7300, 2100, 7300, 2100, 7300], double: [29800, 298
   'pause-early': [7300], 'pause-late': [7300], key: [40500], open: [40500], natural: [] };
 assert.ok(file && Object.hasOwn(modes, mode));
 assert.match(serial, /^emulator-\d+$/);
-assert.ok(['glass', 'classic'].includes(material));
+assert.ok(['night', 'classic'].includes(material));
 const app = 'xyz.otisuki.tongpin.weakqa';
 const shell = (...args) => execFileSync('adb', ['-s', serial, 'shell', ...args], { encoding: 'utf8' }).trim();
 const key = n => shell('input', 'keyevent', String(n));
@@ -125,8 +125,7 @@ async function tap(locator) {
 
 async function chooseSong() {
   await page.locator('body.session-active').waitFor();
-  await page.evaluate(async mode => (await import('./theme.js')).setAppearance(mode), material);
-  await page.waitForFunction(mode => document.documentElement.hasAttribute('data-tongpin-glass') === (mode === 'glass'), material);
+  await page.evaluate(async mode => (await import('./theme.js')).setTheme(mode === 'night' ? 'night' : 'blue'), material);
   await wait(1000);
   await page.locator('.ms-tabs [data-ms-tab=home]').click();
   const take = page.locator('.ms-home-page .listening-continue');

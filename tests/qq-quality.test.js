@@ -358,3 +358,20 @@ test('QQ preserves only explicit valid source lifetimes and conservatively caps 
     assert.ok(result.expiresAt >= before + expectedMs && result.expiresAt <= Date.now() + expectedMs);
   }
 });
+
+test('member Hi-Res requires the same exact signed file and explicit clearance as ordinary FLAC', async () => {
+  const member = 'uin=123; qqmusic_key=fixture';
+  for (const [cookie, row, expected] of [
+    [member, {}, 'full'], [undefined, {}, 'unknown'], [member, { pneed: 1 }, 'unknown'],
+    [member, { pneedbuy: undefined }, 'unknown'], [member, { is_preview: 1 }, 'preview'],
+    [member, { purl: `RS01${mediaMid}.flac` }, 'unknown'],
+  ]) {
+    const f = fixture({
+      file: { size_hires: 25000000, hires_sample: 96000, hires_bitdepth: 24, size_flac: 0 },
+      pay: { pay_play: 1, pay_month: 1, pay_status: 0 }, issue: () => row,
+    });
+    const result = await resolveTrack(track, { cookie, quality: 'hires', allowLossyFallback: false, fetchImpl: f.fetchImpl });
+    assert.equal(result.kind, expected);
+    assert.equal(result.quality.level, 'hires');
+  }
+});

@@ -1,0 +1,12 @@
+const { readFileSync, writeFileSync } = require('node:fs');
+const { join } = require('node:path');
+const { siteURL } = require('./policy.cjs');
+const source = join(__dirname,'..','public');
+const official=readFileSync(join(source,'room-invite.js'),'utf8').match(/^const musicRoot = '(https:\/\/[^']+\/)'/m);
+const target = process.argv[2] || official?.[1];
+const site = target === '--standalone' ? null : siteURL(target);
+const recovery=readFileSync(join(source,'music.html'),'utf8').match(/<script id="entry-recovery">([\s\S]*?)<\/script>/);
+if (!recovery) throw Error('Missing player bootstrap');
+const bootstrap=require('node:crypto').createHash('sha256').update(recovery[1]).digest('base64');
+writeFileSync(join(__dirname,'site.json'), JSON.stringify({site:site?.href ?? null, bootstrap}));
+console.log('同频桌面端服务配置就绪');

@@ -1,6 +1,7 @@
 package xyz.otisuki.tongpin;
 
 import android.annotation.SuppressLint;
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
@@ -26,6 +27,7 @@ import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
+import android.webkit.PermissionRequest;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.SslErrorHandler;
 import android.webkit.ValueCallback;
@@ -67,6 +69,10 @@ public final class MainActivity extends Activity {
     private static final int GRANT_RESULT = 1;
     private static final int LOGIN_RESULT = 2;
     private static final int FILE_PICKER_RESULT = 3;
+    private static final int RECOGNITION_MIC = 18;
+    private PermissionRequest microphone;
+    private boolean microphonePrompt;
+    private boolean grantedBeforeResume;
     private static final String IMAGE_MIME = "image/*";
     private static final String AUDIO_MIME = "audio/*";
     // WebView batches cookie writes. A newly signed-in process can die before
@@ -227,6 +233,25 @@ public final class MainActivity extends Activity {
         }
         loading.bringToFront();
         web.setWebChromeClient(new WebChromeClient() {
+            @Override public void onPermissionRequest(PermissionRequest request) {
+                String[] resources = request.getResources();
+                if (web == null || web.getWebChromeClient() != this || microphone != null || microphonePrompt
+                        || !resumed || !connectorPage() || !TrustedWebClient.httpsHost(request.getOrigin(), SITE_HOST)
+                        || resources.length != 1 || !PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resources[0])) {
+                    request.deny();
+                    return;
+                }
+                microphone = request;
+                checkRecognitionConsent(request);
+            }
+
+            @Override public void onPermissionRequestCanceled(PermissionRequest request) {
+                if (microphone == request) {
+                    microphone = null;
+                    grantedBeforeResume = false;
+                }
+            }
+
             @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
                                                       FileChooserParams params) {
                 String[] acceptedTypes = params.getAcceptTypes();
@@ -276,6 +301,7 @@ public final class MainActivity extends Activity {
 
             @Override public void onPageStarted(WebView view, String url, Bitmap favicon) {
                 if (view != web) return;
+                denyMicrophone();
                 clearPending();
                 completeFilePicker(null);
                 clearMedia();
@@ -764,6 +790,10 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        if (grantedBeforeResume && microphone != null) {
+            grantedBeforeResume = false;
+            checkRecognitionConsent(microphone);
+        }
         startupUpdates.check(false);
         if (roomMedia != null) roomMedia.refreshForeground();
         probePage(pageLoad);
@@ -785,6 +815,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onStop() {
         super.onStop();
+        denyMicrophone();
         if (pending != null && pending != grantInFlight) complete(pending, null, "CANCELLED");
     }
 
@@ -805,7 +836,44 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private void checkRecognitionConsent(PermissionRequest request) {
+        web.evaluateJavascript("!!document.querySelector('dialog.song-recognition[open][data-waiting-for-mic=true]') && !document.hidden", active -> {
+            if (request != microphone) return;
+            if (!"true".equals(active) || !resumed || !connectorPage()) {
+                denyMicrophone();
+            } else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                microphone = null;
+                request.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+            } else {
+                microphonePrompt = true;
+                requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, RECOGNITION_MIC);
+            }
+        });
+    }
+
+    @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(code, permissions, results);
+        if (code != RECOGNITION_MIC) return;
+        microphonePrompt = false;
+        if (microphone == null) return;
+        if (results.length != 1 || results[0] != PackageManager.PERMISSION_GRANTED || web == null) {
+            denyMicrophone();
+            return;
+        }
+        // PermissionActivity can return just before our next onResume.
+        if (resumed) checkRecognitionConsent(microphone);
+        else grantedBeforeResume = true;
+    }
+
+    private void denyMicrophone() {
+        grantedBeforeResume = false;
+        PermissionRequest pendingMic = microphone;
+        microphone = null;
+        if (pendingMic != null) pendingMic.deny();
+    }
+
     private void destroyBrowser() {
+        denyMicrophone();
         clearPending();
         completeFilePicker(null);
         clearMedia();

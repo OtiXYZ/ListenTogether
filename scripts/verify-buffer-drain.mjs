@@ -126,7 +126,7 @@ async function one(round, theme, policy) {
     } });
   try {
     for (const guest of [false, true]) {
-      const page = await site.open(browser, guest ? '续播乙' : '续播甲', guest ? theme : theme === 'glass' ? 'classic' : 'glass',
+      const page = await site.open(browser, guest ? '续播乙' : '续播甲', guest ? theme : theme === 'night' ? 'classic' : 'night',
         { hasTouch: true, extraHTTPHeaders: { 'x-qa-source': guest ? 'guest' : 'host' } });
       pages.push(page);
       page.on('pageerror', e => r.errors.push(e.name));
@@ -190,7 +190,7 @@ async function one(round, theme, policy) {
 }
 try {
   for (let n = 1; n <= +rounds; ++n) {
-    for (const [theme, policy] of [['glass', 'hung'], ['classic', 'open'], ['classic', 'hung'], ['glass', 'open']]) {
+    for (const [theme, policy] of [['night', 'hung'], ['classic', 'open'], ['classic', 'hung'], ['night', 'open']]) {
       await one(n, theme, policy);
     }
   }

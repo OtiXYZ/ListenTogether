@@ -133,7 +133,7 @@ async function run(width, material) {
 
 try {
   for (const width of [320, 390, 1200]) {
-    for (const material of ['glass', 'classic']) await run(width, material);
+    for (const material of ['night', 'classic']) await run(width, material);
   }
 } finally { await browser.close(); }
 if (results.some(r => !r.passed)) process.exitCode = 1;

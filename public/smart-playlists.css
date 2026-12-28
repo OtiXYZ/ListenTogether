@@ -1,0 +1,98 @@
+.mobile-shell .smart-playlists-entry {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 48px;
+  padding: 0 14px;
+  margin: 0 0 16px;
+  color: var(--theme-accent);
+  background: var(--theme-tint);
+  border: 1px solid var(--theme-line);
+  border-radius: 12px;
+  font-size: 14px;
+}
+.smart-playlists-entry span { margin-left: auto; color: var(--theme-muted); font-size: 12px; }
+.smart-playlists-entry svg { width: 17px; height: 17px; }
+.smart-playlists { font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
+.smart-playlists :is(.smart-row, .smart-templates, .smart-condition, li, .smart-check) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0;
+}
+.smart-playlists .smart-templates { flex-wrap: wrap; gap: 6px; margin: 15px 0; }
+.smart-playlists label { display: grid; gap: 5px; color: var(--theme-muted); font-size: 12px; }
+.smart-playlists :is(input:not([type=checkbox]), select) {
+  min-width: 0;
+  width: 100%;
+  height: 42px;
+  background: var(--theme-panel);
+  color: var(--theme-ink);
+  border: 1px solid var(--theme-border);
+  border-radius: 8px;
+  font: inherit;
+  font-size: 13px;
+  padding-inline: 10px;
+  text-overflow: ellipsis;
+}
+@media not (forced-colors: active) {
+  .smart-playlists select.text-input {
+    -webkit-appearance: none;
+    appearance: none;
+    padding-right: 32px;
+    background-image:
+      linear-gradient(45deg, transparent 38%, var(--theme-muted) 39% 61%, transparent 62%),
+      linear-gradient(-45deg, transparent 38%, var(--theme-muted) 39% 61%, transparent 62%);
+    background-size: 6px 6px;
+    background-repeat: no-repeat;
+    background-position: right 17px center, right 12px center;
+  }
+}
+.smart-playlists select:focus-visible { outline: 2px solid var(--theme-accent); outline-offset: 1px; }
+.smart-playlists :is(.smart-row, .smart-condition) > :is(label, select, button.primary, tongpin-glass-field), .smart-playlists li div {
+  min-width: 0;
+  flex: 1;
+}
+.smart-playlists .smart-row { justify-content: space-between; align-items: end; }
+.smart-playlists button:not(.primary) {
+  flex-shrink: 0;
+  min-height: 42px;
+  padding: 0 13px;
+  color: var(--theme-accent);
+  border: 1px solid var(--theme-line);
+  border-radius: 8px;
+  background: var(--theme-soft);
+  font-size: 13px;
+  font-weight: 550;
+}
+.smart-playlists .smart-templates button { min-height: 36px; padding: 0 12px; border-radius: 18px; }
+.smart-playlists button:not(.primary):hover { background: var(--theme-tint); }
+.smart-playlists button[data-smart=remove] { padding: 0; width: 42px; font-size: 19px; }
+.smart-playlists .smart-check { min-height: 36px; font-size: 13px; }
+.smart-playlists .smart-check input { width: 18px; height: 18px; accent-color: var(--theme-accent); }
+.smart-playlists small { display: block; color: var(--theme-muted); line-height: 1.65; font-size: 12px; }
+.smart-playlists .smart-preview { border-top: 1px solid var(--theme-line); padding-top: 9px; margin-top: 14px; }
+.smart-playlists ol { padding: 0; margin: 12px 0 0; }
+.smart-playlists li { padding-block: 9px; margin: 0; border-bottom: 1px solid var(--theme-line); }
+.smart-playlists [role=alert]:not(:empty) { margin: 12px 0; color: var(--theme-warning-ink); }
+.smart-playlists [hidden] { display: none !important; }
+.smart-playlists .smart-confirm { padding-block: 16px; }
+.smart-playlists .smart-condition span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+@media (max-width: 480px) {
+  .smart-playlists.dialog-body { padding-inline: 16px; }
+  .smart-playlists :is(.smart-row, .smart-condition) { gap: 6px; }
+  .smart-playlists :is(input:not([type=checkbox]), select) { padding-inline-start: 7px; }
+  .smart-playlists button:not(.primary) { padding-inline: 8px; min-height: 44px; }
+  .smart-playlists .smart-condition > :is(select, tongpin-glass-field) { flex-grow: 1.2; }
+}
+
+@media (max-width: 360px) {
+  .smart-playlists .smart-condition {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .smart-playlists .smart-condition > :is(select, tongpin-glass-field) { grid-column: 1 / -1; }
+  .smart-playlists .smart-row label:has([name=sort]) { flex-grow: 1.65; }
+  .smart-playlists .smart-row label:has([name=limit]) { font-size: 11px; }
+}

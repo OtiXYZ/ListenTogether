@@ -14,7 +14,7 @@ const shot = (page, name) => page.screenshot({ path: join(output, name + '.png')
 const sizes = [[412, 915, 50, 48], [320, 568, 20, 16], [320, 320, 20, 0], [390, 422, 47, 0],
   [520, 780, 0, 0], [540, 812, 0, 0], [541, 812, 0, 0], [650, 812, 0, 0], [651, 812, 0, 0], [667, 320, 0, 20]];
 try {
-  for (const material of ['classic', 'glass']) {
+  for (const material of ['classic', 'night']) {
     const page = await site.open(browser, '窄屏搜索' + report.cases.length, material,
       { viewport: { width: 412, height: 915 }, hasTouch: true });
     page.on('pageerror', e => report.errors.push(e.name));

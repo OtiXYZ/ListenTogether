@@ -4,7 +4,7 @@ const pageSize = 60;
 const escape = value => String(value ?? '').replace(/[&<>"']/g, character => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 }[character]));
-const platformName = { qq: 'QQ 音乐', netease: '网易云', kugou: '酷狗音乐', bodian: '波点音乐', bilibili: 'B 站', apple: 'Apple Music' };
+const platformName = { qq: 'QQ 音乐', netease: '网易云', kugou: '酷狗音乐', bodian: '波点音乐', bilibili: 'B 站' };
 
 export function playlistOrganizerMarkup(destinations, hasDuplicates) {
   return `<form class="dialog-body playlist-organizer" id="playlist-organizer">

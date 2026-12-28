@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { TONGPIN_VERSION } from '../public/mobile-shell.js';
 import { createArchive } from './package-archive.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -25,7 +26,11 @@ const inventory = [];
 const sensitive = value => value.split('/').some(part => part.startsWith('.') || /^(?:node_modules|credentials?|secrets?|music-accounts)$/i.test(part))
   || /\.(?:env|sqlite(?:-wal|-shm)?|db|pem|key|enc|log|map)$/i.test(value);
 const publicExtensions = new Set(['.html', '.js', '.css', '.svg', '.png', '.jpg', '.jpeg', '.webp', '.ico', '.woff', '.woff2', '.json', '.txt', '.wasm', '.apk']);
-const publicArchives = new Set(['public/netease-browser-bridge.zip', 'public/listentogether-source.tar.gz']);
+const publicArchives = new Set([
+  'public/netease-browser-bridge.zip', 'public/listentogether-source.tar.gz',
+  `public/app-downloads/Tongpin-${TONGPIN_VERSION}-Mac-arm64.dmg`,
+  `public/app-downloads/Tongpin-${TONGPIN_VERSION}-Windows-x64.exe`,
+]);
 const webEntry = 'public/music.html';
 const iosWebRelease = 'public/ios-web-release.json';
 const stage = await mkdtemp(join(tmpdir(), 'listentogether-package-'));
@@ -245,7 +250,6 @@ async function serverModule(path) {
 try {
   await mkdir(packageRoot, { mode: 0o755 });
   await import('./build-folia.mjs');
-  await import('./build-liquid-glass.mjs');
   const { catalogSupportFiles, bodianNotices } = await import('./package-source.mjs');
   const frontend = await browserBundle();
   await publicFiles();

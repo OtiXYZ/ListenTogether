@@ -107,7 +107,7 @@ async function run(theme, scope, control) {
   }
 }
 try {
-  for (const theme of ['classic', 'glass']) {
+  for (const theme of ['classic', 'night']) {
     for (const control of ['mini', 'player']) await run(theme, 'solo', control);
     for (const control of ['vote', 'mini', 'player', 'mini-pause', 'player-pause']) await run(theme, 'room', control);
   }

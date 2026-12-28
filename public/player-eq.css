@@ -1,0 +1,86 @@
+#info-dialog:has(.player-eq) { width: min(510px, calc(100vw - 24px)); }
+#info-dialog:has(.player-eq) .dialog-header { padding-bottom: 8px; }
+.player-eq {
+  display: grid;
+  gap: 14px;
+  font-variant-numeric: tabular-nums;
+  color: var(--theme-ink);
+}
+.player-eq .ms-settings-switch { min-height: 44px; border: 0; font-weight: 600; }
+.player-eq-presets {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 3px;
+  padding: 3px;
+  border-radius: 12px;
+  background: var(--theme-soft);
+}
+.player-eq-presets button {
+  padding: 0;
+  min-height: 38px;
+  font-size: 12px;
+  border-radius: 9px;
+}
+.player-eq-presets button[aria-pressed=true] {
+  background: var(--theme-accent);
+  color: var(--theme-on-accent);
+  font-weight: 600;
+}
+.player-eq-pre {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) 56px;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+}
+.player-eq-pre .player-eq-db { text-align: right; font-size: 12px; }
+.player-eq input[type=range] {
+  width: 100%;
+  min-width: 0;
+  height: 40px;
+  margin: 0;
+  accent-color: var(--theme-accent);
+  cursor: pointer;
+}
+.player-eq-bank {
+  display: grid;
+  grid-template-columns: repeat(10, minmax(0, 1fr));
+  border-block: 1px solid var(--theme-line);
+  padding-block: 14px;
+  background: linear-gradient(var(--theme-line),var(--theme-line)) center / 100% 1px no-repeat;
+}
+.player-eq-bank label {
+  display: grid;
+  justify-items: center;
+  grid-template-rows: 18px auto 18px;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+}
+.player-eq-bank label > span:first-child { font-weight: 600; }
+.player-eq-bank input[type=range] {
+  max-width: 40px;
+  touch-action: none;
+}
+.player-eq-bank .player-eq-db { color: var(--theme-accent); font-size: 11px; }
+.player-eq-legend, .player-eq-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.player-eq-legend { font-size: 11px; color: var(--theme-muted); }
+.player-eq .player-eq-status {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--theme-muted);
+}
+.player-eq-actions .primary { flex: 1; }
+@media (max-width: 365px) {
+  .player-eq-bank {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    row-gap: 14px;
+    background: none;
+  }
+}

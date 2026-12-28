@@ -32,6 +32,26 @@ function fixture(t, search = async () => result()) {
   return { request, login, add, calls, env, sqlite, persistent, waitCalls: count => calls.length >= count ? Promise.resolve() : new Promise(resolve => callWaiters.push({ count, resolve })), advance: delta => { now += delta; }, restart: () => { handle = makeHandler(); } };
 }
 
+test('search passes only bounded numeric release years and track positions', async t => {
+  const f = fixture(t, async () => result([
+    {...track('101'),releaseYear:2024,trackNumber:7},
+    {...track('102'),releaseYear:'2025',trackNumber:-1},
+  ]));
+  const cookie = await f.login();
+  const { data } = await f.request('/api/search?q=test', { cookie });
+  assert.deepEqual(data.tracks.map(t => [t.releaseYear,t.trackNumber]), [[2024,7],[undefined,undefined]]);
+});
+
+test('retired sources cannot issue tokens, run platform searches or enter mixed results', async t => {
+  const f = fixture(t, async () => result([track('42', 'apple'), track('901')]));
+  const cookie = await f.login();
+  assert.equal((await f.request('/api/apple-music/token', { cookie })).status, 404);
+  assert.equal((await f.request('/api/search?q=test&platform=apple', { cookie })).status, 400);
+  assert.equal(f.calls.length, 0);
+  const { data } = await f.request('/api/search?q=test', { cookie });
+  assert.deepEqual(data.tracks.map(row => row.id), ['netease:901']);
+});
+
 test('song search is authenticated, validates bounded unambiguous parameters, and never forwards cookies', async t => {
   const f = fixture(t);
   assert.equal((await f.request('/api/search?q=test')).status, 401);

@@ -1,4 +1,109 @@
+@import './room-reactions.css';
 /* Shared listening pages with phone and desktop navigation. */
+.app-downloads { padding-bottom: calc(16px + env(safe-area-inset-bottom)); }
+.app-download-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 16px 0; }
+.app-download-row + .app-download-row { border-top: 1px solid var(--theme-line); }
+.app-download-row strong { font-size: 16px; font-weight: 600; }
+.app-download-row small { display: block; margin-top: 4px; color: var(--theme-muted); font-size: 12px; }
+.app-download-row .button { flex: none; min-height: 44px; min-width: 112px; padding-inline: 12px; text-decoration: none; }
+.app-downloads .form-hint { overflow-wrap: anywhere; user-select: text; }
+
+#info-dialog[open]:has(.playback-info) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+#info-dialog[data-dialog-slide="up"]:has(.playback-info):not(.dialog-slide-visible) { opacity: 0; }
+#info-dialog[data-dialog-slide="up"].dialog-slide-visible:has(.playback-info) {
+  transition-property: transform, opacity;
+}
+#info-dialog:has(.playback-info) .dialog-header { flex: none; padding-block: 18px 12px; }
+#info-dialog:has(.playback-info) .icon-button { width: 44px; height: 44px; }
+#info-dialog .playback-info {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-bottom: 0;
+  outline: none;
+  font-size: 15px;
+  line-height: 1.7;
+}
+.playback-info p { margin: 0; font-size: inherit; line-height: inherit; text-wrap: balance; }
+.playback-info .info-list {
+  display: grid;
+  gap: 12px;
+  list-style: none;
+  padding: 18px 0;
+  margin: 18px 0 14px;
+  border-block: 1px solid var(--theme-line);
+}
+.playback-info li { display: flex; align-items: flex-start; gap: 10px; line-height: 1.55; }
+.playback-info li .icon { flex: none; width: 18px; height: 18px; margin-top: 3px; color: var(--theme-accent); }
+.playback-info .playback-info-note { font-size: 13px; line-height: 1.6; }
+.playback-info-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  padding: 22px 27px 26px;
+}
+.playback-info-actions .button { font-size: 15px; min-height: 46px; padding-inline: 8px; }
+.compact-music-ui .playback-info-actions { padding: 18px 24px 24px; }
+@media (max-height: 600px) {
+  body.session-active.compact-music-ui #info-dialog:has(.playback-info) .dialog-header { padding-block: 8px; }
+  .compact-music-ui .playback-info-actions { padding-block: 12px; }
+}
+
+.contact-row { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--theme-line); }
+.contact-row label { flex: 1; min-width: 0; font-size: 12px; color: var(--theme-muted); }
+.contact-row input { display: block; width: 100%; margin-top: 3px; padding: 0; border: 0; background: transparent; color: var(--theme-ink); font: inherit; font-size: 18px; font-weight: 600; line-height: 1.4; font-variant-numeric: tabular-nums; user-select: text; }
+.contact-row .button { flex-shrink: 0; min-height: 40px; }
+.contact-qr { display: block; width: min(100%, 296px, 42dvh); padding: 0; margin: 20px auto 12px; border-radius: 16px; overflow: hidden; cursor: zoom-in; }
+.contact-qr img { display: block; width: 100%; height: auto; }
+/* Center the code on the original QQ card, keeping a clear margin for scanning. */
+.contact-qr[aria-expanded="false"] img { aspect-ratio: 1; object-fit: cover; object-position: center 54%; transform: scale(1.28); }
+.contact-qr[aria-expanded="true"] { width: min(100%, 360px); cursor: zoom-out; }
+.contact-tip { text-align: center; font-size: 12px; color: var(--theme-muted); line-height: 1.6; }
+
+.ms-settings-switch.room-readiness {
+  width: 100%; flex: none; min-height: 58px; gap: 10px; text-align: start;
+  padding: 10px 13px; margin: 0 0 6px; border: 0; border-radius: 12px;
+  color: var(--theme-ink); background: var(--theme-line); font-size: 13px; font-weight: 550;
+}
+:is(.ms-sheet, .ms-queue-rail) > .room-readiness {
+  margin: 0 var(--tg-queue-gutter, 20px) 10px;
+  width: calc(100% - 2 * var(--tg-queue-gutter, 20px));
+}
+.room-readiness .room-readiness-symbol { display: flex; color: var(--theme-accent); }
+.room-readiness .room-readiness-symbol .ms-icon { width: 19px; height: 19px; }
+.room-readiness small { display: block; margin-top: 3px; color: var(--theme-muted); font-size: 11px; font-weight: 400; line-height: 1.5; }
+.room-readiness .ms-switch-track { margin-inline-start: auto; }
+.room-readiness[aria-checked="true"] .ms-switch-track { background: var(--theme-accent); border-color: var(--theme-accent); }
+.room-readiness[aria-checked="true"] .ms-switch-track::before { margin-inline-start: auto; background: var(--theme-on-accent); }
+.ms-track-copy > [data-room-readiness]:not([hidden]) {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-top: 6px;
+  color: var(--theme-muted); font-size: 11px; line-height: 1.5; font-variant-numeric: tabular-nums;
+}
+.room-readiness-count { white-space: nowrap; }
+.room-readiness-count b { font-size: 12px; font-weight: 600; }
+.room-readiness-count[data-outcome]::before {
+  content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%;
+  margin-inline-end: 4px; vertical-align: 2px; background: var(--theme-subtle);
+}
+.room-readiness-count[data-outcome="confirmed"]::before { background: var(--theme-success-ink); }
+.room-readiness-count[data-outcome="unavailable"]::before { background: var(--theme-warning-ink); }
+.room-readiness-hint { color: var(--theme-accent); font-weight: 500; }
+@media (max-width: 360px) {
+  .ms-track-copy > [data-room-readiness]:not([hidden]) { column-gap: 7px; }
+  .ms-settings-switch.room-readiness { padding-inline: 9px; gap: 7px; }
+}
+@media (min-width: 1024px) {
+  .ms-room-queue .ms-track-copy:has(> [data-room-readiness]:not([hidden])) {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; align-items: center;
+  }
+  .ms-room-queue .ms-track-copy > [data-room-readiness]:not([hidden]) {
+    grid-area: 1 / 2 / 3; display: grid; grid-template-columns: repeat(3, auto); margin-top: 0;
+  }
+  .ms-room-queue .room-readiness-hint { grid-column: 1 / -1; text-align: end; }
+}
 .room-playback-setting { border: 0; padding: 0; margin: 24px 0 0; min-width: 0; }
 .room-playback-setting > label { display: flex; gap: 12px; align-items: flex-start; padding: 15px; margin: 10px 0; border: 1px solid var(--theme-line); border-radius: 14px; cursor: pointer; }
 .room-playback-setting > label:has(input:checked) { border-color: var(--theme-accent); background: var(--theme-panel); }
@@ -19,16 +124,25 @@
   --ms-mini-height: 62px;
   --ms-tabs-height: 60px;
   --ms-dock-gap: 10px;
+  --ms-dock-top-gap: 0px;
   --ms-dock-height: calc(var(--ms-mini-height) + var(--ms-dock-gap) + var(--ms-tabs-height) + var(--ms-safe-bottom));
+  --ms-dock-overlap: 0px;
+  --ms-page-reserve: calc(var(--ms-dock-height) - var(--ms-dock-overlap));
+  --ms-scroll-tail: calc(24px + var(--ms-dock-overlap));
   color: var(--theme-ink);
   background: var(--theme-canvas);
   height: 100dvh;
-  padding-bottom: var(--ms-dock-height);
+  padding-bottom: var(--ms-page-reserve);
   overflow: hidden;
   font-family: inherit;
   -webkit-font-smoothing: antialiased;
 }
 .compact-music-ui .mobile-shell, .responsive-listening-ui .mobile-shell { display: block; }
+/* The shell and its transition snapshot share the same full-height viewport.
+   Reserve player space at the end of the scrolling content, not at its clip edge. */
+:is(html[data-theme="resonance"] .mobile-shell, .mobile-shell.ms-dock-gradient) {
+  --ms-dock-overlap: var(--ms-dock-height);
+}
 .mobile-shell .ms-page {
   position: relative;
   display: grid;
@@ -38,7 +152,7 @@
 }
 .mobile-shell .ms-page-snapshot {
   position: absolute;
-  inset: 0 0 var(--ms-dock-height);
+  inset: 0 0 var(--ms-page-reserve);
   height: auto;
   pointer-events: none;
 }
@@ -103,9 +217,13 @@
 .mobile-shell .ms-detail-header { padding-top: calc(13px + env(safe-area-inset-top, 0px)); padding-bottom: 14px; gap: 4px; }
 .mobile-shell .ms-detail-header > .ms-icon-button { margin-left: -12px; }
 .mobile-shell .ms-detail-header h1 { font-size: 18px; font-weight: 600; letter-spacing: 0; }
+.mobile-shell :is(.ms-main, .ms-library-scroll, .ms-room-overview, .ms-room-info, .ms-room-queue),
+.mobile-shell .ms-page:has(> .ms-room-page-combined) {
+  scroll-padding-block-end: var(--ms-dock-overlap);
+}
 .mobile-shell .ms-main {
   min-width: 0;
-  padding: 0 20px 24px;
+  padding: 0 20px var(--ms-scroll-tail);
   overflow: hidden auto;
   overscroll-behavior: none;
 }
@@ -188,22 +306,23 @@
 }
 .mobile-shell .ms-room-overview .room-source-sharing { margin: 20px 0 24px; }
 .mobile-shell .ms-room-overview .room-source-sharing-title { margin-bottom: 9px; font-size: 17px; }
-.mobile-shell .ms-room-overview .room-source-sharing-row { gap: 8px; }
+.mobile-shell .ms-room-overview .room-source-sharing-row { gap: 5px; }
 .mobile-shell .ms-room-overview .room-source-sharing-platform { min-height: 44px; font-size: 13px; }
 .mobile-shell .ms-room-page-combined > .ms-section-title { margin-top: 16px; }
 .mobile-shell :is(.ms-room-queue, .ms-room-info) {
   overflow: hidden auto;
   overscroll-behavior: contain;
-  padding-bottom: 24px;
+  padding-bottom: var(--ms-scroll-tail);
 }
 .mobile-shell .ms-room-info {
   margin-inline: -4px;
-  padding: 16px 4px 24px;
+  padding-block-start: 16px;
+  padding-inline: 4px;
 }
 .mobile-shell .ms-room-queue:has(> .ms-empty) {
   display: flex;
   flex-direction: column;
-  padding-bottom: 0;
+  padding-bottom: var(--ms-dock-overlap);
 }
 [data-tongpin-android] .mobile-shell :is(.ms-room-page, .ms-room-info-page) {
   --ms-room-list-fade: clamp(14px, calc(5dvh - 14px), 32px);
@@ -332,8 +451,8 @@
 
 .room-source-sharing { margin: 0 0 18px; }
 .room-source-sharing-title { margin: 0 0 5px; color: var(--theme-ink); font-size: 12px; font-weight: 650; }
-.room-source-sharing-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
-.room-source-sharing-platform { display: flex; align-items: center; justify-content: center; gap: 5px; padding: 5px 2px; border: 1px solid var(--theme-line); border-radius: 8px; background: var(--theme-soft); color: var(--theme-ink); font-size: 12px; font-weight: 550; white-space: nowrap; }
+.room-source-sharing-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; }
+.room-source-sharing-platform { display: flex; align-items: center; justify-content: center; gap: 4px; padding: 5px 1px; border: 1px solid var(--theme-line); border-radius: 8px; background: var(--theme-soft); color: var(--theme-ink); font-size: 12px; font-weight: 550; white-space: nowrap; }
 .room-source-sharing-indicator { flex: 0 0 7px; height: 7px; border-radius: 50%; background: var(--theme-danger-ink); }
 .room-source-sharing-platform[data-active] .room-source-sharing-indicator { background: var(--theme-success-ink); }
 .mobile-shell .ms-room-info-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--theme-muted); }
@@ -430,15 +549,25 @@
   padding-block-end: calc(var(--ms-dock-gap) + var(--ms-tabs-height) + var(--ms-safe-bottom));
   background-color: var(--theme-canvas);
 }
-.mobile-shell.ms-dock-gradient .ms-dock {
-  background-image: linear-gradient(
-    to bottom,
-    var(--theme-canvas) calc(var(--ms-mini-height) / 2),
-    var(--theme-dock-bottom, var(--theme-tint)) calc(100% - var(--ms-safe-bottom))
-  );
+:is(html[data-theme="resonance"] .mobile-shell, .mobile-shell.ms-dock-gradient) .ms-dock {
+  background: transparent;
+  pointer-events: none;
+}
+:is(html[data-theme="resonance"] .mobile-shell, .mobile-shell.ms-dock-gradient) .ms-dock::before {
+  /* Hold the peak over the bottom 30%, then fade to zero at the player top. */
+  --dock-mask: linear-gradient(to top, black 30%, transparent 100%);
+  content: "";
+  position: absolute;
+  inset: var(--ms-dock-top-gap) 0 0;
+  background: color-mix(in srgb, var(--theme-dock-bottom, var(--theme-tint)) 20%, transparent);
+  -webkit-backdrop-filter: blur(28px);
+  backdrop-filter: blur(28px);
+  -webkit-mask-image: var(--dock-mask);
+  mask-image: var(--dock-mask);
 }
 .mobile-shell .ms-mini {
   position: relative;
+  pointer-events: auto;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -453,11 +582,11 @@
 .mobile-shell .ms-mini-progress { position: absolute; inset: 0; border-radius: inherit; overflow: hidden; pointer-events: none; }
 .mobile-shell .ms-mini-progress > i {
   display: block;
-  width: 0;
+  width: 100%;
   height: 100%;
+  transform: translateX(-100%);
   background: linear-gradient(to right, var(--theme-accent), var(--theme-accent) calc(100% - 24px), transparent);
   opacity: .07;
-  transition: width .3s linear;
 }
 [data-tongpin-progress-bar] .mobile-shell .ms-mini-progress {
   inset: 3px clamp(22px, 5%, 52px) auto;
@@ -467,9 +596,6 @@
   background: color-mix(in srgb, var(--theme-accent) 10%, transparent);
 }
 [data-tongpin-progress-bar] .mobile-shell .ms-mini-progress > i { background: var(--theme-accent); opacity: .74; }
-@media (prefers-reduced-motion: reduce) {
-  .mobile-shell .ms-mini-progress > i { transition: none; }
-}
 .mobile-shell .ms-mini-song { position: relative; display: flex; flex: 1; align-items: center; gap: 11px; padding: 0; min-width: 0; min-height: 48px; text-align: left; border-radius: 24px; }
 .mobile-shell .ms-mini-song:disabled { opacity: 1; }
 .mobile-shell .ms-mini-art { display: flex; align-items: center; justify-content: center; width: 42px; height: 42px; border-radius: 50%; overflow: hidden; flex-shrink: 0; background: var(--theme-soft); border: 2px solid var(--theme-line); color: var(--theme-subtle); }
@@ -603,7 +729,7 @@
 .mobile-shell .ms-library-page > .ms-section-title { padding: 0 0 4px; }
 .mobile-shell .ms-library-scroll {
   margin-inline: -4px;
-  padding: 4px 4px 24px;
+  padding: 4px 4px var(--ms-scroll-tail);
   overflow: hidden auto;
   overscroll-behavior: contain;
 }
@@ -644,7 +770,7 @@
 .mobile-shell .ms-playlist { display: block; min-width: 0; text-align: left; padding: 0; }
 .mobile-shell .ms-playlist-art { display: block; width: 100%; aspect-ratio: 1; position: relative; margin-bottom: 10px; border-radius: 12px; overflow: hidden; background: var(--theme-soft); }
 .mobile-shell .ms-playlist-art > img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.mobile-shell .ms-playlist-art:has(img:not([hidden]))::after { content: ''; position: absolute; inset: 50% 0 0; background: linear-gradient(transparent,#1b2b2552); }
+.mobile-shell .ms-playlist-art:has(> img:not([hidden]))::after { content: ''; position: absolute; inset: 50% 0 0; background: linear-gradient(transparent,#1b2b2552); }
 .mobile-shell .ms-playlist-count { display: inline-flex; align-items: center; gap: 4px; position: absolute; right: 8px; top: 8px; z-index: 1; color: #fffdf3; background: #28372b45; backdrop-filter: blur(7px); border-radius: 20px; padding: 3px 6px; font-size: 8px; }
 .mobile-shell .ms-playlist-count .ms-icon { width: 10px; height: 10px; }
 .mobile-shell .ms-bilibili-art, .mobile-shell .ms-custom-art {
@@ -656,9 +782,35 @@
   background: linear-gradient(145deg, var(--theme-hero-end), var(--theme-art));
   color: var(--theme-accent);
 }
-.mobile-shell :is(.ms-bilibili-art, .ms-custom-art) > .ms-icon { width: 38%; height: auto; max-width: 78px; stroke-width: 1.5; }
-.mobile-shell .ms-bilibili-art > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-.mobile-shell :is(.ms-bilibili-art:not(:has(img:not([hidden]))), .ms-custom-art) + .ms-playlist-count { color: var(--theme-muted); background: var(--theme-panel); }
+.mobile-shell .ms-custom-art > .ms-icon { width: 38%; height: auto; max-width: 78px; stroke-width: 1.5; }
+.mobile-shell .ms-bilibili-art { isolation: isolate; overflow: hidden; }
+.mobile-shell .ms-bilibili-art > img,
+.mobile-shell .ms-bilibili-art::before {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transform: scale(1.22);
+  filter: blur(8px);
+}
+.mobile-shell .ms-bilibili-art::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: rgb(6 16 37 / 46%);
+}
+.mobile-shell .ms-bilibili-art > .ms-icon {
+  position: relative;
+  z-index: 1;
+  width: 46%;
+  max-width: 94px;
+  height: auto;
+  color: #fff;
+  stroke-width: 1.45;
+  filter: drop-shadow(0 2px 4px rgb(3 10 28 / 52%));
+}
+.mobile-shell .ms-custom-art + .ms-playlist-count { color: var(--theme-muted); background: var(--theme-panel); }
 .mobile-shell .ms-playlist > strong { font-weight: 550; font-size: 12px; line-height: 1.8; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .mobile-shell .ms-playlist > small { display: inline-flex; margin-top: 6px; }
 .mobile-shell .ms-library-footnote { font-size: 9px; line-height: 1.8; color: var(--theme-subtle); text-align: center; margin-top: 32px; }
@@ -744,7 +896,7 @@
      below the dock between pointerdown and click. Lay out short lists once,
      and give virtualized long lists a stable two-line row from the start. */
   .mobile-shell .ms-collection-page [data-ms-search-text] { content-visibility: visible; }
-  .mobile-shell .ms-collection-page .ms-tracks[data-tp-glass-ignore] [data-ms-search-text] {
+  .mobile-shell .ms-collection-page .ms-tracks[data-virtual-tracks] [data-ms-search-text] {
     content-visibility: auto;
     contain-intrinsic-block-size: auto 61px;
     min-block-size: 80px;
@@ -840,7 +992,7 @@
 }
 .mobile-shell .ms-settings-logout .ms-icon { width: 18px; height: 18px; }
 .mobile-shell .ms-about-brand { display: grid; justify-items: center; gap: 12px; margin: 18px 0 28px; }
-.mobile-shell .ms-about-brand img { display: block; border-radius: 14px; }
+.mobile-shell .ms-about-brand img { display: block; border-radius: 25%; }
 .mobile-shell .ms-about-brand h2 { margin: 0; font-size: 24px; font-weight: 650; }
 .mobile-shell .ms-about-details { margin: 0; border: 1px solid var(--theme-line); border-radius: 16px; background: var(--theme-panel); }
 .mobile-shell .ms-about-details > div { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; min-height: 48px; padding: 12px 16px; font-size: 13px; }
@@ -954,6 +1106,112 @@
   background: var(--theme-panel);
 }
 :is(.ms-sheet, .ms-queue-rail) .ms-sheet-footer .ms-primary { width: 100%; min-height: 44px; }
+.mobile-shell [data-repair-pending] > span { position: relative; }
+.mobile-shell [data-repair-pending]:not([aria-current]) > span::after {
+  content: "";
+  position: absolute;
+  inset: 0 -9px auto auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--theme-accent);
+}
+.mobile-shell .repair-entry:not([hidden]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 9px;
+  align-items: center;
+  width: 100%;
+  margin-block-end: 14px;
+  padding: 14px;
+  text-align: start;
+  background: var(--theme-panel);
+  border: 1px solid var(--theme-line);
+  border-radius: 16px;
+  font-size: 14px;
+}
+.repair-entry [data-repair-name] {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  margin-block-start: 4px;
+  color: var(--theme-muted);
+  font-size: 12px;
+}
+.repair-entry [data-repair-status], .playlist-repair [data-progress] {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.repair-entry .ms-icon { width: 16px; height: 16px; color: var(--theme-muted); }
+.repair-entry progress, .repair-meter progress {
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 4px;
+  border: 0;
+  border-radius: 99px;
+  overflow: hidden;
+  accent-color: var(--theme-accent);
+  background: var(--theme-line);
+}
+.repair-entry progress { grid-column: 1 / -1; }
+:is(.repair-entry, .repair-meter) progress::-webkit-progress-bar { background: var(--theme-line); }
+:is(.repair-entry, .repair-meter) progress::-webkit-progress-value { background: var(--theme-accent); }
+.repair-meter, .repair-heading { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
+.repair-meter { margin-block-start: 12px; }
+.repair-meter progress { min-width: 0; flex: 1; }
+.repair-heading strong { min-width: 0; }
+.playlist-repair .repair-heading [data-repair="end"] {
+  padding-inline: 4px;
+  flex: none;
+  border: 0;
+  color: var(--theme-muted);
+}
+.playlist-repair .repair-heading [data-confirm] { color: var(--theme-danger-ink); }
+.playlist-repair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+.playlist-repair [hidden] { display: none; }
+.playlist-repair .repair-tools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.playlist-repair [data-footer], .playlist-repair [data-pager] { justify-content: space-between; }
+.playlist-repair [data-summary], .playlist-repair small {
+  display: block;
+  color: var(--theme-muted);
+  line-height: 1.65;
+  font-size: 13px;
+}
+.playlist-repair [data-controls] small { margin-top: 6px; }
+.playlist-repair .button { min-height: 40px; padding-inline: 11px; font-size: 13px; }
+.playlist-repair li { padding-block: 10px; }
+.playlist-repair li label {
+  grid-template-columns: auto minmax(0, 1fr);
+  font-size: 13px;
+  min-height: 40px;
+  padding: 5px;
+  border-radius: 8px;
+}
+.playlist-repair .repair-change { display: block; margin-top: 5px; color: var(--theme-accent); font-weight: 600; }
+.playlist-repair li label:has(:checked), .playlist-repair li label:focus-within { background: var(--theme-soft); }
+.playlist-repair input { width: 18px; height: 18px; accent-color: var(--theme-accent); }
+.playlist-repair [role=alert]:empty { display: none; }
+@media (min-width: 601px) {
+  .playlist-repair .button { min-height: 38px; padding-inline: 10px; }
+}
+@media (max-width: 600px) {
+  .playlist-repair .button { min-height: 44px; padding-inline: 9px; }
+  .playlist-repair [data-batch] { display: grid; grid-template-columns: 1fr 1fr; }
+  .playlist-repair li label { min-height: 44px; }
+  .playlist-repair:has([data-controls]:not([hidden])) .playlist-organizer-list { max-height: clamp(140px, 100dvh - 616px, 360px); }
+  .playlist-repair [data-footer] { flex-wrap: nowrap; }
+  .playlist-repair [data-footer] .button { white-space: normal; }
+  .mobile-shell .ms-collection-toolbar:has([data-ms-action="repair-playlist"]) { align-items: flex-start; gap: 8px; }
+  .mobile-shell .ms-collection-toolbar:has([data-ms-action="repair-playlist"]) > span { flex-shrink: 0; margin-top: 9px; }
+}
 .playlist-organizer { display: grid; gap: 10px; }
 .playlist-organizer [hidden] { display: none; }
 .playlist-organizer label > .text-input { margin-top: 5px; }
@@ -1048,13 +1306,13 @@
   [data-tongpin-android] .mobile-shell .ms-room-page > .ms-section-title { padding-block: 0; }
 }
 @media (max-height: 600px) {
-  .mobile-shell .ms-room-queue { padding-bottom: 8px; }
+  .mobile-shell .ms-room-queue { padding-bottom: calc(8px + var(--ms-dock-overlap)); }
 }
 @media (max-width: 720px) and (max-height: 600px) {
   [data-tongpin-android] .mobile-shell .ms-room-header .ms-header { padding-block: var(--tp-safe-top, 0px) 0; }
   [data-tongpin-android] .mobile-shell .ms-room-tabs { margin-bottom: 4px; }
   [data-tongpin-android] .mobile-shell .ms-room-hero { padding-block: 3px; }
-  [data-tongpin-android] .mobile-shell .ms-room-queue:has(> .ms-tracks) { padding-block-end: 4px; }
+  [data-tongpin-android] .mobile-shell .ms-room-queue:has(> .ms-tracks) { padding-block-end: calc(4px + var(--ms-dock-overlap)); }
 }
 @media (min-width: 521px) and (max-width: 1000px) and (max-height: 500px) and (orientation: landscape) {
   .compact-music-ui .mobile-shell { --ms-mini-height: 54px; --ms-tabs-height: 50px; --ms-dock-gap: 7px; }
@@ -1112,7 +1370,8 @@
     --ms-mini-height: 66px;
     --ms-dock-gap: 12px;
     --ms-dock-bottom: 20px;
-    --ms-dock-height: calc(var(--ms-mini-height) + var(--ms-dock-gap) + var(--ms-dock-bottom) + var(--ms-safe-bottom));
+    --ms-dock-top-gap: var(--ms-dock-gap);
+    --ms-dock-height: calc(var(--ms-mini-height) + var(--ms-dock-top-gap) + var(--ms-dock-bottom) + var(--ms-safe-bottom));
     padding-inline-start: var(--ms-rail-width);
   }
   .responsive-listening-ui:not(.compact-music-ui) .mobile-shell .ms-page {
@@ -1187,7 +1446,7 @@
   }
   .responsive-listening-ui:not(.compact-music-ui) .mobile-shell .ms-dock {
     inset-inline-start: var(--ms-rail-width);
-    padding-block: var(--ms-dock-gap) calc(var(--ms-dock-bottom) + var(--ms-safe-bottom));
+    padding-block: var(--ms-dock-top-gap) calc(var(--ms-dock-bottom) + var(--ms-safe-bottom));
   }
   .responsive-listening-ui:not(.compact-music-ui) .mobile-shell .ms-tabs {
     inset-block: 0;
@@ -1251,27 +1510,26 @@
     grid-template-columns: minmax(0, .96fr) minmax(0, 1.04fr);
     column-gap: clamp(28px, 2.65vw, 40px);
   }
-  .responsive-listening-ui:not(.compact-music-ui) .mobile-shell .ms-room-page > :is(.ms-room-hero, .ms-room-overview) {
+  .responsive-listening-ui:not(.compact-music-ui) .mobile-shell .ms-room-page > :is(.ms-room-hero, .ms-room-column) {
     grid-area: 1 / 1 / 3;
   }
   .responsive-listening-ui:not(.compact-music-ui) .mobile-shell .ms-room-page > .ms-room-hero {
     align-self: start;
   }
+  .responsive-listening-ui:not(.compact-music-ui) .mobile-shell .ms-room-column {
+    display: grid;
+    grid-template-rows: max-content minmax(0, 1fr);
+    min-height: 0;
+  }
   .responsive-listening-ui:not(.compact-music-ui) .mobile-shell .ms-room-overview {
     min-height: 0;
     overflow: hidden auto;
     overscroll-behavior: contain;
-    padding-bottom: 24px;
+    padding-bottom: var(--ms-scroll-tail);
     scrollbar-width: none;
   }
   .responsive-listening-ui:not(.compact-music-ui) .mobile-shell .ms-room-overview::-webkit-scrollbar { display: none; }
-  .responsive-listening-ui:not(.compact-music-ui) .mobile-shell .ms-room-pinned {
-    position: sticky;
-    inset-block-start: 0;
-    z-index: 1;
-    padding-bottom: 20px;
-    background: var(--theme-canvas);
-  }
+  .responsive-listening-ui:not(.compact-music-ui) .mobile-shell .ms-room-pinned { padding-bottom: 20px; }
   .responsive-listening-ui:not(.compact-music-ui) .mobile-shell .ms-room-overview .room-source-sharing {
     margin-top: 0;
   }
@@ -1366,7 +1624,7 @@
   .responsive-listening-ui:not(.compact-music-ui) .mobile-shell[data-queue-open] .ms-room-page-combined {
     grid-template-rows: minmax(0, 1fr);
   }
-  .responsive-listening-ui:not(.compact-music-ui) .mobile-shell[data-queue-open] .ms-room-page > :is(.ms-room-hero, .ms-room-overview) { grid-area: auto; }
+  .responsive-listening-ui:not(.compact-music-ui) .mobile-shell[data-queue-open] .ms-room-page > :is(.ms-room-hero, .ms-room-column) { grid-area: auto; }
   .responsive-listening-ui:not(.compact-music-ui) .mobile-shell[data-queue-open] .ms-room-page > :is(.ms-section-title, .ms-room-queue) { display: none; }
   .ms-queue-rail > header { padding-block: 22px 14px; }
   .ms-queue-rail .ms-sheet-queue {
@@ -1412,16 +1670,16 @@
   margin-inline: auto;
 }
 @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
-  :where(html:not([data-tongpin-android], [data-tongpin-ios], [data-tongpin-glass])) .mobile-shell .ms-page > :is(.ms-header, .ms-room-header) {
+  :where(html:not([data-tongpin-android], [data-tongpin-ios])) .mobile-shell .ms-page > :is(.ms-header, .ms-room-header) {
     --ms-header-fade: clamp(32px, 6dvh, 56px);
     position: relative;
     z-index: 2;
     background: transparent;
   }
-  :where(html:not([data-tongpin-android], [data-tongpin-ios], [data-tongpin-glass])) .mobile-shell .ms-room-header .ms-header {
+  :where(html:not([data-tongpin-android], [data-tongpin-ios])) .mobile-shell .ms-room-header .ms-header {
     background: transparent;
   }
-  :where(html:not([data-tongpin-android], [data-tongpin-ios], [data-tongpin-glass])) .mobile-shell .ms-page > :is(.ms-header, .ms-room-header)::before {
+  :where(html:not([data-tongpin-android], [data-tongpin-ios])) .mobile-shell .ms-page > :is(.ms-header, .ms-room-header)::before {
     --ms-header-mask: linear-gradient(to bottom,
       #000 calc(100% - var(--ms-header-fade)),
       rgb(0 0 0 / .9) calc(100% - var(--ms-header-fade) * .65),
@@ -1441,14 +1699,14 @@
     mask-image: var(--ms-header-mask);
   }
   /* Let scrolled content pass behind the fade while keeping its starting position. */
-  :where(html:not([data-tongpin-android], [data-tongpin-ios], [data-tongpin-glass])) .mobile-shell .ms-page > .ms-header + .ms-main {
+  :where(html:not([data-tongpin-android], [data-tongpin-ios])) .mobile-shell .ms-page > .ms-header + .ms-main {
     --ms-header-overlap: clamp(32px, 6dvh, 56px);
     margin-block-start: calc(-1 * var(--ms-header-overlap));
     padding-block-start: var(--ms-header-overlap);
     scroll-padding-block-start: var(--ms-header-overlap);
   }
   @media (width < 1050px) {
-    :where(html:not([data-tongpin-android], [data-tongpin-ios], [data-tongpin-glass])) .mobile-shell .ms-page:has(> .ms-room-page-combined) > .ms-room-header {
+    :where(html:not([data-tongpin-android], [data-tongpin-ios])) .mobile-shell .ms-page:has(> .ms-room-page-combined) > .ms-room-header {
       background: transparent;
     }
   }
@@ -1459,7 +1717,7 @@
     --ms-tabs-height: 56px;
     --ms-dock-gap: 4px;
   }
-  :where(html:not([data-tongpin-glass])) .compact-music-ui .mobile-shell:has(.ms-room-gate) .ms-tabs {
+  :where(html) .compact-music-ui .mobile-shell:has(.ms-room-gate) .ms-tabs {
     padding-block: 1px calc(1px + var(--ms-safe-bottom));
   }
   .compact-music-ui .mobile-shell .ms-page:has(> .ms-room-gate) > .ms-header {
@@ -1523,9 +1781,6 @@
 :is(.ms-sheet, .ms-queue-rail) .tg-queue-modes > button:not([aria-pressed="true"], [data-mode="all"], [data-mode="one"]) {
   background: transparent;
 }
-.tg-queue-modes > button:not([aria-pressed="true"], [data-mode="all"], [data-mode="one"], :hover, :focus-visible) > tongpin-glass-pane {
-  opacity: 0;
-}
 .tg-queue-tools {
   display: grid;
   grid-auto-flow: column;
@@ -1537,9 +1792,6 @@
   padding-inline: 8px;
   border-radius: 12px;
   background: transparent;
-}
-.tg-queue-tools > button:not(:hover, :focus-visible, :active) > tongpin-glass-pane {
-  opacity: 0;
 }
 
 .mobile-shell .ms-profile-counts {

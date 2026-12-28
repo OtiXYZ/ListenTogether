@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'">
+  <title>同频</title>
+  <style>
+    body { margin:0; background:#f5f8fb; color:#263647; font:16px/1.5 system-ui,sans-serif; }
+    main { height:100vh; display:grid; place-items:center; text-align:center; -webkit-app-region:drag; }
+    h1 { margin:18px 0 8px; font-size:22px; }
+    p { margin:0 0 20px; color:#556476; }
+    button { font:inherit; font-size:14px; padding:0 20px; min-height:44px; border:0; border-radius:10px; color:white; background:#3c6284; cursor:pointer; -webkit-app-region:no-drag; }
+    button:hover { background:#315572; }
+  </style>
+</head>
+<body>
+  <main><section aria-labelledby="title">
+    <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true" style="display:block;margin:auto">
+      <path d="M4 9v13 M12 2v27 M20 6v20 M28 12v8" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"/>
+    </svg>
+    <h1 id="title">暂时无法连接房间</h1>
+    <p role="status">请检查网络后重试。</p>
+    <button type="button">重试连接</button>
+  </section></main>
+</body>
+</html>

@@ -1,6 +1,6 @@
 // Start a fresh serve-android-continuity.mjs with 180 s songs, then sign in
 // with verify-android-session.mjs. Only the disposable loopback QA emulator.
-// node scripts/verify-android-room.mjs <result.json> emulator-NNNN [glass|classic]
+// node scripts/verify-android-room.mjs <result.json> emulator-NNNN [night|classic]
 // Set TONGPIN_QA_STARTUP_OUTAGE=1 on both scripts for one interrupted
 // source refresh before the regular room heartbeat. Use a fresh server per run.
 // Or use 325 s continuous AAC tones, with TONGPIN_QA_CONTINUOUS=1 and
@@ -16,9 +16,9 @@ import { pathToFileURL } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 import { browserFor, joinPair, queue, start } from './qa/listening-fixture.mjs';
 
-const [file, serial, material = 'glass', endurance, seconds = '3660'] = process.argv.slice(2);
+const [file, serial, material = 'night', endurance, seconds = '3660'] = process.argv.slice(2);
 if (endurance) assert.ok(['solo', 'room'].includes(endurance) && Number.isInteger(+seconds) && +seconds >= 30);
-assert.ok(file && /^emulator-\d+$/.test(serial) && ['glass', 'classic'].includes(material));
+assert.ok(file && /^emulator-\d+$/.test(serial) && ['night', 'classic'].includes(material));
 const app = 'xyz.otisuki.tongpin.weakqa';
 const shell = (...args) => execFileSync('adb', ['-s', serial, 'shell', ...args], { encoding: 'utf8' }).trim();
 const key = n => shell('input', 'keyevent', String(n));
@@ -86,8 +86,8 @@ async function watch(page, key) {
       window.listeningQA = () => ({ store: this });
       return inspect.call(this);
     };
-    (await import('./theme.js')).setAppearance(theme);
-  }, key === 'device' ? material : material === 'classic' ? 'glass' : 'classic');
+    (await import('./theme.js')).setTheme(theme === 'night' ? 'night' : 'blue');
+  }, key === 'device' ? material : material === 'classic' ? 'night' : 'classic');
   await page.waitForFunction(() => window.listeningQA?.().store);
   await page.evaluate(() => {
     const audio = document.querySelector('#client-audio');

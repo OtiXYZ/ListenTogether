@@ -16,11 +16,6 @@ h1,h2,p{margin:0}
 .topbar{height:98px;max-width:1320px;margin:auto;padding:0 44px;display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid var(--line)}
 .brand{display:flex;align-items:center;gap:11px;font-size:27px;font-weight:700;letter-spacing:3px;white-space:nowrap}
 .brand small{display:block;font-size:8px;letter-spacing:1.6px;color:var(--muted);font-weight:400;margin-top:5px}
-.brand-wave{display:flex;align-items:center;gap:4px}
-.brand-wave i{width:4px;border-radius:4px;height:18px;background:var(--ink)}
-.brand-wave i:nth-child(2){height:32px}
-.brand-wave i:nth-child(3){height:25px}
-.brand-wave i:nth-child(4){height:12px}
 .top-status{display:flex;align-items:center;justify-content:flex-end;gap:19px;white-space:nowrap}
 .connection{font-size:11px;color:var(--muted);display:flex;align-items:center;gap:7px}
 .connection::before{content:"";width:6px;height:6px;border-radius:50%;background:#b7baaf}
@@ -150,8 +145,6 @@ footer{display:flex;justify-content:space-between;color:#a2a892;font-size:9px;li
 }
 @media(max-width:760px){.topbar{height:80px;padding:0 22px}
 .brand{font-size:24px}
-.brand-wave{gap:3px}
-.brand-wave i{width:3px}
 .top-status{flex-wrap:wrap;column-gap:12px;row-gap:0}
 .connection{font-size:10px}
 .text-button{font-size:10px}

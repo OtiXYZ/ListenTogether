@@ -51,6 +51,8 @@ yarn-error.log*
 /outputs/
 /work/
 /public/downloads/*.apk
+/public/app-downloads/*.dmg
+/public/app-downloads/*.exe
 /public/netease-browser-bridge.zip
 /public/.netease-browser-bridge.zip.next
 /public/folia/

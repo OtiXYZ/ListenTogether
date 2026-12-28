@@ -297,6 +297,10 @@ struct Index {
   SitePane() {
     Column() {
       Row() {
+        Image($r('app.media.tongpin_mark'))
+          .width(26).height(26).margin({ right: 4 })
+          .fillColor(Color.White)
+          .accessibilityLevel('no')
         Text('同频').fontColor(Color.White).fontSize(15).fontWeight(FontWeight.Medium)
         Blank()
         Button('网易云官网登录', { type: ButtonType.Normal })

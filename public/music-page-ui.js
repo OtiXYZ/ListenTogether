@@ -1,10 +1,10 @@
 import { dismissDialog, openSlidingDialog } from './dialog-slide.js';
-import { kugouSongURL, kugouDiscoveryCover } from './catalog-sources.js';
+import { kugouSongURL, kugouDiscoveryCover, roomKugouRequest } from './catalog-sources.js';
 import { soloKugouLookup } from './song-versions.js';
 import { trackVipBadge } from './vip-badges.js';
 
 const labels = { artist: '歌手', album: '专辑', radio: '单曲电台', chart: '榜单' };
-const sources = { netease: '网易云', qq: 'QQ 音乐', kugou: '酷狗音乐', bodian: '波点音乐', bilibili: 'B 站', apple: 'Apple Music' };
+const sources = { netease: '网易云', qq: 'QQ 音乐', kugou: '酷狗音乐', bodian: '波点音乐', bilibili: 'B 站' };
 
 export const kugouTypes = { song: '歌曲', artist: '歌手', album: '专辑', playlist: '歌单', charts: '榜单' };
 
@@ -47,11 +47,16 @@ export class MusicPagePanel {
     if (!client) return;
     if (!this.dialog.open) {
       this.client = client;
-      const { scopeVersion } = client.getState();
+      const { scopeVersion, sourceSharing } = client.getState();
       this.scope = scopeVersion;
       this.stack = [];
+      let sharing = sourceSharing?.kugou?.active;
       this.unsubscribe = client.subscribe(state => {
-        if (state.scopeVersion !== scopeVersion) void dismissDialog(this.dialog);
+        if (state.scopeVersion !== scopeVersion) return void dismissDialog(this.dialog);
+        if (sharing !== state.sourceSharing?.kugou?.active) {
+          sharing = state.sourceSharing?.kugou?.active;
+          if (this.page && !this.busy) this.render();
+        }
       });
       openSlidingDialog(this.dialog, 'up');
     }
@@ -110,13 +115,13 @@ export class MusicPagePanel {
         aria-label="查找${esc(track.title)}的同版本" aria-haspopup="dialog" ${state.connected === false ? 'disabled' : ''}>
         <span>${info}</span><b>找同版</b></button>`;
     };
-    const playable = page.tracks.filter(track => !track.catalogOnly);
+    const restrictedTrack = track => track.catalogOnly && !roomKugouRequest(track, state);
     const playLabels = { album: '播放整张专辑', radio: '播放电台', chart: '播放榜单', artist: '播放热门歌曲' };
-    const restricted = page.tracks.length - playable.length;
+    const restricted = page.tracks.filter(restrictedTrack).length;
     this.dialog.querySelector('[data-page-body]').innerHTML = `
       <div class="music-library-controls">${this.back()}
         ${this.image(page.cover)}${page.view !== 'radio' ? `<span>${esc(sources[page.platform])}</span>` : ''}
-        ${solo && playable.length ? `<button class="button primary" data-music-page="play">${restricted || page.truncated ? '播放可用歌曲' : playLabels[page.view]}</button>` : ''}
+        ${solo && page.tracks.length > restricted ? `<button class="button primary" data-music-page="play">${restricted || page.truncated ? '播放可用歌曲' : playLabels[page.view]}</button>` : ''}
       </div>
       ${restricted ? `<p class="form-hint">${restricted} 首仅提供曲目信息，播放时将跳过。</p>` : ''}
       ${page.fromLibrary ? '<p class="form-hint">相似歌曲较少，已补充收藏、最近播放或首页精选。</p>' : ''}
@@ -125,7 +130,7 @@ export class MusicPagePanel {
         <button type="button" class="button outline" data-music-page="album" data-id="${esc(album.id)}">${this.image(album.cover)}<span>${esc(album.title)}</span></button>`).join('')}</div></section><h3>热门歌曲</h3>` : ''}
       ${page.tracks.length ? `<ol class="music-library-tracks">${page.tracks.map(track => `
         <li>${trackInfo(track)}
-          ${track.catalogOnly
+          ${restrictedTrack(track)
             ? `<a class="button outline" href="${esc(kugouSongURL(track.sourceId))}" target="_blank" rel="noopener noreferrer">原曲页 ↗</a>`
             : `<button type="button" class="button outline" data-music-page="${solo ? 'play' : 'queue'}" data-id="${esc(track.id)}">${solo ? '播放' : '点这首'}</button>`}
         </li>`).join('')}</ol>` : '<p>暂时没有找到可列出的歌曲。</p>'}`;

@@ -155,7 +155,7 @@ async function run(theme, width) {
   }
 }
 try {
-  for (const theme of ['classic', 'glass']) {
+  for (const theme of ['classic', 'night']) {
     for (const width of widths) await run(theme, width);
   }
   assert.equal(report.checks.length, steps.length * widths.length * 2);

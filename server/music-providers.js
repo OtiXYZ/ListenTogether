@@ -56,7 +56,7 @@ export function parseRequestedQuality(value = 'auto') {
 }
 const audioRank = quality => quality.lossless
   ? quality.level === 'jymaster' ? 5 : quality.level === 'hires' ? 4 : 3
-  : quality.level === 'low' ? 0 : quality.bitrate >= 256_000 ? 2 : quality.bitrate > 0 ? 1 : 0;
+  : quality.bitrate >= 256_000 ? 2 : quality.bitrate >= 128_000 ? 1 : 0;
 const targetRank = quality => ({ auto: 3, standard: 1, high: 2, lossless: 3, hires: 4 })[quality];
 function requestedPlayback(playback, requestedQuality, desiredRank = targetRank(requestedQuality)) {
   const limited = audioRank(playback.quality) < desiredRank;
@@ -258,6 +258,13 @@ function recordingCode(value) {
   return /^[A-Z]{2}[A-Z0-9]{3}\d{7}$/.test(isrc) ? { isrc } : {};
 }
 
+function releaseInfo(year, trackNumber) {
+  return {
+    ...(Number.isInteger(year) && year >= 1000 && year <= 9999 ? { releaseYear: year } : {}),
+    ...(Number.isInteger(trackNumber) && trackNumber > 0 && trackNumber <= 9999 ? { trackNumber } : {}),
+  };
+}
+
 export function normalizeNetEaseTrack(raw) {
   if (!numericId(String(raw?.id ?? ''))) return null;
   const sourceId = String(raw.id);
@@ -268,6 +275,9 @@ export function normalizeNetEaseTrack(raw) {
   return {
     id: `netease:${sourceId}`, platform: 'netease', sourceId,
     ...recordingCode(raw.isrc),
+    // Release dates at midnight in China can fall on the previous UTC day.
+    ...releaseInfo(Number.isSafeInteger(raw.publishTime) && raw.publishTime !== 0
+      ? new Date(raw.publishTime + 8 * 3600000).getUTCFullYear() : null, raw.no),
     title: safeText(raw.name) || '未命名歌曲',
     artist: singers.map(singer => safeText(singer?.name)).filter(Boolean).join(' / ') || '未知艺术家',
     album: safeText(album.name),
@@ -339,6 +349,7 @@ export function normalizeQQTrack(raw) {
   return {
     id: `qq:${sourceId}`, platform: 'qq', sourceId,
     ...recordingCode(song.isrc),
+    ...releaseInfo(Number(/^(\d{4})-\d{2}-\d{2}$/.exec(song.time_public)?.[1]), song.index_album),
     title: safeText(song.songname || song.title || song.name) || '未命名歌曲',
     artist: (Array.isArray(song.singer) ? song.singer : []).map(singer => safeText(singer?.name)).filter(Boolean).join(' / ') || '未知艺术家',
     album: safeText(song.albumname || album.name),
@@ -533,7 +544,7 @@ export async function fetchLyrics(track, options = {}) {
     const { fetchKugouLyrics } = await import('./kugou-lyrics.js');
     return fetchKugouLyrics(track, options);
   }
-  if (catalogSource(track?.platform) || track?.platform === 'apple') return { lrc: '', translation: '', instrumental: false };
+  if (catalogSource(track?.platform)) return { lrc: '', translation: '', instrumental: false };
   if (track?.platform === 'bilibili') return { lrc: '', translation: '', instrumental: true };
   if (!track || !['netease', 'qq'].includes(track.platform)) throw new ProviderError('INVALID_TRACK', '不支持的音乐平台。', 400);
   const sourceId = String(track.sourceId ?? '');
@@ -578,12 +589,10 @@ export async function fetchArtwork(track, { fetchImpl = fetch, signal } = {}) {
   const limit = 2 * 1024 * 1024;
   const types = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/avif', 'image/gif']);
   const bilibili = track?.platform === 'bilibili';
-  const apple = track?.platform === 'apple';
   const catalog = catalogSource(track?.platform);
   if (catalog && (!catalog.id.test(track.sourceId) || track.id !== `${track.platform}:${track.sourceId}`)) {
     throw new ProviderError('INVALID_ARTWORK_URL', '这首歌暂时没有可用的封面。');
   }
-  const appleArtwork = apple && (await import('./apple-music.js')).appleArtworkURL;
   const sourceId = track?.sourceId;
   if (bilibili) {
     const { BILIBILI_SOURCE_ID } = await import('./bilibili.js');
@@ -595,7 +604,7 @@ export async function fetchArtwork(track, { fetchImpl = fetch, signal } = {}) {
     let url;
     try { url = new URL(value); } catch { throw new ProviderError('INVALID_ARTWORK_URL', '这首歌暂时没有可用的封面。'); }
     const host = url.hostname;
-    const allowedHost = catalog ? Boolean(catalog.cover(url.href)) : apple ? Boolean(appleArtwork(url.href)) : bilibili ? BILIBILI_ARTWORK_HOSTS.has(host)
+    const allowedHost = catalog ? Boolean(catalog.cover(url.href)) : bilibili ? BILIBILI_ARTWORK_HOSTS.has(host)
       : host === 'music.126.net' || host.endsWith('.music.126.net') || host === 'y.gtimg.cn';
     if (url.protocol !== 'https:' || url.username || url.password || url.port || !allowedHost) {
       throw new ProviderError('INVALID_ARTWORK_URL', '这首歌暂时没有可用的封面。');
@@ -623,7 +632,7 @@ export async function fetchArtwork(track, { fetchImpl = fetch, signal } = {}) {
   try {
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
       if (signal?.aborted) throw new ProviderError('REQUEST_ABORTED', '请求已取消。', 499);
-      const referer = catalog ? catalog.referer : apple ? 'https://music.apple.com/' : bilibili ? 'https://www.bilibili.com/' : url.hostname === 'y.gtimg.cn' ? 'https://y.qq.com/' : 'https://music.163.com/';
+      const referer = catalog ? catalog.referer : bilibili ? 'https://www.bilibili.com/' : url.hostname === 'y.gtimg.cn' ? 'https://y.qq.com/' : 'https://music.163.com/';
       const response = await fetchImpl(url.href, {
         method: 'GET', redirect: 'manual', signal: controller.signal,
         headers: { Accept: [...types].join(', '), 'User-Agent': 'Mozilla/5.0', Referer: referer },
@@ -704,13 +713,17 @@ function neteaseQuality(song) {
   const format = typeof rawFormat === 'string' && /^[A-Za-z0-9]{1,16}$/.test(rawFormat) ? rawFormat.toLowerCase() : '';
   // A requested level or a high bitrate cannot turn MP3/AAC into lossless audio.
   const lossless = ['flac', 'alac', 'wav', 'aiff'].includes(format);
-  const bitDepth = number(song.bitDepth) > 0 ? number(song.bitDepth) : null;
-  const sampleRate = number(song.sr ?? song.sampleRate) > 0 ? number(song.sr ?? song.sampleRate) : null;
+  const bitDepth = [16, 24, 32].includes(number(song.bitDepth)) ? number(song.bitDepth) : null;
+  const rate = number(song.sr ?? song.sampleRate);
+  const sampleRate = Number.isInteger(rate) && rate >= 32000 && rate <= 768000 ? rate : null;
   const confirmedHiRes = bitDepth && sampleRate && (bitDepth > 16 || sampleRate > 48000);
+  const contradictory = (song.bitDepth != null && !bitDepth) || ((song.sr ?? song.sampleRate) != null && !sampleRate)
+    || (bitDepth && sampleRate && !confirmedHiRes);
+  const tier = song.level === 'hires' && contradictory ? 'lossless' : song.level;
   const names = { jymaster: '超清母带', hires: confirmedHiRes ? 'Hi-Res 无损' : '无损', lossless: '无损' };
   return {
-    level: lossless ? safeText(song.level, 40) || 'lossless' : number(song.br) >= 256000 ? 'exhigh' : number(song.br) > 0 ? 'standard' : 'unknown',
-    label: lossless ? names[song.level] || `${format.toUpperCase()} 无损` : format.toUpperCase() || '音质未知',
+    level: lossless ? safeText(tier, 40) || 'lossless' : number(song.br) >= 256000 ? 'exhigh' : number(song.br) > 0 ? 'standard' : 'unknown',
+    label: lossless ? names[tier] || `${format.toUpperCase()} 无损` : format.toUpperCase() || '音质未知',
     format: format || 'unknown', lossless,
     bitrate: number(song.br) > 0 ? number(song.br) : null,
     bitDepth, sampleRate,
@@ -880,7 +893,7 @@ export async function resolveTrack(track, options = {}) {
     }
     if (!best) {
       if (invalidUrl) throw invalidUrl;
-      if (publicCheckPossible && !sawTrial) {
+      if (!options.metadataOnly && publicCheckPossible && !sawTrial) {
         const candidate = await neteasePublicCandidate(track, sourceId, requestedQuality, options);
         if (candidate) return candidate;
       }
@@ -1051,11 +1064,12 @@ async function requestNetEaseMembership(cookie, options) {
 
 /** Check music membership on the supplied account. An unknown result stays null. */
 export async function checkMusicMembership(platform, cookie, { signal, fetchImpl } = {}) {
-  if (!['qq', 'netease', 'bilibili'].includes(platform) || typeof cookie !== 'string' || !/^[\x20-\x7e]{1,16384}$/.test(cookie) || signal?.aborted) return null;
+  if (!['qq', 'netease', 'bilibili', 'kugou'].includes(platform) || typeof cookie !== 'string' || !/^[\x20-\x7e]{1,16384}$/.test(cookie) || signal?.aborted) return null;
   const timeout = AbortSignal.timeout(MEMBERSHIP_TIMEOUT_MS);
   const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
   const options = { signal: requestSignal, fetchImpl, maxBytes: MEMBERSHIP_BODY_LIMIT };
   try {
+    if (platform === 'kugou') return await (await import('./kugou-login.js')).checkKugouMembership(cookie, { signal: requestSignal });
     if (platform === 'netease') {
       const result = await requestNetEaseMembership(cookie, options);
       if (requestSignal.aborted || result?.code !== 200) return null;
@@ -1087,7 +1101,6 @@ export async function checkMusicMembership(platform, cookie, { signal, fetchImpl
 
 async function resolveQQTrack(sourceId, options) {
   if (!qqSongId(sourceId)) throw new ProviderError('INVALID_TRACK', 'QQ 音乐歌曲标识无效。', 400);
-  // Apple room fallbacks explicitly pass null to avoid a deployment-wide account.
   const auth = qqAuthorization(options.cookie ?? undefined);
   const allowLossyFallback = options.allowLossyFallback !== false;
   const requestedQuality = parseRequestedQuality(options.quality);
@@ -1167,7 +1180,7 @@ async function resolveQQTrack(sourceId, options) {
         .some(flag => ![undefined, null, false, 0, '0'].includes(flag));
       // Subscribers may have no individual purchase flags. For ordinary audio,
       // require a signed grant for this exact file and both payment flags cleared.
-      const membershipPlayback = membershipTrack && ['F000', 'M800', 'M500', 'C400'].includes(candidate.prefix)
+      const membershipPlayback = membershipTrack && ['RS01', 'F000', 'M800', 'M500', 'C400'].includes(candidate.prefix)
         && info.result === 0 && info.pneed === 0 && info.pneedbuy === 0
         && Boolean(new URL(direct).searchParams.get('vkey'));
       const fullAllowed = membershipPlayback || song.pay?.pay_play === 0 || paid(song.pay?.pay_status)

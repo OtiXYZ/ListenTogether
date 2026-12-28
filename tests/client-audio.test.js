@@ -585,6 +585,147 @@ class FakeClient {
   async onEnded(id, revision) { this.calls.push(['ended', id, revision]); }
 }
 
+async function crossfadePair(t, changes = {}, reserve = 10) {
+  const client = new FakeClient({ playbackScope: 'solo', soloOutput: 'local', scopeVersion: 1,
+    playbackVersion: 4, connected: true, playing: true, queue: [track2.id], nextDuration: 100,
+    expectedPosition: 95, ...changes });
+  function decoder(time) {
+    return Object.assign(new FakeAudio(), { readyState: 4, currentTime: time, playbackRate: 1,
+      buffered: { length: 1, start: () => 0, end: () => time ? 100 : reserve } });
+  }
+  const audio = decoder(95);
+  const incoming = decoder(0);
+  const player = new AudioPlayer(client, { audio, syncInterval: 0, storage: null, createPreloadAudio: () => incoming });
+  t.after(() => player.destroy());
+  player.setCrossfade('4');
+  await flush();
+  audio.currentSrc = audio.src;
+  audio.dispatchEvent(new Event('playing'));
+  client.emit({});
+  await flush();
+  incoming.currentSrc = incoming.src;
+  audio.currentTime = 96.2;
+  client.emit({ expectedPosition: 96.2 });
+  await flush();
+  const move = delta => {
+    audio.currentTime = 96.2 + delta;
+    incoming.currentTime = delta;
+    player._crossfade.tick();
+  };
+  return { player, client, audio, incoming, move };
+}
+
+test('A-B replay cancels an active crossfade and keeps the next decoder silent until released', async t => {
+  const { player, audio, incoming } = await crossfadePair(t);
+  assert.equal(player._crossfade.active, true);
+  player.setSegmentLoop(true);
+  assert.equal(incoming.paused, true);
+  assert.equal(player._crossfade.active, false);
+  assert.equal(audio.volume, .4);
+  assert.equal(player._canCrossfade(player._readPlaybackState()), false);
+  player.setSegmentLoop(false);
+  assert.equal(player._canCrossfade(player._readPlaybackState()), true);
+});
+
+test('smart crossfade cancels both decoder ownership and gain on interruptions', async t => {
+  for (const [reason, action] of Object.entries({
+    pause: ({ client }) => client.emit({ playing: false }),
+    seek: ({ audio }) => audio.dispatchEvent(new Event('seeking')),
+    waiting: ({ incoming }) => incoming.dispatchEvent(new Event('waiting')),
+    scope: ({ client }) => client.emit({ scopeChanging: true }),
+    room: ({ client }) => client.emit({ playbackScope: 'room', joinedRoomId: 'test', scopeVersion: 2 }),
+    queue: ({ client }) => client.emit({ queue: [] }),
+    next: ({ client }) => client.emit({ currentId: track2.id, current: track2, queue: [], playbackVersion: 5, expectedPosition: 0 }),
+    settings: ({ player }) => { for (const mode of ['off', '2', 'auto', 'off']) player.setCrossfade(mode); },
+  })) await t.test(reason, async t => {
+    const pair = await crossfadePair(t);
+    const { audio, incoming, player, move, client } = pair;
+    assert.equal(incoming.plays, 1);
+    for (let sample = 1; sample <= 40; sample++) move(sample / 20);
+    assert.ok(audio.volume > .2 && audio.volume < .34 && incoming.volume > .2 && incoming.volume < .34);
+    action(pair);
+    await flush();
+    assert.equal(incoming.paused, true);
+    assert.equal(player._crossfade.active, false);
+    assert.equal(audio.volume, .4);
+    assert.ok(!client.calls.some(([name]) => name === 'ended' || name === 'history'));
+  });
+});
+
+test('a seek buffer wait can re-arm the same authorized source once without another resolve', async t => {
+  const { player, client, audio, incoming } = await crossfadePair(t);
+  const fresh = Object.assign(new FakeAudio(), { readyState: 4, playbackRate: 1, buffered: incoming.buffered });
+  player._createPreloadAudio = () => fresh;
+  assert.equal(player._crossfade.active, true);
+  audio.dispatchEvent(new Event('waiting'));
+  assert.equal(incoming.paused, true);
+  assert.equal(player._crossfade.active, false);
+  audio.dispatchEvent(new Event('playing'));
+  client.emit({});
+  fresh.currentSrc = fresh.src;
+  client.emit({});
+  await flush();
+  assert.equal(fresh.plays, 1);
+  assert.equal(player._crossfade.active, true);
+  audio.dispatchEvent(new Event('waiting'));
+  audio.dispatchEvent(new Event('playing'));
+  client.emit({});
+  assert.equal(fresh.paused, true);
+  assert.equal(player._crossfade.active, false);
+  assert.equal(client.calls.filter(([name]) => name === 'resolve').length, 2);
+});
+
+test('a manual Next while the natural end is in flight cannot consume the decoder or history twice', async t => {
+  const { player, client, audio, incoming, move } = await crossfadePair(t);
+  for (let sample = 1; sample <= 76; sample++) move(sample / 20);
+  let rejectEnd;
+  client.onEnded = () => new Promise((_, reject) => { rejectEnd = reject; });
+  audio.ended = audio.paused = true;
+  audio.dispatchEvent(new Event('ended'));
+  await flush();
+  assert.equal(player._crossfade.active, true);
+  client.emit({ currentId: track2.id, current: track2, playbackVersion: 5, initialPosition: 0,
+    expectedPosition: 0, queue: [], playing: false, transition: { pending: true } });
+  rejectEnd(Object.assign(new Error('superseded'), { code: 'STALE_TRACK' }));
+  await flush();
+  assert.equal(player._crossfade.active, false);
+  assert.equal(incoming.paused, true);
+  assert.notEqual(player.audio, incoming);
+  assert.equal(client.calls.filter(([name]) => name === 'history').length, 1);
+  assert.equal(client.calls.filter(([name]) => name === 'resolve').length, 2);
+});
+
+test('smart crossfade declines short, unbuffered, repeated, sleeping and remote playback', async t => {
+  for (const changes of [{ nextDuration: 4 }, { sleepAfterTrack: true }, { repeatOne: true },
+    { playbackScope: 'room' }, { soloOutput: 'remote' }, { muted: true }, { nextDuration: 105 }, {}]) {
+    const { incoming, audio } = await crossfadePair(t, changes, Object.keys(changes).length ? 10 : .4);
+    assert.equal(incoming.plays, 0);
+    assert.equal(audio.volume, .4);
+  }
+});
+
+test('smart crossfade adopts once at the acknowledged position without a second history or replay', async t => {
+  const { player, client, audio, incoming, move } = await crossfadePair(t);
+  for (let sample = 1; sample <= 76; sample++) move(sample / 20);
+  assert.equal(incoming.plays, 1);
+  client.onEnded = async (...args) => client.calls.push(['ended', ...args]);
+  audio.ended = audio.paused = true;
+  audio.dispatchEvent(new Event('ended'));
+  audio.dispatchEvent(new Event('ended'));
+  await flush();
+  const end = client.calls.filter(([name]) => name === 'ended');
+  assert.equal(end.length, 1);
+  assert.deepEqual(end[0].at(-1), { trackId: track2.id, positionMs: 3800 });
+  client.emit({ currentId: track2.id, current: track2, queue: [], playbackVersion: 5, initialPosition: 3.8, expectedPosition: 3.8 });
+  await flush();
+  assert.equal(player.audio, incoming);
+  assert.equal(incoming.currentTime, 3.8);
+  assert.equal(incoming.plays, 1);
+  assert.equal(client.calls.filter(([name]) => name === 'history').length, 1);
+  assert.equal(client.calls.filter(([name]) => name === 'resolve').length, 2);
+  assert.equal(player._crossfade.active, false);
+});
+
 test('mobile zero metadata waits for the active full source without consuming the solo start or the source retry', async t => {
   for (const event of ['durationchange', 'loadedmetadata', 'canplay']) await t.test(event, async t => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -3817,4 +3958,300 @@ test('a failed source waiting on room confirmation can be cancelled and followed
       assert.ok(client.calls.every(([action]) => action === 'resolve'));
     });
   }
+});
+
+test('a membership change during resolution is handled without waiting for another room event', async t => {
+  for (const active of [true, false]) await t.test(active ? 'join' : 'leave', async t => {
+    const sharing = active => ({ netease: { active } });
+    const client = new FakeClient({ connected: true, playing: true, playbackScope: 'room', sourceSharing: sharing(!active) });
+    const pending = Promise.withResolvers();
+    const url = 'https://m10.music.126.net/test.mp3';
+    client.resolve = () => pending.promise;
+    const player = new AudioPlayer(client, { audio: new FakeAudio(), syncInterval: 0, storage: null });
+    t.after(() => player.destroy());
+    client.emit({ sourceSharing: sharing(active) });
+    client.resolve = async () => ({ kind: 'full', url, shared: active });
+    pending.resolve(active ? { kind: 'preview', url } : { kind: 'full', url, shared: true });
+    await flush();
+    assert.equal(client.calls.filter(([action]) => action === 'resolve').length, 2);
+    assert.equal(Boolean(player.getStatus().shared), active);
+    assert.equal(player.getStatus().state, 'playing');
+  });
+});
+
+test('same-recording fallback uses the best complete personal grant and keeps the original clock across quality changes', async t => {
+  for (const playbackScope of ['solo', 'room']) await t.test(playbackScope, async t => {
+    const client = new FakeClient({ connected: true, recordingSources: true, playbackScope, queue: [] });
+    const match = { ...track, availability: 'available', platform: 'qq', sourceId: 'better', id: 'qq:better',
+      quality: { format: 'flac', lossless: true, level: 'lossless' } };
+    client.songVersions = async (id, options) => {
+      assert.equal(id, track.id);
+      assert.equal(options.alternativesOnly, true);
+      return [
+        { ...match, sourceId: 'limited', id: 'qq:limited', quality: { bitrate: 128000 } },
+        { ...match, sourceId: 'live', id: 'qq:live', album: '现场' },
+        { ...match, sourceId: 'short', id: 'qq:short', duration: 65 },
+        { ...match, sourceId: 'trial', id: 'qq:trial', availability: 'unavailable' }, match,
+      ];
+    };
+    client.resolve = async (id, options) => {
+      if (id === track.id) return { kind: 'preview' };
+      assert.equal(id, 'qq:better');
+      assert.equal(options.match, track.id);
+      return { url: 'https://aqqmusic.tc.qq.com/test.mp3', kind: 'full', quality: { bitrate: 320000 } };
+    };
+    const audio = new FakeAudio();
+    const player = new AudioPlayer(client, { audio, syncInterval: 0, storage: null });
+    t.after(() => player.destroy());
+    await flush();
+    assert.equal(player.getStatus().currentId, track.id);
+    assert.equal(player.getStatus().resolvedPlatform, 'qq');
+    assert.match(player.getStatus().sourceReason, /QQ/);
+    assert.equal(player.getStatus().shared, undefined);
+    assert.equal(player.getStatus().quality.bitrate, 320000);
+    await player.setQualityPreference('high');
+    assert.deepEqual(client.calls.filter(row => row[0] === 'resolve').map(row => row[1]), [track.id, match.id, match.id]);
+    assert.equal(client.state.currentId, track.id);
+    assert.equal(client.state.playing, false);
+  });
+});
+
+test('a late local source cannot follow the same song to another room, and failed matches keep the original refusal', async t => {
+  const client = new FakeClient({ connected: true, playbackScope: 'room', recordingSources: true, scopeVersion: 3 });
+  const pending = Promise.withResolvers();
+  client.songVersions = () => pending.promise;
+  client.resolve = async () => { throw Object.assign(new Error('原曲授权不可用'), { code: 'AUDIO_UNAVAILABLE', status: 422 }); };
+  const audio = new FakeAudio();
+  const player = new AudioPlayer(client, { audio, syncInterval: 0, storage: null });
+  t.after(() => player.destroy());
+  await flush();
+  client.songVersions = async () => [];
+  client.emit({ scopeVersion: 4 });
+  pending.resolve([{ ...track2, title: track.title, availability: 'available' }]);
+  await flush();
+  assert.equal(audio.src, '');
+  assert.equal(player.getStatus().code, 'AUDIO_UNAVAILABLE');
+  assert.equal(player.getStatus().message, '原曲授权不可用');
+  assert.deepEqual(client.calls.map(row => row[1]), [track.id, track.id]);
+});
+
+test('changing room source does not write a queue command, reuse another listener grant, or play a mismatched recording', async t => {
+  const client = new FakeClient({ connected: true, playbackScope: 'room', playing: true, recordingSources: true, queue: [] });
+  const audio = new FakeAudio();
+  const player = new AudioPlayer(client, { audio, syncInterval: 0, storage: null });
+  t.after(() => player.destroy());
+  await flush();
+  const option = { ...track2, title: track.title, availability: 'available' };
+  assert.equal(await player.chooseLocalVersion({ ...option, album: '混音' }), false);
+  assert.equal(audio.plays, 1);
+  client.resolve = async id => ({ kind: 'full', url: 'https://aqqmusic.tc.qq.com/test.mp3', shared: id === option.id });
+  assert.equal(await player.chooseLocalVersion(option), false);
+  assert.equal(audio.src, 'https://m10.music.126.net/song.mp3');
+  assert.equal(audio.paused, false);
+  client.resolve = async () => ({ kind: 'full', url: 'https://aqqmusic.tc.qq.com/test.mp3' });
+  assert.equal(await player.chooseLocalVersion(option), true);
+  assert.equal(player.getStatus().resolvedTrackId, option.id);
+  assert.equal(client.state.currentId, track.id);
+  assert.ok(client.calls.every(row => ['resolve', 'history'].includes(row[0])));
+});
+
+test('a new account retries the original after automatic fallback but preserves explicit choices', async t => {
+  const client = new FakeClient({ connected: true, playbackScope: 'room', recordingSources: true, serverNow: 100_000 });
+  const option = { ...track2, title: track.title, availability: 'available' };
+  let granted = false;
+  client.songVersions = async () => [option];
+  client.resolve = async id => id === option.id ? { kind: 'full', url: 'https://aqqmusic.tc.qq.com/test.mp3', expiresAt: 130_000 }
+    : { kind: 'full', url: 'https://m10.music.126.net/test.mp3', preview: !granted };
+  const audio = new FakeAudio();
+  const player = new AudioPlayer(client, { audio, syncInterval: 0, storage: null });
+  t.after(() => player.destroy());
+  await flush();
+  assert.equal(player.getStatus().resolvedPlatform, 'qq');
+  assert.equal(await player.chooseLocalVersion(track), false);
+  assert.equal(audio.src, 'https://aqqmusic.tc.qq.com/test.mp3');
+  granted = true;
+  await player.refreshAccountSource('netease', true);
+  assert.equal(audio.src, 'https://m10.music.126.net/test.mp3');
+  assert.equal(await player.chooseLocalVersion(option), true);
+  await player.refreshAccountSource('netease', true);
+  assert.equal(audio.src, 'https://aqqmusic.tc.qq.com/test.mp3');
+  assert.equal(player.getStatus().resolvedTrackId, option.id);
+});
+
+test('a fallback decoder must expose the right duration before the first play', async t => {
+  const client = new FakeClient({ connected: true, playbackScope: 'room', recordingSources: true, playing: true });
+  const option = { ...track2, title: track.title, availability: 'available' };
+  client.songVersions = async () => [option];
+  client.resolve = async id => id === option.id ? { kind: 'full', url: 'https://aqqmusic.tc.qq.com/test.mp3' } : { kind: 'preview' };
+  const audio = Object.assign(new FakeAudio(), { readyState: 0, duration: NaN });
+  const player = new AudioPlayer(client, { audio, syncInterval: 0, storage: null });
+  t.after(() => player.destroy());
+  await flush();
+  client.emit({});
+  assert.equal(audio.plays, 0);
+  assert.equal(player.getStatus().state, 'loading');
+  Object.assign(audio, { currentSrc: audio.src, readyState: 1, duration: track.duration });
+  audio.dispatchEvent(new Event('loadedmetadata'));
+  await flush();
+  assert.equal(audio.plays, 1);
+  assert.equal(player.getStatus().state, 'playing');
+});
+
+function preferenceFixture(t, mode, { playbackScope = 'room', pins = {}, order = ['qq'], sourceCoverage } = {}) {
+  const current = { ...track, sourceId: '1' };
+  const alternative = { ...track2, title: track.title, availability: 'available', quality: { bitrate: 320000 } };
+  const client = new FakeClient({ user: { username: 'local' }, current, connected: true, recordingSources: true,
+    playbackScope, queue: [], playbackVersion: 2, scopeVersion: 8, expectedPosition: 37, sourceCoverage,
+    members: [{ id: 'x' }, { id: 'y' }] });
+  const storage = { getItem: key => key.includes('source-preferences') && key.endsWith('.local') ? JSON.stringify({ mode, order, pins }) : null };
+  client.songVersions = async () => [alternative];
+  client.resolve = async id => id === current.id
+    ? { kind: 'full', url: 'https://m10.music.126.net/test.mp3', quality: { bitrate: 128000 } }
+    : { kind: 'full', url: 'https://aqqmusic.tc.qq.com/test.mp3', quality: { bitrate: 320000 } };
+  const audio = new FakeAudio();
+  const player = new AudioPlayer(client, { audio, syncInterval: 0, storage });
+  t.after(() => player.destroy());
+  return { player, client, audio, alternative, current };
+}
+
+test('source preferences preserve the room timeline and manual selection overrides automatic quality', async t => {
+  const { player, client, audio, current } = preferenceFixture(t, 'quality');
+  await flush();
+  assert.equal(player.getStatus().resolvedPlatform, 'qq');
+  assert.equal(client.state.currentId, track.id);
+  assert.equal(audio.currentTime, 37);
+  assert.equal(await player.chooseLocalVersion(current), true);
+  await player.reloadSource();
+  assert.equal(player.getStatus().resolvedTrackId, undefined);
+  assert.equal(audio.currentTime, 37);
+  assert.ok(client.calls.every(([action]) => action === 'resolve' || action === 'history'));
+});
+
+test('remembered full source outranks quality, expired or unlinked grant falls back locally', async t => {
+  const { player, client } = preferenceFixture(t, 'quality', { pins: { [track.id]: track.id } });
+  await flush();
+  assert.equal(player.getStatus().resolvedTrackId, undefined);
+  player.sourcePreferences.pin(track.id, track2.id);
+  await player.reloadSource();
+  assert.equal(player.getStatus().resolvedTrackId, track2.id);
+  const grant = client.resolve;
+  client.resolve = async id => id === track2.id ? { ...await grant(id), expiresAt: 1 } : grant(id);
+  await player.refreshAccountSource('qq', false);
+  assert.equal(player.getStatus().resolvedTrackId, undefined);
+  assert.equal(player.getStatus().currentId, track.id);
+  assert.match(player.getStatus().sourceReason, /回退/);
+});
+
+test('media failure excludes the failed decoder, preserves solo progress and avoids a queue command', async t => {
+  const { player, client, audio } = preferenceFixture(t, 'order', { playbackScope: 'solo' });
+  await flush();
+  assert.equal(player.getStatus().resolvedTrackId, track2.id);
+  audio.error = { code: 4 };
+  audio.dispatchEvent(new Event('error'));
+  await flush();
+  assert.equal(player.getStatus().resolvedTrackId, undefined);
+  assert.equal(player.getStatus().currentId, track.id);
+  assert.equal(audio.currentTime, 37);
+  assert.deepEqual(client.state.queue, []);
+  assert.match(player.getStatus().sourceReason, /回退/);
+});
+
+test('source preferences reject revoked, trial and shared versions, then use a personal grant', async t => {
+  for (const invalid of [{ kind: 'preview' }, { shared: true }, { preview: true }]) {
+    const { player, client } = preferenceFixture(t, 'data');
+    await flush();
+    const grant = client.resolve;
+    client.resolve = async id => id === track2.id ? { ...await grant(id), ...invalid } : grant(id);
+    player.sourcePreferences.pin(track.id, track2.id);
+    await player.reloadSource();
+    assert.equal(player.getStatus().resolvedTrackId, undefined);
+    assert.equal(player.getStatus().kind, 'full');
+    assert.ok(client.calls.every(([, , quality]) => quality === 'standard'));
+  }
+});
+
+test('room source preference uses explicit complete counts and explains a missing aggregate', async t => {
+  const sourceCoverage = { [track.id]: { confirmed: 2, unknown: 0, unavailable: 0, total: 2 } };
+  const { player, client } = preferenceFixture(t, 'room', { sourceCoverage });
+  await flush();
+  assert.equal(player.getStatus().resolvedTrackId, undefined);
+  assert.match(player.getStatus().sourceReason, /全员已确认/);
+  client.emit({ sourceCoverage: null });
+  await player.reloadSource();
+  assert.equal(player.getStatus().resolvedTrackId, track2.id);
+  assert.match(player.getStatus().sourceReason, /缺少全员/);
+});
+
+test('source preference ignores a previous user on the same device even at the same track and scope', async t => {
+  const { player, client } = preferenceFixture(t, 'quality');
+  await flush();
+  assert.equal(player.getStatus().resolvedTrackId, track2.id);
+  client.emit({ user: { username: 'another' } });
+  await flush();
+  assert.equal(player.getStatus().resolvedTrackId, undefined);
+  assert.equal(player.sourcePreferences.value.mode, 'default');
+});
+
+test('source preference cannot apply an old same-track grant after changing scope', async t => {
+  const { player, client, alternative } = preferenceFixture(t, 'quality');
+  await flush();
+  const late = Promise.withResolvers();
+  client.songVersions = () => late.promise;
+  const load = player.refreshAccountSource('qq', true);
+  await flush();
+  client.songVersions = async () => [];
+  client.emit({ scopeVersion: 9 });
+  late.resolve([alternative]);
+  await load;
+  await flush();
+  assert.equal(player.getStatus().resolvedTrackId, undefined);
+  assert.equal(client.calls.filter(call => call[1] === track2.id).length, 1);
+});
+
+test('source preference handles sign-out and a premium stream that becomes a trial on the second grant', async t => {
+  const { client, player, alternative } = preferenceFixture(t, 'order');
+  await flush();
+  client.songVersions = async () => [{ ...alternative, availability: 'unavailable' }];
+  await player.refreshAccountSource(alternative.platform, false);
+  assert.equal(player.getStatus().resolvedTrackId, undefined);
+  client.songVersions = async () => [alternative];
+  await player.refreshAccountSource(alternative.platform, true);
+  assert.equal(player.getStatus().resolvedTrackId, alternative.id);
+  const issue = client.resolve;
+  client.resolve = async (id, options) => id === alternative.id ? { kind: 'preview' } : issue(id, options);
+  await player.reloadSource();
+  assert.equal(player.getStatus().kind, 'full');
+  assert.equal(player.getStatus().resolvedTrackId, undefined);
+});
+
+test('solo segment interception suppresses duplicate history and advance, then releases the final end once', async t => {
+  const client = new FakeClient({ playing: true, connected: true, playbackScope: 'solo',
+    soloOutput: 'local', scopeVersion: 1, playbackVersion: 2 });
+  const audio = new FakeAudio();
+  let complete;
+  const pending = new Promise(resolve => { complete = resolve; });
+  let intercept = true;
+  const player = new AudioPlayer(client, { audio, syncInterval: 0, onSegmentEnd: () => intercept && pending });
+  t.after(() => player.destroy());
+  await flush();
+  const writes = () => client.calls.map(([name]) => name).filter(name => ['history', 'ended'].includes(name));
+  audio.currentTime = 100;
+  audio.ended = true;
+  audio.dispatchEvent(new Event('ended'));
+  audio.dispatchEvent(new Event('ended'));
+  assert.deepEqual(writes(), []);
+  audio.currentTime = 91;
+  audio.ended = false;
+  complete(true);
+  await flush();
+  audio.dispatchEvent(new Event('ended'));
+  await flush();
+  assert.deepEqual(writes(), []);
+  intercept = false;
+  audio.currentTime = 100;
+  audio.ended = true;
+  audio.dispatchEvent(new Event('ended'));
+  audio.dispatchEvent(new Event('ended'));
+  await flush();
+  assert.deepEqual(writes(), ['history', 'ended']);
 });

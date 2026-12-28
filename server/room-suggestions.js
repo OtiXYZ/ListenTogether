@@ -35,11 +35,13 @@ export async function roomSuggestionSources(state, discoverTracks, normalizeTrac
   })));
 }
 
-export function chooseRoomSuggestions(state, sources) {
+export function chooseRoomSuggestions(state, sources, availability = {}) {
   if (!roomNeedsSuggestions(state)) return [];
   const known = knownRecordings(state);
   const candidates = [];
   const add = (track, reason) => {
+    const summary = availability?.[track?.id];
+    if (summary?.checked > 0 && summary.playable === 0 && !summary.unknown) return;
     if (!track || known.some(item => item.id === track.id || sameRecording(item, track))) return;
     const duplicate = candidates.findIndex(item => item.id === track.id || sameRecording(item, track));
     if (duplicate < 0) candidates.push({ ...track, reason });

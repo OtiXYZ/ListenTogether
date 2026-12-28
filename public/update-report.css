@@ -14,7 +14,6 @@ dialog.update-report {
   position: relative;
   flex: none;
   padding: 22px var(--report-pad) 16px;
-  background: linear-gradient(112deg, var(--theme-hero), var(--theme-soft));
 }
 .update-date { display: flex; align-items: center; gap: 8px; color: var(--theme-accent); font-size: 12px; font-weight: 550; }
 .update-report .icon-button { position: absolute; top: 9px; right: 9px; width: 44px; height: 44px; color: var(--theme-muted); }
@@ -26,6 +25,18 @@ dialog.update-report {
 .update-item h3 { margin: 0; font-size: 15px; line-height: 1.45; font-weight: 650; }
 .update-report p { margin: 4px 0 0; font-size: 13px; line-height: 1.65; color: var(--theme-muted); }
 .update-report .update-polish { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--theme-line); }
+.update-theme {
+  margin-top: 4px;
+  padding: 18px;
+  border-radius: 16px;
+  color: var(--theme-ink);
+  background: linear-gradient(90deg, #0a0911ed, #0a091166), var(--theme-panel)
+    url("./playback-previews/resonance-sky.webp") center 62% / cover no-repeat;
+}
+.update-theme h3 { margin: 0; font-size: 17px; }
+.update-theme p { color: #e3dfef; }
+.update-theme .button { margin-top: 14px; min-height: 44px; padding-inline: 18px; border-radius: 999px; font-size: 14px; }
+.update-theme .button:focus-visible { outline-offset: 2px; }
 .update-report footer { flex: none; padding: 16px var(--report-pad) 20px; }
 .update-report footer .button { width: 100%; min-height: 44px; font-size: 14px; border-radius: 12px; }
 @media (max-height: 660px) {

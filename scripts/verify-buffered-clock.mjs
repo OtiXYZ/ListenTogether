@@ -175,7 +175,7 @@ async function run(browser, theme, n, mode) {
 await mkdir(out);
 const browser = await browserFor(engine);
 try {
-  for (let n = 1; n <= +count; ++n) for (const theme of ['classic', 'glass']) {
+  for (let n = 1; n <= +count; ++n) for (const theme of ['classic', 'night']) {
     const modes = engine === 'webkit' ? ['room', 'solo'] : ['room', 'brief', 'persistent', 'pause', 'solo'];
     for (const mode of modes) await run(browser, theme, n, mode);
   }

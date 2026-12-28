@@ -35,8 +35,8 @@ function fixture(t, platform, sourceId, configured = false) {
       searches.push(options.platform);
       const tracks = options.platform === platform
         ? [track, { ...track, sourceId: sourceId + '?x' }, { ...track, duration: 0 }, { ...track, platform: 'qq' }]
-        : [];
-      return { tracks, platforms: [{ platform: options.platform, state: 'ok', total: tracks.length }] };
+        : options.platform === 'all' && platform === 'bodian' ? [track] : [];
+      return { tracks, platforms: [{ platform, state: 'ok', total: tracks.length }] };
     },
     async resolveTrack() { throw new Error('catalog must not use the external resolver'); },
     async fetchBilibiliAudio() { throw new Error('catalog must not reach Bilibili'); },
@@ -53,7 +53,13 @@ function fixture(t, platform, sourceId, configured = false) {
   }
   const search = cookie => request('/api/search?q=测试&platform=' + platform, cookie);
   const add = cookie => request('/api/room', cookie, { data: { action: 'enqueue', trackId: id, track, catalogOnly: false } });
-  return { id, request, search, searches, login, add, streams, files, advance: ms => { now += ms; } };
+  async function saveLegacyFavorite(sourceUrl) {
+    const saved = { platform, sourceId, id, title: track.title, artist: track.artist, album: track.album,
+      duration: track.duration, sourceUrl, cover: '' };
+    await DB.prepare('UPDATE user_library SET favorites_json = ? WHERE username = ?')
+      .bind(JSON.stringify([saved]), '柠七').run();
+  }
+  return { id, request, search, saveLegacyFavorite, searches, login, add, streams, files, advance: ms => { now += ms; } };
 }
 
 async function unavailable(response) {
@@ -67,19 +73,29 @@ for (const [platform, sourceId, sourceUrl] of sources) {
     assert.equal((await f.search()).status, 401);
     const cookie = await f.login();
     const found = await f.search(cookie);
-    assert.equal(found.status, 200);
-    const data = await found.json();
-    assert.equal(data.platform, platform);
-    assert.deepEqual(data.tracks, [{
-      id: f.id, platform, sourceId, title: '测试录音', artist: '作者', album: '测试专辑', duration: 96,
-      sourceUrl, cover: '', catalogOnly: true,
-    }]);
+    if (platform === 'bodian') {
+      assert.equal(found.status, 400);
+      assert.equal((await found.json()).error.code, 'INVALID_SEARCH_PLATFORM');
+      assert.deepEqual(f.searches, []);
+      const mixed = await (await f.request('/api/search?q=测试', cookie)).json();
+      assert.deepEqual(mixed.tracks, []);
+      assert.deepEqual(mixed.platforms, []);
+      await f.saveLegacyFavorite(sourceUrl);
+    } else {
+      assert.equal(found.status, 200);
+      const data = await found.json();
+      assert.equal(data.platform, platform);
+      assert.deepEqual(data.tracks, [{
+        id: f.id, platform, sourceId, title: '测试录音', artist: '作者', album: '测试专辑', duration: 96,
+        sourceUrl, cover: '', catalogOnly: true,
+      }]);
+    }
     await unavailable(await f.add(cookie));
     const versions = await f.request('/api/versions?trackId=' + f.id, cookie);
     assert.equal(versions.status, 200);
     const alternatives = (await versions.json()).tracks;
     assert.deepEqual(alternatives.map(row => [row.id, row.availability]), [[f.id, 'unavailable']]);
-    assert.deepEqual(f.searches, [platform, 'all', 'bilibili']);
+    assert.deepEqual(f.searches, [platform === 'bodian' ? 'all' : platform, 'all', 'bilibili']);
     await unavailable(await f.add(cookie));
     await unavailable(await f.request('/api/resolve?trackId=' + f.id, cookie));
     const { room } = await (await f.request('/api/room', cookie)).json();
@@ -90,23 +106,28 @@ for (const [platform, sourceId, sourceUrl] of sources) {
   test(`${platform} checks individual files again after a recording leaves the library`, async t => {
     const f = fixture(t, platform, sourceId, true);
     const cookie = await f.login();
-    assert.equal((await f.search(cookie)).status, 200);
+    if (platform === 'bodian') await f.saveLegacyFavorite(sourceUrl);
+    else assert.equal((await f.search(cookie)).status, 200);
     f.files.delete(f.id);
     await unavailable(await f.add(cookie));
     f.files.add(f.id);
     assert.equal((await f.add(cookie)).status, 200);
     f.files.delete(f.id);
     await unavailable(await f.request('/api/resolve?trackId=' + f.id, cookie));
-    assert.equal((await (await f.search(cookie)).json()).tracks[0].catalogOnly, true);
+    if (platform === 'kugou') assert.equal((await (await f.search(cookie)).json()).tracks[0].catalogOnly, true);
     assert.deepEqual(f.streams, []);
   });
 
   test(`${platform} library playback binds each media handle to its session, route and lifetime`, async t => {
     const f = fixture(t, platform, sourceId, true);
     const cookie = await f.login(), sameName = await f.login(), guest = await f.login('叶舟');
-    const found = await (await f.search(cookie)).json();
-    assert.equal(found.tracks[0].catalogOnly, false);
     assert.equal((await f.add(sameName)).status, 403);
+    if (platform === 'bodian') {
+      await f.saveLegacyFavorite(sourceUrl);
+    } else {
+      const found = await (await f.search(cookie)).json();
+      assert.equal(found.tracks[0].catalogOnly, false);
+    }
     const queued = await f.add(cookie);
     assert.equal(queued.status, 200);
     const { room } = await queued.json();

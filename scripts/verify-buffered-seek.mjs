@@ -13,7 +13,7 @@ const site = await fixture({ source, count: 3, duration: 100 });
 const scenarios = [];
 try {
   const host = await site.open(browser, '拖动甲', 'classic');
-  const guest = mode === 'room' ? await site.open(browser, '拖动乙', 'glass') : host;
+  const guest = mode === 'room' ? await site.open(browser, '拖动乙', 'night') : host;
   if (guest !== host) await joinPair(host, guest);
   await queue(host, 2);
   await start(host);

@@ -39,7 +39,7 @@ function observe() {
 }
 
 async function run(kind, number) {
-  const theme = number % 2 ? 'glass' : 'classic';
+  const theme = number % 2 ? 'night' : 'classic';
   const report = { number, kind, theme, engine, blocked: 0, streams: 0, pass: false };
   const streams = new Set(), pages = [];
   let offline = false;
@@ -59,7 +59,7 @@ async function run(kind, number) {
     }
   } });
   try {
-    const host = await lab.open(browser, '定位对照', theme === 'glass' ? 'classic' : 'glass');
+    const host = await lab.open(browser, '定位对照', theme === 'night' ? 'classic' : 'night');
     pages.push(host);
     const guest = await lab.open(browser, '恢复测量', theme, { extraHTTPHeaders: { 'x-qa-listener': 'guest' } });
     pages.push(guest);

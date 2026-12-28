@@ -386,3 +386,15 @@ test('public candidate details respect cancellation and malformed IDs never reac
     await assert.rejects(resolveTrack({ ...publicTrack, sourceId }, { fetchImpl: () => assert.fail('invalid ID cannot reach the network') }), error => error.code === 'INVALID_TRACK');
   }
 });
+
+test('NetEase does not report substandard audio or invalid Hi-Res parameters as meeting the target', async () => {
+  const low = await resolveTrack(track, { quality: 'standard', fetchImpl: async () => json({ type: 'aac', br: 96000 }) });
+  assert.equal(low.qualityLimited, true);
+  const invalid = await resolveTrack(track, { quality: 'hires', fetchImpl: async () => json({
+    type: 'flac', br: 900000, level: 'hires', bitDepth: 99, sr: 96,
+  }) });
+  assert.equal(invalid.quality.bitDepth, null);
+  assert.equal(invalid.quality.sampleRate, null);
+  assert.equal(invalid.quality.label, '无损');
+  assert.equal(invalid.qualityLimited, true);
+});

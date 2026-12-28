@@ -112,13 +112,17 @@ enum NativePlaybackChecks {
     static func kugouURL(_ result: [String: Any], trackId: String) -> URL? {
         let fields: Set<String> = ["source", "trackId", "kind", "url", "quality", "requestedQuality",
                                    "qualityLimited", "fallbackReason", "expiresAt", "preview",
-                                   "serverReceivedAt", "serverTime", "accountSource"]
+                                   "serverReceivedAt", "serverTime", "accountSource", "shared",
+                                   "roomDirect", "playbackVersion"]
         let account = flag(result["accountSource"])
         guard trackId.range(of: #"\Akugou:[0-9A-F]{32}\z"#, options: .regularExpression) != nil,
               result["source"] as? String == "kugou", result["trackId"] as? String == trackId,
               result["kind"] as? String == "full", result.keys.allSatisfy(fields.contains),
               result["preview"] == nil || flag(result["preview"]) == false,
               result["accountSource"] == nil || account != nil,
+              result["shared"] == nil || flag(result["shared"]) != nil,
+              result["roomDirect"] == nil || flag(result["roomDirect"]) != nil,
+              result["playbackVersion"] == nil || (result["playbackVersion"] is NSNumber && flag(result["playbackVersion"]) == nil),
               let value = result["url"] as? String, value.utf8.count < 512,
               value.range(of: #"\Ahttps://(?:sharefs(?:\.tx)?|fsandroid|fsmobile\.tx)\.kugou\.com/[A-Za-z0-9_-]{12}/[A-Za-z0-9_-]{32}/v3/[A-Za-z0-9_-]{32}/yp/full/[A-Za-z0-9_-]{1,180}\.(?:mp3|flac)\z"#,
                           options: .regularExpression) != nil,
@@ -161,6 +165,7 @@ struct MusicTrack: Identifiable, Hashable {
     let cover: String
     let platform: String
     let catalogPage: URL?
+    let kugouRestricted: Bool
     let catalogPlayable: Bool
     let catalogOnly: Bool
     let kugouOnDemand: Bool
@@ -196,16 +201,20 @@ struct MusicTrack: Identifiable, Hashable {
                 : "https://h5app.kuwo.cn/m/bodian/playMusic.html?uid=-1&musicId=\(sourceID)&opusId="
             guard let url = URL(string: page) else { return nil }
             self.catalogPage = url
-            // JSON numbers bridge to Bool too. Only an explicit JSON false permits queueing a search result.
+            // JSON numbers bridge to Bool too. Only an explicit false allows personal playback.
             let flag = item["catalogOnly"] as? NSNumber
             self.catalogPlayable = flag.map { CFGetTypeID($0) == CFBooleanGetTypeID() && !$0.boolValue } ?? false
-            // Room snapshots may omit search flags. Imported Kugou rows require an explicit grant to be selectable.
+            // Room requests are evaluated separately against live membership.
             self.catalogOnly = !catalogPlayable && (importedKugou || item["catalogOnly"] != nil)
         } else {
             self.catalogPage = nil
             self.catalogPlayable = false
             self.catalogOnly = false
         }
+        let restricted = item["kugouRestricted"] as? NSNumber
+        self.kugouRestricted = platform == "kugou" && restricted.map {
+            CFGetTypeID($0) == CFBooleanGetTypeID() && $0.boolValue
+        } == true
         self.kugouOnDemand = platform == "kugou" && catalogPlayable && item["catalogOrigin"] as? String == "kugou"
         self.vip = item["vip"] as? Bool ?? false
         self.requestedBy = item["requestedBy"] as? String
@@ -597,8 +606,13 @@ final class NativeAppModel: ObservableObject {
 
     private var roomPath: String { scoped("/api/room") }
     var queueRevision: Int { revision }
-    var usesRandomRoomPool: Bool { roomId != nil && roomPlaybackMode == "random" }
+    private static let roomPoolModes = ["random", "fair-random", "weighted-random", "balanced-random"]
+    var usesRandomRoomPool: Bool { roomId != nil && Self.roomPoolModes.contains(roomPlaybackMode) }
     var roomTracks: [MusicTrack] { usesRandomRoomPool ? roomSongPool : queue }
+
+    func canRequestInRoom(_ track: MusicTrack) -> Bool {
+        roomId != nil && track.kugouRestricted && roomSourceSharing?["kugou"] == true
+    }
 
     func isQueued(_ track: MusicTrack) -> Bool {
         if usesRandomRoomPool { return roomSongPool.contains { $0.id == track.id } }
@@ -631,11 +645,16 @@ final class NativeAppModel: ObservableObject {
         }
     }
 
-    func request(_ path: String, method: String = "GET", body: [String: Any]? = nil, timeout: TimeInterval = 25) async throws -> [String: Any] {
+    func request(_ path: String, method: String = "GET", body: [String: Any]? = nil, timeout: TimeInterval = 25, recognition: (clip: Data, consent: String)? = nil) async throws -> [String: Any] {
         var request = URLRequest(url: endpoint(path), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        if let body {
+        if let recognition {
+            guard path == "/api/song-recognition", method == "POST" else { throw URLError(.badURL) }
+            request.setValue("audio/wav", forHTTPHeaderField: "Content-Type")
+            request.setValue(recognition.consent, forHTTPHeaderField: "X-AudD-Consent")
+            request.httpBody = recognition.clip
+        } else if let body {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
@@ -754,7 +773,8 @@ final class NativeAppModel: ObservableObject {
         current = track
         queue = (room["queue"] as? [Any] ?? []).compactMap(MusicTrack.init)
         let roomPlayback = room["roomPlayback"] as? [String: Any] ?? [:]
-        roomPlaybackMode = roomId != nil && roomPlayback["mode"] as? String == "random" ? "random" : "sequential"
+        let mode = roomPlayback["mode"] as? String ?? "sequential"
+        roomPlaybackMode = roomId != nil && Self.roomPoolModes.contains(mode) ? mode : "sequential"
         roomSongPool = roomId == nil ? [] : (roomPlayback["pool"] as? [Any] ?? []).compactMap(MusicTrack.init)
         roomName = room["roomName"] as? String ?? "独自听"
         roomMembers = room["members"] as? [[String: Any]] ?? []
@@ -971,9 +991,9 @@ final class NativeAppModel: ObservableObject {
         do {
             let result = try await request(scoped("/api/search?q=\(query(term))&platform=\(searchPlatform)&limit=20"))
             guard generation == searchGeneration else { return }
-            searchResults = (result["tracks"] as? [Any] ?? []).compactMap(MusicTrack.init)
+            searchResults = (result["tracks"] as? [Any] ?? []).compactMap(MusicTrack.init).filter { $0.platform != "bodian" }
             if searchPlatform == "bilibili" { loadSearchQualities(for: searchResults, generation: generation) }
-            if ["kugou", "bodian"].contains(searchPlatform),
+            if searchPlatform == "kugou",
                let status = (result["platforms"] as? [[String: Any]])?.first(where: { $0["platform"] as? String == searchPlatform }),
                status["state"] as? String == "error" {
                 errorMessage = status["message"] as? String ?? "搜索暂时不可用，请稍后重试。"
@@ -1059,7 +1079,7 @@ final class NativeAppModel: ObservableObject {
     }
 
     func play(_ track: MusicTrack) async {
-        guard !track.catalogOnly else { return }
+        guard !track.catalogOnly || canRequestInRoom(track) else { return }
         guard !isLoading else { return }
         guard !playsElsewhere else { promptToContinueHere(); return }
         stopPreview()
@@ -1082,13 +1102,13 @@ final class NativeAppModel: ObservableObject {
     }
 
     func playCollection(_ playlistId: String, startingAt track: MusicTrack? = nil) async {
-        guard track?.catalogOnly != true else { return }
-        guard !playsElsewhere else { promptToContinueHere(); return }
-        stopPreview()
         if roomId != nil {
             if let track { await play(track) }
             return
         }
+        guard track?.catalogOnly != true else { return }
+        guard !playsElsewhere else { promptToContinueHere(); return }
+        stopPreview()
         do {
             var values: [String: Any] = ["playlistId": playlistId]
             if let track { values["trackId"] = track.id }
@@ -1100,7 +1120,7 @@ final class NativeAppModel: ObservableObject {
     func versions(for track: MusicTrack) async throws -> [NativeTrackVersion] {
         let quality = UserDefaults.standard.string(forKey: "tongpin.player.quality") ?? "auto"
         let result = try await request(scoped("/api/versions?trackId=\(query(track.id))&quality=\(query(quality))"))
-        return (result["tracks"] as? [Any] ?? []).compactMap(NativeTrackVersion.init)
+        return (result["tracks"] as? [Any] ?? []).compactMap(NativeTrackVersion.init).filter { $0.track.platform != "bodian" || $0.track.id == track.id }
     }
 
     func replaceVersion(with track: MusicTrack, matching currentId: String) async throws {
@@ -1116,7 +1136,7 @@ final class NativeAppModel: ObservableObject {
     func playNext(_ track: MusicTrack) async { await roomAction("play-next", ["trackId": track.id]) }
     func removeFromQueue(_ track: MusicTrack) async { await roomAction("remove", ["trackId": track.id]) }
     func setRoomPlaybackMode(_ mode: String) async {
-        guard roomId != nil, ["sequential", "random"].contains(mode), mode != roomPlaybackMode,
+        guard roomId != nil, mode == "sequential" || Self.roomPoolModes.contains(mode), mode != roomPlaybackMode,
               !isChangingRoomPlayback else { return }
         let playbackScope = scopeGeneration
         isChangingRoomPlayback = true
@@ -2312,10 +2332,15 @@ struct Artwork: View {
     }
 }
 
-private struct BrandMark: View {
+struct BrandMark: View {
+    let size: CGFloat
+    let radius: CGFloat
+
     var body: some View {
-        HStack(alignment: .center, spacing: 3) { Capsule().frame(width: 4, height: 13); Capsule().frame(width: 4, height: 23); Capsule().frame(width: 4, height: 17); Capsule().frame(width: 4, height: 10) }
-            .foregroundStyle(Color(hex: 0x416D92)).frame(width: 42, height: 42).background(Color(hex: 0xE5EDF4), in: RoundedRectangle(cornerRadius: 13))
+        Image(decorative: "TongpinBrand")
+            .resizable()
+            .frame(width: size, height: size)
+            .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
     }
 }
 

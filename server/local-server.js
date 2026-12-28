@@ -1,3 +1,4 @@
+import { allowsDesktopLyrics, createDesktopLyrics } from './desktop-lyrics.js';
 import { createServer } from 'node:http';
 import { hash } from 'node:crypto';
 import { Readable } from 'node:stream';
@@ -8,6 +9,7 @@ import { realpath, stat } from 'node:fs/promises';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseEnv } from 'node:util';
+import { CLIP_BYTES } from './song-recognition.js';
 import { createHandler, isXenoBridgePath } from './api.js';
 import { createWorkerDatabase } from './local-db.js';
 import { searchTracks } from './music-search.js';
@@ -32,7 +34,7 @@ const PRIVATE_CONFIG_KEYS = [
   'TONGPIN_KUGOU_CLOUD_FILE', 'TONGPIN_CATALOG_AUDIO_DIR', 'ALLOWED_USERNAMES', 'NETEASE_MUSIC_COOKIE', 'QQ_MUSIC_COOKIE', 'NETEASE_LOGIN_TRANSPORT',
   'PUBLIC_ORIGIN', 'PUBLIC_DIRECT_ORIGIN', 'PUBLIC_MUSIC_ORIGIN', 'COOKIE_PATH', 'SESSION_COOKIE_NAME',
   'HOMEPAGE', 'LISTEN_TOGETHER_XENO_TOKEN', 'LISTEN_TOGETHER_XENO_ROOM_ID',
-  'APPLE_MUSIC_TEAM_ID', 'APPLE_MUSIC_KEY_ID', 'APPLE_MUSIC_PRIVATE_KEY', 'APPLE_MUSIC_DEVELOPER_TOKEN',
+  'AUDD_API_TOKEN',
 ];
 
 /** Local operator configuration, never part of public/ or an API response. */
@@ -112,7 +114,7 @@ function publicOrigin(value, key = 'PUBLIC_ORIGIN') {
   return url;
 }
 
-function requestURL(request, publicHosts) {
+export function requestURL(request, publicHosts) {
   // Do not let URL normalization hide traversal segments in the request target.
   if (!request.url?.startsWith('/') || request.url.startsWith('//')) throw errorResponse(400, 'invalid-path', '请求地址无效。');
   let decoded;
@@ -144,7 +146,7 @@ function directXenoRequest(request) {
     ));
 }
 
-async function staticResponse(pathname, request, response, publicRoot, homepage) {
+export async function staticResponse(pathname, request, response, publicRoot, homepage) {
   if (!['GET', 'HEAD'].includes(request.method)) {
     response.setHeader('allow', 'GET, HEAD');
     return writeResponse(errorResponse(405, 'method-not-allowed', '不支持这个请求。'), response);
@@ -196,7 +198,7 @@ async function staticResponse(pathname, request, response, publicRoot, homepage)
 
 /** Single-process runtime; all room mutations pass through the same durable API. */
 export function createLocalServer({
-  dbPath, database, handler,
+  dbPath, database, handler, allowLoopbackAlias = false, desktopLyrics = false,
   publicRoot = join(WEB_ROOT, 'public'),
   env: extraEnv = {}, host = '0.0.0.0', port = 4180, eventInterval = 1000, keepaliveInterval = 15_000, diagnosticsDirectory,
 } = {}) {
@@ -208,6 +210,11 @@ export function createLocalServer({
     throw new Error('Invalid PUBLIC_MUSIC_ORIGIN');
   }
   const publicHosts = new Map([canonicalOrigin, directOrigin, musicOrigin].filter(Boolean).map(origin => [origin.host, origin]));
+  if (allowLoopbackAlias && host === '127.0.0.1' && canonicalOrigin?.hostname === 'localhost') {
+    const alias = new URL(canonicalOrigin);
+    alias.hostname = '127.0.0.1';
+    publicHosts.set(alias.host, alias);
+  }
   const homepage = extraEnv.HOMEPAGE || 'local.html';
   if (!['local.html', 'music.html'].includes(homepage)) throw new Error('Invalid HOMEPAGE');
   const localLibrary = createCatalogLibrary(extraEnv.TONGPIN_CATALOG_AUDIO_DIR);
@@ -382,6 +389,7 @@ export function createLocalServer({
   }, Math.max(25, eventInterval));
   timer.unref();
 
+  const captions = desktopLyrics === true ? createDesktopLyrics() : desktopLyrics || null;
   const server = createServer(async (incoming, outgoing) => {
     outgoing.setHeader('x-content-type-options', 'nosniff');
     try {
@@ -393,6 +401,18 @@ export function createLocalServer({
       const { url, pathname } = xenoBridge
         ? { url: new URL(incoming.url, 'http://127.0.0.1'), pathname: rawPath }
         : requestURL(incoming, publicHosts);
+      if (pathname === '/api/desktop-lyrics') {
+        if (!captions || closing || !allowsDesktopLyrics(incoming, server.address())) {
+          return writeResponse(errorResponse(403, 'desktop-disabled', '请从本机独听开启桌面歌词。'), outgoing);
+        }
+        const result = await captions.handle(incoming, readBody, async () => {
+          const session = await dispatch(new Request(new URL('/api/session?space=solo', url.origin), {
+            headers: { cookie: incoming.headers.cookie },
+          }), { passivePresence: true });
+          return session.ok && (await session.json()).user && !closing;
+        });
+        return writeResponse(result, outgoing);
+      }
       if (pathname === '/api/room/events') {
         if (incoming.method !== 'GET') return writeResponse(errorResponse(405, 'method-not-allowed', '不支持这个请求。'), outgoing);
         const origin = incoming.headers.origin;
@@ -434,7 +454,7 @@ export function createLocalServer({
             else if (value !== undefined) headers.set(name, value);
           }
           const diagnosticRequest = pathname === '/api/diagnostics' || pathname === PLAYBACK_FEEDBACK_PATH;
-          const bodyLimit = xenoBridge ? 1024 : diagnosticRequest ? MAX_BATCH_BYTES : pathname === '/api/profile/avatar' ? 25_000 : BODY_LIMIT;
+          const bodyLimit = xenoBridge ? 1024 : diagnosticRequest ? MAX_BATCH_BYTES : pathname === '/api/song-recognition' ? CLIP_BYTES : pathname === '/api/profile/avatar' ? 25_000 : BODY_LIMIT;
           const payload = ['GET', 'HEAD'].includes(incoming.method) ? undefined : await readBody(incoming, bodyLimit);
           const request = new Request(url, { method: incoming.method, headers, signal: controller.signal, ...(payload === undefined ? {} : { body: payload }) });
           let changedSpace;
@@ -483,6 +503,7 @@ export function createLocalServer({
     close() {
       if (closePromise) return closePromise;
       closing = true;
+      captions?.close();
       clearInterval(timer);
       for (const connection of connections) disconnect(connection);
       closePromise = (async () => {
@@ -531,7 +552,7 @@ if (isCommandLineEntry()) {
       const musicAccounts = createLocalMusicAccounts({ directory, neteaseTransport: configured.NETEASE_LOGIN_TRANSPORT || 'pc',
         browserBridgeEnabled: publicOrigin(configured.PUBLIC_ORIGIN)?.origin === NETEASE_BRIDGE_ORIGIN,
         browserBridgeDirectOrigin: publicOrigin(configured.PUBLIC_DIRECT_ORIGIN, 'PUBLIC_DIRECT_ORIGIN')?.origin });
-      app = createLocalServer({ host, port, dbPath, env: { ...configured, MUSIC_ACCOUNTS: musicAccounts } });
+      app = createLocalServer({ host, port, dbPath, desktopLyrics: args.includes('--desktop-lyrics') && process.platform === 'darwin', env: { ...configured, MUSIC_ACCOUNTS: musicAccounts } });
       const address = await app.listen();
       const displayHost = ['0.0.0.0', '::'].includes(host) ? '127.0.0.1' : host.includes(':') ? `[${host}]` : host;
       console.log(`同频本地服务：http://${displayHost}:${address.port}/（监听 ${host}）`);

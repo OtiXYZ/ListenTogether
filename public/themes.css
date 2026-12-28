@@ -1,3 +1,34 @@
+/* Player chrome and menus are controls. Only reading and editing surfaces opt into selection. */
+:where(body > *, dialog, [popover]) {
+  -webkit-user-select: none;
+  user-select: none;
+}
+:where(article, .usage-consent-content, .app-downloads .form-hint, .ms-room-activity-item p,
+  .dialog-body > p:not([class]), :not([class]) > p:not([class]), pre, code, [data-selectable]) {
+  -webkit-user-select: text;
+  user-select: text;
+}
+:where(nav, header, footer, button, .button, summary, label, [role="button"], [role="tab"],
+  [role="switch"], [role="menuitem"], [role="tablist"]) {
+  -webkit-user-select: none;
+  user-select: none;
+}
+:where(input:not([type=range], [type=button], [type=submit], [type=reset], [type=checkbox], [type=radio],
+  [type=color], [type=image], [type=file]), textarea, [contenteditable]:not([contenteditable="false"])) {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* Keep the white tile rounded at every wordmark size. */
+.brand-mark {
+  display: block;
+  width: 35px;
+  height: 35px;
+  flex: none;
+  border-radius: 25%;
+  background: white url("./assets/favicon.svg") center / contain no-repeat;
+}
+
 /* Shared colors for the room and for each preview in the appearance picker. */
 :root,
 [data-theme-swatch] {
@@ -37,7 +68,7 @@
   --theme-record-label: var(--theme-art);
 }
 
-:root,
+:root[data-theme="blue"],
 [data-theme-swatch="blue"] {
   --theme-canvas: #f5f8fb;
   --theme-panel: #fcfdff;
@@ -135,13 +166,116 @@
   --theme-overlay: #0d0d10ab;
 }
 
+/* Paint the default canvas while the page module restores any saved choice. */
+:root:not([data-theme]),
+:root[data-theme="resonance"],
+[data-theme-swatch="resonance"] {
+  color-scheme: dark;
+  --theme-canvas: #07070A;
+  --theme-dock-bottom: #07070A;
+  --theme-panel: #121118;
+  --theme-sidebar: #0C0B10;
+  --theme-soft: #19181F;
+  --theme-tint: #23222B;
+  --theme-line: rgb(255 255 255 / 6%);
+  --theme-border: rgb(255 255 255 / 16%);
+  --theme-vote-fill: #2A2933;
+  --theme-ink: #F3F1F6;
+  --theme-muted: #B5B1C1;
+  --theme-subtle: #8C8899;
+  --theme-accent: var(--theme-ink);
+  --theme-accent-hover: #FFF;
+  --theme-on-accent: var(--theme-canvas);
+  --theme-lilac: #B9A6FF;
+  --theme-hero: #2A21404D;
+  --theme-hero-end: var(--theme-canvas);
+  --theme-art: #2C2A35;
+  --theme-shadow: #0008;
+  --theme-record-label: var(--theme-accent);
+  --theme-warning-bg: #29252E;
+  --theme-warning-line: #534B5B;
+  --theme-warning-ink: #E4DEEA;
+  --theme-danger-bg: #30252C;
+  --theme-danger-line: #5C414D;
+  --theme-danger-ink: #F2DFE8;
+  --theme-success-bg: #222127;
+  --theme-success-line: #403E49;
+  --theme-success-ink: var(--theme-ink);
+  --theme-overlay: #07070ABF;
+}
+
+/* Keep the full repertoire available without loading rare characters on every screen. */
+@font-face {
+  font-family: YuanSC;
+  src: url("./fonts/yuan-sc-400.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: YuanSC;
+  src: url("./fonts/yuan-sc-700.woff2") format("woff2");
+  font-weight: 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: YuanSC-Extended;
+  src: url("./fonts/yuan-sc-400-ext.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+  unicode-range: U+3400-FEFF;
+}
+@font-face {
+  font-family: YuanSC-Extended;
+  src: url("./fonts/yuan-sc-700-ext.woff2") format("woff2");
+  font-weight: 700;
+  font-display: swap;
+  unicode-range: U+3400-FEFF;
+}
+
+@font-face {
+  font-family: Xiaolai;
+  src: url("./fonts/xiaolai.woff2") format("woff2");
+  font-display: swap;
+  unicode-range: U+0000-33FF, U+4E00-9FFF, U+FF00-FFFF;
+}
+@font-face {
+  font-family: Xiaolai-Traditional;
+  src: url("./fonts/xiaolai-traditional.woff2") format("woff2");
+  font-display: swap;
+  unicode-range: U+4E00-9FFF, U+F900-FEFF;
+}
+@font-face {
+  font-family: Xiaolai-Extended;
+  src: url("./fonts/xiaolai-ext.woff2") format("woff2");
+  font-display: swap;
+  unicode-range: U+3400-ABFF, U+E000-FEFF, U+16FF2-16FF3, U+20000-3FFFF, U+FFFFD;
+}
+@font-face {
+  font-family: Xiaolai;
+  src: url("./fonts/xiaolai-hangul.woff2") format("woff2");
+  font-display: swap;
+  unicode-range: U+AC00-D7FF;
+}
+
+html:root[data-font="default"] {
+  font-family: system-ui, sans-serif;
+}
+html:root[data-font="yuan-sc"] {
+  font-family: YuanSC, YuanSC-Extended, system-ui, sans-serif;
+}
+html:root[data-font="xiaolai"] {
+  font-family: Xiaolai, Xiaolai-Traditional, Xiaolai-Extended, system-ui, sans-serif;
+}
+html[data-font] .lyrics-page {
+  font-family: inherit;
+}
+
 .theme-appearance-picker {
   display: grid;
   gap: 18px;
 }
 
-.theme-picker,
-.theme-materials {
+.theme-picker {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
@@ -158,46 +292,6 @@
   font-size: 13px;
   font-weight: 650;
 }
-
-.theme-materials label {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-height: 42px;
-  padding: 6px 8px;
-  border: 1px solid var(--theme-line);
-  border-radius: 12px;
-  background: var(--theme-panel);
-  font-size: 13px;
-  cursor: pointer;
-}
-
-.theme-materials label:has(input:checked) {
-  border-color: var(--theme-accent);
-}
-
-.theme-materials label:has(input:focus-visible) {
-  outline: 2px solid var(--theme-accent);
-  outline-offset: 2px;
-}
-
-.theme-materials input {
-  flex: none;
-  margin: 0;
-  accent-color: var(--theme-accent);
-}
-
-.theme-material-fallback { display: none; }
-[data-tongpin-glass-unavailable] .theme-material-fallback {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  color: var(--theme-muted);
-  font-size: 12px;
-}
-.theme-material-fallback p { margin: 0; }
-.theme-material-fallback button { flex: none; }
 
 .theme-option {
   position: relative;
@@ -236,6 +330,27 @@
   font-size: 13px;
   font-weight: 600;
   line-height: 22px;
+}
+
+.theme-fonts {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.theme-fonts .theme-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px;
+  min-height: 44px;
+  padding-inline: clamp(6px, 2vw, 12px);
+}
+.theme-fonts .theme-option-name {
+  padding: 0;
+}
+.theme-fonts input {
+  position: static;
+  order: 1;
+  flex: none;
 }
 
 .theme-option-preview {
@@ -294,4 +409,77 @@
   border-radius: 50%;
   background: var(--theme-accent);
   box-shadow: 0 0 0 2px var(--theme-panel);
+}
+
+[data-theme-swatch="resonance"] .theme-option-preview-card {
+  border-radius: 10px;
+  background: radial-gradient(ellipse at 35% 0, var(--theme-hero), transparent), var(--theme-panel);
+  box-shadow: inset 0 .5px rgb(255 255 255 / 10%);
+}
+
+[data-theme-swatch="resonance"] .theme-option-preview-card::before {
+  width: 38%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--theme-accent);
+}
+
+[data-theme-swatch="resonance"] .theme-option-preview-dot {
+  bottom: 9px;
+  width: 6px;
+  height: 6px;
+  background: var(--theme-lilac);
+}
+
+:root[data-theme="resonance"] .theme-materials label {
+  border-radius: 999px;
+}
+
+/* Keep the theme sample's own colors inside the preview. */
+:root[data-theme="resonance"] .theme-picker,
+:root[data-theme="resonance"] .wg-colors {
+  --picker-surface: var(--theme-soft);
+  --picker-ink: var(--theme-ink);
+  --picker-line: var(--theme-line);
+  --picker-selection: var(--theme-lilac);
+}
+
+:root[data-theme="resonance"] .theme-option {
+  color-scheme: dark;
+  border-radius: 20px;
+  background: var(--picker-surface);
+  border-color: var(--picker-line);
+  color: var(--picker-ink);
+}
+
+:root[data-theme="resonance"] .theme-option-preview {
+  border-radius: 12px;
+}
+
+:root[data-theme="resonance"] .theme-option:has(input:checked) {
+  border-color: var(--picker-ink);
+  box-shadow: inset 0 0 0 1px var(--picker-ink);
+}
+
+:root[data-theme="resonance"] .theme-option > input {
+  accent-color: var(--picker-ink);
+}
+
+:root[data-theme="resonance"] .theme-option:has(input:focus-visible),
+:root[data-theme="resonance"] .wg-colors input:focus-visible {
+  outline-color: var(--picker-selection);
+}
+
+:root[data-theme="resonance"] .wg-colors input:checked {
+  outline-color: var(--picker-ink);
+}
+
+:root[data-theme="resonance"] .theme-materials label:has(input:checked) {
+  background: var(--theme-accent);
+  color: var(--theme-on-accent);
+  color-scheme: light;
+}
+
+:root[data-theme="resonance"] .theme-materials label:has(input:checked) input {
+  accent-color: var(--theme-on-accent);
 }

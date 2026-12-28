@@ -12,7 +12,7 @@ await mkdir(output, { recursive: true });
 const results = [];
 const browser = await browserFor(engine);
 try {
-  for (const theme of ['classic', 'glass']) {
+  for (const theme of ['classic', 'night']) {
     const site = await fixture({ source, platform: 'netease', count: 24, duration: 150 });
     const songs = site.tracks.slice(0, 12);
     const versions = songs.map((song, i) => ({

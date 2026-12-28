@@ -21,6 +21,7 @@ MAX_FILE = 8 * 1024 * 1024
 MAX_TOTAL = 32 * 1024 * 1024
 NAME = r"[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*"
 WEB_ASSET = re.compile(
+    r"assets/qq-group\.png|"
     rf"music\.html|open-source\.html|AGPL-3\.0\.txt|{NAME}\.(?:js|css)|assets/{NAME}\.svg"
     rf"|vendor/qrcode\.(?:js|LICENSE\.txt)|folia/index\.html|folia/{NAME}\.(?:js|css|json|txt)"
     rf"|folia/assets/{NAME}\.(?:js|css|json|txt|svg|png|jpe?g|webp|woff2?|wasm)"
@@ -83,6 +84,8 @@ def validate_archive(path, release):
         files = archive.infolist()
         names = {entry.filename for entry in files}
         has_folia = any(name.startswith("folia/") for name in names)
+        if "assets/qq-group.png" in names and release["minAppVersionCode"] <= 66:
+            raise ValueError("The contact QR image requires an APK with support for this PNG asset")
         if has_folia and release["minAppVersionCode"] <= LAST_LEGACY_APK_CODE:
             raise ValueError("A web bundle containing Folia requires an APK with support for Folia assets")
         if (len(files) > 256 or len(names) != len(files) or not REQUIRED <= names

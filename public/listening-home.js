@@ -16,13 +16,18 @@ export const homeDailyVisible = feed => feed?.connected === true;
 const platformDate = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
 });
-function renderHomeMusic({ feeds, attr, scope, icon, image }) {
+function homeMusicDate() {
+  return Object.fromEntries(platformDate.formatToParts(new Date()).map(({ type, value }) => [type, value]));
+}
+
+function renderHomeMusic({ feeds, attr, scope, icon, image, chartFeature = false }) {
   const chartCard = { id: 'chart', kind: 'chart', label: '热歌榜' };
   const visible = [
     ...homeMusicSections.filter(item => item.kind === 'daily' && homeDailyVisible(feeds[item.id])),
-    chartCard,
+    ...(chartFeature ? [] : [chartCard]),
   ];
-  const { year, month, day } = Object.fromEntries(platformDate.formatToParts(new Date()).map(({ type, value }) => [type, value]));
+  if (!visible.length) return '';
+  const { year, month, day } = homeMusicDate();
   const cards = visible.map(item => {
     const source = item.source || 'QQ · 网易云';
     const look = item.platform || 'chart';
@@ -181,7 +186,19 @@ export function renderHomeMusicPage({ activeFeed, chartPlatform, feeds = {}, ...
     : results;
 }
 
-function renderRecentListening(recent, attr, image, icon, continuedTime) {
+function renderChartFeature(attr, icon) {
+  const { year, month, day } = homeMusicDate();
+  return `<button type="button" class="resonance-chart" data-tp-glass-ignore ${attr}-action="home-music-section" ${attr}-id="chart">
+    <span class="resonance-byline">
+      <span class="resonance-feature-label">${icon('chart')} QQ 音乐 · 网易云</span>
+      <time datetime="${year}-${month}-${day}">${month} 月 ${day} 日</time>
+    </span>
+    <strong>${homeMusicTitle('chart')}</strong>
+    <span class="resonance-chart-link">查看榜单 ${icon('arrow')}</span>
+  </button>`;
+}
+
+function renderRecentListening(recent, attr, image, icon, continuedTime, resonance) {
   if (!recent) return '';
   const { playlistId, trackId, title, artist, artwork, player } = recent;
   const heading = playlistId ? '最近听的歌单' : '上次听的歌';
@@ -189,13 +206,29 @@ function renderRecentListening(recent, attr, image, icon, continuedTime) {
   const target = playlistId ? `${attr}-action="playlist" ${attr}-id="${escape(playlistId)}"`
     : player ? `${attr}-action="player" ${attr}-id="${escape(trackId)}"`
     : `${attr}-action="collection" ${attr}-view="history"`;
-  const meta = playlistId ? [heading, `${recent.count} 首`] : [heading, artist];
+  const source = playlistId ? `${recent.count} 首` : artist;
   const detail = playlistId && recent.trackTitle ? `上次听到《${recent.trackTitle}》` : '';
+  if (resonance) {
+    return `<section class="tg-home-feature" aria-label="${heading}">
+      <div class="tg-feature-art" aria-hidden="true">${image(artwork)}</div>
+      <div class="resonance-byline">
+        <span class="resonance-feature-label">${icon('wave')}${heading}</span>
+        ${continuedTime ? `<span class="tg-feature-status">${continuedTime}</span>` : ''}
+      </div>
+      <div class="tg-feature-copy">
+        <h2 dir="auto">${escape(title)}</h2>
+        ${source ? `<p class="tg-feature-meta"><span>${escape(source)}</span></p>` : ''}
+        ${detail ? `<p class="tg-feature-last-track">${escape(detail)}</p>` : ''}
+        <button type="button" class="tg-feature-play" data-tp-glass-ignore ${target}${trackId ? ` ${attr}-focus-track="${escape(trackId)}"` : ''}
+          aria-label="${label}：${escape(title)}">${icon(player ? 'wave' : 'arrow')}${label}</button>
+      </div>
+    </section>`;
+  }
   return `<section class="tg-home-feature" aria-label="${heading}">
     <div class="tg-feature-backdrop" aria-hidden="true">${image(artwork)}</div>
     <div class="tg-feature-copy">
       <h2 dir="auto">${escape(title)}</h2>
-      <p class="tg-feature-meta"><span>${escape(meta.filter(Boolean).join(' · '))}</span>${continuedTime ? `<span class="tg-feature-status">${continuedTime}</span>` : ''}</p>
+      <p class="tg-feature-meta"><span>${escape([heading, source].filter(Boolean).join(' · '))}</span>${continuedTime ? `<span class="tg-feature-status">${continuedTime}</span>` : ''}</p>
       ${detail ? `<p class="tg-feature-last-track">${escape(detail)}</p>` : ''}
       <div class="tg-feature-actions">
         <button type="button" class="tg-feature-play" ${target}${trackId ? ` ${attr}-focus-track="${escape(trackId)}"` : ''}
@@ -208,7 +241,7 @@ function renderRecentListening(recent, attr, image, icon, continuedTime) {
 
 export function renderListeningHome({
   tracks, continuation, recent, discoveries = {}, feeds = {}, image, icon, badge, currentId, queue,
-  connected = true, scope = 'desktop', saveTrack = false, inRoom = false, coverLayout = false, headerSearch = false,
+  connected = true, scope = 'desktop', saveTrack = false, inRoom = false, coverLayout = false, headerSearch = false, auroraFeature = false,
 }) {
   const attr = scope === 'mobile' ? 'data-ms' : 'data';
   const rows = trackRows({ attr, image, icon, badge, currentId, queue, connected, saveTrack, inRoom });
@@ -220,10 +253,11 @@ export function renderListeningHome({
   const undo = shelf => discoveries.lastHidden && (discoveries.lastHiddenShelf || 'discovery') === shelf
     ? `<button type="button" class="button outline" ${attr}-action="undo-discovery" aria-label="撤销少推荐：${escape(discoveries.lastHidden)}">撤销少推荐</button>` : '';
   if (coverLayout) {
+    const showChart = auroraFeature && !recent;
     const playbackNote = continuedSeconds && recent?.trackId === continuedTrack?.id ? continuedTime : '';
     return `<div class="listening-home tg-home">
       ${headerSearch ? '' : listeningSearch(attr, icon)}
-      ${renderRecentListening(recent, attr, image, icon, playbackNote)}
+      ${showChart ? renderChartFeature(attr, icon) : renderRecentListening(recent, attr, image, icon, playbackNote, auroraFeature)}
       <section class="listening-recommendations" data-home-shelf="for-you" aria-labelledby="${scope}-listening-recommendations">
         <h2 id="${scope}-listening-recommendations" tabindex="-1">为你推荐</h2>
         ${undo('for-you')}
@@ -236,7 +270,7 @@ export function renderListeningHome({
           : discoveries.loading ? '<p class="listening-empty listening-discovery-progress" role="status"><span class="playlist-spinner" aria-hidden="true"></span>正在找新歌…</p>'
             : '<p class="listening-empty">暂时没有新歌推荐。</p>'}
       </section>
-      ${renderHomeMusic({ feeds, attr, scope, icon, image })}
+      ${renderHomeMusic({ feeds, attr, scope, icon, image, chartFeature: showChart })}
     </div>`;
   }
   return `
@@ -270,7 +304,7 @@ export function renderListeningHome({
     </div>`;
 }
 
-export const roomSharingNotice = '房间成员可见彼此的昵称、头像和会员标识，并共享在线会员增益。';
+export const roomSharingNotice = '房间成员可见彼此的昵称、头像和会员标识。在线会员增益适用于网易云、QQ 音乐、B 站和酷狗音乐，整曲与音质以本次授权为准。';
 
 export function renderRoomLobby({ rooms, error, connected, icon }) {
   const disabled = connected ? '' : 'disabled';

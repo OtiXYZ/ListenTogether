@@ -16,7 +16,7 @@ export function renderTrackVip(node, track) {
 }
 
 export function memberVipBadges(member) {
-  const badges = Object.entries({ ...platformNames, bilibili: 'B 站' })
+  const badges = Object.entries({ ...platformNames, bilibili: 'B 站', kugou: '酷狗' })
     .filter(([platform]) => member?.musicMembership?.[platform] === true)
     .map(([platform, name]) => platform === 'bilibili' ? vipBadge(platform, '大会员', 'B 站大会员') : vipBadge(platform, `${name} VIP`, `${name} VIP 会员`))
     .join('');

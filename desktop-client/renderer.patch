@@ -1,0 +1,1110 @@
+--- a/app.js
++++ b/app.js
+@@ -186,6 +186,18 @@
+ window.addEventListener('pagehide', () => desktopWidget.close());
+ protectPlaybackToggle(lyricsPage.dialog.querySelector('.lp-play'), () => !lyricsPage.preview && playbackPress());
+ const desktopLyrics = new DesktopLyrics(lyricsPage);
++window.tongpinDesktop?.onCompanion(role => {
++  if (!store || !state?.user) return notify('登录同频后即可打开桌面窗口。');
++  if (role === 'hover-closed') {
++    const card = desktopWidget.hover;
++    if (card?.target?.closed) card.close(false);
++    return;
++  }
++  if (role === 'hover') return void desktopWidget.openHover(() => desktopLyrics.lastMenuLine);
++  if (role === 'widget') return void desktopWidget.open();
++  if (!desktopLyrics.eligible()) return notify('请先在本机独听一首歌。');
++  if (!desktopLyrics.dialog?.open) desktopLyrics.open();
++});
+ lyricsPage.moreDialog.querySelector('[data-lp-more="desktop"] span').textContent = desktopLyricsLabel;
+ const inSharedRoom=()=>state?.playbackScope==='room';
+ const duoSpace = new DuoSpace({
+@@ -573,14 +585,17 @@
+ }
+
+ async function readSession() {
+-  const session = await startupRequest('/api/session?space=solo', undefined, 12000);
++  const session = await startupRequest('/api/session?space=solo', undefined, androidShell || desktopShell ? 6000 : 12000);
+   passwordAuth = session.passwordAuth === true;
+   previewPasswordEntry = !iosShell && session.previewPasswordEntry === true;
+   return session;
+ }
+
++const desktopShell = Boolean(window.tongpinDesktop);
++
+ async function openRoom() {
+-  if (androidShell) renderAndroidConnection();
++  if (desktopShell) renderDesktopConnection();
++  else if (androidShell) renderAndroidConnection();
+   try {
+     const session = await readSession();
+     if (usageExiting || !hasAcceptedUsage()) return;
+@@ -594,7 +609,18 @@
+   }
+ }
+
++function renderDesktopConnection(failed = false) {
++  const title = failed ? '暂时无法连接房间' : '正在连接房间…';
++  $('#app').innerHTML = `<main class="desktop-connection"><section aria-labelledby="connection-title">
++    <span aria-hidden="true">${brand}</span><h1 id="connection-title">${title}</h1>
++    <p role="status">${failed ? '请检查网络后重试。' : '正在获取房间状态，请稍候。'}</p>
++    ${failed ? '<button type="button" class="button primary">重试连接</button>' : '<progress aria-label="正在连接"></progress>'}
++  </section></main>`;
++  $('.desktop-connection button')?.addEventListener('click', openRoom, { once:true });
++}
++
+ function renderBrowserConnectionError() {
++  if (desktopShell) return renderDesktopConnection(true);
+   $('#app').innerHTML = `<main class="boot-screen"><section><p role="status">暂时无法连接房间，请稍后重试。</p>
+     <button type="button" class="button primary">重试连接</button></section></main>`;
+   $('.boot-screen button').addEventListener('click', openRoom, { once: true });
+@@ -634,7 +660,7 @@
+   mobileShell?.destroy();
+   mobileShell=null;
+   lyricsPage.close();
+-  desktopLyrics.stop();
++  desktopLyrics.stop(undefined, true);
+   lyricsPage.update({track:null,connected:false});
+   document.body.classList.remove('session-active','responsive-listening-ui');
+   unsubscribe?.();
+@@ -652,6 +678,7 @@
+   homeMusic={ feeds:{}, version:0 };
+   document.querySelectorAll('dialog[open]').forEach(d=>d.close());
+   if (androidShell) renderAndroidConnection();
++  else if (desktopShell) renderDesktopConnection();
+   else $('#app').innerHTML='<div class="boot-screen">同频 · 正在连接房间…</div>';
+   try {
+     await oldPlatformAuth?.destroy();
+@@ -668,6 +695,7 @@
+ async function startSession(){
+   if (usageExiting || !hasAcceptedUsage()) return;
+   if (androidShell) $('#android-room-connection [role="status"]').textContent = '正在获取房间状态，请稍候。';
++  else if (desktopShell) renderDesktopConnection();
+   else $('#app').innerHTML='<div class="boot-screen">同频 · 正在连接房间…</div>';
+   const client = new RoomClient({ soloFirst: true, deviceId: playerDevice, syncListeningStats: true, onError: error => { if (store === client) report(error); } });
+   connectingClient=client;
+@@ -729,6 +757,7 @@
+     abControls.render(loop);
+   }, onError:report });
+   audioStatus=audio.getStatus();
++  if (desktopShell) audio.audio.addEventListener('seeked', refreshDesktopPosition);
+   audio.audio.id='client-audio';audio.audio.hidden=true;$('#app').append(audio.audio);
+   unsubscribe=store.subscribe(render);render(state);
+   showPendingRoomInvite();
+@@ -867,6 +896,25 @@
+   desktopWidget.update();
+   refreshLyricsPage();
+ }
++
++// The 500ms library tick can be late on window activation. Sample just the
++// live media element here, without waiting for a room poll or rebuilding lists.
++function localAudioSample() {
++  if (!audio) return null;
++  const media = audio.audio;
++  return {
++    trackId: audio.getStatus().currentId, currentTime: audio.currentTime,
++    readyState: media.readyState, paused: media.paused, error: Boolean(media.error),
++  };
++}
++function refreshDesktopPosition() {
++  if (!state?.current || !lyricsPage.dialog.open || lyricsPage.preview) return;
++  const sample = localAudioSample();
++  if (sample?.trackId !== state.current.id || lyricsPage.state.track?.id !== sample.trackId) return;
++  lyricsPage.state.localAudio = sample;
++  lyricsPage.renderProgress();
++}
++if (desktopShell) window.addEventListener('focus', refreshDesktopPosition);
+
+ function refreshLyricsPage() {
+   lyricsPage.update({
+@@ -896,7 +944,7 @@
+     solo:!inSharedRoom(),
+     members:state.members.length,
+     status:audioStatus,
+-    localAudio:audio?{trackId:audio.getStatus().currentId,currentTime:audio.currentTime,readyState:audio.audio.readyState,paused:audio.audio.paused,error:Boolean(audio.audio.error)}:null,
++    localAudio:localAudioSample(),
+   });
+   desktopLyrics.update();
+ }
+@@ -1574,7 +1622,8 @@
+     <div id="version-options"></div></div>`, { slide: 'up', from });
+   const active = () => versionSession === session && store === session.client && dialog.open;
+   const quality = audio?.getStatus().effectiveQuality || 'auto';
+-  void session.client.songVersions(track.id, { quality, candidates, signal: session.controller.signal }).then(options => {
++  const storefront = appleMusic?.isAuthorized ? appleMusic.storefront : undefined;
++  void session.client.songVersions(track.id, { quality, candidates, storefront, signal: session.controller.signal }).then(options => {
+     if (!active()) return;
+     if (lookup) options = availableAlternatives(track, options);
+     session.options = options;
+--- a/audio-player.js
++++ b/audio-player.js
+@@ -1656,7 +1656,8 @@
+     const sharingChanged = sharingAvailable !== this._sharingAvailable;
+     if (!this._loading || state.currentId !== this._currentId) this._sharingAvailable = sharingAvailable;
+     const key = this._timelineKey(state);
+-    const playbackChanged = key !== this._playbackKey;
++    const playbackChanged = key !== this._playbackKey || state.seekPreview !== this._seekPreview;
++    this._seekPreview = state.seekPreview;
+     this._playbackKey = key;
+     if (playbackChanged || reconnected) this._needsAlignment = true;
+     if (playbackChanged) {
+@@ -2434,7 +2435,7 @@
+     // Chromium can play the first few samples before loadedmetadata
+     // reaches a busy main thread. Keep the opening for a short local
+     // start from zero within the usual 100 ms seek tolerance.
+-    const freshSolo = this._needsAlignment && state.soloOutput === 'local' && state.initialPosition === 0
++    const freshSolo = this._needsAlignment && state.seekPreview == null && state.soloOutput === 'local' && state.initialPosition === 0
+       && !state.transition && !state.startInMs && !state.scopeChanging && state.clockTrusted === true
+       && !this._visibilityTarget?.hidden && !this._renderedOutput && !this._intentSeek && !this._seekWait
+       && !this._sourceRecovery && (position === 0
+--- a/room-client.js
++++ b/room-client.js
+@@ -285,6 +285,7 @@
+     this._timer = null;
+     this._polling = null;
+     this._transport = null;
++    this._soloSeekLead = 0;
+     this._generation = 0;
+     this._active = false;
+     this._requests = new Set();
+@@ -379,8 +380,12 @@
+     this._diagnostics?.clearFeedback?.();
+   }
+
++  _emitPlayback() {
++    for (const listener of this._playbackListeners) listener(this.getPlaybackState());
++  }
++
+   _emit() {
+-    for (const listener of this._playbackListeners) listener(this.getPlaybackState());
++    this._emitPlayback();
+     for (const listener of this._listeners) listener(this.getState());
+   }
+   _persistPreferences(changes) {
+@@ -402,8 +407,19 @@
+   getExpectedPosition() {
+     const room = this._room;
+     if (!room.current) return 0;
++    // Solo transport is still versioned by the server. While a seek is in
++    // flight, use the local decoder target without editing the room snapshot.
++    const batch = this._transportBatch();
++    const preview = batch?.preview;
++    // An earlier acknowledgement can arrive over SSE or HTTP before the
++    // queued seek is dispatched. Keep the latest pointer target visible.
++    if (preview && this._connected && !this._joinedRoom && room.soloOutput === 'local'
++      && (room.playbackVersion === batch.version || batch.seek === preview.job)) {
++      const elapsed = room.playing ? Math.max(0, this._monotonicClock() - preview.at) / 1000 : 0;
++      return clamp(preview.position + elapsed, 0, Number(room.current.duration) || Infinity);
++    }
+     const advance = room.playing ? Math.max(0, (this._serverClock.now() - room.updatedAt) / 1000) : 0;
+-    return clamp(Number(room.position || 0) + advance, 0, Number(room.current.duration) || Infinity);
++    return clamp(Number(room.position || 0) + advance + (this._soloSeekLead || 0), 0, Number(room.current.duration) || Infinity);
+   }
+
+   _needsSoloTakeover() {
+@@ -422,6 +438,7 @@
+       currentId: observing ? null : room.current?.id ?? null,
+       playbackScope: this._soloFirst && !this._joinedRoom ? 'solo' : 'room',
+       initialPosition: observing ? null : room.position,
++      seekPreview: this._transportBatch()?.preview?.at,
+       soloOutput: this._soloFirst && !this._joinedRoom ? room.soloOutput : undefined,
+       gaplessFrom: room.gaplessFrom,
+       soloFinishedNaturally: !observing && !this._joinedRoom && room.soloFinishedNaturally === true,
+@@ -670,6 +687,20 @@
+     const nextCatalog = JSON.stringify([room.current || null, room.queue || [], room.members || [], room.roomPlayback?.pool || []]);
+     const trackChanged = room.current?.id !== this._room.current?.id || room.playbackVersion !== this._room.playbackVersion;
+     if (room.revision !== this._room.revision || trackChanged || room.playing !== this._room.playing) this.reportDiagnostic('room-state', { trackId: room.current?.id, playing: Boolean(room.playing), revision: room.revision, playbackVersion: room.playbackVersion, startAt: room.startAt, expectedPosition: room.position });
++    // The service timestamps a seek on receipt. Keep the lead already
++    // decoded locally, but only for this exact confirmed solo timeline.
++    if (trackChanged || !room.playing || room.soloOutput !== 'local' || this._joinedRoom) {
++      this._soloSeekLead = 0;
++      const batch = this._transportBatch();
++      const sent = batch?.sentSeek;
++      if (sent && room.playing && room.soloOutput === 'local' && !this._joinedRoom
++        && room.current?.id === batch.id && room.playbackVersion === batch.version + 1
++        && room.position === sent.position && !room.transition && !this._localSoloPaused) {
++        const decoded = Math.max(0, this._monotonicClock() - sent.at) / 1000;
++        const advance = Math.max(0, this._serverClock.now() - room.updatedAt) / 1000;
++        this._soloSeekLead = Math.max(0, decoded - advance);
++      }
++    }
+     this._room = clone({ ...room, queue: room.queue || [], members: room.members || [], votes: room.votes || [] });
+     // An unrelated read can still show paused while this output is starting.
+     // Do not release a local interruption before the play response arrives.
+@@ -1219,6 +1250,7 @@
+     if (this._soloFirst) ++this._scopeGeneration;
+     this._active = false;
+     this._transport = null;
++    this._soloSeekLead = 0;
+     this._joinedRoom = null;
+     this._resetRoomNetwork();
+     this._localSoloPaused = false;
+@@ -1612,12 +1644,19 @@
+     };
+     this._transport = batch;
+     const type = command.action;
++    const preview = type === 'seek' && this._soloFirst && !this._joinedRoom && this._room.soloOutput === 'local'
++      && !this._room.transition && !(this._room.startAt > this._serverClock.now()) && !this._localSoloPaused;
++    if (preview) {
++      batch.preview = { job: batch.seek, position: command.position, at: this._monotonicClock() };
++    }
+     if (batch[type]) {
+       // Only replace a seek that has not left this device yet.
+       if (type === 'seek') batch.seek.command.position = command.position;
++      if (preview) this._emitPlayback();
+       return batch[type].promise;
+     }
+     const job = { command };
++    if (preview) batch.preview.job = job;
+     const send = previous => {
+       if (previous) {
+         const ack = previous.room;
+@@ -1627,8 +1666,12 @@
+           throw new ApiError('播放状态已更新，请重新确认。', { code: 'stale-playback', status: 409 });
+         }
+         batch.version = ack.playbackVersion;
+-      }
+-      if (type === 'seek') delete batch.seek;
++        delete batch.sentSeek;
++      }
++      if (type === 'seek') {
++        if (batch.preview?.job === job) batch.sentSeek = batch.preview;
++        delete batch.seek;
++      }
+       return this._roomAction(command);
+     };
+     batch[type] = job;
+@@ -1636,10 +1679,15 @@
+     batch.tail = job.promise = request.finally(() => {
+       if (batch[type] === job) delete batch[type];
+       if (batch !== this._transport) return;
++      const clearPreview = batch.preview?.job === job;
++      if (clearPreview) delete batch.preview;
+       if (batch.tail === job.promise) this._transport = null;
+-      if (type !== 'seek' && this._active && batch.session === this._generation && batch.scope === this._scopeGeneration) this._emit();
++      if ((type !== 'seek' || clearPreview) && this._active && batch.session === this._generation && batch.scope === this._scopeGeneration) this._emit();
+     });
+-    if (type !== 'seek') this._emit();
++    // The decoder and its seeked event drive the transport immediately.
++    // Copy the full library only when the server snapshot arrives.
++    if (preview) this._emitPlayback();
++    else if (type !== 'seek') this._emit();
+     return job.promise;
+   }
+
+--- a/lyrics-page.js
++++ b/lyrics-page.js
+@@ -9,9 +9,55 @@
+ import { LyricOffset, lyricSeconds, lyricSeekSeconds } from './lyric-offset.js';
+ import { dismissDialog, openSlidingDialog } from './dialog-slide.js';
+
++// Artwork can be opened normally. Suppress only drags originating on images;
++// the queue grip and incoming OS file drops keep their own native gestures.
++if (typeof document !== 'undefined') {
++  document.addEventListener('dragstart', event => {
++    const source = event.target;
++    if (source.closest?.('img, picture, svg image') || source.closest?.('a')?.querySelector('img')) {
++      event.preventDefault();
++    }
++  }, true);
++}
++
++// Native selection tracks the pointer. Animate just its final fragment on release,
++// without wrapping any text, moving the range, or measuring the whole lyric list.
++function finishTextSelection(dialog) {
++  if (!dialog.open || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
++  const selection = dialog.ownerDocument.getSelection();
++  if (!selection?.rangeCount || selection.isCollapsed) return;
++  const focus = selection.focusNode;
++  const target = focus?.nodeType === Node.TEXT_NODE ? focus.parentElement : focus;
++  const label = target?.closest?.('.lp-line-text, .lp-title, .lp-artist');
++  if (!label || !dialog.contains(label)) return;
++  const range = selection.getRangeAt(0).cloneRange();
++  const forward = range.endContainer === focus && range.endOffset === selection.focusOffset;
++  if (!label.contains(range.startContainer)) range.setStart(label, 0);
++  if (!label.contains(range.endContainer)) range.setEnd(label, label.childNodes.length);
++  const fragments = [...range.getClientRects()].filter(rect => rect.width && rect.height);
++  const rect = forward ? fragments.at(-1) : fragments[0];
++  if (!rect) return;
++  const bounds = dialog.getBoundingClientRect();
++  const accent = document.createElement('span');
++  accent.className = 'lp-selection-accent';
++  accent.setAttribute('aria-hidden', 'true');
++  Object.assign(accent.style, {
++    left: (rect.left - bounds.left) + 'px', top: (rect.top - bounds.top) + 'px',
++    width: rect.width + 'px', height: rect.height + 'px',
++    transformOrigin: forward ? 'left' : 'right',
++  });
++  dialog.append(accent);
++  const reveal = accent.animate([
++    { transform: 'scaleX(.24)', opacity: 0 },
++    { transform: 'scaleX(1)', opacity: 1, offset: .54 },
++    { transform: 'scaleX(1)', opacity: 0 },
++  ], { duration: 360, easing: 'cubic-bezier(.2,.68,.3,1)' });
++  reveal.onfinish = reveal.oncancel = () => accent.remove();
++}
++
+ const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+ const glyphs = {
+-  back: '<path d="m14 6-6 6 6 6"/>',
++  back: '<path d="m6 9 6 6 6-6"/>',
+   play: '<path d="m9 5 11 7-11 7z" fill="currentColor" stroke="none"/>',
+   pause: '<path d="M7 5h4v14H7zM15 5h4v14h-4z" fill="currentColor" stroke="none"/>',
+   next: '<path d="M19 5v14M5 5l11 7L5 19z" fill="currentColor"/>',
+@@ -115,12 +161,12 @@
+     this.dialog.className = 'lyrics-page';
+     this.dialog.setAttribute('aria-label', '沉浸歌词播放器');
+     const android = document.documentElement.hasAttribute('data-tongpin-android');
+-    const artHaze = android ? '' : '<img class="lp-art-haze" alt="" decoding="async">';
++    const artHaze = android ? '' : '<img class="lp-art-haze" draggable="false" alt="" decoding="async">';
+     this.dialog.innerHTML = `
+       <div class="lp-backdrop" aria-hidden="true">${artHaze}<div class="lp-color-cloud"></div><div class="lp-cover-scene"><span></span></div><div class="lp-motion-decor"></div><div class="lp-folia-backdrop"></div><div class="lp-shade"></div></div>
+-      <header class="lp-header"><button class="lp-back" data-lp="close" aria-label="返回房间" autofocus>${icon('back')}</button><span class="lp-context"></span></header>
++      <header class="lp-header"><button class="lp-back" data-lp="close" aria-label="收起播放器" title="收起播放器" autofocus>${icon('back')}</button><span class="lp-context"></span></header>
+       <div class="lp-body"><div class="lp-controls-backdrop" aria-hidden="true"></div><section class="lp-left" aria-label="专辑与播放控件">
+-        <div class="lp-art-wrap"><div class="lp-art-frame"><img class="lp-art" alt="" width="600" height="600" decoding="async"><span class="lp-art-pending" aria-hidden="true">${icon('wave')}</span></div><span class="lp-art-caption">A LITTLE MUSIC, A LITTLE CLOSER.</span></div>
++        <div class="lp-art-wrap"><div class="lp-art-frame"><img class="lp-art" draggable="false" alt="" width="600" height="600" decoding="async"><span class="lp-art-pending" aria-hidden="true">${icon('wave')}</span></div><span class="lp-art-caption">A LITTLE MUSIC, A LITTLE CLOSER.</span></div>
+         <div class="lp-details">
+           <div class="lp-track"><span class="lp-kicker">NOW PLAYING</span><h1 class="lp-title"></h1><div class="lp-track-meta"><p class="lp-artist"></p></div>
+             <button class="lp-switch" type="button" data-lp="switch-view" aria-label="切换到歌词">
+@@ -229,6 +275,25 @@
+     this.wideWeb?.addEventListener('change', updateLayout);
+     document.addEventListener('visibilitychange', updateMotion);
+     guardTransportPress(this.dialog, () => this.state);
++    this.dialog.addEventListener('pointerup', event => {
++      if (event.button !== 0 || !event.isPrimary || !event.target.closest('.lp-line-text, .lp-title, .lp-artist')) return;
++      requestAnimationFrame(() => finishTextSelection(this.dialog));
++    });
++    this.dialog.addEventListener('copy', event => {
++      const selection = document.getSelection();
++      if (!selection?.rangeCount || selection.isCollapsed || !event.clipboardData) return;
++      const range = selection.getRangeAt(0);
++      const parent = range.commonAncestorContainer;
++      const element = parent.nodeType === Node.TEXT_NODE ? parent.parentElement : parent;
++      if (element.closest?.('.lp-title, .lp-artist, .lp-line-text, input, textarea, [contenteditable]')) return;
++      // Some browsers include unselectable nodes inside a range spanning both columns.
++      const fragment = range.cloneContents();
++      const rows = fragment.querySelectorAll('.lp-title, .lp-artist, .lp-line-text');
++      if (!rows.length) return;
++      const text = [...rows].map(row => [...row.childNodes].map(node => node.textContent).join('\n')).join('\n');
++      event.clipboardData.setData('text/plain', text);
++      event.preventDefault();
++    });
+     this.dialog.addEventListener('click', event => {
+       this.beat.resume();
+       this.handleClick(event);
+@@ -302,7 +367,15 @@
+     this.$('.lp-scroll').addEventListener('wheel', pauseFollow, { passive: true });
+     this.$('.lp-scroll').addEventListener('touchstart', pauseFollow, { passive: true });
+     this.$('.lp-scroll').addEventListener('pointerdown', pauseFollow);
+-    this.$('.lp-scroll').addEventListener('keydown', event => { if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) pauseFollow(); });
++    this.$('.lp-scroll').addEventListener('keydown', event => {
++      const line = event.target.closest('[data-line]');
++      if (line && (event.key === 'Enter' || event.key === ' ')) {
++        event.preventDefault();
++        if (!event.repeat && line.getAttribute('aria-disabled') !== 'true') line.click();
++        return;
++      }
++      if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) pauseFollow();
++    });
+     this.resize = new ResizeObserver(() => { if (this.dialog.open && !this.browsing && this.playbackPresentation().following) this.scrollCurrent(false); });
+     this.resize.observe(this.$('.lp-scroll'));
+     this.pendoloResize = new ResizeObserver(() => {
+@@ -578,7 +651,7 @@
+       || (folia && (motionLyrics || this.foliaBackdrop.frame)));
+     const audio = animate && !this.preview ? this.getAudio?.() : null;
+     const reading = audio && !audio.paused && !audio.seeking && audio.readyState >= 2;
+-    const seconds = reading && (!folia || presentation.playing) ? audio.currentTime : presentation.elapsed;
++    const seconds = this.lyricTime(reading && (!folia || presentation.playing) ? audio.currentTime : presentation.elapsed);
+     const kick = reading ? this.beat.sample(audio, stamp, !this.state.status?.weakNetwork) : 0;
+     const style = this.dialog.style;
+     if (kinetic || classicBeat || folia) style.setProperty('--lp-beat', kick.toFixed(3));
+@@ -1076,7 +1149,7 @@
+       this.kinetic.setLines([]);
+       container.innerHTML = this.lines.map((line, index) => {
+         const translation = translations[index];
+-        return `<button class="lp-line" data-line="${index}" aria-pressed="false" ${line.time === null ? 'disabled' : ''}><span class="lp-line-text"><span>${escapeHTML(line.text)}</span>${translation ? `<small>${escapeHTML(translation)}</small>` : ''}</span><span class="lp-line-time" aria-hidden="true" hidden>${line.time === null ? '' : formatTime(line.time)}</span></button>`;
++        return `<div role="button" class="lp-line" data-line="${index}" aria-pressed="false"><span class="lp-line-text"><span>${escapeHTML(line.text)}</span>${translation ? `<small>${escapeHTML(translation)}</small>` : ''}</span><span class="lp-line-time" aria-hidden="true" hidden>${line.time === null ? '' : formatTime(line.time)}</span></div>`;
+       }).join('');
+     }
+     this.syncFolia();
+@@ -1128,19 +1201,24 @@
+       if (resumedFollowing && !this.browsing && index >= 0) this.scrollCurrent(false);
+       return;
+     }
++    // Only the old and new neighbourhoods can change when playback advances.
++    const previous = this.active;
+     this.active = index;
+-    this.dialog.querySelectorAll('.lp-line').forEach((line, i) => {
++    const rows = this.$('.lp-lines').children;
++    for (const i of new Set([previous - 1, previous, previous + 1, index - 1, index, index + 1])) {
++      const line = rows[i];
++      if (!line) continue;
+       line.classList.toggle('is-current', i === index);
+-      line.classList.toggle('is-near', Math.abs(i - index) === 1);
++      line.classList.toggle('is-near', index >= 0 && Math.abs(i - index) === 1);
+       if (i === index) line.setAttribute('aria-current', 'true'); else line.removeAttribute('aria-current');
+-    });
++    }
+     if (!this.browsing && presentation.following) this.scrollCurrent(true);
+   }
+
+   scrollCurrent(smooth = true) {
+     const scroller = this.$('.lp-scroll');
+     if (scroller.hidden || this.$('.lp-lyric-pane').inert) return;
+-    const line = this.$(`[data-line="${Math.max(0, this.active)}"]`);
++    const line = this.$('.lp-lines').children[Math.max(0, this.active)];
+     if (!line || !scroller.clientHeight) return;
+     const top = scroller.scrollTop + line.getBoundingClientRect().top - scroller.getBoundingClientRect().top - scroller.clientHeight * .39 + line.offsetHeight / 2;
+     scroller.scrollTo({ top, behavior: smooth && !matchMedia('(prefers-reduced-motion:reduce)').matches ? 'smooth' : 'instant' });
+@@ -1174,13 +1252,14 @@
+
+   clearLyricSelection() {
+     if (!this.pendingLyric) return;
++    const button = this.$(`[data-line="${this.pendingLyric.index}"]`);
+     this.pendingLyric = null;
+-    this.dialog.querySelectorAll('.lp-line.is-pending').forEach(button => {
++    if (button) {
+       button.classList.remove('is-pending');
+       button.setAttribute('aria-pressed', 'false');
+       button.removeAttribute('aria-label');
+       button.querySelector('.lp-line-time').hidden = true;
+-    });
++    }
+   }
+
+   canSeekLyrics(presentation = this.playbackPresentation()) {
+@@ -1229,7 +1308,9 @@
+     if (this.exitAnimation) return;
+     const line = event.target.closest('[data-line]');
+     if (line) {
+-      if (!line.disabled) this.selectLyric(Number(line.dataset.line));
++      const selection = line.ownerDocument?.getSelection();
++      if (event.detail && selection && !selection.isCollapsed && selection.containsNode(line, true)) return;
++      if (line.getAttribute('aria-disabled') !== 'true') this.selectLyric(Number(line.dataset.line));
+       return;
+     }
+     this.clearLyricSelection();
+--- a/lyrics-page.css
++++ b/lyrics-page.css
+@@ -218,11 +218,13 @@
+ .lp-scroll[hidden],.lp-lyric-message[hidden]{display:none}
+ .lp-scroll::-webkit-scrollbar{display:none}
+ .lp-lines{padding:clamp(140px,28vh,300px) 12px clamp(200px,45vh,450px) 4px}
+-.lyrics-page .lp-line{--lp-current-line-scale:1.055;display:block;position:relative;text-align:left;transform-origin:left center;width:100%;font-size:clamp(27px,2.6vw,38px);line-height:1.52;letter-spacing:.2px;font-weight:650;color:#ffffff54;padding:15px 0;border-radius:4px;filter:blur(.55px);transition:color .55s,filter .55s,transform .55s;overflow-wrap:anywhere}
+-.lyrics-page .lp-line:disabled{opacity:1}
+-.lyrics-page .lp-line.is-near{color:#ffffff80;filter:blur(.15px)}
+-.lyrics-page .lp-line.is-current{color:#fff9ef;filter:blur(0);transform:scale(var(--lp-current-line-scale));text-shadow:0 2px 24px #fff1}
+-.lyrics-page .lp-line:not(:disabled):hover{color:#fff;filter:blur(0)}
++.lyrics-page .lp-line{--lp-current-line-scale:1.055;display:block;position:relative;text-align:left;transform-origin:left center;width:100%;font-size:clamp(27px,2.6vw,38px);line-height:1.52;letter-spacing:.2px;font-weight:650;color:#ffffff54;padding:15px 0;border-radius:4px;transition:color 240ms ease,transform 360ms cubic-bezier(.22,.78,.25,1);overflow-wrap:anywhere}
++.lyrics-page .lp-line[role=button] { box-sizing: border-box; cursor: pointer; -webkit-tap-highlight-color: transparent; }
++.lyrics-page .lp-line[aria-disabled=true] { cursor: default; }
++.lyrics-page .lp-line:focus-visible { outline: 2px solid #fff8; outline-offset: 2px; }
++.lyrics-page .lp-line.is-near{color:#ffffff80}
++.lyrics-page .lp-line.is-current{color:#fff9ef;transform:scale(var(--lp-current-line-scale))}
++.lyrics-page .lp-line:not([aria-disabled=true]):hover{color:#fff}
+ .lp-line small{display:block;font-size:.48em;font-weight:500;line-height:1.5;margin-top:6px;color:inherit;opacity:.7}
+
+ .lyrics-page .lp-follow{position:absolute;bottom:30px;left:50%;transform:translateX(-50%);padding:10px 17px;border:1px solid #fff2;background:#291e175e;backdrop-filter:blur(18px);font-size:10px;border-radius:30px;white-space:nowrap}
+@@ -268,10 +270,11 @@
+
+ /* A lyric tap first previews its timestamp; the same line confirms the seek. */
+ .lyrics-page .lp-line { display: flex; align-items: center; gap: 16px; }
+-.lp-line-text { display: block; flex: 1; min-width: 0; }
+-.lp-line-time { flex: 0 0 auto; padding: 5px 9px; border-radius: 8px; background: #ffffff14; color: #fffc; font-size: 12px; font-weight: 500; line-height: 1.5; letter-spacing: .3px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+-.lp-line-time[hidden] { display: none !important; }
+-.lyrics-page .lp-line.is-pending { color: #fff9ef; filter: none; transform: none; }
++.lp-line-text { display: block; flex: 1; min-width: 0; cursor: text; }
++.lp-line-time { flex: 0 0 auto; pointer-events: none; padding: 5px 9px; border-radius: 8px; background: #ffffff14; color: #fffc; font-size: 12px; font-weight: 500; line-height: 1.5; letter-spacing: .3px; font-variant-numeric: tabular-nums; white-space: nowrap; }
++/* Reserve the same space before and after a tap without exposing a hidden timestamp. */
++.lyrics-page .lp-lines .lp-line-time[hidden] { display: block !important; visibility: hidden; }
++.lyrics-page .lp-line.is-pending { color: var(--lp-white); }
+ @media (max-width: 760px) {
+   .lyrics-page .lp-line { gap: 12px; }
+   .lp-line-time { padding: 4px 7px; font-size: 11px; }
+@@ -1248,3 +1251,68 @@
+   dialog.ab-panel { margin: auto auto max(12px, env(safe-area-inset-bottom)); }
+   .lyrics-page .lp-ab button { min-height: 36px; }
+ }
++
++/* Select music content, not the controls or decorative labels around it. */
++.lyrics-page {
++  -webkit-user-select: none;
++  user-select: none;
++}
++.lyrics-page :is(.lp-title, .lp-artist, .lp-line-text, .lp-line-text *) {
++  -webkit-user-select: text;
++  user-select: text;
++}
++.lyrics-page :is(.lp-title, .lp-artist, .lp-line-text, .lp-line-text *)::selection {
++  color: #fff;
++  background: rgb(88 115 169 / .72);
++  text-shadow: none;
++}
++/* The shared player stylesheet is also loaded by the library and room shells. */
++img, picture, svg image { -webkit-user-drag: none; }
++a:has(img) { -webkit-user-drag: none; }
++img, picture, svg image {
++  -webkit-user-select: none;
++  user-select: none;
++}
++.lyrics-page .lp-selection-accent {
++  position: absolute;
++  z-index: 3;
++  pointer-events: none;
++  border-radius: 5px;
++  background: linear-gradient(0deg, rgb(208 226 255 / .20), rgb(239 247 255 / .035));
++  box-shadow: inset 0 -2px 0 rgb(213 232 255 / .8);
++}
++.lyrics-page .lp-back {
++  border-radius: 50%;
++  transition: transform 160ms ease-out, background-color 160ms ease-out;
++}
++.lyrics-page .lp-back:active { transform: scale(.93); }
++@media (hover: hover) {
++  .lyrics-page .lp-back:hover { background-color: #ffffff18; }
++  .lyrics-page .lp-back:hover svg { transform: translateY(1px); }
++}
++
++/* Only the pending row needs a wash. Avoid a pseudo-element on every lyric. */
++.lyrics-page .lp-line.is-pending::before {
++  content: "";
++  position: absolute;
++  inset: 3px -6px;
++  border-radius: 14px;
++  background: linear-gradient(105deg, currentColor, transparent 95%);
++  pointer-events: none;
++  opacity: .12;
++  transform-origin: left;
++  animation: lp-preview-in 230ms cubic-bezier(.18,.78,.22,1);
++}
++@keyframes lp-preview-in {
++  from { opacity: 0; transform: translateX(-6px) scaleX(.97); }
++  to { opacity: .12; transform: none; }
++}
++.lyrics-page .lp-line.is-pending .lp-line-time {
++  animation: lp-time-in 210ms cubic-bezier(.18,.78,.22,1);
++}
++@keyframes lp-time-in {
++  from { opacity: 0; transform: translateX(-7px) scale(.94); }
++  to { opacity: 1; transform: none; }
++}
++.lyrics-page[data-reduced-motion] .lp-line::before,
++.lyrics-page[data-reduced-motion] .lp-line-time { animation: none; transition: none; }
+--- a/desktop-widget.js
++++ b/desktop-widget.js
+@@ -71,6 +71,17 @@
+     return this.overrideDark ?? document.documentElement.dataset.theme === 'night';
+   }
+
++  openHover(currentLine) {
++    if (!window.tongpinDesktop?.menuLyrics || this.hover?.opening || (this.hover?.host && !this.hover.target.closed)) return;
++    // Independent window lifecycle, same player snapshot and guarded commands.
++    this.hover?.close(false);
++    const card = this.hover = new DesktopWidget(this);
++    card.menu = true;
++    card.currentLine = currentLine;
++    card.size = 'compact';
++    return card.open();
++  }
++
+   async open() {
+     if (this.host?.isConnected && !this.target.closed) {
+       if (this.target === window) this.onInline();
+@@ -85,7 +96,10 @@
+     const [width, height] = sizes[this.size];
+     let target;
+     try {
+-      if (window.documentPictureInPicture?.requestWindow) {
++      if (window.tongpinDesktop) {
++        target = window.open('about:blank',this.menu ? 'tp-hover' : 'tp-widget', `popup,width=${width},height=${height}`);
++        if (target) target.opener = null;
++      } else if (window.documentPictureInPicture?.requestWindow) {
+         try {
+           target = await window.documentPictureInPicture.requestWindow({width, height});
+         } catch { /* A policy may restrict PiP. Try an ordinary popup. */ }
+@@ -94,8 +108,9 @@
+         target?.close();
+         return;
+       }
+-      this.mode = '置顶';
+-      if (!target) {
++      if (this.menu && (!target || target.closed)) return;
++      this.mode = this.menu ? '菜单栏' : '置顶';
++      if (!target && !window.tongpinDesktop) {
+         this.mode = '独立';
+         try { target = window.open('', '_blank', `popup,width=${width},height=${height}`); } catch {}
+         if (target) target.opener = null;
+@@ -108,8 +123,9 @@
+       this.owner = ticket;
+       this.target = target;
+       const doc = this.doc = target.document;
++      if (!this.menu && window.tongpinDesktop && target !== window) window.tongpinDesktop.widget(this.size === 'compact');
+       if (target !== window) {
+-        doc.title = '同频 · 桌面小组件';
++        doc.title = this.menu ? '同频 · 菜单栏播放' : '同频 · 桌面小组件';
+         doc.documentElement.lang = 'zh-CN';
+         doc.body.style.margin = '0';
+         target.addEventListener('pagehide', () => {
+@@ -119,7 +135,7 @@
+       const host = doc.createElement('section');
+       host.className = 'desktop-widget';
+       host.tabIndex = -1;
+-      host.setAttribute('aria-label','同频桌面小组件');
++      host.setAttribute('aria-label',this.menu ? '菜单栏播放' : '同频桌面小组件');
+       const root = host.attachShadow({mode:'open'});
+       // Load in the opener. PiP and about:blank can lack a stylesheet loader.
+       const style = doc.createElement('style');
+@@ -128,6 +144,9 @@
+       });
+       if (!response.ok) throw new Error('Widget stylesheet unavailable');
+       style.textContent = await response.text();
++      if (!this.menu && window.tongpinDesktop && target !== window) {
++        style.textContent += 'header b{-webkit-app-region:drag}header button{-webkit-app-region:no-drag}';
++      }
+       if (ticket !== this.opening || target.closed || !matches(ticket, identity(this.read()))) {
+         if (this.doc === doc) this.close();
+         return;
+@@ -137,6 +156,10 @@
+       const panel = doc.createElement('div');
+       panel.className = 'panel';
+       panel.innerHTML = markup(this.icon);
++      if (this.menu) {
++        for (const action of ['size','private','theme','close']) panel.querySelector('[data-command='+action+']').remove();
++        panel.querySelector('header').append(panel.querySelector('[data-command=back]'));
++      }
+       root.append(style, panel);
+       this.buttons = Object.fromEntries([...root.querySelectorAll('button')].map(b => [b.dataset.command, b]));
+       this.busy = new Set();
+@@ -154,11 +177,13 @@
+       });
+       this.applyOptions();
+       this.update();
+-      host.focus();
++      if (this.menu && this.host) window.tongpinDesktop.menuLyrics.ready();
++      else if (!this.menu) host.focus();
+     } catch {
+       if (ticket !== this.opening) return;
+       this.close();
+-      if (target && target !== window) target.close();
++      if (target && target !== window && !target.closed) target.close();
++      if (this.menu) return;
+       this.onError(new Error('小组件打开失败，请重新打开。'));
+     } finally {
+       if (this.opening === ticket) this.opening = null;
+@@ -188,7 +213,7 @@
+       press = this.commands[action] && intent(this.read(), action);
+     };
+     root.addEventListener('pointerdown', remember);
+-    root.addEventListener('focusout', () => { press = null; });
++    root.addEventListener('focusout', () => { if (!this.menu) press = null; });
+     root.addEventListener('pointercancel', () => { press = null; });
+     root.addEventListener('keydown', event => {
+       if (!event.repeat && [' ', 'Enter'].includes(event.key)) remember(event);
+@@ -205,7 +230,8 @@
+       if (action === 'back' || action === 'close') {
+         this.close();
+         if (action === 'back') {
+-          window.focus();
++          if (window.tongpinDesktop) window.tongpinDesktop.returnToPlayer();
++          else window.focus();
+           document.querySelector('.desktop-widget-open')?.focus({preventScroll:true});
+         }
+       } else if (this.commands[action]) {
+@@ -220,7 +246,8 @@
+         this.update();
+         if (key === 'size' && this.target !== window) {
+           const [w,h] = sizes[this.size];
+-          try { this.target.resizeBy(w - this.target.innerWidth, h - this.target.innerHeight); } catch {}
++          if (window.tongpinDesktop) window.tongpinDesktop.widget(this.size === 'compact');
++          else try { this.target.resizeBy(w - this.target.innerWidth, h - this.target.innerHeight); } catch {}
+         }
+       }
+     });
+@@ -256,6 +283,7 @@
+     this.host.dataset.size = this.size;
+     this.host.dataset.mode = this.mode;
+     this.syncTheme();
++    if (this.menu) return;
+     this.label('size', compact ? '展开' : '紧凑', symbol(compact ? 'expand' : 'compact'));
+     this.label('private', this.private ? '显示歌曲和房间信息' : '隐藏歌曲和房间信息');
+     this.buttons.private.setAttribute('aria-pressed', String(this.private));
+@@ -348,10 +376,19 @@
+   }
+
+   update() {
++    if (this.hover?.host) this.hover.update();
+     if (!this.host) return;
+     const snapshot = this.read();
+     const {state, status} = snapshot;
+-    if (!matches(this.owner, identity(snapshot)) || !this.host.isConnected || this.target.closed) return this.close();
++    if (!this.host.isConnected || this.target.closed) return this.close();
++    if (!matches(this.owner, identity(snapshot))) {
++      // Keep the card under the pointer on a scope switch. Held commands still
++      // carry the original scope, track and playback revision.
++      const next = identity(snapshot);
++      if (!this.menu || !state?.user || !matches(this.owner.slice(0,2),next)) return this.close();
++      this.failure = null;
++      this.owner = next;
++    }
+     const track = !this.private && !state.scopeChanging && state.current;
+     const room = state.playbackScope === 'room';
+     const voted = room && state.votes.includes(state.user.username);
+@@ -365,7 +402,7 @@
+     const mode = room ? '一起听' : '独听';
+     const scope = !state.connected ? '正在重连' : state.scopeChanging ? '正在切换' :
+       room && !this.private ? `${mode} · ${state.roomName}` : mode;
+-    text('header b', this.mode + ' · ' + scope);
++    text('header b', this.menu ? scope : this.mode + ' · ' + scope);
+     text('strong', this.private ? '已隐藏歌曲信息' : track?.title || (state.soloNeedsTakeover ? '请在主窗口接续' : '暂无播放'));
+     text('.meta small', this.private ? '' : track?.artist || '');
+     text('[role=status]', this.failure || notice || (room && !this.private ? `${state.members.length} 人在线 · ${state.votes.length}/${state.threshold} 票` : ''));
+@@ -379,14 +416,26 @@
+     this.label('play', control.label);
+     const symbol = control.showPause ? 'pause' : 'play';
+     if (this.buttons.play.dataset.symbol !== symbol) {
+-      this.buttons.play.innerHTML = this.icon(symbol);
++      this.buttons.play.innerHTML = this.icon(symbol) + (this.menu ? '<span></span>' : '');
+       this.buttons.play.dataset.symbol = symbol;
+     }
+     this.label('next', room ? voted ? '已投票切歌' : '投票切歌' : '下一首');
++    if (this.menu) {
++      this.host.toggleAttribute('data-room', room);
++      this.root.querySelector('header b').title = this.private ? '' : this.currentLine();
++      text('[data-command=play] span',control.label);
++      const next = this.buttons.next;
++      if (next.dataset.vote !== String(room)) {
++        next.innerHTML = room ? '<span></span>' : this.icon('next');
++        next.dataset.vote = String(room);
++      }
++      if (room) text('[data-command=next] span', next.title);
++    }
+     this.label('like', liked ? '取消收藏' : '收藏');
+     this.buttons.like.hidden = this.private;
+     this.buttons.like.setAttribute('aria-pressed', String(liked));
+-    this.buttons.local.hidden = !room;
++    const localOnly = ['仅暂停本机','取消自动接续'].includes(control.label);
++    this.buttons.local.hidden = !room || (this.menu && (state.localRoomPaused || !state.playing || localOnly));
+     this.buttons.previous.hidden = room;
+     const local = state.localRoomPaused ? '跟回房间' : '仅暂停本机';
+     this.label('local', local);
+--- a/desktop-widget.css
++++ b/desktop-widget.css
+@@ -1,6 +1,4 @@
+ :host {
+-  -webkit-user-select:none;
+-  user-select:none;
+   display:block;
+   width:100%;
+   outline:none;
+@@ -123,3 +121,51 @@
+   :host([data-mode="页内"]) header button { width:clamp(32px,10vw,44px); height:44px; }
+   :host([data-mode="页内"]) footer button { min-width:44px; min-height:44px; }
+ }
++
++/* The macOS status panel is transparent around the inset card. */
++:host([data-mode="菜单栏"]) {
++  min-height:0;
++  height:calc(100dvh - 18px);
++  margin:6px 8px 12px;
++  width:calc(100% - 16px);
++  border:1px solid var(--theme-line);
++  border-radius:20px;
++  overflow:hidden;
++  box-shadow:0 4px 10px var(--theme-shadow);
++  -webkit-user-select:none;
++  user-select:none;
++}
++:host([data-mode="菜单栏"]) .panel { padding:5px 15px 10px; gap:5px; }
++:host([data-mode="菜单栏"]) header { height:24px; color:var(--theme-accent); }
++:host([data-mode="菜单栏"]) header button { width:24px; height:24px; color:var(--theme-muted); }
++:host([data-mode="菜单栏"]) .song { gap:11px; height:52px; }
++:host([data-mode="菜单栏"]) .meta { line-height:1.25; }
++:host([data-mode="菜单栏"]) .meta small { margin:1px 0; }
++:host([data-mode="菜单栏"]) .art { width:48px; border-radius:12px; }
++:host([data-mode="菜单栏"]) strong { font-size:15px; }
++:host([data-mode="菜单栏"]) .time { font-size:11px; height:16px; }
++:host([data-mode="菜单栏"]) footer { height:42px; }
++:host([data-mode="菜单栏"]) [data-command=play] { width:40px; height:40px; }
++:host([data-mode="菜单栏"]:not([data-room])) [data-command=play] span { display:none; }
++:host([data-mode="菜单栏"][data-room]) footer { gap:6px; }
++:host([data-mode="菜单栏"][data-room]) footer button:not([hidden]) {
++  width:auto;
++  display:flex;
++  justify-content:center;
++  padding-inline:11px;
++  border-radius:18px;
++  font-size:12px;
++  height:34px;
++  white-space:nowrap;
++}
++:host([data-mode="菜单栏"][data-room]) [data-command=play] { gap:5px; max-width:122px; }
++:host([data-mode="菜单栏"][data-room]) [data-command=play] span { text-overflow:ellipsis; overflow:hidden; }
++:host([data-mode="菜单栏"][data-room]) [data-command=play] svg { flex:none; width:15px; }
++:host([data-mode="菜单栏"][data-room]) [data-command=next] { color:var(--theme-accent); }
++@media (prefers-reduced-motion:no-preference) {
++  :host([data-mode="菜单栏"]) { animation:menu-enter 145ms cubic-bezier(.22,.76,.24,1); }
++}
++@keyframes menu-enter {
++  from { opacity:0; transform:translateY(-4px) scale(.985); }
++  to { opacity:1; transform:none; }
++}
+--- a/desktop-lyrics.js
++++ b/desktop-lyrics.js
+@@ -1,10 +1,13 @@
++import { currentLyricIndex } from './lyrics-page.js';
+ import { settingsSwitch } from './mobile-shell.js';
+ import { appPath } from './app-path.js';
+ import { openSlidingDialog, dismissDialog } from './dialog-slide.js';
+ import { desktopTimeline, desktopLine } from './desktop-lyrics-clock.js';
+
+-const local = location.protocol === 'http:' && location.hostname === '127.0.0.1';
+-const pipSupported = Boolean(window.documentPictureInPicture?.requestWindow);
++const desktop = window.tongpinDesktop;
++const menuBar = desktop?.menuLyrics;
++const local = Boolean(desktop) || location.protocol === 'http:' && location.hostname === '127.0.0.1';
++const pipSupported = !desktop && Boolean(window.documentPictureInPicture?.requestWindow);
+ export const desktopLyricsLabel = local ? '桌面歌词' : pipSupported ? '歌词画中画' : '';
+ const endpoint = appPath('/api/desktop-lyrics');
+ const defaults = { pinned: true, locked: false, pass: false, bilingual: true, highlight: true, size: 34, color: '#8de9ff' };
+@@ -43,15 +46,31 @@
+   constructor(page) {
+     this.page = page;
+     this.options = { ...defaults };
++    this.onTime = () => this.tick();
++    this.lastMenuLine = '';
++    menuBar?.onChange(enabled => {
++      this.menuEnabled = enabled;
++      if (enabled) this.lastMenuLine = '';
++      if (this.dialog) this.sync();
++      this.update();
++    });
+     page.onDesktopData = data => {
+-      if (this.session && this.eligible()) this.use(data);
++      if (this.active()) this.use(data);
+     };
+-    window.addEventListener('pagehide', () => this.stop());
++    window.addEventListener('pagehide', () => this.stop(undefined, true));
+   }
+
+   eligible() {
++    return this.page.state.solo && this.available();
++  }
++
++  active() {
++    return (this.menuEnabled || (this.session && this.page.state.solo)) && this.available();
++  }
++
++  available() {
+     const s = this.page.state;
+-    return !this.page.preview && s.solo && s.track && s.user && s.connected
++    return !this.page.preview && s.track && s.user && s.connected
+       && !s.scopeChanging && !s.soloNeedsTakeover;
+   }
+
+@@ -70,13 +89,14 @@
+         <button class="button outline" data-do="recover">恢复鼠标并解锁</button>
+         <button class="button outline" data-do="stop">关闭歌词</button>
+       </div>
++      ${menuBar ? `<fieldset><legend>Mac 菜单栏</legend>${toggle('menuBar', '在菜单栏显示当前歌词')}</fieldset>` : ''}
+       <fieldset><legend>歌词样式</legend>
+         <label>字号 <input name="size" type="range" min="18" max="52" step="1"><output></output></label>
+         <label>高亮色 <input name="color" type="color"></label>
+         ${toggle('bilingual', '显示译文')}
+         ${toggle('highlight', '逐字高亮')}
+       </fieldset>
+-      <fieldset class="desktop-lyrics-native"><legend>macOS 悬浮窗</legend>
++      <fieldset class="desktop-lyrics-native"><legend>${desktop ? '桌面' : 'macOS'} 悬浮窗</legend>
+         ${toggle('pinned', '始终置顶')}
+         ${toggle('locked', '锁定位置')}
+         ${toggle('pass', '鼠标穿透')}
+@@ -87,7 +107,7 @@
+     for (const field of dialog.querySelectorAll('.ms-settings-switch input')) {
+       field.name = field.id.slice('desktop-lyrics-'.length);
+     }
+-    this.help = (local
++    this.help = desktop ? '拖动歌词调整位置。开启穿透后，可在这里恢复，或从主窗口的「窗口」菜单关闭悬浮窗。' : (local
+       ? '透明悬浮窗需要 macOS 本机服务启用 --desktop-lyrics。拖动窗口调整位置，穿透后从这里恢复。'
+       : '透明和鼠标穿透需要 macOS 本机版，请从启用桌面歌词的本机服务打开同频。')
+       + (pipSupported ? ' 画中画由浏览器置顶，背景不透明。' : ' 当前浏览器不支持文档画中画。')
+@@ -105,6 +125,7 @@
+     });
+     dialog.addEventListener('input', ({ target }) => {
+       const key = target.name;
++      if (key === 'menuBar') return menuBar?.enable(target.checked);
+       if (!Object.hasOwn(defaults, key)) return;
+       this.options[key] = target.type === 'checkbox' ? target.checked : key === 'size' ? target.valueAsNumber : target.value;
+       if (key === 'pass' && target.checked) this.options.locked = true;
+@@ -135,7 +156,8 @@
+       ? '拖动悬浮窗可调整位置，鼠标穿透后从这里解锁。'
+       : this.session ? '画中画由浏览器置顶，背景不透明。' : this.help;
+     for (const field of this.dialog.querySelectorAll('input')) {
+-      if (field.type === 'checkbox') field.checked = this.options[field.name];
++      if (field.name === 'menuBar') field.checked = Boolean(this.menuEnabled);
++      else if (field.type === 'checkbox') field.checked = this.options[field.name];
+       else field.value = this.options[field.name];
+     }
+     this.$('output').textContent = this.options.size + ' px';
+@@ -147,7 +169,35 @@
+     const session = this.session = { mode };
+     this.sync('正在连接…');
+     try {
+-      if (mode === 'pip') {
++      if (desktop && mode === 'native') {
++        const panel = window.open('about:blank', 'tp-lyrics', 'popup,width=760,height=170');
++        if (!panel || panel.closed) throw Error('无法创建歌词窗口，请重试。');
++        session.window = panel;
++        panel.opener = null;
++        const render = createPip(panel);
++        const doc = panel.document;
++        doc.body.style.cssText = 'background:transparent;text-shadow:0 2px 5px #000,0 0 3px #000;user-select:none;overflow:hidden';
++        doc.querySelector('main').style.cssText = 'box-sizing:border-box;width:100vw;max-height:100vh;overflow:auto';
++        const close = doc.createElement('button');
++        close.textContent = '关闭';
++        close.style.cssText = 'position:absolute;right:14px;top:10px;background:#162333bb;color:white;padding:6px 14px;border-radius:16px;border:0;-webkit-app-region:no-drag';
++        close.onclick = () => { if (this.session === session) this.stop(); };
++        doc.body.append(close);
++        panel.onpagehide = () => { if (this.session === session) this.stop(); };
++        session.render = frame => {
++          const { locked, pass, pinned } = frame;
++          const flags = JSON.stringify([locked, pass, pinned]);
++          if (flags !== session.flags) {
++            session.flags = flags;
++            doc.body.style.setProperty('-webkit-app-region',locked ? 'no-drag' : 'drag');
++            close.hidden = locked;
++            desktop.lyrics({ locked, pass, pinned }).catch(() => false).then(ok => {
++              if (!ok && this.session === session) this.stop('桌面歌词连接已断开。');
++            });
++          }
++          render(frame);
++        };
++      } else if (mode === 'pip') {
+         session.window = await window.documentPictureInPicture.requestWindow({ width: 640, height: 150 });
+         if (this.session !== session) return session.window.close();
+         session.render = createPip(session.window);
+@@ -162,25 +212,50 @@
+       this.sync();
+       this.update();
+       if (this.session !== session) return;
+-      this.timer = setInterval(() => this.tick(), 80);
+-      this.audio = this.page.getAudio?.();
+-      this.onTime = () => this.tick();
+-      this.audio?.addEventListener('timeupdate', this.onTime);
++      this.tick();
+     } catch (error) {
+       if (this.session === session) this.stop(mode === 'pip' ? '画中画未打开，请在支持的浏览器中重试。' : error.message);
+     }
+   }
+
+-  stop(message = '桌面歌词已关闭。') {
+-    const session = this.session;
+-    this.session = null;
++  // One playback clock feeds the menu and the optional floating window.
++  syncClock() {
++    const period = this.session ? 80 : this.menuEnabled ? 250 : 0;
++    if (this.period !== period) {
++      clearInterval(this.timer);
++      this.period = period;
++      if (period) this.timer = setInterval(this.onTime, period);
++    }
++    const audio = this.page.getAudio?.();
++    if (this.audio === audio) return;
++    this.audio?.removeEventListener('timeupdate', this.onTime);
++    this.audio = audio;
++    audio?.addEventListener('timeupdate', this.onTime);
++  }
++
++  menuLine(text) {
++    if (!menuBar || this.lastMenuLine === text) return;
++    this.lastMenuLine = text;
++    menuBar.display(text);
++  }
++
++  resetClock() {
++    this.menuLine('');
+     clearInterval(this.timer);
++    this.period = 0;
+     this.audio?.removeEventListener('timeupdate', this.onTime);
+     this.audio = null;
+     this.controller?.abort();
+     this.trackId = this.data = this.timeline = null;
++  }
++
++  stop(message = '桌面歌词已关闭。', reset = false) {
++    const session = this.session;
++    this.session = null;
++    if (!reset && this.active()) this.syncClock();
++    else this.resetClock();
+     this.options.locked = this.options.pass = false;
+-    session?.window?.close();
++    if (session?.window && !session.window.closed) session.window.close();
+     if (session?.token) void send(session.token, { close: true }).catch(() => {});
+     if (this.dialog) {
+       this.sync(message);
+@@ -199,13 +274,18 @@
+   }
+
+   update() {
+-    if (!this.session) return;
+-    if (!this.eligible()) return this.stop();
++    if (this.session && (this.session.window?.closed || !this.eligible())) this.stop();
++    if (!this.menuEnabled) this.menuLine('');
++    if (!this.active()) {
++      if (this.period || this.trackId != null) this.resetClock();
++      return;
++    }
++    this.syncClock();
+     const page = this.page;
+     const { track } = page.state;
+     const cached = page.cache.get(track.id);
+     if (cached && cached !== this.data) return this.use(cached);
+-    if (track.id === this.trackId) return;
++    if (track.id === this.trackId) return this.tick();
+     this.controller?.abort();
+     this.trackId = track.id;
+     this.data = null;
+@@ -214,7 +294,7 @@
+
+     const { signal } = this.controller = new AbortController();
+     page.fetchLyrics(track.id, signal).then(data => {
+-      if (signal.aborted || !this.eligible() || page.state.track.id !== track.id) return;
++      if (signal.aborted || !this.active() || page.state.track.id !== track.id) return;
+       page.cache.set(track.id, data);
+       if (page.cache.size > 30) page.cache.delete(page.cache.keys().next().value);
+       this.use(data);
+@@ -233,7 +313,12 @@
+   }
+
+   tick() {
+-    if (!this.eligible()) return this.stop();
++    if (this.session && !this.eligible()) this.stop();
++    if (!this.active()) {
++      if (this.period || this.trackId != null) this.resetClock();
++      return;
++    }
++    if (this.page.state.track.id !== this.trackId && this.period) return this.update();
+     const page = this.page;
+     const { track, localAudio } = page.state;
+     if (!this.session && this.dialog?.open && this.data !== page.cache.get(track.id) && page.cache.has(track.id)) {
+@@ -244,6 +329,13 @@
+     const elapsed = cursor.following && localAudio && audio?.readyState >= 1 && !audio.seeking && !audio.error
+       ? audio.currentTime : cursor.elapsed;
+     const time = page.lyricTime(elapsed);
++    if (this.menuEnabled) {
++      const lines = this.trackId === track.id && this.timeline?.lines;
++      const index = lines && cursor.observed ? currentLyricIndex(lines, time) : -1;
++      // The menu needs a single plain line, not the overlay's translated and word-timed frames.
++      this.menuLine((lines && lines[index]?.text) || track.title || '同频');
++    }
++    if (!this.session && !this.dialog?.open) return;
+     const line = this.trackId === track.id && this.timeline && cursor.observed
+       ? desktopLine(this.timeline, time, track.duration, this.options)
+       : { text: track.title || '同频', translation: '', highlight: 0 };
+@@ -257,6 +349,7 @@
+     }
+     if (!session) return;
+     if (key === session.last && Date.now() - session.sentAt < 1600) return;
++    if (session.window?.closed) return this.stop();
+     if (session.render) session.render(frame);
+     else if (session.token && !session.pending) {
+       session.pending = true;

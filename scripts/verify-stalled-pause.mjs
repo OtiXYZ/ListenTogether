@@ -158,7 +158,7 @@ async function run(browser, theme, n, kind) {
 await mkdir(out);
 const browser = await browserFor();
 try {
-  for (let n = 1; n <= +rounds; n++) for (const theme of ['classic', 'glass']) {
+  for (let n = 1; n <= +rounds; n++) for (const theme of ['classic', 'night']) {
     for (const kind of Object.keys(parameters)) await run(browser, theme, n, kind);
   }
 } finally {

@@ -28,12 +28,12 @@ function inspect() {
 
 async function run(n, mode) {
   const site = await fixture({ source, count: 3, duration, encoding });
-  const theme = n % 2 ? 'glass' : 'classic';
+  const theme = n % 2 ? 'night' : 'classic';
   const row = { n, mode, engine, theme, errors: [], reads: [], posts: 0, commands: 0, ok: false };
   const pages = [];
   let waiting = true;
   try {
-    const host = await site.open(browser, '创建测试', theme === 'glass' ? 'classic' : 'glass', { hasTouch: true });
+    const host = await site.open(browser, '创建测试', theme === 'night' ? 'classic' : 'night', { hasTouch: true });
     pages.push(host);
     const guest = await site.open(browser, '进入测试', theme, { hasTouch: true });
     pages.push(guest);

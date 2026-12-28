@@ -215,6 +215,7 @@ export function withKugouCloud(local, cloud) {
   }
   return {
     source,
+    localFiles: local?.localFiles ? local : null,
     async has(track) { return Boolean(await source(track)); },
     async prepare(track) {
       if (await local?.has(track)) return '授权曲库';

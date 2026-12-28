@@ -3,30 +3,42 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#f5f8fb">
+  <meta name="theme-color" content="#07070A">
   <meta name="description" content="在同频发现歌曲、播放自己的音乐，也可以在一起听大厅加入或创建房间，和朋友同步收听。">
   <title>同频 · 音乐播放器</title>
-  <link rel="icon" href="./assets/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="./assets/tongpin-mark.svg" type="image/svg+xml" sizes="any">
+  <link rel="apple-touch-icon" href="./assets/tongpin-touch.png" sizes="180x180">
   <link rel="stylesheet" href="./themes.css">
   <link rel="stylesheet" href="./styles.css">
   <link rel="stylesheet" href="./playlist-import-status.css">
+  <link rel="stylesheet" href="./smart-playlists.css">
   <link rel="stylesheet" href="./desktop-shell.css" />
   <link rel="stylesheet" href="./mobile-shell.css" />
   <link rel="stylesheet" href="./listening-home.css" />
+  <link rel="stylesheet" href="./duo-space.css" />
+  <link rel="stylesheet" href="./listening-reports.css" />
+  <link rel="stylesheet" href="./desktop-lyrics.css" />
   <link rel="stylesheet" href="./lyrics-page.css" />
   <link rel="stylesheet" href="./vip-badges.css" />
   <link rel="stylesheet" href="./shell-bridge.css" />
+  <link rel="stylesheet" href="./playback-details.css" />
+  <link rel="stylesheet" href="./player-eq.css" />
   <link rel="stylesheet" href="./platform-auth.css" />
   <link rel="stylesheet" href="./usage-consent.css" />
   <link rel="stylesheet" href="./welcome-guide.css" />
   <link rel="stylesheet" href="./update-report.css" />
   <script id="player-entry" type="module" src="./app.js"></script>
-  <script type="module" src="./liquid-glass-ui.js"></script>
+  <link rel="stylesheet" href="./local-music.css" />
   <link rel="stylesheet" href="./bilibili-library.css" />
+  <link rel="stylesheet" href="./resonance.css" />
+  <link rel="stylesheet" href="./resonance-library.css" />
+  <link rel="stylesheet" href="./resonance-player.css" />
+  <link rel="stylesheet" href="./player-range.css">
+  <link rel="stylesheet" href="./song-recognition.css" />
 </head>
 <body>
   <div id="app">
-    <div class="boot-screen" id="entry-start"><span role="status">同频 · 正在加载播放器…</span></div>
+    <div class="boot-screen" id="entry-start"><span class="brand-mark" aria-hidden="true"></span><span role="status">同频 · 正在加载播放器…</span></div>
     <template id="entry-error">
       <style>
         /* Keep the recovery action usable if the main stylesheet failed too. */
@@ -70,7 +82,7 @@
       if (document.documentElement.hasAttribute('data-tongpin-android')) return;
       const entry = document.getElementById('player-entry');
       const start = document.getElementById('entry-start');
-      const loading = start.firstElementChild;
+      const loading = [...start.children];
       const template = document.getElementById('entry-error');
 
       function watch(script, retried) {
@@ -93,7 +105,7 @@
               if (event.isTrusted) location.reload();
               return;
             }
-            start.replaceChildren(loading);
+            start.replaceChildren(...loading);
             const next = document.createElement('script');
             next.type = 'module';
             const url = new URL(entry.src);
@@ -112,7 +124,10 @@
   <dialog id="versions-dialog" aria-labelledby="versions-title"></dialog>
   <dialog id="settings-dialog" aria-labelledby="settings-title"></dialog>
   <dialog id="import-dialog" aria-labelledby="import-title"></dialog>
+  <dialog id="local-music-dialog" aria-labelledby="local-music-title"></dialog>
   <dialog id="kugou-library-dialog" aria-labelledby="kugou-library-title"></dialog>
+  <dialog id="source-preferences-dialog" aria-labelledby="source-preferences-title"></dialog>
+  <dialog id="playback-details-dialog" aria-labelledby="playback-details-title"></dialog>
   <dialog id="info-dialog" aria-labelledby="info-title"></dialog>
   <dialog id="playback-settings-screen" class="playback-settings-screen" aria-labelledby="playback-settings-screen-title"></dialog>
 </body>

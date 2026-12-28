@@ -23,7 +23,7 @@ async function run(name, options, test) {
   const pages = [];
   const result = { name, errors: [], passed: false };
   try {
-    const create = async (theme = 'glass', username = '中断巡检' + pages.length, register = true) => {
+    const create = async (theme = 'night', username = '中断巡检' + pages.length, register = true) => {
       const page = await lab.open(browser, username, theme, { register, viewport: { width: 1260, height: 810 } });
       page.on('pageerror', error => result.errors.push(error.name));
       pages.push(page);
@@ -100,7 +100,7 @@ try {
 
   await run('active-room-media-commands', {}, async (create, result) => {
     const host = await create('classic');
-    const guest = await create('glass');
+    const guest = await create('night');
     await joinPair(host, guest);
     await queue(host, 3);
     await start(host);

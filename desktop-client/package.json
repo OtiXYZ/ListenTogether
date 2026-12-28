@@ -1,0 +1,55 @@
+{
+  "name": "tongpin-desktop",
+  "version": "2.2.0",
+  "buildNumber": 67,
+  "description": "同频桌面端",
+  "main": "main.cjs",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "prepare:ui": "node prepare.cjs",
+    "test": "node --test --test-concurrency=1 policy.test.cjs updates.test.cjs menu-lyrics.test.cjs",
+    "package:win": "electron-builder --win portable --x64 --publish never",
+    "package:mac": "electron-builder --mac dir --publish never",
+    "bundle:local": "node offline-build.mjs"
+  },
+  "devDependencies": {
+    "electron": "38.8.6",
+    "electron-builder": "26.15.3"
+  },
+  "build": {
+    "appId": "xyz.otisuki.tongpin.desktop",
+    "productName": "同频",
+    "asar": true,
+    "files": [
+      "main.cjs",
+      "policy.cjs",
+      "preload.cjs",
+      "site.json",
+      "host.cjs",
+      "local-host.mjs",
+      "assets.cjs",
+      "updates.cjs",
+      "web-update-public-key.txt",
+      "chrome.css",
+      "connection.html",
+      "native-updates.cjs",
+      "mac-player.css",
+      "menu-lyrics.cjs"
+    ],
+    "mac": {
+      "category": "public.app-category.music",
+      "identity": null,
+      "icon": "branding/tongpin-icon.png"
+    },
+    "win": {
+      "target": "portable"
+    },
+    "extraResources": [
+      {
+        "from": "desktop-service/public",
+        "to": "desktop-service/public"
+      }
+    ]
+  }
+}

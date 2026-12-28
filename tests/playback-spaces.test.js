@@ -1467,6 +1467,34 @@ test('only an opted-in active solo decoder can finish its tail before a read adv
   });
 });
 
+test('A-B return at decoder end can seek only on the live solo intent inside its tail', async t => {
+  for (const mode of ['loop', 'expired', 'stale', 'other-device']) await t.test(mode, async t => {
+    const { f, owner, active, scope, second, send } = await roundedSoloEnd(t);
+    const seek = { action: 'seek', ...intent(active), decoderEnd: true, position: 1 };
+    f.advance(active.current.duration * 1000 + (mode === 'expired' ? 1801 : 120));
+    if (mode === 'stale') seek.playbackVersion--;
+    const result = mode === 'other-device'
+      ? await f.request('/api/room' + scope.replace('a'.repeat(32), 'b'.repeat(32)), owner, seek)
+      : await send(seek);
+    if (mode === 'loop') {
+      assert.equal(result.status, 200);
+      const { room } = result.data;
+      assert.equal(room.current.id, active.current.id);
+      assert.equal(room.playbackVersion, active.playbackVersion + 1);
+      assert.equal(room.position, 1);
+      assert.deepEqual(room.queue, active.queue);
+      assert.equal(room.playing, true);
+      assert.equal((await send({ action: 'ended', ...intent(active), decoderEnd: true })).status, 409);
+      f.advance((room.current.duration - 1) * 1000 + 1);
+      const finished = await send({ action: 'ended', ...intent(room), decoderEnd: true });
+      assert.equal(finished.data.room.current.id, second.id);
+    } else {
+      assert.equal(result.status, 409);
+    }
+    assert.deepEqual((await f.request('/api/bootstrap' + solo, owner)).data.history, []);
+  });
+});
+
 async function roundedSoloEnd(t, duration = 5540) {
   const first = { ...ownTrack, duration: 6 };
   const second = STARTER_TRACKS[0];
@@ -1484,6 +1512,30 @@ async function roundedSoloEnd(t, duration = 5540) {
   const record = () => f.request('/api/history' + scope, owner, history);
   return { f, owner, second, scope, send, active, event, record };
 }
+
+test('crossfade credits only a bounded, matching solo opening at a natural end', async t => {
+  for (const variant of ['valid', 'wrong-id', 'oversized', 'fractional', 'wrong-version']) await t.test(variant, async t => {
+    const { f, send, event, second, record } = await roundedSoloEnd(t);
+    const overlap = { trackId: second.id, positionMs: 1250 };
+    if (variant === 'wrong-id') overlap.trackId = event.currentId;
+    if (variant === 'oversized') overlap.positionMs = 1501;
+    if (variant === 'fractional') overlap.positionMs = 999.5;
+    if (variant === 'wrong-version') event.playbackVersion--;
+    f.advance(5539);
+    assert.equal((await send({ ...event, overlap })).status, 409);
+    f.advance(1);
+    const result = await send({ ...event, overlap });
+    if (variant === 'wrong-version') return assert.equal(result.status, 409);
+    assert.equal(result.status, 200);
+    const { room } = result.data;
+    assert.equal(room.current.id, second.id);
+    assert.equal(room.playing, variant === 'valid');
+    assert.equal(room.position, variant === 'valid' ? 1.25 : 0);
+    assert.equal(Boolean(room.transition), variant !== 'valid');
+    assert.equal((await send({ ...event, overlap })).status, 409);
+    assert.equal((await record()).status, 200);
+  });
+});
 
 test('only the current solo output may finish within the exact rounded catalogue second', async t => {
   const { f, owner, second, send, active, event, record } = await roundedSoloEnd(t);

@@ -90,7 +90,7 @@ try {
     try {
       const host = await lab.open(first, '计时甲', 'classic');
       pages.push(host);
-      const guest = await lab.open(browsers.at(-1), '计时乙', 'glass');
+      const guest = await lab.open(browsers.at(-1), '计时乙', 'night');
       pages.push(guest);
       await joinPair(host, guest);
       await queue(host, 2);

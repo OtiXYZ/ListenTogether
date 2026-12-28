@@ -93,7 +93,7 @@ async function run(attempt, theme, surface, at, mode) {
   try {
     for (const listener of [0, 1]) {
       const page = await site.open(browser, listener ? '缓冲乙' : '缓冲甲',
-        listener === victim ? theme : theme === 'glass' ? 'classic' : 'glass',
+        listener === victim ? theme : theme === 'night' ? 'classic' : 'night',
         { hasTouch: true, extraHTTPHeaders: { 'x-qa-source': listener === victim ? 'delayed' : 'control' } });
       pages.push(page);
       page.on('pageerror', error => r.errors.push(error.name));
@@ -195,10 +195,10 @@ async function run(attempt, theme, surface, at, mode) {
 }
 try {
   for (let i = 1; i <= +count; i++) {
-    await run(i, 'glass', 'mini', 'host', 'quick');
+    await run(i, 'night', 'mini', 'host', 'quick');
     for (const [theme, surface, role] of [
-      ['glass', 'mini', 'host'], ['classic', 'full', 'guest'],
-      ['classic', 'mini', 'guest'], ['glass', 'full', 'host'],
+      ['night', 'mini', 'host'], ['classic', 'full', 'guest'],
+      ['classic', 'mini', 'guest'], ['night', 'full', 'host'],
     ]) {
       await run(i, theme, surface, role, 'pause');
       await run(i, theme, surface, role, 'resume');

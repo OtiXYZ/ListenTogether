@@ -73,6 +73,7 @@ export function createCatalogLibrary(directory) {
   }
 
   return {
+    localFiles: true,
     async has(track) {
       const entry = await lookup(track);
       if (!entry) return false;

@@ -46,7 +46,7 @@ async function heartbeats() {
     res.end(type === 'invalid' ? 'invalid' : '{"error":{"code":"fixture-outage","message":"fixture"}}');
     return true;
   } });
-  const page = await lab.open(browser, '单端断联', 'glass');
+  const page = await lab.open(browser, '单端断联', 'night');
   try {
     await observe(page);
     await queue(page, 2);
@@ -105,7 +105,7 @@ async function interruptedMedia(attempt) {
   let host, guest;
   try {
     host = await lab.open(browser, '中断收听甲', 'classic');
-    guest = await lab.open(browser, '中断收听乙', 'glass');
+    guest = await lab.open(browser, '中断收听乙', 'night');
     await joinPair(host, guest);
     await Promise.all([observe(host), observe(guest)]);
     await queue(host, 2);

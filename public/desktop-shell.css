@@ -830,6 +830,10 @@
     margin: 14px 0 0;
   }
 
+  .session-active .listeners-card .room-source-sharing-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .session-active .listeners-header h2 {
     gap: 7px;
     color: var(--theme-muted);
@@ -1301,7 +1305,7 @@ html:not([data-tongpin-ios]) .login-layout .login-art-copy > .label, html:not([d
   margin: 0;
 }
 .login-panel-content .login-form h2 {
-  margin: 0 0 23px;
+  margin: 0 0 var(--login-section-gap);
   font-size: clamp(27px, 2.45vw, 36px);
   font-weight: 720;
   line-height: 1.16;
@@ -1315,7 +1319,7 @@ html:not([data-tongpin-ios]) .login-layout .login-art-copy > .label, html:not([d
   font-size: 12px;
   font-weight: 600;
 }
-.login-panel-content .login-form .form-label:not(:first-of-type) { margin-top: 14px; }
+.login-panel-content .login-form .form-label:not(:first-of-type) { margin-top: var(--login-section-gap); }
 .login-panel-content .text-input {
   height: 48px;
   border-radius: 13px;
@@ -1324,11 +1328,12 @@ html:not([data-tongpin-ios]) .login-layout .login-art-copy > .label, html:not([d
 }
 .login-panel-content .text-input::placeholder { color: var(--theme-subtle); opacity: 1; }
 .login-panel-content .form-error { margin: 8px 0 0 !important; }
-.login-panel-content .form-error:empty { margin: 0 !important; }
+.login-panel-content .form-error:empty,
+.account-password-form .form-error:empty { margin: 0 !important; }
 .login-panel-content .login-form .button.primary {
   width: 100%;
   min-height: 48px;
-  margin-top: 15px;
+  margin-top: var(--login-section-gap);
   font-size: 14px;
 }
 .login-panel-content .register-form {

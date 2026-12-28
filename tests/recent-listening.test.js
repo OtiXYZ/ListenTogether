@@ -33,6 +33,29 @@ test('no listening history keeps the original recommendation order and no invent
   assert.ok(html.indexOf(a.id) < html.indexOf(c.id));
 });
 
+test('chart feature reuses the existing chart entry and yields to recent playback', () => {
+  const chart = /data-ms-action="home-music-section" data-ms-id="chart"/g;
+  const initial = home(null, { auroraFeature: true });
+  assert.match(initial, /class="resonance-chart"/);
+  assert.match(initial, /<time datetime="\d{4}-\d{2}-\d{2}">/);
+  assert.equal(initial.match(chart).length, 1);
+  assert.doesNotMatch(initial, /listening-platform-music/);
+
+  const connected = home(null, { auroraFeature: true, feeds: { 'qq-daily': { connected: true } } });
+  assert.match(connected, /data-card-count="1"/);
+  assert.match(connected, /data-platform-card="qq"/);
+  assert.equal(connected.match(chart).length, 1);
+
+  const returning = home({ trackId: a.id, title: a.title, artist: a.artist, artwork: a }, { auroraFeature: true });
+  assert.match(returning, /tg-home-feature/);
+  assert.match(returning, /data-ms-action="collection" data-ms-view="history"/);
+  assert.match(returning, /上次听的歌/);
+  assert.doesNotMatch(returning, /tg-feature-backdrop/);
+  assert.doesNotMatch(returning, /resonance-chart/);
+  assert.match(returning, /data-platform-card="chart"/);
+  assert.equal(returning.match(chart).length, 1);
+});
+
 test('only actual local solo playback records an explicit playlist, never a similar song or an edit', () => {
   const store = storage();
   const recent = new RecentListening(state(), store);

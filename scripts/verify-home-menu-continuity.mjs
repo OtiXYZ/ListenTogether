@@ -37,7 +37,6 @@ async function exercise(theme, surface) {
     const first = songs.first();
     const control = first.locator('.tg-menu-trigger:visible, summary:visible');
     const menu = guest.locator('.tg-track-menu-popup:visible, .tg-menu-items[data-menu-open]:visible, details[open] .tg-menu-items:visible');
-    if (theme === 'glass') await first.locator('tongpin-glass-menu > button:visible').waitFor();
     await control.scrollIntoViewIfNeeded();
     const box = await control.boundingBox();
     const x = box.x + box.width / 2, y = box.y + box.height / 2;
@@ -81,7 +80,7 @@ async function exercise(theme, surface) {
   }
 }
 try {
-  for (const theme of ['classic', 'glass']) {
+  for (const theme of ['classic', 'night']) {
     for (const surface of ['home', 'chart']) await exercise(theme, surface);
   }
   assert.equal(report.rows.length, 4);

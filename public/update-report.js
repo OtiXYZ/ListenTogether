@@ -1,7 +1,8 @@
 import { dismissDialog, openSlidingDialog } from './dialog-slide.js';
+import { setTheme } from './theme.js';
 
 // Web releases can change without changing the installed Android version.
-const edition = '2026-12-27.1';
+const edition = '2026-12-29.1';
 const shown = new Set();
 
 export function showUpdateReport(state, icon, { review = false, newcomer = false } = {}) {
@@ -17,36 +18,42 @@ export function showUpdateReport(state, icon, { review = false, newcomer = false
   if (!newcomer) {
     const report = document.createElement('dialog');
     report.className = 'update-report';
-    report.setAttribute('data-tp-glass-ignore', '');
     report.setAttribute('aria-labelledby', 'update-title');
     const items = [
-      ['music', '加载时也能取消播放', '点播放后，即使音源还在加载，也能随时取消。切歌或暂停后，上一首不会因为加载完成又突然响起。'],
-      ['users', '房间播放更稳定', '遇到网络延迟时，先前的请求不再把房间切回旧歌。独听时，切换随机播放也会保留你重新加到队尾的歌。'],
-      ['list', '酷狗音乐', state.kugouDiscovery
-        ? '扫码连接酷狗，可以直接从个人音乐库选歌。获取不到整曲时，提示会说明是需要重新连接，还是当前账号没有播放权限。'
-        : '改进了酷狗音源的时长和试听检查，避免把不完整的版本当成整首歌。'],
-      ['room', 'Apple Music', state.appleMusicConfigured
-        ? '连接自己的订阅后，可以粘贴单曲链接选歌。一起听时，也可以为自己选择可用的酷狗音源。'
-        : '本站暂未开放 Apple Music 登录和播放。'],
-      ['music', 'QQ 音乐和网易云音乐', '保留 QQ 音乐 VIP 标识，修复部分歌曲已有可用音源却仍提示无法播放的问题。'],
+      ['list', '歌单可用性查询', '在自建或导入的歌单里点「后台查询全部」，就能继续听歌。回到「我的音乐」查看进度，检查结果后可以生成修复副本。'],
+      ['heart', '智能歌单和本地音乐', '在「我的音乐」里，打开「久违的喜欢」重温老歌，也能导入这台设备上的音乐和歌词。'],
+      ['users', '一起听，投票再来一次', '点「互动」发个「好听」，或投票让这首歌从头再放一遍。在「听歌报告」里还能邀请朋友一起编辑歌单。'],
+      ['music', '按自己的习惯听歌', '独听时可以用 A-B 循环反复听一段，也可以调均衡器、校准歌词，在设置里选择无缝播放或智能交叉淡化。'],
     ];
+    const recommendTheme = document.documentElement.dataset.theme !== 'resonance';
     report.innerHTML = `<header>
-      <div class="update-date"><span class="tiny-wave" aria-hidden="true"><i></i><i></i><i></i></span>2.1.2 更新报告 · 12 月 27 日</div>
+      <div class="update-date"><span class="tiny-wave" aria-hidden="true"><i></i><i></i><i></i></span>2.2.0 更新报告 · 12 月 29 日</div>
       <h2 id="update-title" tabindex="-1" autofocus>同频，更新啦！</h2>
       <button type="button" class="icon-button" aria-label="关闭更新报告">${icon('close')}</button>
     </header>
     <section tabindex="0" aria-label="本次更新">
+      ${recommendTheme ? `<div class="update-theme" data-theme-swatch="resonance">
+        <h3>新主题「星律」</h3>
+        <p>深色界面</p>
+        <button type="button" class="button primary" data-switch-theme="resonance">切换到星律</button>
+      </div>` : ''}
+      <div class="update-item">${icon('palette')}<div>
+        <h3>换个字体</h3>
+        <p>打开「我的 → 设置 → 主题」，试试系统字体、YuanSC 或小赖字体。</p>
+      </div></div>
       ${items.map(([glyph, title, detail]) => `<div class="update-item">${icon(glyph)}<div><h3>${title}</h3><p>${detail}</p></div></div>`).join('')}
-      <p class="update-polish">手机浏览器暂时读到 0 秒时，播放器会稍等片刻再核对时长，减少误报。</p>
+      <p class="update-polish">改进了切歌、暂停和房间同步，减少弱网下跳回上一首的情况。</p>
     </section>
     <footer><button type="button" class="button primary">知道了</button></footer>`;
     report.addEventListener('close', () => report.remove(), { once: true });
     report.addEventListener('click', event => {
-      if (!event.target.closest('button')) {
+      const button = event.target.closest('button');
+      if (!button) {
         if (event.target !== report) return;
         const { left, right, top, bottom } = report.getBoundingClientRect();
         if (event.clientX >= left && event.clientX <= right && event.clientY >= top && event.clientY <= bottom) return;
       }
+      if (button?.dataset.switchTheme) setTheme(button.dataset.switchTheme);
       void dismissDialog(report);
     });
     document.body.append(report);

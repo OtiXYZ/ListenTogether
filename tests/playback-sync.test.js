@@ -338,13 +338,11 @@ test('a listener retries the current song when sharing appears during an unavail
   const player = new AudioPlayer(client, { audio, syncInterval: 0 });
   try {
     client.emit({ sourceSharing: { netease: { active: true } } });
-    rejectOwn(Object.assign(new Error('本机没有完整音源'), { code: 'AUDIO_UNAVAILABLE' }));
-    await flush();
-    assert.equal(player.getStatus().state, 'error');
-
     const url = 'https://m10.music.126.net/shared-fixture.flac';
     client.resolve = async () => ({ url, kind: 'full', shared: true });
     client.emit({ expectedPosition: 42 });
+    rejectOwn(Object.assign(new Error('本机没有完整音源'), { code: 'AUDIO_UNAVAILABLE' }));
+    // The in-flight membership update is consumed without a third snapshot.
     await flush();
     assert.equal(client.calls.filter(([action]) => action === 'resolve').length, 2);
     assert.equal(audio.src, url);

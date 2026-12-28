@@ -12,6 +12,7 @@ export function readRoomInvite(url) {
   const id = params.get('room') || '';
   if ((params.has('code') && !codePattern.test(code)) || (params.has('room') && !roomIdPattern.test(id))
     || ['code', 'room', 'name'].some(key => params.getAll(key).length > 1)) return { invalid: true };
+  if (params.has('schedule')) return { invalid: true };
   const name = (params.get('name') || '').trim();
   return { code, id, name: [...name].length <= 24 && !/[\p{C}]/u.test(name) ? name : '' };
 }

@@ -84,7 +84,7 @@ async function check(round, theme) {
 
 try {
   for (let i = 1; i <= +rounds; i++) {
-    for (const theme of i % 2 ? ['classic', 'glass'] : ['glass', 'classic']) await check(i, theme);
+    for (const theme of i % 2 ? ['classic', 'night'] : ['night', 'classic']) await check(i, theme);
   }
   assert.ok(records.every(r => r.passed), 'Inspect the saved control events and decoded tones');
 } finally {

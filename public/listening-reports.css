@@ -1,0 +1,119 @@
+dialog.listening-reports {
+  max-height: min(900px, 93dvh);
+  background: var(--theme-panel);
+  color: var(--theme-ink);
+  overflow: auto;
+  overscroll-behavior: contain;
+  font-size: 14px;
+}
+.lr-nav, .lr-axis, .lr-picker, .lr-hour, .lr-settings > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+.listening-reports h3 { margin: 26px 0 14px; font-size: 16px; }
+.lr-switch button, .lr-picker select { min-height: 40px; font-size: 14px; }
+.listening-reports button:focus-visible, .listening-reports a:focus-visible { outline-offset: 1px; }
+.music-library-dialog .lr-body { display: block; }
+.lr-duo {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 44px;
+  margin-inline-start: auto;
+  color: var(--theme-accent);
+  font-size: 14px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+.lr-duo .icon { width: 16px; height: 16px; }
+.lr-duo:active { opacity: .65; }
+.lr-nav { flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
+.lr-switch { display: flex; background: var(--theme-soft); border-radius: 12px; padding: 3px; }
+.lr-switch button { flex: 1; white-space: nowrap; padding: 0 14px; color: var(--theme-muted); border-radius: 10px; }
+.lr-switch button[aria-pressed=true] { background: var(--theme-ink); color: var(--theme-panel); font-weight: 600; }
+.lr-picker [data-lr=back] svg { transform: rotate(180deg); }
+.lr-picker button:hover { background: var(--theme-soft); }
+.lr-picker select { color: inherit; background: var(--theme-panel); font: inherit; padding: 0 4px; border: none; }
+.lr-cover, .lr-empty {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  padding: 34px 26px;
+  border-radius: 20px;
+  background: linear-gradient(122deg, #102035 10%, #224665 65%, #86677b);
+  background: linear-gradient(122deg, #102035 10%, color-mix(in srgb, var(--theme-accent) 36%, #102035) 65%, #86677b);
+  color: #fff5de;
+  line-height: 1.7;
+}
+.lr-cover strong { display: block; font-size: clamp(24px, 6vw, 42px); letter-spacing: -.05em; margin: 3px 0; }
+.lr-cover i {
+  position: absolute; right: -6%; top: -14%; width: 40%; aspect-ratio: 1; z-index: -1;
+  background: repeating-radial-gradient(circle, transparent 0 5px, #ffefd475 6px 7px);
+  border-radius: 50%;
+}
+.lr-cover i::before {
+  content: ''; position: absolute; inset: 20%; border-radius: 50%;
+  background: linear-gradient(#ffdc99, #f8a581);
+}
+.lr-cover i::after {
+  content: ''; position: absolute; left: -70%; top: 62%; width: 200%; height: 85%;
+  transform: rotate(-12deg); border-radius: 50%; background: #172f46;
+  box-shadow: 0 -2px #94dadb, 0 -11px #172f46, 0 -12px #94dadb, 0 -23px #172f46, 0 -24px #94dadb;
+}
+.listening-reports .lr-empty { background: var(--theme-soft); color: var(--theme-ink); }
+.listening-reports .lr-empty h3 { margin: 0; font-size: 18px; }
+.lr-empty p { margin-bottom: 0; }
+.lr-bars { height: 84px; display: flex; align-items: flex-end; gap: 1%; }
+.lr-bars i { flex: 1; border-radius: 5px 5px 1px 1px; background: var(--theme-accent); }
+.lr-axis { margin: 6px 0; color: var(--theme-muted); font-size: 12px; }
+.lr-hour { flex-direction: column; font-variant-numeric: tabular-nums; }
+.lr-hour input { width: 100%; height: 24px; margin: 0; accent-color: var(--theme-accent); }
+.lr-split { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 16px 0; }
+.lr-split section { padding: 14px; background: var(--theme-soft); border-radius: 14px; line-height: 1.9; font-size: 13px; }
+.lr-split h3 { margin: 0; font-size: 14px; }
+.lr-split meter { width: 100%; display: block; margin: 6px 0 10px; border: 0; height: 6px; }
+.lr-split meter::-webkit-meter-bar { background: var(--theme-line); border: 0; border-radius: 6px; }
+.lr-split meter::-webkit-meter-optimum-value { background: var(--theme-accent); border-radius: 6px; }
+.lr-split meter::-moz-meter-bar { background: var(--theme-accent); border-radius: 6px; }
+.lr-calendar { display: grid; grid-template-columns: repeat(auto-fit, minmax(88px, 1fr)); gap: 8px; }
+.lr-calendar button { padding: 12px; background: var(--theme-soft); border-radius: 12px; text-align: left; font-size: 12px; }
+.lr-calendar button:hover:enabled { background: var(--theme-tint); }
+.lr-calendar span { font-size: 14px; font-weight: 600; }
+.lr-calendar i { display: block; height: 4px; margin: 10px 0; background: var(--theme-accent); border-radius: 3px; }
+.lr-rank { margin: 8px 0; padding: 0; }
+.lr-rank li {
+  display: flex; align-items: center; gap: 10px; position: relative;
+  min-height: 55px; padding: 12px 0; overflow-wrap: anywhere; border-bottom: 1px solid var(--theme-line);
+}
+.lr-rank b { margin-left: auto; white-space: nowrap; font-size: 12px; }
+.lr-rank i { position: absolute; bottom: 0; left: 0; height: 3px; border-radius: 4px; background: var(--theme-accent); }
+.lr-rank small { display: block; color: var(--theme-muted); margin-top: 3px; }
+.lr-moments { padding-left: 20px; font-size: 14px; line-height: 1.9; overflow-wrap: anywhere; }
+.lr-moments li { margin: 8px 0; }
+.lr-moments li::marker { color: var(--theme-accent); }
+.lr-settings, .lr-export, .listening-reports details {
+  margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--theme-line);
+  color: var(--theme-muted); font-size: 13px; line-height: 1.8;
+}
+.lr-settings > div { flex-wrap: wrap; justify-content: flex-start; gap: 10px; }
+.lr-settings strong, .listening-reports summary { color: var(--theme-ink); }
+.listening-reports summary { cursor: pointer; }
+.lr-export img { display: block; width: min(100%, 330px); border-radius: 16px; margin-bottom: 14px; }
+.lr-export a { margin-right: 14px; text-decoration: none; }
+.lr-message:not(:empty) { padding-block: 12px; }
+@media (max-width: 540px) {
+  .lr-nav { flex-direction: column; align-items: stretch; }
+  .lr-switch button { padding: 0 6px; }
+  .lr-split { gap: 6px; }
+  .lr-split section { padding: 10px; font-size: 12px; }
+  .lr-cover { padding: 24px 18px; }
+  .lr-cover i { top: 0; right: -8%; }
+  .lr-cover strong { max-width: 74%; line-height: 1.35; margin: 10px 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  dialog.listening-reports, dialog.listening-reports *, dialog.listening-reports::backdrop {
+    transition: none !important; animation: none !important;
+  }
+}

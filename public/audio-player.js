@@ -1,6 +1,13 @@
+import { SourcePreferences, networkClass, selectSource } from './source-preferences.js';
+import { outputQuality } from './listening-reports-recorder.js';
+import { PlayerEqualizer } from './player-eq.js';
+import { availableAlternatives, compareSources, sameRecording } from './song-versions.js';
+import { catalogSource } from './catalog-sources.js';
 import { isBilibiliMediaURL, isCatalogMediaURL } from './app-path.js';
 import { PlaybackDrift, NEXT_PRELOAD_WINDOW, MAX_SEEK_RANGE_WAIT_MS } from './playback-sync.js';
 import { checkedKugouURL, formatTime } from './room-client.js';
+import { playbackDetails } from './playback-details.js';
+import { SmartCrossfade } from './smart-crossfade.js';
 import { LOUDNESS_STORAGE_KEY, loudnessGain, normalizedVolume } from './loudness.js';
 
 export const AUDIO_QUALITY_STORAGE_KEY = 'tongpin.audio-quality.v1';
@@ -17,8 +24,7 @@ const deviceStorage = () => { try { return typeof window === 'undefined' ? null 
 const publicReason = value => typeof value === 'string' ? value.trim().slice(0, 300) : '';
 const combineReasons = (...values) => [...new Set(values.map(publicReason).filter(Boolean))].join(' ');
 const PUBLIC_OUTER_SOURCE = 'netease-public-outer';
-const ROOM_SOURCES = { netease: '网易云', qq: 'QQ 音乐', kugou: '酷狗音乐' };
-const APPLE_DEVICE_SOURCE = Object.freeze({ kind: 'full', resolvedPlatform: 'apple' });
+const SOURCE_NAMES = { netease: '网易云', qq: 'QQ 音乐', kugou: '酷狗音乐', bodian: '波点音乐', bilibili: 'B 站' };
 const PUBLIC_OUTER_REASON = '此曲使用网易云公开外链，暂不支持指定档位，音质参数未提供。';
 const deviceVolume = state => Math.max(0, Math.min(1, Number(state.volume) || 0));
 const isCatalogPlayback = source => source === 'catalog-media' || source === 'kugou';
@@ -63,7 +69,8 @@ export function updateAudioQualitySelect(select, status = {}) {
 
 export function audioQualityExplanation(status = {}, { includeActual = true } = {}) {
   const actual = includeActual ? formatAudioQuality(status) : '';
-  const reason = publicReason(status.fallbackReason);
+  const reason = !includeActual && status.fallbackReason === PUBLIC_OUTER_REASON
+    ? '此曲暂不支持指定音质。' : publicReason(status.fallbackReason);
   const metadataUnknown = status.quality?.level === 'hires' && !knownHiResParameters(status.quality)
     ? '平台标记为 Hi-Res，位深或采样率尚未确认。' : '';
   const change = status.qualityChange === 'pending' ? '正在准备新音质，当前音频会继续播放。'
@@ -86,6 +93,7 @@ const qualitySnapshot = value => {
     level: typeof value.level === 'string' ? value.level.slice(0, 60) : '',
     label: typeof value.label === 'string' ? value.label.slice(0, 80) : '',
     format: typeof value.format === 'string' ? value.format.slice(0, 20) : '',
+    ...(value.roomDirect === true && { roomDirect: true }),
     lossless: value.lossless === true,
     bitrate: positiveNumber(value.bitrate),
     bitDepth: positiveNumber(value.bitDepth),
@@ -113,6 +121,7 @@ export function formatAudioQuality(status, { compact = false } = {}) {
   else label = quality.label && !/无损|lossless|hi[ -]?res|母带/i.test(quality.label) ? quality.label : '音质未确认';
   if (compact) return label;
   const details = [];
+  if (quality.roomDirect) details.push('酷狗房间直连');
   if (quality.bitDepth) details.push(`${quality.bitDepth} bit`);
   if (quality.sampleRate) details.push(`${Number((quality.sampleRate / 1000).toFixed(2))} kHz`);
   if (quality.lossless && quality.bitrate) details.push(`${Math.round(quality.bitrate / 1000)} kbps`);
@@ -120,6 +129,31 @@ export function formatAudioQuality(status, { compact = false } = {}) {
     ? quality.lossless ? '（更高档位未获平台提供）' : '（当前授权可用音质，无损不可用）'
     : '';
   return `${label}${details.length ? ` · ${details.join(' / ')}` : ''}${limited}`;
+}
+
+const GAPLESS_STORAGE_KEY = 'tongpin.gapless.v1';
+
+function localSolo(state) {
+  return state.playbackScope === 'solo' && state.soloOutput === 'local' && !state.joinedRoomId
+    && state.playing && state.connected !== false && !state.localRoomPaused && !state.scopeChanging
+    && !state.transition && !state.startInMs;
+}
+
+function onlineGaplessTrack(id) {
+  return /^(netease|qq):/.test(id);
+}
+
+function fullDirectSource(source) {
+  return source.kind === 'full' && !source.shared && !source.preview && !source.drm
+    && !source.accountSource && source.source !== PUBLIC_OUTER_SOURCE;
+}
+
+function readyAtStart(next, duration) {
+  const media = next?.media;
+  return media && media.readyState >= 3 && !media.error && !media.mediaKeys && !media.seeking
+    && media.paused && !media.ended && media.currentTime === 0 && media.currentSrc === next.resolved.url
+    && Number.isFinite(media.duration) && media.duration > 0 && duration > 0
+    && Math.abs(media.duration - duration) <= 1 && bufferedAhead(media, 0) >= Math.min(1, media.duration);
 }
 
 const NEXT_PRELOAD_TIMEOUT = 6_000;
@@ -195,9 +229,9 @@ function temporaryResolveFailure(error) {
 /** Keep one active media element for the shared timeline and its playback events. */
 export class AudioPlayer {
   constructor(client, {
-    onStatus, onError, onBlocked, onTrackEnded, audio = null, syncInterval = 250,
+    onStatus, onError, onBlocked, onTrackEnded, onSegmentEnd, audio = null, syncInterval = 250,
     monotonicNow = () => performance.now(),
-    resolvePublicAudioURL = null, appleMusic = null,
+    resolvePublicAudioURL = null,
     eventTarget = typeof window !== 'undefined' ? window : null,
     visibilityTarget = typeof document !== 'undefined' ? document : null,
     storage = deviceStorage(), startTimeout = 10_000,
@@ -205,11 +239,6 @@ export class AudioPlayer {
   } = {}) {
     this.client = client;
     this.audio = audio || new Audio();
-    this._appleMusic = appleMusic;
-    this._appleChoice = 'auto';
-    this._appleUnavailable = false;
-    this._failedRoomPlatforms = [];
-    this._ordinaryAudio = null;
     this._drift = new PlaybackDrift();
     this._intentSeek = null;
     this._seekWait = null;
@@ -217,14 +246,24 @@ export class AudioPlayer {
     this._resolvePublicAudioURL = resolvePublicAudioURL;
     this.audio.preload = 'metadata';
     this._storage = storage;
+    this._preferenceOwner = this._readPlaybackState().user?.username;
+    this.sourcePreferences = new SourcePreferences(storage, this._preferenceOwner);
+    this._failedVersions = new Set();
+    this._crossfade = new SmartCrossfade(storage);
+    this.equalizer = new PlayerEqualizer(storage, eventTarget, () => {
+      if (!this._destroyed) void this.reloadSource();
+    });
     this._qualityPreference = 'auto';
     this._weakNetwork = false;
     this._normalizeLoudness = false;
+    this._gapless = false;
+    this._gaplessSource = false;
     this._loudnessDb = null;
     try {
       const saved = storage?.getItem(AUDIO_QUALITY_STORAGE_KEY);
       if (isQualityPreference(saved)) this._qualityPreference = saved;
       this._weakNetwork = storage?.getItem(WEAK_NETWORK_STORAGE_KEY) === '1';
+      this._gapless = storage?.getItem(GAPLESS_STORAGE_KEY) === '1';
       this._normalizeLoudness = storage?.getItem(LOUDNESS_STORAGE_KEY) === '1';
     } catch { /* A disabled storage area must not prevent playback. */ }
     this._flacSupported = null;
@@ -240,6 +279,7 @@ export class AudioPlayer {
     this._onError = onError;
     this._onBlocked = onBlocked;
     this._onTrackEnded = onTrackEnded;
+    this._onSegmentEnd = onSegmentEnd;
     this._status = { state: 'idle', kind: null, currentId: null, quality: null, requestedQuality: null, qualityLimited: false, qualityPreference: this._qualityPreference, effectiveQuality: this._effectiveQuality(), weakNetwork: this._weakNetwork, fallbackReason: this._browserFallbackReason() || null };
     this._currentId = null;
     this._generation = 0;
@@ -289,6 +329,7 @@ export class AudioPlayer {
     this._resume = () => {
       if (this._destroyed) return;
       if (this._visibilityTarget?.hidden) {
+        this._crossfade.cancel();
         this._discardAlternate();
         this._drift.background();
         this._setRate(1);
@@ -302,7 +343,10 @@ export class AudioPlayer {
     this._autoStart = null;
     this._listeningSample = null;
     this._handlers = {
-      loadedmetadata: () => this._durationWait ? this._checkDurationWait() : this._metadataReady(true),
+      loadedmetadata: () => {
+        this.equalizer.attach();
+        return this._durationWait ? this._checkDurationWait() : this._metadataReady(true);
+      },
       durationchange: () => {
         if (this._durationWait) return this._checkDurationWait();
         // WebViews can refine their initial estimate after loadedmetadata.
@@ -328,6 +372,7 @@ export class AudioPlayer {
         if (sample?.media === this.audio && sample.generation === this._generation) sample.stalled = true;
       },
       seeking: () => {
+        this._crossfade.cancel();
         // While seeking across a known gap, a native decoder can output
         // the old position even before sending seeked. Keep this local.
         const seek = this._seekWait;
@@ -392,6 +437,7 @@ export class AudioPlayer {
         }
       },
       waiting: () => {
+        this._crossfade.cancel();
         this._listeningSample = null;
         if (this._autoStart && this.audio.readyState < 3) this._autoStart.starved = true;
         this._finishAudioFade();
@@ -414,13 +460,6 @@ export class AudioPlayer {
     for (const [event, handler] of Object.entries(this._handlers)) this.audio.addEventListener(event, handler);
     const onPlaybackState = state => this._sync(state);
     this._unsubscribe = client.subscribePlayback?.(onPlaybackState) ?? client.subscribe(onPlaybackState);
-    this._unsubscribeApple = appleMusic?.subscribe(() => {
-      if (!this._currentId?.startsWith('apple:') || this._preparingApple
-        || (this._appleChoice !== 'auto' && this._source !== 'apple-music')) return;
-      this._appleUnavailable = false;
-      this._failedRoomPlatforms = [];
-      void this.reloadSource();
-    });
     this._eventTarget?.addEventListener('pageshow', this._resume);
     this._visibilityTarget?.addEventListener('visibilitychange', this._resume);
     this._syncTimer = syncInterval > 0 ? setInterval(() => this._sync(this._readPlaybackState()), syncInterval) : null;
@@ -453,6 +492,7 @@ export class AudioPlayer {
   }
 
   _pause(reason) {
+    this._crossfade.cancel();
     if (!this.audio.paused) this._reportDiagnostic('media-pause', { action: reason });
     // A native play() interrupted by pause need not settle promptly. A later
     // resume must not wait for it or inherit its permission/codec failure.
@@ -472,12 +512,12 @@ export class AudioPlayer {
       && !this._destroyed && !this._loading && this._url && state.currentId === this._currentId
       && state.connected !== false && !state.scopeChanging && !state.localRoomPaused
       && this._monotonicNow() - this._metadataSince >= METADATA_PROGRESS_LIMIT_MS) {
-      if (this._source === 'kugou' && this.audio.readyState >= 1
+      if (this._needsVerifiedMetadata() && this.audio.readyState >= 1
         && (!this.audio.currentSrc || this.audio.currentSrc === this._url)) {
         this._metadataReady(true);
         return;
       }
-      if (!this._tryOtherRoomPlatform()) this._fail(Object.assign(
+      this._fail(Object.assign(
         new Error('等待音源时长超时，请点播放重试或换一个版本。'),
         { code: this._publicOuter ? 'PUBLIC_AUDIO_UNAVAILABLE' : 'MEDIA_STALLED' }));
       return;
@@ -532,6 +572,7 @@ export class AudioPlayer {
     })) this._fail(error);
   }
 
+  get sourceGeneration() { return this._generation; }
   get currentTime() { return Number(this.audio.currentTime) || 0; }
   get blocked() { return this._status.state === 'blocked'; }
   // Once Android has released its playback service we cannot safely
@@ -555,7 +596,23 @@ export class AudioPlayer {
     return { ...this._status, pendingStart: Boolean(this._roomStart),
       ...(pending && !pending.manualOnly && this._status.state === 'error' ? { pendingSourceResume: true } : {}),
       quality: this._status.quality ? { ...this._status.quality } : null, qualityOptions: this.getQualityOptions(),
-      loudnessNormalization: this._normalizeLoudness, loudnessGainDb: this._loudnessDb };
+      crossfade: this._crossfade.mode,
+      gapless: this._gapless, loudnessNormalization: this._normalizeLoudness, loudnessGainDb: this._loudnessDb };
+  }
+
+  // Sample only on demand. Never expose media handles or the room snapshot to the view.
+  getPlaybackDetails() {
+    const state = this._readPlaybackState();
+    return playbackDetails({
+      state, status: this.getStatus(), media: this.audio,
+      expected: state.playbackScope === 'room' ? this.client.getExpectedPosition() : null,
+      ahead: bufferedAhead(this.audio, this.audio.currentTime, null),
+      online: globalThis.navigator?.onLine, connection: globalThis.navigator?.connection,
+      localVersion: this._localVersion, manualVersion: this._manualVersion,
+      publicQQ: this._publicQQ, platform: this._resolvedPlatform,
+      accountSource: this._kugouAccountSource,
+      flacSupported: this._flacSupported, codecFallback: this._codecFallback, sourceRequest: this._sourceRequestQuality,
+    });
   }
 
   /** Temporarily silence local output while keeping the playback timeline running. */
@@ -566,6 +623,7 @@ export class AudioPlayer {
       this._previewRelease = null;
       this.audio.muted = Boolean(this._readPlaybackState().muted || this._durationWait);
     };
+    this._crossfade.cancel();
     this._previewRelease = release;
     this._finishAudioFade();
     this.audio.muted = true;
@@ -654,6 +712,7 @@ export class AudioPlayer {
   }
 
   _startingQuality(trackId = this._currentId, codecFallback = false) {
+    if (this.sourcePreferences.value.mode === 'data') return 'standard';
     const useStandard = this.usesWeakNetwork() && /^(netease|qq):/.test(trackId || '');
     return useStandard ? 'standard' : this._effectiveQuality(codecFallback);
   }
@@ -680,6 +739,39 @@ export class AudioPlayer {
     this._setStatus(this._status.state, { message, code, previewEnded });
     this._sync(state);
   }
+  setGapless(enabled) {
+    if (this._destroyed || this._gapless === Boolean(enabled)) return;
+    this._gapless = Boolean(enabled);
+    try { this._storage?.setItem(GAPLESS_STORAGE_KEY, enabled ? '1' : '0'); }
+    catch { /* Keep the preference in memory for this page. */ }
+    this._discardNext();
+    this._onStatus?.(this.getStatus());
+  }
+
+  crossfadeStatus() {
+    const state = this._readPlaybackState();
+    if (state.playbackScope !== 'solo') return '一起听时停用，返回独听后恢复。';
+    if (this._crossfade.mode === 'off') return '开启后，下一首会在当前歌曲结束前淡入。';
+    if (state.soloOutput === 'remote') return '当前由另一台设备播放。';
+    if (state.sleepAfterTrack) return '已设置播完本首后停止。';
+    if (state.repeatOne) return '单曲循环时停用。';
+    if (!state.currentId || !state.playing || state.localRoomPaused) return '播放时生效，过渡时长会随曲长和缓冲缩短。';
+    if (this._crossfade.mix?.progress > 0) return '正在交叉淡化，下一首已淡入。';
+    if (!state.queue[0]) return '将歌曲加入待播列表即可连续播放。';
+    if (!this._canCrossfade(state) || this._next?.attempted) return '当前播放条件受限，将正常切歌。';
+    if (this._next?.media?.readyState >= 3) return '下一首已预载，曲尾缓冲充足时开始淡化。';
+    return '曲尾将根据缓冲和设备能力调整过渡。';
+  }
+
+  setCrossfade(mode) {
+    if (this._destroyed) return;
+    const previous = this._crossfade.mode;
+    this._crossfade.configure(mode);
+    if (previous !== this._crossfade.mode && this._next?.attempted) this._releasePreload(this._next);
+    this._sync(this._readPlaybackState());
+    this._onStatus?.(this.getStatus());
+  }
+
   setLoudnessNormalization(enabled) {
     if (this._destroyed || Boolean(enabled) === this._normalizeLoudness) return;
     this._normalizeLoudness = Boolean(enabled);
@@ -689,7 +781,7 @@ export class AudioPlayer {
     this._onStatus?.(this.getStatus());
   }
   _browserFallbackReason() {
-    if (this._source === 'apple-music' || (isCatalogPlayback(this._source) && !this._kugouAccountSource)) return '';
+    if (isCatalogPlayback(this._source) && !this._kugouAccountSource) return '';
     if (!['auto', 'lossless', 'hires'].includes(this._qualityPreference)) return '';
     if (this._codecFallback) return '浏览器未能解码此无损音源，已改为请求高品质音源。';
     return this._flacSupported === false ? '此浏览器不支持 FLAC，已改为请求高品质音源。' : '';
@@ -703,7 +795,7 @@ export class AudioPlayer {
     this._codecFallback = false;
     try { this._storage?.setItem(AUDIO_QUALITY_STORAGE_KEY, value); } catch { /* Continue with an in-memory preference. */ }
     if (!this._currentId) { this._setStatus('idle'); return true; }
-    if (this._source === 'apple-music' || (isCatalogPlayback(this._source) && !this._kugouAccountSource)) {
+    if (isCatalogPlayback(this._source) && !this._kugouAccountSource) {
       this._setStatus(this._status.state, { message: this._status.message, code: this._status.code });
       return true;
     }
@@ -798,13 +890,14 @@ export class AudioPlayer {
       state = 'loading';
       extra = { ...extra, code: 'CLOCK_STOPPED' };
     }
-    const weakNetworkReason = !isCatalogPlayback(this._source) && this._sourceRequestQuality === 'standard' && this.usesWeakNetwork()
+    const weakNetworkReason = this.sourcePreferences.value.mode !== 'data' && !isCatalogPlayback(this._source) && this._sourceRequestQuality === 'standard' && this.usesWeakNetwork()
       ? '弱网优化正在播放标准音质。' : '';
     const next = {
       state, kind: this._kind, source: this._source, currentId: this._currentId,
       pendingStart: Boolean(this._roomStart),
-      ...(this._currentId?.startsWith('apple:') ? {
-        sourceChoice: this._appleChoice, resolvedPlatform: this._resolvedPlatform,
+      ...(this._localVersion || this._selectionReason ? {
+        ...(this._resolvedId && { resolvedTrackId: this._resolvedId }),
+        resolvedPlatform: this._resolvedPlatform,
         sourceReason: this._sourceReason,
       } : {}),
       ...(state === 'loading' && this._seekWait?.roomResume && this._seekWait.suppressUntil ? { resumingRoom: true } : {}),
@@ -851,6 +944,10 @@ export class AudioPlayer {
     this._listeningSample = audible ? {
       position: this.currentTime,
       observedAt: performance.now(),
+      reportable: !state.muted && !state.localRoomPaused && !state.scopeChanging
+        && !this.audio.ended && this.audio.volume !== 0 && !this.audio.error,
+      id: this._currentId, generation: this._generation, scope: state.scopeVersion,
+      quality: this._quality, mode: state.playbackScope,
       members: new Set(state.members?.map(member => member.id)),
     } : null;
     if (audible && previous) {
@@ -859,7 +956,17 @@ export class AudioPlayer {
       // A seek or a clock jump must never become listening time.
       if (progress > 0 && progress <= elapsed + .25) {
         const members = [...previous.members].filter(member => this._listeningSample.members.has(member));
-        this.client.addListeningTime(Math.min(progress, elapsed), members);
+        const seconds = Math.min(progress, elapsed);
+        this.client.addListeningTime(seconds, members);
+        if (previous.id === this._currentId && previous.generation === this._generation
+          && previous.scope === state.scopeVersion && previous.quality === this._quality
+          && previous.mode === state.playbackScope && previous.reportable && this._listeningSample.reportable) {
+          this.client.listeningReports?.record(seconds, {
+            track: state.current, end: state.serverNow, mode: state.playbackScope,
+            source: this._resolvedPlatform || this._localVersion?.platform || state.current?.platform || 'unknown',
+            quality: outputQuality(this._quality),
+          });
+        }
       }
     }
   }
@@ -933,6 +1040,7 @@ export class AudioPlayer {
   }
 
   _releasePreload(next) {
+    if (next === this._next) this._crossfade.cancel();
     if (!next?.media) return;
     clearTimeout(next.timer);
     next.media.removeAttribute('src');
@@ -941,50 +1049,184 @@ export class AudioPlayer {
   }
 
   _discardNext() {
+    this._crossfade.cancel();
     const next = this._next;
     this._next = null;
     next?.controller.abort();
     this._releasePreload(next);
   }
 
-  _takeNext(trackId) {
+  setSegmentLoop(active) {
+    this._segmentLoop = Boolean(active);
+    if (active) this._crossfade.cancel();
+  }
+
+  _gaplessEligible(state) {
+    return this._gapless && localSolo(state) && !state.sleepAfterTrack && !state.repeatOne
+      && !this._weakNetwork && !globalThis.navigator?.connection?.saveData
+      && !this._segmentLoop && !this._previewRelease && this._gaplessSource && !this.audio.mediaKeys && !this._alternate && !this._audioFade;
+  }
+
+  // A fade owner may claim this same silent decoder before ended. It
+  // assumes release responsibility. This hook never advances the queue.
+  claimSoloPreload() {
+    const next = this._next;
+    const state = this._readPlaybackState();
+    if (!next?.gapless || next.intent || !this._gaplessEligible(state) || next.key !== this._timelineKey(state)
+      || next.trackId !== state.queue[0] || !readyAtStart(next, state.nextDuration)
+      || next.resolved.expiresAt <= Date.now() + 3000) return null;
+    clearTimeout(next.timer);
+    this._next = null;
+    this._claimedPreloadKey = next.key;
+    return next;
+  }
+
+  _takeNext(trackId, state) {
     const next = this._next;
     const now = Date.now();
     const expiresAt = next?.resolved?.expiresAt;
     const resolved = next && next.trackId === trackId && next.quality === this._startingQuality(trackId)
       && now - next.resolvedAt <= NEXT_SOURCE_MAX_AGE && (expiresAt == null || expiresAt > now + 3_000)
       ? next.resolved : null;
+    // The server rechecked the head, output and playback grant during this
+    // exact advance. Manual skips and unrelated snapshots cannot claim it.
+    const accepted = next?.intent && resolved && localSolo(state) && this._gapless
+      && state.gaplessFrom === next.version && state.playbackVersion === next.version + 1
+      && state.initialPosition === 0 && state.scopeVersion === next.scope;
+    const media = accepted && readyAtStart(next, state.current?.duration) ? next.media : null;
+    if (media) {
+      clearTimeout(next.timer);
+      next.media = null;
+    }
+    // Only a confirmed, version-matched natural advance can adopt a live
+    // decoder. A manual Next to the very same ID must start from zero.
+    const mix = this._crossfade.mix;
+    const mixed = resolved && mix?.offset && state.playbackScope === 'solo' && state.soloOutput === 'local'
+      && state.playing && !state.transition && !state.scopeChanging && !state.localRoomPaused
+      && state.playbackVersion === next.version + 1 && state.initialPosition === mix.offset / 1000
+      && !differentTimeline(next.media.duration, state.current.duration)
+      ? this._crossfade.take(next) : null;
     this._discardNext();
-    return resolved;
+    // Missing acknowledgement includes revocation. Resolve again rather
+    // than replaying a potentially stale URL.
+    return { resolved: next?.gapless && !accepted && !mixed ? null : resolved, media, mixed };
   }
 
-  _preloadNext(state) {
-    const trackId = state.queue?.[0];
-    const quality = this._startingQuality(trackId);
-    if (this._next && (this._next.trackId !== trackId || this._next.quality !== quality)) this._discardNext();
-    // Bilibili checks room membership when the video becomes current. Avoid
-    // preloading a proxy stream that would be superseded by a member source.
-    if (this._next || this._alternate || !trackId || /^(bilibili|apple):/.test(trackId) || trackId === state.currentId || !this._playbackActivated
-      || this._status.state !== 'playing' || this._buffering || this.audio.readyState < 3 || globalThis.navigator?.connection?.saveData) return;
-    const remaining = (Number(this.audio.duration) || Number(state.current?.duration)) - this.currentTime;
-    if (!(remaining > 0 && remaining <= NEXT_PRELOAD_WINDOW)) return;
-    const next = { trackId, quality, controller: new AbortController() };
-    this._next = next;
-    void this.client.resolveTrack(trackId, { signal: next.controller.signal, quality: next.quality }).then(resolved => {
-      if (this._next !== next || resolved?.kind !== 'full' || resolved.shared || resolved.source === PUBLIC_OUTER_SOURCE) return;
-      const url = resolvedMediaURL(resolved.url, resolved, trackId);
-      if (url.hostname === 'music.163.com' && url.pathname === '/song/media/outer/url') return;
-      next.resolved = resolved;
-      next.resolvedAt = Date.now();
-      if (this._buffering || !this._readPlaybackState().playing || this.usesWeakNetwork()) return;
+  _canCrossfade(state) {
+    return !this._segmentLoop && this._crossfade.mode !== 'off' && state.playbackScope === 'solo' && state.soloOutput === 'local'
+      && !state.joinedRoomId && !state.scopeChanging && !state.localRoomPaused && !state.sleepAfterTrack && !state.repeatOne
+      && state.connected !== false && state.playing && !state.transition && !state.startInMs && !state.muted
+      && state.currentId === this._currentId && !/^bilibili:/.test(state.currentId)
+      && !this._visibilityTarget?.hidden && !this._previewRelease && !this._durationWait && !this._alternate && !this._audioFade
+      && !this._publicOuter && !this._shared && !this._localVersion && this._kind === 'full' && !this._buffering
+      && !this._seekWait && !this._intentSeek && !this._sourceRecovery && !this.usesWeakNetwork()
+      && !globalThis.navigator?.connection?.saveData;
+  }
+
+  _mixNext(state, remaining) {
+    const next = this._next;
+    // The native pause at EOF can precede ended by one sync tick.
+    if (this.audio.ended && this._crossfade.owns(next)) return;
+    if (!next?.media || !this._canCrossfade(state) || this._ending || this.audio.paused
+      || this.audio.mediaKeys || next.media.mediaKeys
+      || this.audio.seeking || this.audio.playbackRate !== 1 || this._status.state !== 'playing'
+      || !(state.nextDuration > 0) || differentTimeline(next.media.duration, state.nextDuration)
+      || !Number.isFinite(next.media.duration) || Math.min(state.nextDuration, state.current?.duration) < 6
+      || this.audio.muted || !deviceVolume(state)
+      || !Number.isFinite(state.current?.duration) || differentTimeline(this.audio.duration, state.current.duration)
+      || next.media.currentSrc !== next.media.src || next.scope !== state.scopeVersion
+      || next.resolved.shared || next.resolved.preview || next.resolved.kind !== 'full') {
+      this._crossfade.cancel();
+      return;
+    }
+    next.version = state.playbackVersion;
+    const limitMs = Math.min(8000, state.current.duration * 250, state.nextDuration * 250);
+    this._crossfade.update({ current: this.audio, next, remaining, limitMs, key: this._timelineKey(state),
+      ahead: bufferedAhead, level: deviceVolume(state), gain: this._loudnessDb, normalize: this._normalizeLoudness });
+  }
+
+  _prepareNextDecoder(next, state) {
+    next.preparations = (next.preparations || 0) + 1;
+    try {
       const media = this._createPreloadAudio();
       if (!media) return;
       next.media = media;
       media.preload = 'auto';
-      media.src = url.href;
+      media.src = next.url;
       media.load();
-      next.timer = setTimeout(() => this._releasePreload(next), NEXT_PRELOAD_TIMEOUT);
+      const timeout = next.gapless
+        ? Math.ceil(Math.max(0, this.audio.duration - this.currentTime) * 1000) + NEXT_PRELOAD_TIMEOUT
+        : this._canCrossfade(state) ? 13_000 : NEXT_PRELOAD_TIMEOUT;
+      next.timer = setTimeout(() => this._releasePreload(next), timeout);
       next.timer.unref?.();
+    } catch { this._releasePreload(next); }
+  }
+
+  _preloadNext(state) {
+    const trackId = state.queue?.[0];
+    if (state.recordingSources && this.sourcePreferences.active(trackId)) {
+      if (this._next) this._discardNext();
+      return;
+    }
+    const quality = this._startingQuality(trackId);
+    const eligible = this._gaplessEligible(state);
+    const localPreload = eligible && Boolean(catalogSource(trackId?.split(':', 1)[0]));
+    const onlinePreload = eligible && onlineGaplessTrack(trackId);
+    const gapless = localPreload || onlinePreload;
+    if (this._claimedPreloadKey === this._timelineKey(state)) return;
+    if (!gapless && eligible && !this._canCrossfade(state)) {
+      this._discardNext();
+      return;
+    }
+    if (this._next?.gapless && (!gapless || this._next.key !== this._timelineKey(state))) this._discardNext();
+    if (this._next && (this._next.trackId !== trackId || this._next.quality !== quality)) this._discardNext();
+    const remaining = (Number(this.audio.duration) || Number(state.current?.duration)) - this.currentTime;
+    // A pause or a seek-induced waiting event releases the decoder but
+    // retains the validated source. Allow one bounded re-arm from that
+    // same grant, never a second resolve or concurrent play attempt.
+    const pending = this._next;
+    if (pending?.url && !pending.media && pending.preparations < 2 && !this._ending
+      && this._canCrossfade(state) && this._status.state === 'playing' && !this.audio.paused
+      && remaining >= 1 && remaining <= 10 && pending.scope === state.scopeVersion
+      && Date.now() - pending.resolvedAt < NEXT_SOURCE_MAX_AGE - 12_000
+      && (pending.resolved.expiresAt == null || pending.resolved.expiresAt > Date.now() + 13_000)) {
+      pending.attempted = false;
+      pending.probed = false;
+      this._prepareNextDecoder(pending, state);
+    }
+    if (this._next && !this._ending) this._mixNext(state, remaining);
+    // Bilibili checks room membership when the video becomes current. Avoid
+    // preloading a proxy stream that would be superseded by a member source.
+    if (this._next || this._alternate || !trackId || /^bilibili:/.test(trackId) || trackId === state.currentId || !this._playbackActivated
+      || this._status.state !== 'playing' || this._buffering || this.audio.readyState < 3 || globalThis.navigator?.connection?.saveData) return;
+    const preloadWindow = this._canCrossfade(state) ? 11 : NEXT_PRELOAD_WINDOW;
+    if (!(remaining > 0 && remaining <= preloadWindow)) return;
+    const next = { trackId, quality, controller: new AbortController(), gapless,
+      key: this._timelineKey(state), version: state.playbackVersion, scope: state.scopeVersion };
+    this._next = next;
+    void this.client.resolveTrack(trackId, {
+      signal: next.controller.signal, quality: next.quality, ...(localPreload && { localPreload }), ...(onlinePreload && { onlinePreload }),
+    }).then(resolved => {
+      if (this._next !== next || resolved?.kind !== 'full' || resolved.preview || resolved.shared || resolved.source === PUBLIC_OUTER_SOURCE) return;
+      const url = resolvedMediaURL(resolved.url, resolved, trackId);
+      if (url.hostname === 'music.163.com' && url.pathname === '/song/media/outer/url') return;
+      if (gapless) {
+        const verified = onlinePreload
+          ? resolved.gapless === true && /^[0-9a-f]{32}$/.test(resolved.gaplessTicket)
+            && !resolved.source && !resolved.resolvedPlatform && url.protocol === 'https:'
+          : resolved.gapless === true && resolved.source === 'catalog-media' && isCatalogMediaURL(url);
+        if (!verified || !fullDirectSource(resolved) || !Number.isFinite(resolved.expiresAt)
+          || resolved.expiresAt <= Date.now() + 3000) {
+          // A regular crossfade can still use its original preload slot.
+          if (!onlinePreload || !this._canCrossfade(this._readPlaybackState())) return;
+          next.gapless = false;
+        }
+      }
+      next.resolved = resolved;
+      next.resolvedAt = Date.now();
+      if (this._buffering || !this._readPlaybackState().playing || this.usesWeakNetwork()) return;
+      next.url = url.href;
+      this._prepareNextDecoder(next, this._readPlaybackState());
     }).catch(() => this._releasePreload(next));
   }
 
@@ -1013,6 +1255,10 @@ export class AudioPlayer {
   }
 
   _syncAlternate(state) {
+    if (this.sourcePreferences.value.mode === 'data') {
+      if (this._alternate) this._discardAlternate();
+      return;
+    }
     if (this._alternate?.tier === 'preference') {
       if (this._ending || this._buffering || this._visibilityTarget?.hidden
         || this.audio.duration - this.currentTime <= RECOVERY_RESERVE) this._discardAlternate();
@@ -1083,17 +1329,20 @@ export class AudioPlayer {
 
   _loadAlternate(alternate, quality) {
     const { tier, trackId } = alternate;
-    void this.client.resolveTrack(trackId, { signal: alternate.controller.signal, quality, ...this._roomSourceOptions() }).then(resolved => {
+    const options = { signal: alternate.controller.signal, quality };
+    const operation = this._localVersion ? this._resolveVersion(trackId, this._localVersion, options)
+      : this.client.resolveTrack(trackId, options);
+    void operation.then(resolved => {
       if (this._alternate !== alternate || this._currentId !== trackId) return;
       const metadata = qualitySnapshot(resolved.quality);
       const matches = tier === 'preference' ? Boolean(metadata)
         : tier === 'lossless' ? metadata?.lossless && metadata.format === 'flac'
         : metadata && !metadata.lossless && metadata.bitrate > 0 && metadata.bitrate <= 160_000;
-      if (!matches || resolved.kind !== 'full' || resolved.source === PUBLIC_OUTER_SOURCE) {
+      if (!matches || resolved.kind !== 'full' || resolved.preview || resolved.source === PUBLIC_OUTER_SOURCE) {
         this._discardAlternate(Infinity);
         return;
       }
-      const url = resolvedMediaURL(resolved.url, resolved, this._currentId);
+      const url = resolvedMediaURL(resolved.url, resolved, this._localVersion?.id || this._currentId);
       if (url.href === this._url || url.hostname === 'music.163.com' && url.pathname === '/song/media/outer/url') {
         this._discardAlternate(Infinity);
         return;
@@ -1254,7 +1503,9 @@ export class AudioPlayer {
     this._alternateAudio = previous;
     this._audioFade = { previous, level, previousDb: this._loudnessDb };
     this._url = alternate.url;
+    this.equalizer.select(next);
     this._qualityChange = null;
+    this._source = isCatalogPlayback(alternate.resolved.source) ? alternate.resolved.source : null;
     this._setSourceQuality(alternate.resolved, alternate.quality);
     if (canFade && next.volume === 0) this._fadeAudio();
     else this._finishAudioFade();
@@ -1287,6 +1538,11 @@ export class AudioPlayer {
     previous.muted = true;
     previous.removeAttribute('src');
     previous.load();
+    if (this.equalizer.release(previous)) {
+      // A captured decoder cannot go back into the general preload pool.
+      previous.remove?.();
+      this._alternateAudio = null;
+    }
     this.audio.volume = normalizedVolume(level, this._loudnessDb, this._normalizeLoudness);
   }
 
@@ -1315,12 +1571,29 @@ export class AudioPlayer {
 
   _sync(state) {
     if (this._destroyed) return;
+    const ownerChanged = this._preferenceOwner !== state.user?.username;
+    if (ownerChanged) {
+      this._preferenceOwner = state.user?.username;
+      this.sourcePreferences = new SourcePreferences(this._storage, this._preferenceOwner);
+      this._discardNext();
+    }
+    this.equalizer.setSolo(state.playbackScope === 'solo');
     const starting = this.isRoomStartPending(this._roomStart);
+    if (this._next?.gapless && (!localSolo(state) || state.sleepAfterTrack || state.repeatOne
+      || (state.currentId === this._currentId && (state.queue[0] !== this._next.trackId
+        || this._next.key !== this._timelineKey(state))))) this._discardNext();
     const volume = deviceVolume(state);
     const muted = Boolean(state.muted || this._previewRelease || this._durationWait);
     if (this._audioFade && (!state.playing || state.connected === false || muted
       || state.currentId !== this._currentId || this.audio.paused)) this._finishAudioFade();
+    const adopting = this._crossfade.mix?.offset && state.currentId === this._next?.trackId
+      && state.scopeVersion === this._sourceScope;
+    if (this._crossfade.active && !adopting && (!this._canCrossfade(state) || !volume
+      || this._timelineKey(state) !== this._playbackKey || state.queue?.[0] !== this._next?.trackId)) {
+      this._crossfade.cancel();
+    }
     if (this._audioFade) this._audioFade.level = volume;
+    else if (this._crossfade.active) this._crossfade.tick(volume, this._normalizeLoudness);
     else this.audio.volume = this._seekWait?.suppressUntil ? 0 : normalizedVolume(volume, this._loudnessDb, this._normalizeLoudness);
     this.audio.muted = muted;
     const connected = state.connected !== false;
@@ -1395,15 +1668,23 @@ export class AudioPlayer {
     }
     if (this._alternate && (this._alternate.playbackKey !== key || !state.playing
       || this._visibilityTarget?.hidden || state.localRoomPaused || sharingChanged)) this._discardAlternate();
-    if (state.currentId !== this._currentId || (state.currentId?.startsWith('apple:') && state.scopeVersion !== this._appleScope)) {
+    const scopedSource = this._shared || this._localVersion || this._resolvedPlatform || this._selectionReason
+      || this._manualOriginal || isCatalogPlayback(this._source)
+      || /^bilibili:/.test(state.currentId) || this._loading;
+    if (ownerChanged || state.currentId !== this._currentId || (state.currentId && scopedSource && state.scopeVersion !== this._sourceScope)) {
       this._metadataSince = null;
       this._finishDurationWait(false);
-      this._appleScope = state.scopeVersion;
-      this._appleChoice = 'auto';
-      this._appleUnavailable = false;
-      this._failedRoomPlatforms = [];
       this._renderedOutput = null;
-      const nextSource = this._takeNext(state.currentId);
+      if (this._sourceScope !== state.scopeVersion) this._discardNext();
+      this._sourceScope = state.scopeVersion;
+      this._localVersion = null;
+      this._manualVersion = false;
+      this._manualOriginal = false;
+      this._failedVersions.clear();
+      this._selectionReason = '';
+      const preferVersion = state.recordingSources && this.sourcePreferences.active(state.currentId);
+      if (preferVersion) this._discardNext();
+      const { resolved: nextSource, media, mixed } = this._takeNext(state.currentId, state);
       this._currentId = state.currentId;
       this._finishSourceRecovery();
       this._sourceRecoveryUsed = false;
@@ -1433,12 +1714,19 @@ export class AudioPlayer {
       this._playPromise = null;
       this._loading = null;
       this._setRate(1);
-      this.audio.removeAttribute?.('src');
-      this.audio.load?.();
-      this._restoreOrdinaryAudio();
+      this._clearMedia();
       if (!state.currentId) {
         this._setStatus('idle');
-      } else this._loadTrack(state.currentId, nextSource);
+      } else {
+        if (mixed) {
+          if (this.audio.id) {
+            mixed.id = this.audio.id;
+            this.audio.removeAttribute('id');
+          }
+          this._switchMedia(mixed);
+        }
+        this._loadTrack(state.currentId, nextSource, undefined, { mixed, media });
+      }
       return;
     }
     if (this._resumeSourceOnSync && (follow || (reconnected && !this._resumeSourceOnSync.manualOnly))) {
@@ -1486,7 +1774,7 @@ export class AudioPlayer {
       return;
     }
     if (this._kind === 'client-check') { this._pause('playback-guard'); this._observeTime(); return; }
-    if (this._source === 'kugou' && this._url && this.audio.readyState < 1) return;
+    if (this._needsVerifiedMetadata() && this._url && this.audio.readyState < 1) return;
     // A failed end notification may be refreshed, but must never replay/loop its last fraction.
     if (this._endedKey === key && this.client.getExpectedPosition() >= Number(this.audio.duration) - .25) return;
     if (!state.playing) {
@@ -1526,87 +1814,185 @@ export class AudioPlayer {
   }
 
   _setSourceQuality(resolved, requestQuality) {
-    this._resolvedPlatform = resolved.resolvedPlatform;
+    this._gaplessSource = !this._localVersion && !this._manualVersion && fullDirectSource(resolved)
+      && ((resolved.source === 'catalog-media' && resolved.gapless === true)
+        || (onlineGaplessTrack(this._currentId) && !resolved.source && !resolved.resolvedPlatform));
+    this._resolvedPlatform = this._localVersion?.platform || resolved.resolvedPlatform;
+    this._resolvedId = this._localVersion?.id || resolved.resolvedTrackId;
     this._sourceReason = publicReason(resolved.sourceReason);
-    if (this._failedRoomPlatforms.length && ROOM_SOURCES[this._resolvedPlatform]) {
-      this._sourceReason = `原音源无法在本机播放，已切换至${ROOM_SOURCES[this._resolvedPlatform]}`;
-    } else if (this._appleUnavailable && this._appleChoice === 'auto' && this._resolvedPlatform) {
-      this._sourceReason = 'Apple Music 暂时无法播放，' + this._sourceReason;
+    if (this._localVersion) {
+      const name = SOURCE_NAMES[this._resolvedPlatform];
+      this._sourceReason = this._manualVersion ? `本机已选择${name}的同一录音。` : `原来源未提供整曲，本机已切换至${name}的同一录音。`;
     }
+    if (this._selectionReason && !this._manualVersion) this._sourceReason = this._selectionReason;
     this._sourceRequestQuality = requestQuality;
+    this._publicQQ = resolved.source === 'qq-public-jsonp';
     this._shared = resolved.shared === true;
     this._kugouAccountSource = resolved.source === 'kugou' && resolved.accountSource === true;
     this._quality = this._publicOuter ? null : qualitySnapshot(resolved.quality);
+    if (this._quality && resolved.source === 'kugou' && resolved.roomDirect === true && !resolved.accountSource) {
+      this._quality.roomDirect = true;
+    }
     this._loudnessDb = this._publicOuter ? null : loudnessGain(resolved.loudnessGainDb);
     this._requestedQuality = typeof resolved.requestedQuality === 'string' ? resolved.requestedQuality : null;
     this._qualityLimited = this._publicOuter || resolved.qualityLimited === true;
     this._serverFallbackReason = this._publicOuter ? '正在验证网易云公开外链的完整时长，音质参数未提供。' : publicReason(resolved.fallbackReason) || null;
   }
 
-  // Source choice never changes the room track, the queue, or the shared clock.
-  async chooseAppleRoomSource(choice) {
+  // A local alternative is tied to the original recording and device. The
+  // shared track, queue, lyrics and playback clock keep their original IDs.
+  async chooseLocalVersion(option, signal) {
     const state = this._readPlaybackState();
-    if (!(choice === 'auto' || Object.hasOwn(ROOM_SOURCES, choice)) || (choice === 'kugou' && !state.appleRoomKugou)
-      || state.playbackScope !== 'room'
-      || state.scopeChanging || !state.connected || state.currentId !== this._currentId
-      || state.current?.platform !== 'apple') return false;
-    this._appleChoice = choice;
-    this._appleUnavailable = false;
-    this._failedRoomPlatforms = [];
+    if (!state.recordingSources || !state.connected || state.scopeChanging || !state.current
+      || state.currentId !== this._currentId || this._destroyed) return false;
+    const original = option?.id === this._currentId;
+    if (!original && !sameRecording(state.current, option)) return false;
+    if (!original && option.availability !== 'available') return false;
+    // Keep the active decoder until the chosen service re-confirms its
+    // complete grant. A late answer cannot undo a seek, switch or dismissal.
+    const controller = new AbortController();
+    this._versionChoice?.abort();
+    this._versionChoice = controller;
+    const pending = AbortSignal.any([controller.signal, this._abort?.signal, signal].filter(Boolean));
+    const quality = this._startingQuality(this._currentId, this._codecFallback);
+    let source;
+    try {
+      if (!original) source = await this._resolveVersion(this._currentId, option, { signal: pending, quality });
+      else if (this._localVersion) {
+        source = await this.client.resolveTrack(this._currentId, { signal: pending, quality });
+        if (source.kind !== 'full' || source.preview || source.source === PUBLIC_OUTER_SOURCE
+          || (source.expiresAt != null && !(source.expiresAt > (this._readPlaybackState().serverNow ?? Date.now())))) return false;
+        resolvedMediaURL(source.url, source, this._currentId);
+      }
+    } catch (error) {
+      if (pending.aborted || error.code === 'AUDIO_UNAVAILABLE') return false;
+      throw error;
+    } finally {
+      if (this._versionChoice === controller) this._versionChoice = null;
+    }
+    const latest = this._readPlaybackState();
+    if (pending.aborted || this._destroyed || latest.scopeChanging || !latest.connected || latest.currentId !== state.currentId
+      || state.scopeVersion !== latest.scopeVersion || state.playbackVersion !== latest.playbackVersion
+      || quality !== this._startingQuality(this._currentId, this._codecFallback)) return false;
+    this._localVersion = original ? null : option;
+    this._manualVersion = !original;
+    this._manualOriginal = original;
+    this._selectionReason = '';
+    this._failedVersions.clear();
     this._needsAlignment = true;
-    await this.reloadSource();
-    return true;
+    await this.reloadSource(source);
+    return this._status.state !== 'error' && this._currentId === state.currentId;
   }
 
-  async _resolveApple(trackId, options) {
-    const room = this._readPlaybackState().playbackScope === 'room';
-    const music = this._appleMusic;
-    if (!this._appleUnavailable && !this._failedRoomPlatforms.length && this._appleChoice === 'auto'
-      && (music?.isAuthorized || music?.hasSavedConnection)) {
-      this._preparingApple = options.signal;
-      try {
-        await music.prepare();
-        if (music.isAuthorized) return APPLE_DEVICE_SOURCE;
-      } catch (error) {
-        if (!room || options.signal.aborted) throw error;
-        this._appleUnavailable = true;
-      } finally {
-        if (this._preparingApple === options.signal) this._preparingApple = null;
+  async _resolveVersion(trackId, option, options) {
+    const state = this._readPlaybackState();
+    if (options.signal.aborted || state.currentId !== trackId || !sameRecording(state.current, option)
+      || option.id !== `${option.platform}:${option.sourceId}` || option.catalogOnly) {
+      throw Object.assign(new Error('播放版本已更新，请重新选择。'), { code: 'INVALID_AUDIO_SOURCE' });
+    }
+    const resolved = await this.client.resolveTrack(option.id, { ...options, match: trackId });
+    if (resolved.kind !== 'full' || resolved.shared || resolved.preview || resolved.source === PUBLIC_OUTER_SOURCE
+      || (resolved.expiresAt != null && !(resolved.expiresAt > (this._readPlaybackState().serverNow ?? Date.now())))) {
+      throw Object.assign(new Error('所选来源未返回可用的完整版本。'), { code: 'AUDIO_UNAVAILABLE' });
+    }
+    resolvedMediaURL(resolved.url, resolved, option.id);
+    return resolved;
+  }
+
+  async _resolveRecording(trackId, options) {
+    const { signal, quality } = options;
+    const state = this._readPlaybackState();
+    const current = state.current;
+    let primary, refusal;
+    if (this._localVersion) {
+      try { return await this._resolveVersion(trackId, this._localVersion, options); }
+      catch (error) {
+        if (signal.aborted || error.status === 401 || error.code === 'RESOLVE_AUTH_CHANGED'
+          || (!this._selectionReason && !['AUDIO_UNAVAILABLE', 'unknown-track', 'INVALID_AUDIO_SOURCE'].includes(error.code))) throw error;
+        if (this._selectionReason) this._failedVersions.add(this._localVersion.id);
+        this._localVersion = null;
+        this._manualVersion = false;
       }
     }
-    if (!room) throw Object.assign(new Error('在「音乐账号」登录 Apple Music 后即可独自听这首歌。'), {
-      code: 'APPLE_MUSIC_LOGIN_REQUIRED',
-    });
-    try {
-      return await this.client.resolveTrack(trackId, { ...options, ...this._roomSourceOptions() });
-    } catch (error) {
-      if (!['AUDIO_UNAVAILABLE', 'KUGOU_LOGIN_EXPIRED'].includes(error.code) || options.signal.aborted || !music?.isAuthorized
-        || this._appleUnavailable || this._appleChoice === 'auto') throw error;
-      // No catalog has a full version. Resume the local subscription.
-      this._appleChoice = 'auto';
-      this._failedRoomPlatforms = [];
-      return APPLE_DEVICE_SOURCE;
+    if (!this._manualOriginal && this.sourcePreferences.active(trackId) && sameRecording(current, current)) {
+      this._selectionReason = '';
+      const selected = await selectSource({
+        client: this.client, state, request: { ...options, supportsFlac: this._flacSupported !== false && !this._codecFallback },
+        preferences: this.sourcePreferences, failed: this._failedVersions,
+        resolve: row => this._resolveVersion(trackId, row, options),
+        resolveOriginal: () => this.client.resolveTrack(trackId, options),
+      });
+      if (signal.aborted || this._currentId !== trackId) throw new DOMException('已切歌', 'AbortError');
+      if (selected) {
+        this._localVersion = selected.option;
+        this._selectionReason = selected.reason;
+        return selected.source;
+      }
     }
+    try {
+      primary = await this.client.resolveTrack(trackId, options);
+      if (!primary.preview && !['preview', 'unknown'].includes(primary.kind)) return primary;
+    } catch (error) {
+      if (error.code !== 'AUDIO_UNAVAILABLE' || error.playback?.platformLogin === 'rejected') throw error;
+      refusal = error;
+    }
+    // Weak-network playback gets its ordinary preferred-quality retry first.
+    // Do not replace the original service's explanation with a search error.
+    const newMember = !this._sharingAvailable && state.sourceSharing?.[current?.platform]?.active;
+    if (!signal.aborted && state.currentId === trackId && sameRecording(current, current)
+      && !(quality === 'standard' && this.usesWeakNetwork()) && !this._sourceRecovery
+      && !newMember) {
+      try {
+        const rows = await this.client.songVersions(trackId, { quality, signal, alternativesOnly: true });
+        const matches = availableAlternatives(current, rows).sort(compareSources);
+        for (const option of matches.slice(0, 2)) {
+          if (signal.aborted) break;
+          try {
+            const resolved = await this._resolveVersion(trackId, option, options);
+            if (signal.aborted || this._currentId !== trackId) break;
+            this._localVersion = option;
+            this._manualVersion = false;
+            return resolved;
+          } catch (error) {
+            if (signal.aborted || error.status === 401 || error.code === 'RESOLVE_AUTH_CHANGED') throw error;
+          }
+        }
+      } catch (error) {
+        if (signal.aborted || error.status === 401 || error.code === 'RESOLVE_AUTH_CHANGED') throw error;
+      }
+    }
+    if (refusal) throw refusal;
+    return primary;
   }
 
-  _roomSourceOptions() {
-    if (!this._failedRoomPlatforms.length) return { source: this._appleChoice };
-    const exclude = this._failedRoomPlatforms;
-    // A 2.1.0 server understands only the two original source choices.
-    if (!this._readPlaybackState().appleRoomKugou) return { source: exclude[0] === 'netease' ? 'qq' : 'netease' };
-    return { source: 'auto', exclude };
+  _swapDecoder(media) {
+    const previous = this.audio;
+    this._switchMedia(media);
+    if (previous.id) {
+      media.id = previous.id;
+      previous.removeAttribute('id');
+    }
+    if (previous.parentNode) {
+      media.hidden = true;
+      previous.replaceWith(media);
+    }
+    return previous;
   }
 
-  _tryOtherRoomPlatform() {
-    if (!this._currentId?.startsWith('apple:') || !Object.hasOwn(ROOM_SOURCES, this._resolvedPlatform)
-      || this._failedRoomPlatforms.includes(this._resolvedPlatform)) return false;
-    const state = this._readPlaybackState();
-    if (!state.connected || state.scopeChanging || state.currentId !== this._currentId || state.playbackScope !== 'room'
-      || this._failedRoomPlatforms.length >= (state.appleRoomKugou ? 2 : 1)) return false;
-    this._failedRoomPlatforms = [...this._failedRoomPlatforms, this._resolvedPlatform];
-    this._needsAlignment = true;
-    void this.reloadSource();
-    return true;
+  _clearMedia() {
+    const media = this.audio;
+    media.removeAttribute?.('src');
+    media.load?.();
+    if (!this.equalizer.release(media) || this._destroyed) return;
+    // Once captured, even a disconnected element would stay silent on a
+    // future opaque URL. Retire it before the next resolver can assign src.
+    const fresh = this._createPreloadAudio() || new Audio();
+    fresh.preload = 'metadata';
+    fresh.id = media.id;
+    fresh.hidden = media.hidden;
+    fresh.volume = media.volume;
+    media.replaceWith?.(fresh);
+    this._switchMedia(fresh);
   }
 
   _switchMedia(media) {
@@ -1618,19 +2004,17 @@ export class AudioPlayer {
     this.audio = media;
   }
 
-  _restoreOrdinaryAudio() {
-    if (!this._ordinaryAudio) return;
-    this.audio.destroy();
-    this._switchMedia(this._ordinaryAudio);
-    this._ordinaryAudio = null;
-  }
-
-  async _loadTrack(trackId, nextSource = null, quality = this._startingQuality(trackId, this._codecFallback), { recovery = null, fresh = recovery?.fresh } = {}) {
+  async _loadTrack(trackId, nextSource = null, quality = this._startingQuality(trackId, this._codecFallback), { recovery = null, fresh = recovery?.fresh, media = null, mixed = null } = {}) {
+    this._gaplessBackup = null;
+    this._gaplessSource = false;
     this._metadataSince = null;
+    this._sourceSample = null;
     this._finishDurationWait(false);
-    this._restoreOrdinaryAudio();
+    if (this.equalizer.sources.has(this.audio)) this._clearMedia();
     this._resolvedPlatform = null;
+    this._resolvedId = null;
     this._sourceReason = '';
+    if (!this._localVersion) this._selectionReason = '';
     this._resumeSourceOnSync = null;
     this._qualityChange = null;
     const generation = this._generation;
@@ -1648,17 +2032,29 @@ export class AudioPlayer {
     this._publicOuter = false;
     if (!recovery) this._setStatus('loading');
     const preferred = this._effectiveQuality();
-    const fallback = !recovery && this.usesWeakNetwork() && quality === 'standard' && preferred !== quality;
+    const fallback = this.sourcePreferences.value.mode !== 'data' && !recovery && this.usesWeakNetwork() && quality === 'standard' && preferred !== quality;
     const options = { signal, quality, ...(fresh ? { fresh: true } : {}) };
     const operation = nextSource ? Promise.resolve(nextSource)
-      : trackId.startsWith('apple:') ? this._resolveApple(trackId, options) : this.client.resolveTrack(trackId, options);
+      : this._readPlaybackState().recordingSources ? this._resolveRecording(trackId, options)
+      : this.client.resolveTrack(trackId, options);
     this._loading = operation;
+    const retrySharingChange = (shared, incomplete) => {
+      const state = this._readPlaybackState();
+      const active = state.sourceSharing?.[state.current?.platform]?.active === true;
+      if (active === this._sharingAvailable || (active ? !incomplete : !shared) || !state.connected
+        || state.scopeChanging || state.currentId !== trackId) return false;
+      this._sharingAvailable = active;
+      return true;
+    };
     try {
       const resolved = await operation;
       if (signal.aborted || this._destroyed || generation !== this._generation || trackId !== this._currentId) return;
-      if (fallback && resolved.kind !== 'full') return this._loadTrack(trackId, null, preferred);
+      const incomplete = resolved.preview || resolved.kind !== 'full';
+      if (retrySharingChange(resolved.shared, incomplete)) return this._loadTrack(trackId, null, quality, { recovery });
+      if (fallback && incomplete) return this._loadTrack(trackId, null, preferred);
       let sourceURL = resolved.url;
-      if (resolved.kind === 'client-check') {
+      if (resolved.preview) this._kind = 'preview';
+      else if (resolved.kind === 'client-check') {
         sourceURL = publicOuterCandidateURL(resolved, this._readPlaybackState(), trackId);
         if (quality === 'standard' || !sourceURL) throw Object.assign(new Error('平台没有返回可验证的公开音源。'), { code: 'PUBLIC_AUDIO_CANDIDATE_INVALID' });
         if (!Object.hasOwn(resolved, 'secureUrl') && typeof this._resolvePublicAudioURL === 'function') {
@@ -1681,32 +2077,31 @@ export class AudioPlayer {
         this._fail(error, { previewEnded: this._kind === 'preview', requestedQuality: quality });
         return;
       }
-      if (resolved === APPLE_DEVICE_SOURCE) {
-        const track = this._readPlaybackState().current;
-        const media = this._appleMusic.createMedia(track.sourceId, track.duration);
-        this._ordinaryAudio = this.audio;
-        this._switchMedia(media);
-        this._source = 'apple-music';
-        this._url = media.currentSrc;
+      const url = resolvedMediaURL(sourceURL, resolved, this._localVersion?.id || trackId);
+      if (isCatalogPlayback(resolved.source)) this._source = resolved.source;
+      if (!this._publicOuter && (resolved.source === PUBLIC_OUTER_SOURCE || url.hostname === 'music.163.com' && url.pathname === '/song/media/outer/url')) throw Object.assign(new Error('公开外链必须先验证完整时长。'), { code: 'PUBLIC_AUDIO_CANDIDATE_INVALID' });
+      this._url = url.href;
+      this._reportDiagnostic('source-load', { sourceHost: url.hostname });
+      const playback = this._readPlaybackState();
+      const playingMatch = this._needsVerifiedMetadata() && this._localVersion
+        && playback.playing && !playback.localRoomPaused;
+      this.audio.preload = recovery || playback.transition || playingMatch || (fallback && !this._publicOuter) ? 'auto' : 'metadata';
+      if (media && media.currentSrc === this._url && !media.error && media.readyState >= 3) {
+        this._gaplessBackup = this._swapDecoder(media);
       } else {
-        const url = resolvedMediaURL(sourceURL, resolved, trackId);
-        if (isCatalogPlayback(resolved.source)) this._source = resolved.source;
-        if (!this._publicOuter && (resolved.source === PUBLIC_OUTER_SOURCE || url.hostname === 'music.163.com' && url.pathname === '/song/media/outer/url')) throw Object.assign(new Error('公开外链必须先验证完整时长。'), { code: 'PUBLIC_AUDIO_CANDIDATE_INVALID' });
-        this._url = url.href;
-        this._reportDiagnostic('source-load', { sourceHost: url.hostname });
-        const playback = this._readPlaybackState();
-        const playingKugouMatch = this._source === 'kugou' && trackId.startsWith('apple:')
-          && playback.playing && !playback.localRoomPaused;
-        this.audio.preload = recovery || playback.transition || playingKugouMatch || (fallback && !this._publicOuter) ? 'auto' : 'metadata';
-        this.audio.src = this._url;
+        if (media) this._releasePreload({ media });
+        if (!mixed) this.audio.src = this._url;
       }
+      this.equalizer.select(this.audio);
+      this._sourceSample = { generation, since: this._monotonicNow(), network: networkClass(),
+        platform: this._localVersion?.platform || resolved.resolvedPlatform || trackId.split(':')[0] };
       this._setSourceQuality(resolved, quality);
       if (recovery?.timelineFallback && !this._publicOuter) {
         this._qualityLimited = true;
         this._serverFallbackReason = combineReasons('原音源时长不符，本曲已尝试其他音质。', this._serverFallbackReason);
       }
       this.audio.volume = normalizedVolume(deviceVolume(this._readPlaybackState()), this._loudnessDb, this._normalizeLoudness);
-      if (this._publicOuter || this._source === 'kugou') this._metadataSince = this._monotonicNow();
+      if (this._publicOuter || this._needsVerifiedMetadata()) this._metadataSince = this._monotonicNow();
       if (this._publicOuter) {
         // Metadata loading must never briefly play a trial or publish its
         // timeline. Only a fresh loadedmetadata event may promote this source.
@@ -1716,7 +2111,8 @@ export class AudioPlayer {
         this._observeTime();
         return;
       }
-      this.audio.load();
+      if (!mixed && this.audio !== media) this.audio.load();
+      else if (!mixed && !this._validateTimeline(this._readPlaybackState())) return;
       if (generation !== this._generation || this._status.state === 'error' || this._durationWait) return;
       // A cached decoder can already expose zero before its metadata event.
       // Don't publish ready and consume a pending solo selection in this gap.
@@ -1728,7 +2124,7 @@ export class AudioPlayer {
       }
       // Solo selection starts paused. Publishing ready before the duration
       // check consumes the one-shot user intent and interrupts the first load.
-      if (this._source === 'kugou' && this.audio.readyState < 1) {
+      if (this._needsVerifiedMetadata() && this.audio.readyState < 1) {
         this._setStatus('loading');
         return;
       }
@@ -1743,12 +2139,20 @@ export class AudioPlayer {
       }
     } catch (error) {
       if (error?.name === 'AbortError' || signal.aborted || this._destroyed || generation !== this._generation) return;
+      if (error.code === 'AUDIO_UNAVAILABLE' && retrySharingChange(false, true)) return this._loadTrack(trackId, null, quality, { recovery });
       if (fallback && error?.playback?.platformLogin !== 'rejected' && ['AUDIO_UNAVAILABLE', 'FULL_AUDIO_REQUIRED'].includes(error?.code)) return this._loadTrack(trackId, null, preferred);
       if (temporaryResolveFailure(error)
         && this._beginSourceRecovery(error, { quality, delay: RESOLVE_RETRY_DELAY, stage: 'resolve' })) return;
       this._fail(error, { requestedQuality: quality });
     } finally {
-      if (this._loading === operation) this._loading = null;
+      if (this._loading === operation) {
+        this._loading = null;
+        // A membership update may have arrived while this request was in
+        // flight. Consume it now even when no further snapshot is due.
+        const state = this._readPlaybackState();
+        if (!signal.aborted && !this._destroyed && generation === this._generation && state.currentId === trackId
+          && (state.sourceSharing?.[state.current?.platform]?.active === true) !== this._sharingAvailable) this._sync(state);
+      }
     }
   }
 
@@ -1810,15 +2214,19 @@ export class AudioPlayer {
     this._canPlay();
   }
 
+  _needsVerifiedMetadata() {
+    return this._source === 'kugou' || Boolean(this._localVersion);
+  }
+
   _validateTimeline(state) {
     if (this._destroyed || !this._url || this.audio.readyState < 1 || this._ending || this._status.state === 'error'
       || state.currentId !== this._currentId || state.scopeChanging
       || (this.audio.currentSrc && this.audio.currentSrc !== this._url)) return false;
     const actual = Number(this.audio.duration);
     const expected = Number(state.current?.duration);
-    const strict = this._publicOuter || isCatalogPlayback(this._source) || state.current?.platform === 'apple';
+    const strict = this._publicOuter || Boolean(this._localVersion) || isCatalogPlayback(this._source);
     if (actual === 0 && expected > 0 && this._kind === 'full'
-      && ((!strict && /^(netease|qq):/.test(this._currentId)) || (this._source === 'kugou' && loadingOrCached(this.audio)))) {
+      && ((!this._publicOuter && /^(netease|qq):/.test(this._localVersion?.id || this._currentId)) || (this._source === 'kugou' && loadingOrCached(this.audio)))) {
       this._waitForDuration();
       return false;
     }
@@ -1831,8 +2239,21 @@ export class AudioPlayer {
     return this._rejectTimeline(state, actual, expected);
   }
 
+  _retryPreferredSource() {
+    const state = this._readPlaybackState();
+    if (!this._selectionReason || this._manualVersion || this._manualOriginal || !state.connected
+      || state.scopeChanging || state.currentId !== this._currentId || this._failedVersions.size >= 5) return false;
+    const id = this._localVersion?.id || this._currentId;
+    if (this._failedVersions.has(id)) return false;
+    this._failedVersions.add(id);
+    this._localVersion = null;
+    this._needsAlignment = true;
+    void this.reloadSource();
+    return true;
+  }
+
   _rejectTimeline(state, actual, expected) {
-    if (this._tryOtherRoomPlatform()) return false;
+    if (this._retryPreferredSource()) return false;
     const target = state.playbackScope === 'solo' ? '歌曲' : '房间';
     const message = Number.isFinite(actual) && actual > 0 && expected > 0
       ? `本机音源 ${formatTime(actual)}，${target}时长 ${formatTime(expected)}。时长不符，请换音质或版本重试。`
@@ -1901,7 +2322,7 @@ export class AudioPlayer {
       && this._timelineKey(state) === this._playbackKey && this.currentTime < .1;
     this._correctDrift(!alignedSolo);
     this._observeTime();
-    if (fromMetadataEvent && this._source === 'kugou' && !this._sourceRecovery && this.audio.paused) {
+    if (fromMetadataEvent && this._needsVerifiedMetadata() && !this._sourceRecovery && this.audio.paused) {
       if (this._resumeVerifiedStart()) return;
       if (state.playing) this._tryPlay();
       else if (this._status.state === 'loading' && state.connected !== false && !state.localRoomPaused) {
@@ -1915,6 +2336,14 @@ export class AudioPlayer {
     if (this._destroyed || this._ending || ['error', 'blocked'].includes(this._status.state)) return;
     if (this._kind !== 'full') { this._pause('playback-guard'); return; }
     if (!this._validateTimeline(this._readPlaybackState())) return;
+    const sample = this._sourceSample;
+    if (sample && sample.generation === this._generation && this.audio.readyState >= 3
+      && (!this.audio.currentSrc || this.audio.currentSrc === this._url)) {
+      this._sourceSample = null;
+      if (sample.network === networkClass()) {
+        this.sourcePreferences.record(sample.network, sample.platform, this._monotonicNow() - sample.since);
+      }
+    }
     if (this._sourceRecovery) {
       if (this.audio.readyState < 3 || this.audio.currentSrc && this.audio.currentSrc !== this._url) return;
       this._finishSourceRecovery();
@@ -2010,6 +2439,15 @@ export class AudioPlayer {
       && !this._visibilityTarget?.hidden && !this._renderedOutput && !this._intentSeek && !this._seekWait
       && !this._sourceRecovery && (position === 0
         || (!this.audio.paused && this.audio.readyState >= 3 && position > 0 && position < .1));
+    // The warm decoder is already exactly at frame zero. Correcting
+    // the acknowledgement RTT with a seek would cut off the attack.
+    if (this._gaplessBackup && localSolo(state) && !this._intentSeek && !this._seekWait
+      && state.initialPosition === 0 && position < .1 && expected <= .75) {
+      this._drift.aligned(this._monotonicNow(), expected);
+      this._setRate(1);
+      this._needsAlignment = false;
+      return;
+    }
     if (state.playing && expected <= .35 && (freshSolo || (state.startAt && this.audio.paused && position < .1))) {
       this._drift.aligned(this._monotonicNow(), expected);
       this._setRate(1);
@@ -2109,7 +2547,7 @@ export class AudioPlayer {
     // replay, seek or repeat first aligns the decoder to the new position.
     if (this.audio.ended && (!Number.isFinite(this.audio.duration) || this.currentTime >= this.audio.duration - .25)) return null;
     if (this._destroyed || this._ending || this._sourceRecovery || !this._url || this._kind !== 'full' || this._playPromise || this._readPlaybackState().connected === false || ['blocked', 'error'].includes(this._status.state)) return this._playPromise;
-    if ((this._source === 'kugou' || (this.audio.readyState >= 1 && this.audio.duration === 0))
+    if ((this._needsVerifiedMetadata() || (this.audio.readyState >= 1 && this.audio.duration === 0))
       && !this._validateTimeline(this._readPlaybackState())) return null;
     if (this._holdForRoomStart(this._readPlaybackState())) return null;
     if (!this.audio.paused && !this.audio.ended) { if (!this._buffering) this._setStatus('playing'); return Promise.resolve(true); }
@@ -2153,6 +2591,7 @@ export class AudioPlayer {
         return false;
       }
       if (this._playPromise !== promise || this.audio.paused) return false;
+      this._gaplessBackup = null;
       this._playbackActivated = true;
       this._setStatus('playing');
       this._observeTime();
@@ -2165,6 +2604,17 @@ export class AudioPlayer {
 
   _playRejected(error, generation) {
     if (this._destroyed || generation !== this._generation || error?.name === 'AbortError') return false;
+    // Mobile autoplay permission may be tied to the original element.
+    // Retry once there, without another queue action or another handoff.
+    if (this._gaplessBackup && this.audio.paused && this.currentTime === 0) {
+      const failed = this._swapDecoder(this._gaplessBackup);
+      this._gaplessBackup = null;
+      this._releasePreload({ media: failed });
+      this._playPromise = null;
+      ++this._generation;
+      void this._loadTrack(this._currentId);
+      return false;
+    }
     if (error?.name === 'NotAllowedError') {
       this._setStatus('blocked', { message: '浏览器需要你点击一次，才能开始播放。' });
       this._onBlocked?.(this._source === 'kugou' ? new DOMException(this._status.message, 'NotAllowedError') : error);
@@ -2175,10 +2625,35 @@ export class AudioPlayer {
     return false;
   }
 
-  /** Re-resolve this device's source after connecting/disconnecting a platform account. */
-  reloadSource() {
+  refreshAccountSource(platform, connected) {
+    this._discardNext();
+    this._versionChoice?.abort();
+    const state = this._readPlaybackState();
+    const original = state.current?.platform;
+    if (!connected && this._localVersion?.platform === platform && this._selectionReason) {
+      this._failedVersions.add(this._localVersion.id);
+      this._localVersion = null;
+      return this.reloadSource();
+    }
+    if (connected && this.sourcePreferences.active(this._currentId) && !this._manualVersion && !this._manualOriginal
+      && state.connected && !state.scopeChanging && this._currentId) {
+      this._localVersion = null;
+      this._failedVersions.clear();
+      return this.reloadSource();
+    }
+    if (!connected && this._loading && this.sourcePreferences.active(this._currentId) && !this._manualVersion
+      && !this._manualOriginal && state.connected && !state.scopeChanging) return this.reloadSource();
+    if (this._localVersion && this._localVersion.platform !== platform) {
+      if (this._manualVersion || !connected || original !== platform) return;
+      this._localVersion = null;
+    }
+    if (original === platform || this._resolvedPlatform === platform ||
+      (connected && state.recordingSources && this._status.state === 'error')) return this.reloadSource();
+  }
+
+  reloadSource(nextSource = null) {
     if (this._destroyed || !this._currentId) return Promise.resolve(false);
-    if (this._currentId.startsWith('apple:') && this._readPlaybackState().playbackScope === 'room') {
+    if (this._readPlaybackState().playbackScope === 'room') {
       // A different recording URL starts a new decoder even if the room clock hasn't changed.
       this._intentSeek = null;
       this._endSeekWait();
@@ -2212,20 +2687,18 @@ export class AudioPlayer {
     this._ending = false;
     this._endedKey = null;
     this._pause('playback-guard');
-    this.audio.removeAttribute?.('src');
-    this.audio.load?.();
+    this._clearMedia();
     this._setRate(1);
-    return this._loadTrack(this._currentId);
+    return this._loadTrack(this._currentId, nextSource);
   }
 
   /** Call directly inside a click/touch handler, before awaiting any server call. */
   unlock(roomStart = null) {
+    this.equalizer.activate();
     if (roomStart && !this.isRoomStartPending(roomStart)) return Promise.resolve(false);
     if (this._destroyed || !this._currentId || this._readPlaybackState().localRoomPaused || this._readPlaybackState().connected === false) return Promise.resolve(false);
     if (this._holdForRoomStart(this._readPlaybackState())) return Promise.resolve(false);
     if (this._ending || this._status.state === 'error') {
-      this._appleUnavailable = false;
-      this._failedRoomPlatforms = [];
       this._ending = false;
       this._endedKey = null;
       this._sourceRecoveryUsed = false;
@@ -2233,14 +2706,14 @@ export class AudioPlayer {
       this._loadTrack(this._currentId);
       return Promise.resolve(false);
     }
-    if (roomStart && this._source === 'kugou' && (this.audio.readyState < 1 || this._durationWait)) {
+    if (roomStart && this._needsVerifiedMetadata() && (this.audio.readyState < 1 || this._durationWait)) {
       // Keep a user click, never a play() call, while the recording is unverified.
       roomStart.awaitingSource = true;
       this._setStatus('loading');
       if (!this._durationWait && this.audio.networkState !== 2) this.audio.load();
       return roomStart.result;
     }
-    if (this._url && (this._kind === 'client-check' || (this._source === 'kugou' && this.audio.readyState < 1))) {
+    if (this._url && (this._kind === 'client-check' || (this._needsVerifiedMetadata() && this.audio.readyState < 1))) {
       // Some mobile browsers defer preload until a gesture. Loading here is a
       // user action, not a retry loop, and cannot grant full-song playback.
       this._pause('playback-guard');
@@ -2249,9 +2722,9 @@ export class AudioPlayer {
       return Promise.resolve(false);
     }
     if (!this._url || this._kind !== 'full') return Promise.resolve(false);
-    if ((this._source === 'kugou' || (this.audio.readyState >= 1 && this.audio.duration === 0))
+    if ((this._needsVerifiedMetadata() || (this.audio.readyState >= 1 && this.audio.duration === 0))
       && !this._validateTimeline(this._readPlaybackState())
-      && (!this._durationWait || this._source === 'kugou')) return Promise.resolve(false);
+      && (!this._durationWait || this._needsVerifiedMetadata())) return Promise.resolve(false);
     // Directly invoke play while transient user activation is still available.
     this._awaitingForeground = false;
     this._autoStart = null;
@@ -2315,6 +2788,12 @@ export class AudioPlayer {
       return;
     }
     if (!this._validateTimeline(state)) return;
+    // A queued native event may arrive after a solo seek already landed.
+    if (this._onSegmentEnd && state.playbackScope === 'solo' && !this.audio.ended && this.currentTime < duration - .05) return;
+    const segment = this.audio.ended && this._onSegmentEnd?.(state);
+    if (segment && (await segment || !current() || this._timelineKey(this._readPlaybackState()) !== key)) return;
+    if (this._ending || this._endedKey === key) return;
+    this.client.listeningReports?.finishTrack(trackId);
     this._ending = true;
     this._renderedOutput = null;
     this._discardAlternate();
@@ -2327,6 +2806,8 @@ export class AudioPlayer {
     const durationHint = state.soloOutput === 'local' && this.audio.ended && duration > 0
       && duration < track?.duration && Math.round(duration) === track.duration
       && Math.abs(this.audio.currentTime - duration) < .1 ? [Math.round(duration * 1000)] : [];
+    const overlap = this._canCrossfade(state) ? this._crossfade.finish() : null;
+    if (!overlap) this._crossfade.cancel();
     this._onTrackEnded?.({ currentId: trackId, preview: false });
     const saveHistory = async () => {
       try { await this.client.recordHistory(trackId, state.playbackVersion, ...durationHint); }
@@ -2334,14 +2815,33 @@ export class AudioPlayer {
     };
     // A slow library response must not hold an active solo output at the
     // end. The server also recognises this version after a natural advance.
-    if (state.soloOutput === 'local' && !reconciled) void saveHistory();
-    else await saveHistory();
+    const localEnd = state.soloOutput === 'local' && !reconciled;
+    if (!localEnd) await saveHistory();
     if (reconciled) return;
-    if (!current() || this._readPlaybackState().localRoomPaused || this._readPlaybackState().connected === false) return;
+    if (!current() || this._readPlaybackState().localRoomPaused || this._readPlaybackState().connected === false) {
+      if (localEnd) void saveHistory();
+      return;
+    }
     // Keep the version captured at the media event; a later seek must not be mistaken for its end.
-    try { await this.client.onEnded(trackId, state.revision, state.playbackVersion, ...durationHint); }
+    const next = this._next;
+    const live = this._readPlaybackState();
+    if (!overlap && next?.gapless && this.audio.ended && Math.abs(this.audio.currentTime - duration) < .1
+      && this._gaplessEligible(live) && key === next.key
+      && key === this._timelineKey(live) && live.queue[0] === next.trackId
+      && next.resolved?.expiresAt > Date.now() + 3000 && readyAtStart(next, live.nextDuration)) {
+      next.intent = true;
+    }
+    if (localEnd && !next?.intent) void saveHistory();
+    try {
+      const args = next?.intent ? [durationHint[0], next.trackId] : overlap ? [durationHint[0], overlap] : durationHint;
+      if (next?.intent && next.resolved.gaplessTicket) args.push(next.resolved.gaplessTicket);
+      const advance = this.client.onEnded(trackId, state.revision, state.playbackVersion, ...args);
+      if (next?.intent) void saveHistory();
+      await advance;
+    }
     catch (error) {
       if (!current()) return;
+      this._crossfade.cancel();
       // A concurrent vote/seek can supersede this end notification. Never retry a mutation.
       if (!['STALE_ROOM', 'STALE_TRACK', 'CONFLICT', 'NOT_ENDED', 'stale-playback', 'not-ended', 'room-busy'].includes(error.code)) this._onError?.(error);
       if (this._currentId === trackId && this._playbackKey === key) this._ending = false;
@@ -2374,8 +2874,7 @@ export class AudioPlayer {
     this._finishAudioFade();
     this._pause('source-recovery');
     this._url = null;
-    this.audio.removeAttribute?.('src');
-    this.audio.load?.();
+    this._clearMedia();
     this._kind = null;
     this._quality = null;
     const output = stage === 'output';
@@ -2425,18 +2924,8 @@ export class AudioPlayer {
     // Terminal errors and manual reloads finish the pending start. A recoverable
     // initial download/decoder error keeps it until the new source is verified.
     const code = this.audio.error?.code || fallbackCode;
-    if (this._source === 'apple-music') {
-      if (this._readPlaybackState().playbackScope === 'room') {
-        this._appleUnavailable = true;
-        this._needsAlignment = true;
-        void this.reloadSource();
-      } else {
-        this._fail(Object.assign(new Error(this.audio.error?.message || 'Apple Music 暂时无法播放这首歌。'), {
-          code: 'APPLE_PLAYBACK_UNAVAILABLE',
-        }));
-      }
-      return;
-    }
+    if ([2, 3, 4].includes(code) && !/^AUDIO_RENDERER_ERROR/.test(this.audio.error?.message || '')
+      && this._retryPreferredSource()) return;
     const decode = code === 3;
     // WebView reports output startup failures as MEDIA_ERR_DECODE too.
     // Only this explicit renderer error warrants reopening the same quality.
@@ -2459,7 +2948,6 @@ export class AudioPlayer {
     });
     const codecFallback = !this._publicOuter && this._quality?.lossless && !this._codecFallback
       && ['auto', 'lossless', 'hires'].includes(this._qualityPreference) && [3, 4].includes(code);
-    if (!codecFallback && [2, 3, 4].includes(code) && this._tryOtherRoomPlatform()) return;
     if (codecFallback && !this._sourceRecoveryUsed) this._codecFallback = true;
     if (codecFallback || [2, 4].includes(code) && !this._publicOuter) {
       if (this._beginSourceRecovery(error, {
@@ -2492,8 +2980,9 @@ export class AudioPlayer {
     this._metadataSince = null;
     this._finishDurationWait(false);
     // Some native players echo the entire temporary address in their error.
-    if (this._source === 'kugou' && this._url && String(error?.message).includes(this._url)) {
-      error = Object.assign(new Error('酷狗音乐暂时无法播放，请重试。'), { code: 'MEDIA_UNAVAILABLE' });
+    if (this._url && String(error?.message).includes(this._url)) {
+      const message = this._source === 'kugou' ? '酷狗音乐暂时无法播放，请重试。' : '当前音源暂时无法播放，请重试。';
+      error = Object.assign(new Error(message), { code: 'MEDIA_UNAVAILABLE' });
     }
     const { resolveStage, platformLogin, requestedQuality } = error?.playback ?? {};
     const recovery = this._sourceRecovery;
@@ -2533,6 +3022,7 @@ export class AudioPlayer {
 
   destroy() {
     this._destroyed = true;
+    this.equalizer.destroy();
     this._finishDurationWait(false);
     this._resumeSourceOnSync = null;
     this._finishSourceRecovery();
@@ -2546,15 +3036,13 @@ export class AudioPlayer {
     ++this._generation;
     this._abort?.abort();
     this._unsubscribe?.();
-    this._unsubscribeApple?.();
     clearInterval(this._syncTimer);
     clearInterval(this._stallTimer);
     this._eventTarget?.removeEventListener('pageshow', this._resume);
     this._visibilityTarget?.removeEventListener('visibilitychange', this._resume);
     this._pause('playback-guard');
     this._setRate(1);
-    this.audio.removeAttribute?.('src');
-    this.audio.load?.();
+    this._clearMedia();
     for (const [event, handler] of Object.entries(this._handlers)) this.audio.removeEventListener(event, handler);
   }
 }

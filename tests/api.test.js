@@ -1078,3 +1078,65 @@ test('QQ badge repair updates old playlists from exact public IDs, with no music
   assert.equal(calls.length, 2);
   assert.equal(f.calls().resolveCalls, 0);
 });
+
+test('versions keep the best complete reissue and register only verified catalog matches for the listener', async t => {
+  const seed = sampleTrack(1);
+  const make = (platform, sourceId, more = {}) => ({ ...seed, ...more, id: platform + ':' + sourceId, platform, sourceId });
+  const kg = make('kugou', 'AB'.repeat(16), { kugouFileSize: 1920000, kugouMixId: '456' });
+  const library = make('bodian', '992');
+  const matches = [make('qq', 'trial'), make('qq', 'reissue'), kg, library, make('bilibili', 'BV0123456789')];
+  const f = fixture({ CATALOG_LIBRARY: { has: async track => track.id === library.id } }, {
+    searchTracks: async (_, opts) => ({
+      tracks: opts.platform === 'bilibili' ? [matches.at(-1)] : opts.includeCatalogs ? matches : matches.slice(0, 2), platforms: [],
+    }),
+    resolveKugou: async track => ({ kind: 'full', source: 'kugou', trackId: track.id, quality: { bitrate: 128000 },
+      url: 'https://sharefs.kugou.com/209912312359/' + 'a'.repeat(32) + '/v3/' + 'b'.repeat(32) + '/yp/full/test.mp3' }),
+    resolveTrack: async track => ({ kind: track.sourceId === 'trial' ? 'preview' : 'full', quality: { bitrate: 320000 },
+      url: 'https://test.invalid/private', ...(track.platform === 'bilibili' && { expiresAt: 1 }) }),
+  });
+  t.after(() => f.DB.close());
+  const cookie = await f.login('柠七'), other = await f.login('叶舟');
+  await f.importOwn(cookie);
+  const response = await f.request('/api/versions?space=solo&trackId=netease:1', { cookie });
+  assert.equal(response.status, 200);
+  const ids = response.data.tracks.filter(track => track.availability === 'available').map(track => track.id);
+  assert.deepEqual(new Set(ids), new Set([seed.id, 'qq:reissue', kg.id]));
+  assert.doesNotMatch(JSON.stringify(response.data), /test.invalid|sharefs|mediaPath/);
+  assert.ok(!response.data.tracks.some(track => track.id === library.id));
+  assert.equal((await f.request('/api/resolve?space=solo&trackId=' + library.id, { cookie })).status, 403);
+  const path = '/api/resolve?space=solo&trackId=' + kg.id;
+  assert.equal((await f.request(path, { cookie: other })).status, 403);
+  assert.equal((await f.request(path, { cookie })).status, 200);
+});
+
+test('local media checks the current recording twice and rejects other versions and late grants', async t => {
+  const pending = Promise.withResolvers(), started = Promise.withResolvers();
+  const alt = { ...sampleTrack('alt', 'qq'), title: '歌曲 1' };
+  const live = { ...alt, sourceId: 'live', album: '现场' };
+  const f = fixture({}, {
+    searchTracks: async () => ({ tracks: [alt, live], platforms: [] }),
+    resolveTrack: async () => {
+      started.resolve();
+      await pending.promise;
+      return { kind: 'full', url: 'https://aqqmusic.tc.qq.com/private.mp3' };
+    },
+  });
+  t.after(() => f.DB.close());
+  const cookie = await f.login('柠七');
+  await f.importOwn(cookie);
+  await f.action(cookie, { action: 'enqueue', trackId: 'netease:1' });
+  await f.action(cookie, { action: 'enqueue', trackId: 'netease:2' });
+  await f.request('/api/search?q=test', { cookie });
+  const resolve = (id, match) => f.request('/api/resolve?trackId=qq:' + id + '&match=' + match, { cookie });
+  assert.equal((await resolve('live','netease:1')).status, 409);
+  assert.equal((await resolve('alt','netease:2')).status, 409);
+  const response = resolve('alt','netease:1');
+  await started.promise;
+  try {
+    const next = await f.action(cookie, { action: 'vote' });
+    assert.equal(next.data.room?.current?.id, 'netease:2', JSON.stringify(next.data.error));
+  } finally { pending.resolve(); }
+  const result = await response;
+  assert.equal(result.status, 409);
+  assert.doesNotMatch(JSON.stringify(result.data), /private.mp3/);
+});

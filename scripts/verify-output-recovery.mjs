@@ -147,7 +147,7 @@ async function run(browser, kind, theme, n) {
 for (let n = 1; n <= +rounds; n++) {
   const browser = await browserFor(engine);
   try {
-    for (const theme of ['classic', 'glass']) {
+    for (const theme of ['classic', 'night']) {
       for (const kind of ['solo', 'room', 'pause', 'twice', 'denied', 'decode']) await run(browser, kind, theme, n);
     }
   } finally {

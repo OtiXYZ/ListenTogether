@@ -113,7 +113,7 @@ async function check(round, theme) {
 }
 
 try {
-  for (let n = 1; n <= +runs; n++) for (const theme of ['classic', 'glass']) await check(n, theme);
+  for (let n = 1; n <= +runs; n++) for (const theme of ['classic', 'night']) await check(n, theme);
 } finally {
   await browser.close();
 }

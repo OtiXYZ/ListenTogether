@@ -27,7 +27,6 @@ function inspect() {
     const hits = [.18, .5, .82].map(k => el.contains(document.elementFromPoint(x + width / 2, y + height * k)));
     return { rect: [x, y, width, height], hits, disabled: el.disabled };
   };
-  const pane = grip.querySelector('tongpin-glass-pane');
   const mark = getComputedStyle(grip, '::before');
   const ring = getComputedStyle(grip);
   const ringTop = rect(grip)[1] - parseFloat(ring.outlineWidth) - parseFloat(ring.outlineOffset);
@@ -36,8 +35,7 @@ function inspect() {
     hasFocus, ringTop, dialog: rect(dialog), grip: probe(grip), close: probe(dialog.querySelector('[data-action="close-dialog"]')),
     expanded: dialog.classList.contains('room-search-expanded'), aria: grip.getAttribute('aria-expanded'),
     label: grip.getAttribute('aria-label'), focused: grip === document.activeElement,
-    glass: document.documentElement.hasAttribute('data-tongpin-glass'),
-    coat: !!pane, canvases: (pane?.shadowRoot || pane)?.querySelectorAll('canvas').length ?? 0,
+    night: document.documentElement.dataset.theme === 'night',
     bar: [parseFloat(mark.width), parseFloat(mark.height)], input: probe(dialog.querySelector('#song-search')),
     tab: probe(dialog.querySelector('[data-scope=local]')), overflow: dialog.scrollWidth - dialog.clientWidth,
     rows: list.children.length, visible: rect(list), rest: list.scrollHeight - list.clientHeight - list.scrollTop,
@@ -48,14 +46,14 @@ function inspect() {
 const browser = await browserFor(engine);
 const report = [];
 try {
-  for (const theme of ['classic', 'glass']) {
+  for (const theme of ['classic', 'night']) {
     const lab = await fixture({ source, platform: 'netease', count: 18 });
     const pages = [];
     const test = { theme, states: [], sizes: [], errors: [], ok: false };
     try {
       const page = await lab.open(browser, '点歌甲', theme, { viewport: { width: 390, height: 844 }, hasTouch: true });
       pages.push(page);
-      const peer = await lab.open(browser, '点歌乙', theme === 'glass' ? 'classic' : 'glass',
+      const peer = await lab.open(browser, '点歌乙', theme === 'night' ? 'classic' : 'night',
         { viewport: { width: 390, height: 844 }, hasTouch: true });
       pages.push(peer);
       for (const p of pages) {
@@ -76,9 +74,9 @@ try {
         await wait(470);
         const state = await page.evaluate(inspect);
         const pass = state.expanded === expanded && state.aria === String(expanded) && state.grip.hits.every(Boolean)
-          && state.label === (expanded ? '收起搜索面板' : '展开搜索面板') && state.glass === (material === 'glass')
+          && state.label === (expanded ? '收起搜索面板' : '展开搜索面板') && state.night === (material === 'night')
           && (name !== 'keyboard' || (state.hasFocus && state.ringTop >= state.dialog[1]))
-          && !state.coat && state.bar[0] > 0 && state.bar[1] > 0;
+          && state.bar[0] > 0 && state.bar[1] > 0;
         if (name === 'initial' || name === 'keyboard') {
           await page.screenshot({ path: join(directory, theme + '-' + name + '.png'), scale: 'css' });
         }
@@ -114,8 +112,8 @@ try {
         await record('touch-up', true);
         await session.detach();
       }
-      const flip = mode => page.evaluate(async material => (await import('./theme.js')).setAppearance(material), mode);
-      const other = theme === 'classic' ? 'glass' : 'classic';
+      const flip = mode => page.evaluate(async material => (await import('./theme.js')).setTheme(material === 'night' ? 'night' : 'blue'), mode);
+      const other = theme === 'classic' ? 'night' : 'classic';
       await flip(other);
       await record('switch', true, other);
       await flip(theme);
@@ -138,7 +136,7 @@ try {
         const hit = [state.input, state.tab, state.close, state.grip].every(el => el.hits[1]);
         const pass = hit && state.last.hits.every(Boolean) && !state.last.disabled && y >= top && y + h <= height - bottom + 1
           && state.rows === 18 && state.expanded && Math.abs(state.rest) < 2 && state.overflow < 1
-          && state.dialog[1] >= top - 1 && !state.coat && state.glass === (theme === 'glass');
+          && state.dialog[1] >= top - 1 && state.night === (theme === 'night');
         const shot = [theme, i, width, height].join('-') + '.png';
         test.sizes.push({ width, height, top, bottom, pass, shot, ...state });
         await page.screenshot({ path: join(directory, shot), scale: 'css' });

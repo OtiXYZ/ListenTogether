@@ -51,7 +51,7 @@ const frames = count => page.evaluate(async n => {
   for (let i = 0; i < n; i++) await new Promise(requestAnimationFrame);
 }, count);
 // The Android and WebView captures may differ at the screen edges and under
-// the glass navigation. Compare only the visible recommendations at 1:1 scale.
+// the navigation. Compare only the visible recommendations at 1:1 scale.
 // A stale strip of text changes thousands of high-contrast pixels in this
 // fixture. Keep the images for review even on failure.
 async function compareRecommendations(screens, scope) {
@@ -119,20 +119,8 @@ try {
   await checkCard();
   const session = await page.context().newCDPSession(page);
   await session.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
-  for (const material of ['classic', 'glass', 'no-webgl']) {
-    // Switch live so that the very same DOM, scroll position, data and viewer
-    // are compared. No hard reload or replacement of the WebView.
-    await page.evaluate(async mode => {
-      const { setAppearance } = await import('./theme.js');
-      setAppearance('classic');
-      window.scrollCheckGL ??= HTMLCanvasElement.prototype.getContext;
-      const context = window.scrollCheckGL;
-      HTMLCanvasElement.prototype.getContext = mode !== 'no-webgl' ? context : function(kind, ...args) {
-        return kind === 'webgl2' ? null : context.call(this, kind, ...args);
-      };
-      if (mode !== 'classic') setAppearance('glass');
-    }, material);
-    await page.waitForFunction(want => document.documentElement.hasAttribute('data-tongpin-glass') === want, material !== 'classic');
+  for (const material of ['classic', 'night']) {
+    await page.evaluate(async mode => (await import('./theme.js')).setTheme(mode === 'night' ? 'night' : 'blue'), material);
     await page.locator('.ms-tabs [data-ms-tab=me]').click();
     await page.locator('.ms-tabs [data-ms-tab=home]').click();
     await checkCard();
@@ -160,9 +148,8 @@ try {
         return { color, card: node.querySelector('.listening-continue')?.className, maxTop, scroll: node.scrollTop,
           firstHeight: node.querySelector('.listening-track').getBoundingClientRect().height,
           width: innerWidth, height: innerHeight, scale: devicePixelRatio, canvases: document.querySelectorAll('canvas').length,
-          liveMenus: node.querySelectorAll('tongpin-glass-menu > button').length,
           scrollFrameMs: { p50: diffs[17], p95: diffs[32], max: diffs.at(-1) } };
-      }, { classic: '#e93355', glass: '#3ac756', 'no-webgl': '#144ad4' }[material]);
+      }, { classic: '#e93355', night: '#3ac756' }[material]);
       const screens = await snapshot(mode);
       if (wrapped) {
         const scope = await home.evaluate(node => {
@@ -188,7 +175,7 @@ try {
       console.log(mode, state.canvases, state.scrollFrameMs);
       assert.equal(Boolean(state.card), stateName === 'card');
       assert.ok(state.scroll === 0 && state.maxTop > 270);
-      assert.equal(state.canvases > 0, material === 'glass');
+      assert.equal(state.canvases, 0);
     }
     if (wrapped) await restoreTitles();
     await page.evaluate(() => document.querySelector('#scroll-check-mark')?.remove());
@@ -210,9 +197,9 @@ try {
     adb('shell', 'input', 'tap', x, y);
     const menu = page.locator('.tg-track-menu-popup:visible, .tg-menu-items[data-menu-open]:visible, details[open] .tg-menu-items:visible').last();
     await menu.waitFor();
+    assert.ok(await menu.evaluate(el => el.classList.contains('tg-menu-items')));
     await frames(14);
     await native(material + '-menu');
-    const glass = await menu.evaluate(el => el.classList.contains('tg-track-menu-popup'));
     const box = await menu.boundingBox();
     const size = await page.evaluate(() => [innerWidth, innerHeight]);
     assert.ok(box && box.x >= 0 && box.y >= 0 && box.x + box.width <= size[0] + 1 && box.y + box.height <= size[1] + 1);
@@ -221,9 +208,8 @@ try {
     await menu.waitFor({ state: 'hidden' });
     await frames(6);
     const restored = await home.locator('.listening-track').first().evaluate(row => row.contains(document.activeElement));
-    results.menu.push({ material, scrolled, glass, box, restored, home: await home.isVisible() });
+    results.menu.push({ material, scrolled, box, restored, home: await home.isVisible() });
     await save();
-    assert.equal(glass, material === 'glass');
     assert.ok(restored, 'Back must restore focus to the item that opened the menu');
     assert.ok(await home.isVisible());
   }

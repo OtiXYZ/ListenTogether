@@ -77,7 +77,7 @@ async function run(theme, kind) {
     else await play.click();
     await p.waitForTimeout(300);
     record.held = await snapshot(p);
-    if (theme === 'glass') await p.screenshot({ path: join(folder, key + '.png'), scale: 'css' });
+    if (theme === 'night') await p.screenshot({ path: join(folder, key + '.png'), scale: 'css' });
     gate.resolve();
     await p.waitForTimeout(1100);
     record.after = await snapshot(p);
@@ -101,7 +101,7 @@ async function run(theme, kind) {
   }
 }
 try {
-  for (const theme of ['classic', 'glass']) {
+  for (const theme of ['classic', 'night']) {
     for (const kind of ['play-seek', 'seek-burst', 'seek-pause', 'play-system', 'play-pause', 'pause-seek']) await run(theme, kind);
   }
 } finally {

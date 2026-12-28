@@ -113,3 +113,9 @@ test('NetEase requires a recognized music membership product and a valid expiry'
     fetchImpl: async () => Response.json({ code: 301, data: { associator: { vipCode: 100, expireTime: future } } }),
   }), null);
 });
+
+test('Kugou membership rejects malformed or aborted credentials without a provider request', async () => {
+  assert.equal(await checkMusicMembership('kugou', 'not-json'), null);
+  assert.equal(await checkMusicMembership('kugou', '{}'), null);
+  assert.equal(await checkMusicMembership('kugou', '{"userid":"1"}', { signal: AbortSignal.abort() }), null);
+});
