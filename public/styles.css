@@ -118,6 +118,10 @@
 .music-library-dialog { width: min(620px, calc(100vw - 28px)); }
 .music-library-dialog .dialog-body { display: grid; gap: 12px; }
 .music-library-form, .music-library-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+#room-import fieldset { display: grid; gap: 10px; min-width: 0; border: 0; margin: 0; padding: 0; }
+#room-import .form-hint { margin: 0; }
+#room-import .text-input { width: 100%; min-width: 0; }
+#room-import .button { justify-self: start; }
 .music-library-form > input { min-width: 120px; flex: 1; }
 .music-library-field { display: flex; gap: 10px; align-items: center; }
 .music-library-field select { min-width: 0; flex: 1; border: 1px solid var(--theme-line); background: var(--theme-panel); color: var(--theme-ink); border-radius: 8px; padding: 9px; font: inherit; }
