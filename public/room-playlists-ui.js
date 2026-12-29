@@ -16,7 +16,21 @@ export class RoomPlaylistsPanel {
         ${renderClose()}
       </header>
       <div class="dialog-body">
-        <form data-form="create" class="music-library-form">
+        <div class="music-library-controls">
+          <button type="button" class="button primary" data-room-list="import" aria-expanded="false" aria-controls="room-import">导入歌单</button>
+          <button type="button" class="button outline" data-room-list="create" aria-expanded="false" aria-controls="room-create">新建歌单</button>
+        </div>
+        <form data-form="import" id="room-import" hidden>
+          <fieldset>
+            <label class="music-library-field"><span>来源</span>
+              <select name="source" aria-label="导入来源"></select>
+            </label>
+            <input class="text-input" name="url" maxlength="3000" aria-label="公开歌单链接" placeholder="粘贴网易云、QQ 音乐或酷狗公开歌单链接" hidden>
+            <p class="form-hint">房间成员都能看到这份副本。按原顺序保留前 100 首可用歌曲，导入后手动开播。</p>
+            <button type="submit" class="button primary">导入到房间</button>
+          </fieldset>
+        </form>
+        <form data-form="create" id="room-create" hidden class="music-library-form">
           <label class="sr-only" for="room-playlist-name">歌单名称</label>
           <input class="text-input" id="room-playlist-name" name="name" maxlength="40" required placeholder="歌单名称">
           <button class="button outline" type="submit" value="empty">新建</button>
@@ -39,6 +53,9 @@ export class RoomPlaylistsPanel {
       </div>`;
     this.dialog.addEventListener('click', event => this.click(event));
     this.dialog.addEventListener('submit', event => this.submit(event));
+    this.importForm = this.dialog.querySelector('[data-form="import"]');
+    this.source = this.importForm.elements.source;
+    this.source.addEventListener('change', () => this.showSource());
     this.picker = this.dialog.querySelector('[data-room-playlist-picker]');
     this.picker.addEventListener('change', event => this.select(event.target.value));
     this.dialog.addEventListener('close', () => {
@@ -81,10 +98,32 @@ export class RoomPlaylistsPanel {
     this.openedFromRoomButton = document.activeElement?.matches(roomPlaylistOpener) === true;
     this.selected = state.lastRoomPlaylistId;
     this.dialog.querySelectorAll('form').forEach(form => form.reset());
-    this.message('');
+    const sources = [
+      ...(state.playlists || []).map(list => ['saved:' + list.id, list.name, list.tracks?.length || 0]),
+      ['favorites', '我喜欢的音乐', state.liked?.length || 0],
+    ].filter(([, , count]) => count > 0);
+    this.source.innerHTML = sources.map(([value, name, count]) =>
+      `<option value="${this.escape(value)}">${this.escape(name)}（${count} 首）</option>`).join('')
+      + '<option value="link">粘贴公开歌单链接</option>';
+    this.showSource();
+    this.showForm(null);
     this.unsubscribe = client.subscribe(next => this.update(next));
     this.update(state);
     openSlidingDialog(this.dialog, 'up');
+  }
+
+  showSource() {
+    const input = this.importForm.elements.url;
+    input.hidden = this.source.value !== 'link';
+    input.required = !input.hidden;
+  }
+
+  showForm(name) {
+    for (const kind of ['import', 'create']) {
+      this.dialog.querySelector(`[data-form="${kind}"]`).hidden = name !== kind;
+      this.dialog.querySelector(`[data-room-list="${kind}"]`).setAttribute('aria-expanded', String(name === kind));
+    }
+    this.message('');
   }
 
   message(value) { this.dialog.querySelector('.form-error').textContent = value; }
@@ -159,6 +198,9 @@ export class RoomPlaylistsPanel {
     if (!this.client || !state) return;
     const playlist = this.playlist?.id === this.selected ? this.playlist : null;
     const disabled = this.busy || !state.connected;
+    this.dialog.querySelector('[data-room-list="import"]').disabled = disabled;
+    this.dialog.querySelector('[data-room-list="create"]').disabled = disabled;
+    this.dialog.querySelector('[data-form="import"] fieldset').disabled = disabled;
     const cannotStart = disabled || state.playing || state.transition || !playlist?.tracks.length;
     const list = this.dialog.querySelector('[data-room-playlist-contents]');
     const key = JSON.stringify([this.selected, playlist?.version, disabled, Boolean(cannotStart), this.confirmDelete, state.currentId, this.readFailure]);
@@ -228,12 +270,18 @@ export class RoomPlaylistsPanel {
     this.message('');
     this.render();
     try {
-      const { playlist } = await client.editRoomPlaylist({ playlistId: this.selected, playlistVersion: this.playlist?.version, ...data });
-      if (client !== this.client) return;
+      const { playlist, importTotal } = await client.editRoomPlaylist({ playlistId: this.selected, playlistVersion: this.playlist?.version, ...data });
+      if (client !== this.client || client.getState().scopeVersion !== this.scope) return;
       if (playlist?.id !== this.selected) this.select(playlist?.id || client.getState().roomPlaylists[0]?.id);
       if (playlist) this.playlist = playlist;
       if (this.selected) this.picker.value = this.selected;
       this.confirmDelete = false;
+      if (data.operation === 'import' && playlist) {
+        this.showForm(null);
+        this.importForm.elements.url.value = '';
+        const count = playlist.tracks.length;
+        this.message(`已导入 ${count} 首${importTotal > count ? `，跳过 ${importTotal - count} 首（重复、不可用或超出上限）` : ''}。`);
+      }
     } catch (error) {
       if (client === this.client) this.message(error.message);
     } finally {
@@ -246,11 +294,21 @@ export class RoomPlaylistsPanel {
     if (!form || !this.client) return;
     event.preventDefault();
     const values = new FormData(form);
+    if (form.dataset.form === 'import') {
+      const value = values.get('source');
+      const details = value === 'link' ? { source: 'link', url: values.get('url').trim() }
+        : value === 'favorites' ? { source: 'favorites' } : { source: 'saved', sourceId: value.slice(6) };
+      await this.edit({ operation: 'import', ...details });
+      return;
+    }
     if (form.dataset.form === 'create' || form.dataset.form === 'rename') {
       const operation = form.dataset.form;
       const name = values.get('name');
       await this.edit({ operation, name, ...(event.submitter?.value === 'recent' ? { source: 'recent' } : {}) });
-      if (operation === 'create' && !this.dialog.querySelector('.form-error').textContent) form.reset();
+      if (operation === 'create' && !this.dialog.querySelector('.form-error').textContent) {
+        form.reset();
+        this.showForm(null);
+      }
       return;
     }
     const query = values.get('query')?.trim();
@@ -280,6 +338,12 @@ export class RoomPlaylistsPanel {
     if (button?.dataset.roomList === 'close') { await dismissDialog(this.dialog); return; }
     const operation = button?.dataset.roomList;
     if (!operation || button.disabled || !this.client) return;
+    if (operation === 'import' || operation === 'create') {
+      const form = this.dialog.querySelector(`[data-form="${operation}"]`);
+      this.showForm(form.hidden ? operation : null);
+      if (!form.hidden) form.querySelector('select, input')?.focus();
+      return;
+    }
     if (operation === 'retry') { this.select(this.selected); return; }
     if (operation === 'confirm-delete' || operation === 'cancel-delete') {
       this.confirmDelete = operation === 'confirm-delete';

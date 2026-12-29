@@ -33,7 +33,7 @@ import { createHomeRecommendations, readSimilarTracks } from './home-recommendat
 import { chooseRoomSuggestions, roomKnowsRecording, roomNeedsSuggestions, roomSuggestionSources } from './room-suggestions.js';
 import { duoSpace, duoSelection, renameDuo } from './duo-space.js';
 import { fixedRecapRoom, prepareRecapEntry, readRoomRecaps, recapPlayback, recapTrack } from './room-recaps.js';
-import { editRoomPlaylist, playlistSummary, roomPlaylist, roomPlaylists, verifyPlaylistVersion } from './room-playlists.js';
+import { prepareRoomPlaylist, editRoomPlaylist, playlistSummary, roomPlaylist, roomPlaylists, verifyPlaylistVersion } from './room-playlists.js';
 import { createHomeCharts } from './home-charts.js';
 import { createHomeDaily, QQ_DAILY_KEY_URL, validQQDailyKey } from './home-daily.js';
 import { createRoomReadiness } from './room-readiness.js';
@@ -1554,7 +1554,7 @@ function needsTrackLookup(data, kind) {
 const hasRoomDuration = track => Number.isFinite(track?.duration) && track.duration > 0 && track.duration <= 86400;
 
 async function mutateRoom(db, username, online, data, now, searchedTrack, readiness, withTrackVip, {
-  bridge, sidHash, device, gaplessGrant, verifiedReplacement, verifiedKugou, kugouConnected, catalogSelection, suggestedTrack, libraryTrack,
+  bridge, sidHash, device, gaplessGrant, verifiedReplacement, verifiedKugou, kugouConnected, catalogSelection, suggestedTrack, libraryTrack, roomImport,
   random = Math.random, recordXenoVotes = false, space = { kind: 'legacy', id: ROOM_ID, key: db },
 } = {}) {
   const solo = space.kind === 'solo';
@@ -1650,7 +1650,9 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
       if (!roomNeedsSuggestions(state)) bad('room-suggestions-stale', '房间已有新的点歌。', 409);
     }
     if (data.action === 'room-playlist-edit') {
-      const { playlist, changed } = editRoomPlaylist(state, data, track && { ...withTrackVip(track), requestedBy: username }, bad);
+      const credit = item => ({ ...withTrackVip(item), requestedBy: username });
+      const imported = roomImport && { name: roomImport.name, tracks: roomImport.tracks.map(credit) };
+      const { playlist, changed } = editRoomPlaylist(state, data, track && credit(track), bad, imported);
       editedPlaylist = playlist;
       if (!changed) return {
         room: snapshot(row, online, now, transitionStatus(space, state, online, readiness), space.id),
@@ -1867,7 +1869,7 @@ async function mutateRoom(db, username, online, data, now, searchedTrack, readin
       if (bridge) return { track: xenoTrack(track) };
       const transition = transitionStatus(space, state, online, readiness);
       return { room: snapshot({ revision: row.revision + 1, state }, online, now, transition, space.id),
-        skipped, ...(gaplessFrom != null && { gaplessFrom }), ...(editedPlaylist !== undefined ? { playlist: editedPlaylist } : {}) };
+        skipped, ...(roomImport && { importTotal: roomImport.total }), ...(gaplessFrom != null && { gaplessFrom }), ...(editedPlaylist !== undefined ? { playlist: editedPlaylist } : {}) };
     }
   }
   bad('room-busy', '房间正在更新，请稍后再试。', 409);
@@ -3507,6 +3509,38 @@ export function createHandler({ recognitionFetch, readQQBadges = qqTrackBadges, 
           verifiedVideo = { track, cookie, spaceId: space.id };
           return track;
         }, space.id);
+        // Read the provider before entering the shared writer. Only server-owned
+        // metadata crosses into the room, never the link or private playlist ID.
+        let roomImport;
+        if (data.action === 'room-playlist-edit' && data.operation === 'import') {
+          const room = await resolveSpace(time, session, { touchPresence: false, passivePresence: true });
+          if (room.kind !== 'room') bad('room-required', '请先加入一起听房间。', 409);
+          let source;
+          if (data.source === 'link') {
+            if (typeof data.url !== 'string' || !data.url.trim() || data.url.length > 3000) bad('invalid-playlist', '请粘贴公开歌单链接。');
+            source = await readPlaylist(data.url.trim(), { signal: request.signal });
+          } else if (data.source === 'favorites') {
+            source = { name: '我喜欢的音乐', tracks: (await library(env.DB, username)).favorites };
+          } else if (data.source === 'saved' && typeof data.sourceId === 'string' && data.sourceId && data.sourceId.length <= 100) {
+            const row = await env.DB.prepare('SELECT id, platform, data_json, updated_at, refresh_on_open FROM user_playlists WHERE id = ? AND username = ?')
+              .bind(data.sourceId, username).first();
+            if (!row) bad('playlist-not-found', '找不到这个歌单。', 404);
+            source = savedPlaylist(row);
+          } else bad('invalid-playlist-source', '请选择自己的歌单或粘贴公开歌单链接。');
+          let shared;
+          const prepared = await prepareRoomPlaylist(source, {
+            normalize: normalizeTrack, bad,
+            available: async track => {
+              if (!hasRoomDuration(track)) return false;
+              if (!catalogSource(track.platform) || await env.CATALOG_LIBRARY?.has(track)) return true;
+              if (!kugouCandidate(track, { account: true })) return false;
+              if (!track.kugouRestricted || kgConnected(env, session)) return true;
+              shared ??= await canRequestKugou(env, room, session);
+              return shared;
+            },
+          });
+          roomImport = { ...prepared, spaceId: room.id };
+        }
         if (data.action === 'replace-source') {
           const space = await resolveSpace(time, session, { touchPresence: false, passivePresence: true });
           if (space.kind !== 'solo') bad('invalid-song-version', '一起听的歌曲来源由房间共同选择。', 409);
@@ -3576,6 +3610,10 @@ export function createHandler({ recognitionFetch, readQQBadges = qqTrackBadges, 
           if (soloDecoderEnd && request.signal.aborted) bad('request-cancelled', '请求已取消。', 499);
           const currentSession = await authenticate(request, env, currentTime, { touchPresence });
           const space = await resolveSpace(currentTime, currentSession);
+          if (roomImport && (request.signal.aborted || space.id !== roomImport.spaceId ||
+              currentSession.sidHash !== session.sidHash || currentSession.username !== username)) {
+            bad('room-import-stale', '房间或账号已切换，请重新导入。', 409);
+          }
           if (verifiedKugou && (request.signal.aborted || currentSession.sidHash !== session.sidHash ||
               currentSession.username !== username || space.id !== kugouSpace || kgAuth !== kgCookie(env, currentSession))) {
             bad('song-version-stale', '播放位置或登录状态已变更，请重新选择。', 409);
@@ -3680,7 +3718,7 @@ export function createHandler({ recognitionFetch, readQQBadges = qqTrackBadges, 
                   && item.sidHash === currentSession.sidHash && item.space.id === space.id && item.expiresAt > currentTime + 3000);
             }
             result = await mutateRoom(env.DB, currentSession.username, online, data, currentTime, selectedTrack, readinessByRoom, withTrackVip, {
-              space, random, sidHash: currentSession.sidHash, device, verifiedReplacement, verifiedKugou, kugouConnected, catalogSelection, suggestedTrack, libraryTrack, gaplessGrant,
+              space, random, sidHash: currentSession.sidHash, device, verifiedReplacement, verifiedKugou, kugouConnected, catalogSelection, suggestedTrack, libraryTrack, roomImport, gaplessGrant,
               recordXenoVotes: space.kind !== 'solo' && xenoBridgeConfigured(env) && space.id === xenoBridgeRoomId(env),
             });
           }

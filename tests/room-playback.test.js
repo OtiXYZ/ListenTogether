@@ -169,6 +169,53 @@ test('a weak network badge is ephemeral, scoped to current room sessions and cle
   assert.equal(guestBadge(expired), undefined);
 });
 
+test('room imports copy only the caller’s saved list, without interrupting playback or sharing library identifiers', async t => {
+  const f = await fixture(t, { availableTracks: [tracks[1], { ...tracks[2], duration: 0 }, tracks[3]] });
+  const host = await f.login();
+  const guest = await f.login('乙');
+  const source = (await f.request('/api/playlists/import', host, { url: 'https://music.163.com/playlist?id=123' })).data.playlist;
+  const path = await f.create(host);
+  await f.request('/api/spaces', guest, { action: 'join', code: 'Pool-room' });
+  const action = { action: 'room-playlist-edit', operation: 'import', source: 'saved', sourceId: source.id, tracks: [tracks[4]] };
+  assert.equal((await f.request(path, guest, action)).status, 404);
+  await f.mutate(path, host, { action: 'enqueue', trackId: tracks[1].id });
+  const before = await f.mutate(path, host, { action: 'play' });
+  const { status, data } = await f.request(path, host, action);
+  assert.equal(status, 200, JSON.stringify(data));
+  assert.equal(data.importTotal, 3);
+  assert.equal(data.room.playbackVersion, before.playbackVersion);
+  assert.equal(data.room.current.id, before.current.id);
+  assert.deepEqual(data.room.queue, before.queue);
+  assert.equal(data.playlist.name, source.name);
+  assert.deepEqual(ids(data.playlist.tracks), [tracks[1].id, tracks[3].id]);
+  const shared = await f.request('/api/room-playlists' + path.slice(path.indexOf('?')) + '&id=' + data.playlist.id, guest);
+  assert.deepEqual(shared.data.playlist, data.playlist);
+  assert.ok(!JSON.stringify(shared.data).includes(source.id));
+  assert.equal((await f.request(path, host, { ...action, source: 'favorites' })).status, 422);
+  assert.equal((await f.request(path, host)).data.room.roomPlaylists.length, 1);
+});
+
+test('public room import caps a separate ordered copy at 100 and starts for both listeners only on request', async t => {
+  const f = await fixture(t);
+  const host = await f.login();
+  const guest = await f.login('乙');
+  const path = await f.create(host);
+  await f.request('/api/spaces', guest, { action: 'join', code: 'Pool-room' });
+  const action = { action: 'room-playlist-edit', operation: 'import', source: 'link', url: 'https://music.163.com/playlist?id=123' };
+  const { status, data } = await f.request(path, guest, action);
+  assert.equal(status, 200, JSON.stringify(data));
+  assert.equal(data.room.current, null);
+  assert.equal(data.importTotal, 103);
+  assert.deepEqual(ids(data.playlist.tracks), ids(tracks.slice(0, 100)));
+  assert.equal((await f.request('/api/playlists', guest)).data.playlists.length, 0);
+  const started = await f.mutate(path, host, { action: 'room-playlist-start', ...intent(data.room),
+    playlistId: data.playlist.id, playlistVersion: data.playlist.version });
+  const other = (await f.request(path, guest)).data.room;
+  assert.equal(other.current.id, tracks[0].id);
+  assert.equal(other.playbackVersion, started.playbackVersion);
+  assert.deepEqual(ids(other.queue), ids(tracks.slice(1, 100)));
+});
+
 test('room playlists persist, await a manual start and keep the same timeline for a listener arriving ten minutes later', async t => {
   const songs = tracks.slice(0, 3).map(track => ({ ...track, duration: 1200 }));
   const f = await fixture(t, { availableTracks: songs });

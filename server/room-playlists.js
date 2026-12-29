@@ -25,14 +25,29 @@ function validatedName(value, bad) {
   return name;
 }
 
-export function editRoomPlaylist(state, data, track, bad) {
+export async function prepareRoomPlaylist(source, { normalize, available, bad }) {
+  const seen = new Set();
+  const tracks = [];
+  for (const row of source.tracks || []) {
+    const track = normalize(row);
+    if (!track || seen.has(track.id) || !await available(track)) continue;
+    seen.add(track.id);
+    tracks.push(track);
+    if (tracks.length === MAX_TRACKS) break;
+  }
+  if (!tracks.length) bad('empty-room-import', '歌单里没有可加入房间的歌曲，请检查歌曲时长和音源权限。', 422);
+  const name = [...String(source.name || '导入的歌单').replace(/[\u0000-\u001f\u007f]/gu, ' ').trim()].slice(0, 40).join('');
+  return { name: name || '导入的歌单', tracks, total: Math.max(source.tracks.length, Number(source.total) || 0) };
+}
+
+export function editRoomPlaylist(state, data, track, bad, imported) {
   const lists = roomPlaylists(state);
-  if (data.operation === 'create') {
+  if (data.operation === 'create' || imported) {
     if (lists.length >= MAX_LISTS) bad('room-playlist-limit', `房间最多可保存 ${MAX_LISTS} 份歌单。`, 409);
-    if (data.source !== undefined && data.source !== 'recent') bad('invalid-playlist-source', '无法从此来源建立歌单。');
-    const tracks = data.source === 'recent' ? (state.recent || []).filter(item => item.id !== state.current?.id).slice(0, 15).reverse() : [];
-    if (data.source === 'recent' && !tracks.length) bad('room-history-empty', '房间还没有近期播过的歌曲。', 409);
-    const playlist = { id: crypto.randomUUID(), name: validatedName(data.name, bad), version: 1, tracks };
+    if (!imported && data.source !== undefined && data.source !== 'recent') bad('invalid-playlist-source', '无法从此来源建立歌单。');
+    const tracks = imported ? imported.tracks : data.source === 'recent' ? (state.recent || []).filter(item => item.id !== state.current?.id).slice(0, 15).reverse() : [];
+    if (!imported && data.source === 'recent' && !tracks.length) bad('room-history-empty', '房间还没有近期播过的歌曲。', 409);
+    const playlist = { id: crypto.randomUUID(), name: validatedName(imported?.name ?? data.name, bad), version: 1, tracks };
     state.savedRoomPlaylists = [playlist, ...lists];
     return { playlist, changed: true };
   }

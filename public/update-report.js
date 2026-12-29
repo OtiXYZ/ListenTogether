@@ -2,7 +2,7 @@ import { dismissDialog, openSlidingDialog } from './dialog-slide.js';
 import { setTheme } from './theme.js';
 
 // Web releases can change without changing the installed Android version.
-const edition = '2.2.1';
+const edition = '2.2.2';
 const shown = new Set();
 
 export function showUpdateReport(state, icon, { review = false } = {}) {
@@ -18,18 +18,12 @@ export function showUpdateReport(state, icon, { review = false } = {}) {
   report.className = 'update-report';
   report.setAttribute('aria-labelledby', 'update-title');
   const items = [
-    ['music', '从一首歌，听到整张专辑', '点播放页里的专辑名，就能看到整张专辑的曲目。独听时可以从第一首开始放，一起听时可以挑一首点给朋友。'],
-    ['search', '记得歌手，忘了歌名？', '在「全平台 → 综合」选「歌手」，搜名字就能在同一页看到多个平台收录的热门歌曲和专辑。想找某张唱片，就选「专辑」。'],
-    ['list', '点进专辑，回来接着看', '歌手、专辑和个人主页都能全屏浏览。从专辑返回时，列表会停在刚才的位置。'],
-    ['users', '看看朋友点了哪些歌', '点房间成员的头像，就能看到对方在这个房间点的歌。在「我的」点自己的头像，可以看最近播放、喜欢的歌和歌单。'],
-    ['sparkles', '动画跟随屏幕刷新率', '优化了播放器展开、收起和歌词滚动。想固定在 60 帧，可以到「我的 → 设置 → 外观 → 动画性能」切换。'],
-    ['import', '把整个文件夹拖进本地音乐', '在电脑上打开「我的音乐 → 本地音乐」，拖入音频或整个文件夹。同一文件夹里的同名 LRC、TXT 歌词会自动配对。'],
-    ['volume', 'Mac 顶栏歌词', '切到其他应用，菜单栏也会显示当前歌词。长句跟着进度滚动，悬停可看整句，点一下回到播放器。在「我的 → 设置 → 外观」可调整歌词长度。'],
-    ['play', '桌面悬浮歌词，移开鼠标只留文字', '鼠标移入时，圆角框会标出拖动范围，右上角会出现关闭按钮。右键可以置顶、锁定位置、切换译文和逐字高亮。'],
+    ['import', '把歌单带进房间', '在「一起听 → 房间歌单」点「导入歌单」，选自己的歌单、喜欢的歌，或粘贴网易云、QQ 音乐、酷狗的公开歌单链接。'],
+    ['users', '大家一起选歌', '导入后，房间成员可以调整顺序、移除或补充歌曲。点「开始一起听」从第一首开播。每份房间歌单最多 100 首。'],
   ];
   const recommendTheme = document.documentElement.dataset.theme !== 'resonance';
   report.innerHTML = `<header>
-    <div class="update-date"><span class="tiny-wave" aria-hidden="true"><i></i><i></i><i></i></span>${edition} 更新报告 · <strong>Phanes</strong> Update</div>
+    <div class="update-date"><span class="tiny-wave" aria-hidden="true"><i></i><i></i><i></i></span>${edition} 更新报告 · <strong>一起听</strong></div>
     <h2 id="update-title" tabindex="-1" autofocus>同频，更新啦！</h2>
     <button type="button" class="icon-button" aria-label="关闭更新报告">${icon('close')}</button>
   </header>
