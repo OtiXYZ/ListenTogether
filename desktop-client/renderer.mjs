@@ -22,6 +22,7 @@ export function stageRenderer(directory) {
   }
   execFileSync('git', ['apply', '--no-index', '--directory=' + target.split(sep).join('/'),
     join(client, 'renderer.patch')], { cwd: root });
+  cpSync(join(client, 'lyrics-overlay.js'), join(directory, 'lyrics-overlay.js'));
 }
 
 export async function bundleRenderer(directory) {

@@ -42,7 +42,8 @@ import { appearanceChange, fonts, initializeTheme, setFont, setTheme, themes } f
 import { homeMusicSections, roomSharingNotice } from './listening-home.js';
 import { RecentListening } from './recent-listening.js';
 import { applyHomeCoverContrast, applyHomeFeaturePalette, refreshHomeCoverContrast } from './home-cover-contrast.js';
-import { MusicPagePanel, kugouTypes, kugouDiscoveryRows } from './music-page-ui.js';
+import { MusicPagePanel, catalogTypes, kugouTypes, kugouDiscoveryRows } from './music-page-ui.js';
+import { canBrowseCatalog } from './music-detail.js';
 import { SoloRadio } from './solo-radio.js';
 import { DuoSpace } from './duo-space.js';
 import { ListeningReportsPanel } from './listening-reports.js';
@@ -158,7 +159,10 @@ const lyricsPage=new LyricsPage({
   onPrevious:()=>previousSoloTrack().catch(report),
   onQueue:()=>mobileShell?.openQueue({ modal: true }),
   onLocalRoomPause:()=>toggleLocalRoomPause().catch(report),
-  onMusicPage:view=>{ if (state?.current) musicPage.open(store, { view, trackId: state.current.id }); },
+  onMusicPage: (view, catalogId) => {
+    const track = state?.current;
+    if (track) musicPage.open(store, catalogId ? { view, platform:track.platform, catalogId } : { view, trackId:track.id });
+  },
   onDesktopLyrics:androidShell || iosShell || !desktopLyricsLabel ? undefined : () => desktopLyrics.open(),
   onABLoop:()=>abControls.open(),
   onSleepTimer:openSleepTimer,
@@ -200,7 +204,11 @@ const roomRecapsPanel = new RoomRecapsPanel({ escape: esc, closeIcon: icon('clos
 const roomPlaylistsPanel = new RoomPlaylistsPanel({ escape: esc,
   renderClose: () => `<button class="icon-button" data-room-list="close" aria-label="关闭">${icon('close')}</button>`,
 });
-const musicPage = new MusicPagePanel({ escape: esc, playPage: (pageId, id) => playSoloTrack(id, null, pageId),
+const musicPage = new MusicPagePanel({ escape: esc, getTrack: trackById,
+  playLibrary: (view, id) => playSoloTrack(id, view),
+  openPlaylist: id => mobileShell?.openMusicCollection('playlist', id),
+  openReports: () => listeningReportsPanel.open(store),
+  playPage: (pageId, id) => playSoloTrack(id, null, pageId),
   onCatalogVersions: track => openSongVersions(track, { fromPage: true }),
   renderClose: () => `<button class="icon-button" data-music-page="close" aria-label="关闭">${icon('close')}</button>`,
 });
@@ -736,15 +744,16 @@ async function startSession(){
   unsubscribe=store.subscribe(render);render(state);
   showPendingRoomInvite();
   const newcomer = consumeWelcomeGuide(state.user.username);
-  showUpdateReport(state, icon, { newcomer });
-  if (newcomer) {
-    // Let new listeners respond to a shared room link before choosing a music provider.
-    const welcome = () => {
-      if (store === client && !usageExiting && !document.querySelector('dialog[open]')) showWelcomeGuide(platformAuth);
-    };
-    if (inviteDialog?.open) inviteDialog.addEventListener('close', welcome, { once: true });
-    else welcome();
-  }
+  const showRelease = () => {
+    if (store === client && !usageExiting) showUpdateReport(state, icon);
+  };
+  const showIntro = () => {
+    if (store !== client || usageExiting || document.querySelector('dialog[open]')) return;
+    if (newcomer) showWelcomeGuide(platformAuth, { onFinish: showRelease });
+    else showRelease();
+  };
+  if (inviteDialog?.open) inviteDialog.addEventListener('close', showIntro, { once: true });
+  else showIntro();
   void loadRecommendations(client);
   void client.watchPlaylistImports();
   if (androidShell) {
@@ -1378,6 +1387,8 @@ function mountMobileShell() {
   mobileShell=new MobileShell({
     getPlaybackTime:()=>audio?.currentTime,
     getTrack:trackById,
+    onUserPage: userId => musicPage.open(store, { view:'user', userId }),
+    onMusicPage: (view, trackId) => musicPage.open(store, { view, trackId }),
     getCatalog:()=>CATALOG,
     readQQBadges:(ids,signal)=>store.readQQBadges(ids,signal),
     getMembers:()=>MEMBERS,
@@ -1889,10 +1900,13 @@ function localSearchTracks(session){
   return [...new Map(own.map(track=>[track.id,track])).values()];
 }
 function searchScopeName(session){return session.playlistId&&!session.addToPlaylist?`歌单《${session.playlistName}》`:'我的音乐';}
-function kugouSearchType(session) {
-  return session.scope === 'global' && session.platform === 'kugou' && state.kugouDiscovery && !session.addToPlaylist
-    ? session.kugouType || 'song' : null;
+function searchResultType(session) {
+  if (session.scope !== 'global' || session.addToPlaylist) return null;
+  const type = session.resultType || 'song';
+  if (session.platform === 'kugou') return state.kugouDiscovery ? type : null;
+  return Object.hasOwn(catalogTypes, type) ? type : 'song';
 }
+
 function renderSearchControls(){
   const session=searchSession;if(!session||!activeSearch(session))return;
   for(const button of document.querySelectorAll('.search-scope-tabs [data-action="search-scope"]')){const active=button.dataset.scope===session.scope;button.setAttribute('aria-selected',String(active));button.tabIndex=active?0:-1;button.classList.toggle('active',active);}
@@ -1902,14 +1916,20 @@ function renderSearchControls(){
   if (bilibili) return;
   for(const button of document.querySelectorAll('[data-action="search-platform"]')){const active=button.dataset.platform===session.platform;button.setAttribute('aria-pressed',String(active));button.classList.toggle('active',active);}
   const global=session.scope==='global';
-  $('#song-recognition-open').hidden=!global;
   $('#search-platforms').hidden=!global;
   const searchInPlaylist=session.playlistId&&!session.addToPlaylist;
   const catalog = catalogSource(session.platform);
-  const type = kugouSearchType(session);
-  $('#kugou-types').hidden = !type;
+  const type = searchResultType(session);
+  const kugou = session.platform === 'kugou';
+  const detail = type === 'artist' || type === 'album';
+  $('#search-kinds').hidden = !type;
+  if (!session.roomSheet && !session.addToPlaylist) {
+    $('#search-title').textContent = type && type !== 'song' ? '搜索' + kugouTypes[type] : '搜索歌曲';
+  }
+  $('#song-recognition-open').hidden = !global || (type && type !== 'song');
   $('#song-search-form').hidden = type === 'charts';
-  for (const button of document.querySelectorAll('#kugou-types button')) {
+  for (const button of document.querySelectorAll('#search-kinds button')) {
+    button.hidden = !kugou && !Object.hasOwn(catalogTypes, button.dataset.kind);
     const selected = button.dataset.kind === type;
     button.setAttribute('aria-pressed', String(selected));
     button.classList.toggle('active', selected);
@@ -1917,11 +1937,14 @@ function renderSearchControls(){
   const field = $('#song-search');
   const allowKugou = state.kugouDiscovery && global && ['all', 'kugou'].includes(session.platform) && (!type || type === 'song');
   field.maxLength = allowKugou ? 1000 : 80;
-  field.placeholder = type && type !== 'song' ? `搜索酷狗${kugouTypes[type]}…`
+  const searchLabel = type ? '搜索' + (kugou ? '酷狗' : '') + kugouTypes[type] : '';
+  field.placeholder = type && type !== 'song' ? searchLabel + '…'
     : allowKugou ? '搜索歌曲或粘贴酷狗单曲链接…'
     : global ? '搜索歌名、歌手或专辑…' : searchInPlaylist ? '搜索这张歌单里的歌曲…' : '搜索我的歌单、收藏和最近播放…';
-  field.setAttribute('aria-label', type ? `搜索酷狗${kugouTypes[type]}` : global ? '全平台搜索歌曲' : searchInPlaylist ? '搜索当前歌单' : '搜索我的音乐');
-  $('#search-scope-description').textContent = global && catalog
+  field.setAttribute('aria-label', searchLabel || (global ? '全平台搜索歌曲' : searchInPlaylist ? '搜索当前歌单' : '搜索我的音乐'));
+  $('#search-scope-description').textContent = detail
+    ? session.platform === 'all' ? `搜索网易云、QQ 音乐${state.kugouDiscovery ? '和酷狗' : ''}的${kugouTypes[type]}。` : `查看${platformName(session.platform)}的${kugouTypes[type]}资料和曲目。`
+    : global && catalog
     ? type && type !== 'song' ? type === 'playlist' ? '可将公开歌单导入「我的音乐」。' : `查看酷狗${kugouTypes[type]}和收录歌曲。`
       : session.platform === 'kugou' ? '选择「酷狗点播」可直接播放，完整播放权限以酷狗返回为准。'
       : `${catalog.name}提供曲目信息，站内音频来自授权曲库。`
@@ -1958,21 +1981,25 @@ function renderSearchResults(){
   const playlistTrackIds=session.addToPlaylist ? state.playlists.find(playlist=>playlist.id===session.playlistId)?.tracks.map(t=>t.id) : undefined;
   const alreadyAdded=new Set(playlistTrackIds);
   const recognized = session.scope === 'global' && session.query === session.recognized;
-  const signature=JSON.stringify([recognized && state.liked,session.scope,session.query,session.platform,session.kugouType,session.phase,session.error,session.platforms,results,playlistTrackIds,session.playlistFeedback,session.queueError,state.currentId,state.queue,state.roomPlayback,state.connected,state.playbackScope,state.sourceSharing?.kugou?.active,localTotal]);
+  const signature=JSON.stringify([recognized && state.liked,session.scope,session.query,session.platform,session.resultType,session.phase,session.error,session.platforms,results,playlistTrackIds,session.playlistFeedback,session.queueError,state.currentId,state.queue,state.roomPlayback,state.connected,state.playbackScope,state.sourceSharing?.kugou?.active,localTotal]);
   if(signature===session.renderKey)return;session.renderKey=signature;
   const focusedResult=document.activeElement?.closest('#search-results button');
   const global=session.scope==='global',loading=global&&['waiting','loading'].includes(session.phase);
   const resultList = $('#search-results');
-  const type = kugouSearchType(session);
-  if (type && session.phase !== 'invalid-link' && (type !== 'song' || (!session.query.trim() && session.phase !== 'idle'))) {
+  const type = searchResultType(session);
+  if (type && session.phase !== 'invalid-link' && (type !== 'song' || (session.platform === 'kugou' && !session.query.trim() && session.phase !== 'idle'))) {
     const kind = type === 'song' ? 'hot' : type;
     const name = kind === 'hot' ? '热搜' : kugouTypes[kind];
+    const source = session.platform === 'all' ? '综合' : platformName(session.platform);
+    const failures = session.platforms.filter(p => p.state === 'error').map(p => platformName(p.platform));
+    const retry = session.error || (failures.length && !results.length);
+    session.versions = new Map();
     const empty = session.phase === 'idle' ? `输入${name}名称开始搜索。`
-      : loading ? `正在读取酷狗${name}…` : `暂时没有找到匹配的${name}。`;
-    $('#search-results-label').textContent = `酷狗${name}${results.length ? ' · ' + results.length : ''}`;
-    $('#search-feedback').textContent = session.error;
+      : loading ? `正在搜索${name}…` : `暂时没有找到匹配的${name}。`;
+    $('#search-results-label').textContent = `${source} · ${name}${results.length ? ' · ' + results.length : ''}`;
+    $('#search-feedback').textContent = session.error || (failures.length ? failures.join('、') + '暂时无法搜索。' : '');
     resultList.setAttribute('aria-busy', String(loading));
-    resultList.innerHTML = session.error ? '<button class="button outline" data-action="search-retry">重新加载</button>'
+    resultList.innerHTML = retry ? '<button class="button outline" data-action="search-retry">重新加载</button>'
       : results.length ? kugouDiscoveryRows(kind, results, esc) : `<div class="empty-state">${empty}</div>`;
     session.renderedRows = null;
     return;
@@ -2023,7 +2050,11 @@ function renderSearchResults(){
     const catalog = catalogSource(t.platform);
     const catalogLabel = catalog ? ` · ${catalogTrackLabel(t, session.addToPlaylist ? null : state) || catalog.name}` : '';
     const lookup = solo && soloKugouLookup(t, state);
-    const summary = `<img class="queue-cover" data-artwork-track="${esc(t.id)}" src="${safeImage(t.cover || neteaseArtworkPath(t.id))}" alt="" width="40" height="40" loading="lazy" referrerpolicy="no-referrer"/><span class="queue-track-info"><strong><span class="song-name">${esc(t.title)}</span>${badge(t.platform)}${trackVipBadge(global ? t : trackById(t.id) || t)}</strong><small>${esc(t.artist)} · ${formatTime(t.duration)}${catalog && !t.catalogOnly ? catalogLabel : ''}</small>${t.album?`<span class="search-result-album">${esc(t.album)}</span>`:''}${lookup ? '' : sources}</span>`;
+    const browse = !lookup && canBrowseCatalog(t, state);
+    const detailLink = (view, text) => browse && text
+      ? `<button type="button" class="mp-search-link" data-action="search-music-page" data-view="${view}" data-id="${esc(t.id)}" aria-haspopup="dialog">${esc(text)}</button>`
+      : esc(text);
+    const summary = `<img class="queue-cover" data-artwork-track="${esc(t.id)}" src="${safeImage(t.cover || neteaseArtworkPath(t.id))}" alt="" width="40" height="40" loading="lazy" referrerpolicy="no-referrer"/><span class="queue-track-info"><strong><span class="song-name">${esc(t.title)}</span>${badge(t.platform)}${trackVipBadge(global ? t : trackById(t.id) || t)}</strong><small>${detailLink('artist',t.artist)} · ${formatTime(t.duration)}${catalog && !t.catalogOnly ? catalogLabel : ''}</small>${t.album?`<span class="search-result-album">${detailLink('album',t.album)}</span>`:''}${lookup ? '' : sources}</span>`;
     const info = lookup
       ? `<button type="button" class="queue-track catalog-find" data-action="search-versions" data-id="${esc(t.id)}" aria-haspopup="dialog" aria-label="查找${esc(t.title)}的同版本" ${state.connected?'':'disabled'}>${summary}<span class="button outline">找同版</span></button>`
       : `<div class="queue-track">${summary}</div>`;
@@ -2053,9 +2084,9 @@ function queueSongSearch(immediate=false){
   $('#kugou-hints').replaceChildren();
   if(session.scope==='local'){session.phase='ready';renderSearchResults();return;}
   const query=session.query.trim();
-  const type = kugouSearchType(session);
-  const discovery = type === 'song' ? (!query && 'hot') : type;
-  const hash = state.kugouDiscovery && ['all', 'kugou'].includes(session.platform) && kugouLinkHash(query);
+  const type = searchResultType(session);
+  const discovery = session.platform === 'kugou' && (type === 'song' ? (!query && 'hot') : type);
+  const hash = (!type || type === 'song') && state.kugouDiscovery && ['all', 'kugou'].includes(session.platform) && kugouLinkHash(query);
   if (!query && !['hot', 'charts'].includes(discovery)) {session.phase='idle';renderSearchResults();return;}
   if (state.kugouDiscovery && discovery !== 'charts' && /https?:\/\/(?:[\w-]+\.)?kugou\.com\//i.test(query) && (!hash || discovery)) {
     session.phase = 'error';
@@ -2077,17 +2108,19 @@ function queueSongSearch(immediate=false){
         session.phase = 'ready';
         return;
       }
-      if (type === 'song' && !hash && !/https?:\/\//i.test(query)) {
+      if (type === 'song' && session.platform === 'kugou' && !hash && !/https?:\/\//i.test(query)) {
         void session.store.kugouDiscovery({ type: 'suggest', q: query }, { signal }).then(({ items }) => {
           if (!activeSearch(session) || version !== session.version) return;
           $('#kugou-hints').innerHTML = kugouDiscoveryRows('suggest', items.filter(item => item.title !== query), esc);
         }).catch(() => {}); // Suggestions never block the song results.
       }
       const result=await session.store.searchTracks(query,{
-        platform:session.platform, signal:session.controller.signal,
+        platform:session.platform, kind:type || 'song', signal,
       });
       if(!activeSearch(session)||version!==session.version)return;
-      session.results=Array.isArray(result.tracks)?result.tracks:[];session.platforms=Array.isArray(result.platforms)?result.platforms:[];session.phase='ready';
+      session.results = type && type !== 'song' ? result.items : result.tracks;
+      session.platforms = result.platforms;
+      session.phase = 'ready';
     }catch(error){
       if(!activeSearch(session)||version!==session.version)return;
       if(error?.status===401){report(error);return;}
@@ -2151,8 +2184,8 @@ function openSearch(context){
           <button type="button" data-action="search-platform" data-platform="qq">QQ 音乐</button>
           <button type="button" data-action="search-platform" data-platform="kugou">酷狗</button>
         </div>
-        <div id="kugou-types" class="search-platforms" role="group" aria-label="酷狗搜索分类" hidden>
-          ${Object.entries(kugouTypes).map(([kind, label]) => `<button type="button" data-action="kugou-type" data-kind="${kind}">${label}</button>`).join('')}
+        <div id="search-kinds" class="search-platforms" role="group" aria-label="搜索分类" hidden>
+          ${Object.entries(kugouTypes).map(([kind, label]) => `<button type="button" data-action="search-kind" data-kind="${kind}">${label}</button>`).join('')}
         </div>
         <div id="kugou-hints"></div>
         <div id="search-results-label" class="search-label"></div>
@@ -2179,6 +2212,7 @@ function openSearch(context){
     session.stopRecognition = openRecognition(identify, query => {
       if (!activeSearch(session) || state.scopeVersion !== session.recognitionScope) return;
       session.platform = 'all';
+      session.resultType = 'song';
       session.recognized = query;
       $('#song-search').value = query;
       renderSearchControls();
@@ -2679,6 +2713,7 @@ if (androidShell) {
       event.preventDefault();
       if (dialog === lyricsPage.dialog) lyricsPage.dismiss();
       else if (dialog.id === 'playback-settings-screen') playbackSettingsScreen.back();
+      else if (dialog === musicPage.dialog) musicPage.back();
       else if (!backDialogCard(dialog)) void dismissDialog(dialog);
     } else if (mobileShell?.goBack()) event.preventDefault();
     else if (justSelected && store && state?.user && !usageExiting) {
@@ -2764,38 +2799,47 @@ document.addEventListener('click',async event=>{
   if(action==='search-platform'){
     if(searchSession&&['kugou','all','netease','qq'].includes(button.dataset.platform)&&searchSession.platform!==button.dataset.platform){
       searchSession.platform=button.dataset.platform;
-      searchSession.kugouType='song';
+      if (!Object.hasOwn(catalogTypes, searchSession.resultType)) searchSession.resultType = 'song';
       renderSearchControls();
       queueSongSearch(true);
     }
     return;
   }
-  if (action === 'kugou-type' && searchSession && kugouSearchType(searchSession)) {
+  if (action === 'search-kind' && searchSession && searchResultType(searchSession)) {
     const type = button.dataset.kind;
-    if (!Object.hasOwn(kugouTypes, type) || type === kugouSearchType(searchSession)) return;
-    searchSession.kugouType = type;
+    const types = searchSession.platform === 'kugou' ? kugouTypes : catalogTypes;
+    if (!Object.hasOwn(types, type) || type === searchResultType(searchSession)) return;
+    searchSession.resultType = type;
     renderSearchControls();
     queueSongSearch(true);
     return;
   }
-  if (action === 'kugou-keyword' && searchSession && kugouSearchType(searchSession) === 'song') {
+  if (action === 'kugou-keyword' && searchSession && searchResultType(searchSession) === 'song') {
     $('#song-search').value = button.dataset.keyword;
     queueSongSearch(true);
     return;
   }
-  if (action === 'kugou-open' && searchSession && kugouSearchType(searchSession)) {
-    const type = kugouSearchType(searchSession);
-    const item = searchSession.results.find(result => result.id === button.dataset.id);
+  if (action === 'kugou-open' && searchSession && activeSearch(searchSession) && searchResultType(searchSession)) {
+    const type = searchResultType(searchSession);
+    const platform = button.dataset.platform;
+    const item = searchSession.results.find(result => result.id === button.dataset.id
+      && (result.platform || 'kugou') === platform);
     if (!item || type === 'song') return;
     if (type === 'playlist') {
       openImport();
       $('#playlist-url').value = 'kugou:' + item.id;
     } else {
-      musicPage.open(store, { view: type === 'charts' ? 'chart' : type, platform: 'kugou', catalogId: item.id });
+      musicPage.open(store, { view: type === 'charts' ? 'chart' : type, platform, catalogId: item.id });
     }
     return;
   }
   if(action==='search-retry'){queueSongSearch(true);return;}
+  if (action === 'search-music-page') {
+    if (!searchSession || !activeSearch(searchSession)) return;
+    const { view, id } = button.dataset;
+    if (['artist','album'].includes(view)) musicPage.open(store, { view, trackId:id });
+    return;
+  }
   if(action==='search-versions'){
     if (!searchSession || !activeSearch(searchSession)) return;
     const results = searchSession.scope === 'local' ? localSearchTracks(searchSession) : searchSession.results;

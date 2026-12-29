@@ -241,3 +241,27 @@ test('session result metadata is capped and invalid provider rows cannot introdu
   const filtered = await invalid.request('/api/search?q=歌&platform=netease', { cookie: own });
   assert.deepEqual(filtered.data.tracks, []);
 });
+
+test('artist and album results stay separate from the track admission cache', async t => {
+  const f = fixture(t, async (_q, options) => ({
+    items: [
+      { id:'71', platform:'netease', title:'甲', subtitle:'年份', cover:'', token:'private' },
+      { id:'../../id', platform:'netease', title:'错误资料' },
+      { id:'123', platform:'kugou', title:'未启用的平台' },
+    ],
+    platforms:[{platform:'netease',state:'ok',total:1}],
+  }));
+  const cookie = await f.login();
+  for (const extra of ['kind=user', 'kind=artist&kind=album', 'kind=album&platform=bilibili', 'kind=artist&platform=kugou']) {
+    assert.equal((await f.request('/api/search?q=abc&' + extra, { cookie })).status,400);
+  }
+  assert.equal(f.calls.length,0);
+  for (const kind of ['artist','album']) {
+    const {status,data}=await f.request('/api/search?q=abc&kind=' + kind, { cookie });
+    assert.equal(status,200);
+    assert.deepEqual(data.items,[{ id:'71',platform:'netease',title:'甲',subtitle:'年份',cover:'', ...(kind === 'artist' && { platforms:['netease'] }) }]);
+    assert.equal(data.kind,kind);
+    assert.equal(data.tracks,undefined);
+  }
+  assert.equal((await f.add(cookie, 'netease:71')).status, 403);
+});

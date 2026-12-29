@@ -1,6 +1,6 @@
 import { currentLyricIndex, parseLrc } from './lyrics-page.js';
 import { audioBlob, fingerprint, openLocalStore, readSource } from './local-music-store.js';
-import { pickLocal, inputSources, importLocal } from './local-music-import.js';
+import { pickLocal, inputSources, dropSources, importLocal } from './local-music-import.js';
 import { cleanText, cover } from './local-music-tags.js';
 import { artistName, completeLocalInfo, findLocalMatches, localQuery, missingInfo } from './local-music-match.js';
 import { formatTime } from './room-client.js';
@@ -198,10 +198,10 @@ export function createLocalMusic({ client, dock, openDialog, dialogHeader, inter
       <label class="lm-auto"><input type="checkbox" name="matchInfo">
         <span>导入或刷新时自动补全歌曲信息<small>用歌名和已知歌手联网搜索，匹配明确时补上歌手、专辑、发行年份、曲序和封面。</small></span>
       </label>
-      <p>支持 MP3、FLAC、WAV、M4A、OGG、Opus 和 AAC，单个文件最大 256 MiB。可同时选择同名 LRC 或 TXT 歌词。</p>
+      <p>支持 MP3、FLAC、WAV、M4A、OGG、Opus 和 AAC，单个文件最大 256 MiB。可将音频和同名 LRC 或 TXT 歌词一起拖到这里。</p>
       <details class="lm-note"><summary>文件权限与存储</summary>
         <p>请只导入有权使用的音频。按账号保存在本机浏览器，清除站点数据后需要重新导入。移除歌曲会保留原文件。</p>
-        <p>授权导入保存文件引用，权限过期后可在歌曲菜单重新授权。普通选择保存副本，原件变化后需重新导入。</p>
+        <p>授权导入保存文件引用，权限过期后可在歌曲菜单重新授权。拖放和普通选择会保存副本，原件变化后需重新导入。</p>
         ${window.showOpenFilePicker ? '<button class="button outline" data-lm="copy">普通选择文件</button>' : ''}
         ${window.showDirectoryPicker ? '<button class="button outline" data-lm="copy-folder">普通选择文件夹</button>' : ''}
       </details>
@@ -293,6 +293,7 @@ export function createLocalMusic({ client, dock, openDialog, dialogHeader, inter
     if (state.user?.username !== username) { destroy(); return; }
     if (!canUseLocalMusic(state)) {
       continuation = null;
+      hideDropCue();
       job?.abort();
       dialog?.close();
     }
@@ -368,6 +369,43 @@ export function createLocalMusic({ client, dock, openDialog, dialogHeader, inter
     stop();
     report('无法解码，请检查文件或重新授权。');
   };
+  const dropCue = document.createElement('div');
+  dropCue.className = 'lm-drop-cue';
+  dropCue.innerHTML = icon('import') + '<strong>松开即可导入本地音乐</strong><small>支持音频文件、文件夹和同名歌词</small>';
+  const hideDropCue = () => dropCue.remove();
+  const dragOptions = { signal:lifetime.signal };
+  function fileDrag(event) {
+    if (!event.dataTransfer?.types.includes('Files')) return;
+    const modal = document.querySelector('dialog[open]');
+    const importing = modal && modal === dialog && modal.querySelector('.lm-tools');
+    if (modal ? !importing : !document.querySelector('.mobile-shell .ms-page [data-lm-library]')) {
+      hideDropCue();
+      return;
+    }
+    event.preventDefault();
+    if (!canUseLocalMusic(client.getState()) || job || !store) {
+      event.dataTransfer.dropEffect = 'none';
+      hideDropCue();
+      if (event.type === 'drop') notify(job ? '请等当前操作完成。' : '本地音乐库暂不可用。');
+      return;
+    }
+    if (event.type !== 'drop') {
+      event.dataTransfer.dropEffect = 'copy';
+      if (!dropCue.isConnected) (modal || document.body).append(dropCue);
+      return;
+    }
+    hideDropCue();
+    if (!importing) importDialog();
+    void ingest(dropSources(event.dataTransfer));
+  }
+  for (const type of ['dragenter','dragover','drop']) document.addEventListener(type, fileDrag, dragOptions);
+  document.addEventListener('dragleave', event => {
+    if (!event.relatedTarget) hideDropCue();
+  }, dragOptions);
+  document.addEventListener('dragend', hideDropCue, dragOptions);
+  window.addEventListener('blur', hideDropCue, dragOptions);
+  lifetime.signal.addEventListener('abort', hideDropCue, {once:true});
+
   inputs.files.onchange = inputs.folder.onchange = event => {
     const items = inputSources(event.target.files);
     event.target.value = '';

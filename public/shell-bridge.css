@@ -96,7 +96,7 @@ body.session-active.compact-music-ui #toast {
   line-height: 1.7;
   z-index: 120;
 }
-body.session-active.compact-music-ui dialog:not(.lyrics-page):not(.lp-more-dialog):not(.ms-sheet):not(.usage-consent-dialog):not(.ms-profile-dialog):not(.playback-settings-screen) {
+body.session-active.compact-music-ui dialog:not(.mp-detail):not(.lyrics-page):not(.lp-more-dialog):not(.ms-sheet):not(.usage-consent-dialog):not(.ms-profile-dialog):not(.playback-settings-screen) {
   width: 100%;
   max-width: 600px;
   max-height: calc(100dvh - var(--tp-safe-top, env(safe-area-inset-top, 0px)) - 24px);
@@ -132,7 +132,12 @@ dialog.dialog-card-covered::backdrop { visibility: hidden; }
 }
 /* The destination's normal size cap would clip the larger end of the resize. */
 dialog[open].dialog-card-switching {
-  position: fixed;
+  position: fixed !important;
+  inset: var(--card-top) auto auto var(--card-left) !important;
+  width: var(--card-width) !important;
+  height: var(--card-height) !important;
+  margin: 0 !important;
+  min-height: 0 !important;
   overflow: clip !important;
   min-width: 0;
   max-width: none !important;
@@ -146,6 +151,7 @@ dialog[data-dialog-slide] {
   transition: transform var(--dialog-slide-duration) var(--dialog-slide-easing);
 }
 dialog[data-dialog-slide="right"] { transform: translateX(100%); }
+dialog[open][data-dialog-slide="right"] { will-change: transform; }
 dialog[data-dialog-slide="bottom"] { transform: translateY(calc(100% + 24px)); }
 dialog[data-dialog-slide="up"] { transform: translateY(18px); }
 dialog[data-dialog-slide].dialog-slide-visible { transform: translate(0, 0); }
@@ -176,10 +182,17 @@ dialog[data-dialog-slide].dialog-slide-visible::backdrop {
   -webkit-backdrop-filter: blur(8px);
   backdrop-filter: blur(8px);
 }
+/* A full-width page covers the previous one. Player cards already have a
+   softened background. Keep the fade without filtering another full viewport. */
+html body dialog[open][data-dialog-slide="right"].ms-profile-dialog::backdrop,
+html.lyrics-open body dialog[open][data-dialog-slide]::backdrop {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
 @media (prefers-reduced-motion: reduce) {
   dialog[data-dialog-slide] { --dialog-slide-duration: 0ms; }
 }
-body.session-active.compact-music-ui dialog:not(.lyrics-page):not(.ms-sheet) .dialog-header {
+body.session-active.compact-music-ui dialog:not(.mp-detail):not(.lyrics-page):not(.ms-sheet) .dialog-header {
   position: sticky;
   top: 0;
   z-index: 2;

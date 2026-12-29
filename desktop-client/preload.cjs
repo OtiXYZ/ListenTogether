@@ -48,12 +48,15 @@ if (process.isMainFrame && location.pathname.endsWith('/music.html')) {
         ready: () => ipcRenderer.send('tp:hover-ready'),
         onChange: listener => {
           if (typeof listener !== 'function') return;
-          ipcRenderer.on('tp:menu-lyrics-state', (_event, value) => listener(value === true));
+          ipcRenderer.on('tp:menu-lyrics-state', (_event, value, length) => listener(value === true, length));
           ipcRenderer.send('tp:menu-lyrics-setting');
         },
         enable: value => ipcRenderer.send('tp:menu-lyrics-setting', value === true),
-        display: text => {
-          if (typeof text === 'string') ipcRenderer.send('tp:menu-lyrics',text.slice(0,1024));
+        setLength: value => {
+          if (Number.isInteger(value)) ipcRenderer.send('tp:menu-lyrics-setting', value);
+        },
+        display: (text, offset) => {
+          if (typeof text === 'string') ipcRenderer.send('tp:menu-lyrics',text.slice(0,1024), Number.isInteger(offset) ? offset : 0);
         },
       },
     } : {}),
@@ -61,6 +64,8 @@ if (process.isMainFrame && location.pathname.endsWith('/music.html')) {
       if (typeof callback === 'function') receive = callback;
     },
     lyrics: ({ locked, pass, pinned }) => ipcRenderer.invoke('tp:lyrics', { locked, pass, pinned }),
+    lyricsMenu: ({ locked, pass, pinned, bilingual, highlight }) =>
+      ipcRenderer.invoke('tp:lyrics-menu', { locked, pass, pinned, bilingual, highlight }),
     widget: compact => ipcRenderer.send('tp:widget', compact === true),
     returnToPlayer: () => ipcRenderer.send('tp:focus'),
   });

@@ -100,6 +100,7 @@ dialog.listening-reports {
 .lr-settings > div { flex-wrap: wrap; justify-content: flex-start; gap: 10px; }
 .lr-settings strong, .listening-reports summary { color: var(--theme-ink); }
 .listening-reports summary { cursor: pointer; }
+.lr-export > p { margin-block-start: 12px; }
 .lr-export img { display: block; width: min(100%, 330px); border-radius: 16px; margin-bottom: 14px; }
 .lr-export a { margin-right: 14px; text-decoration: none; }
 .lr-message:not(:empty) { padding-block: 12px; }

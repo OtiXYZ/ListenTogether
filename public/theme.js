@@ -1,3 +1,11 @@
+import { applyAnimationRate } from './animation-performance.js';
+
+const animationKey = 'tongpin-animation-rate';
+
+export function setAnimationRate(value) {
+  writeStorage(animationKey, applyAnimationRate(value));
+}
+
 const paletteKey = 'tongpin-theme';
 const fontKey = 'tongpin-font';
 const appearanceKey = 'tongpin-interface';
@@ -74,6 +82,7 @@ function applyPreferences(value) {
 export function initializeTheme() {
   if (initialized) return;
   initialized = true;
+  applyAnimationRate(readStorage(animationKey));
   applyFont(readStorage(fontKey));
   applyTheme(readStorage(paletteKey));
   const saved = readPreferences();
@@ -85,6 +94,7 @@ export function initializeTheme() {
   window.addEventListener('storage', event => {
     try { if (event.storageArea !== window.localStorage) return; }
     catch { return; }
+    if (event.key === animationKey || event.key === null) applyAnimationRate(readStorage(animationKey));
     if (event.key === paletteKey || event.key === null) applyTheme(readStorage(paletteKey));
     if (event.key === fontKey || event.key === null) applyFont(readStorage(fontKey));
     if (event.key === appearanceKey || event.key === null) applyPreferences(readPreferences());

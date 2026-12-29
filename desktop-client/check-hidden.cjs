@@ -84,6 +84,56 @@ async function verify() {
   view.reload();
   await done;
   await until(()=>evaluate('!!window.desktopQA?.().store?.getState()?.user'),'Offline login');
+  await until(()=>evaluate("!!document.querySelector('.ms-rail-brand .brand-mark')?.offsetHeight"),'Desktop rail');
+  if (process.platform === 'darwin') {
+    const logoTop = await evaluate("document.querySelector('.ms-rail-brand .brand-mark').getBoundingClientRect().top");
+    assert.ok(logoTop >= 52, 'Leave space below the Mac window buttons');
+  }
+  await evaluate("document.querySelector('.update-report[open] footer button')?.click()");
+  await until(()=>evaluate("!document.querySelector('dialog[open]')"),'Player ready');
+  await evaluate("document.querySelector('.ms-tabs [data-ms-tab=me]').click()");
+  await until(()=>evaluate("!!document.querySelector('.ms-profile-options [data-ms-action=contact]')?.offsetHeight"),'Profile options');
+  assert.equal(await evaluate("!!document.querySelector('[data-ms-action=app-downloads]')"),false);
+  if (process.env.TP_TEST_OUTPUT) {
+    await wait(400);
+    await capture(main,'desktop-profile');
+  }
+  await evaluate("document.querySelector('.ms-profile-options [data-ms-action=personal-settings]').click()");
+  await until(()=>evaluate("!!document.querySelector('.ms-profile-dialog[open] #ms-show-volume-slider')"),'Personal settings');
+  const setMenuLength = value => evaluate(`(()=>{
+      const range=document.querySelector('#ms-menu-length');
+      range.value=${value};
+      for (const type of ['input','change']) range.dispatchEvent(new Event(type,{bubbles:true}));
+    })()`);
+  const menuSwitch = "document.querySelector('#ms-menu-lyrics')";
+  if (process.platform === 'darwin') {
+    const item = require('electron').Menu.getApplicationMenu().getMenuItemById('menu-lyrics');
+    await until(()=>evaluate(menuSwitch+'?.checked === true'),'Mac settings switch');
+    const slider = "document.querySelector('#ms-menu-length')";
+    assert.equal(await evaluate(slider+'.valueAsNumber'),24);
+    await setMenuLength(12);
+    await until(()=>evaluate('desktopQA().lyrics.menuLength.value === 12'),'Menu length received');
+    assert.equal(await evaluate(slider+".getAttribute('aria-valuetext')"),'12 字');
+    if (process.env.TP_TEST_OUTPUT) {
+      await wait(400);
+      await capture(main,'mac-settings');
+    }
+    await evaluate(menuSwitch+'.click()');
+    await until(()=>!item.checked && evaluate('desktopQA().lyrics.menuEnabled === false'),'Disable from personal settings');
+    assert.equal(await evaluate(slider+'.parentElement.hidden'),true);
+    item.click();
+    assert.equal(item.checked,true);
+    await until(()=>evaluate(menuSwitch+'.checked'),'Sync from native menu');
+    assert.equal(await evaluate(slider+'.parentElement.hidden'),false);
+    assert.equal(await evaluate(slider+'.valueAsNumber'),12);
+    console.log('PASS Mac menu lyrics switch and native menu sync');
+  } else {
+    assert.equal(await evaluate('!!'+menuSwitch),false);
+    assert.equal(await evaluate("!!document.querySelector('#ms-menu-length')"),false);
+  }
+  await evaluate("document.querySelector('.ms-profile-dialog').close()");
+  await evaluate("document.querySelector('.ms-tabs [data-ms-tab=home]').click()");
+  console.log('PASS desktop rail and profile without app downloads');
   await evaluate(`(async()=>{
     const {store}=desktopQA();
     const {tracks}=await store.searchTracks('fixture',{platform:'bilibili'});
@@ -146,8 +196,6 @@ async function verify() {
     const toggle = require('electron').Menu.getApplicationMenu().getMenuItemById('menu-lyrics');
     assert.ok(toggle?.checked);
     await until(()=>statusItem && !statusItem.isDestroyed() && statusItem.getTitle().includes('连续播放验证'),'macOS menu line');
-    const bounds=statusItem.getBounds();
-    assert.ok(bounds.width>10 && bounds.height>0);
     const first=statusItem;
     await evaluate("desktopQA().store.seek(9).then(()=>true)");
     await until(()=>statusItem.getTitle()==='示例字幕 · Take 02','macOS actual seek');
@@ -164,10 +212,45 @@ async function verify() {
     }
     await evaluate("desktopQA().store.seek(1).then(()=>true)");
     await until(()=>statusItem.getTitle()==='连续播放验证','Menu returns to first line');
+    const original = await evaluate('desktopQA().lyrics.data');
+    await evaluate(`(()=>{
+      const {lyrics} = desktopQA();
+      const row = '甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未';
+      const timed = {lrc:'[00:00]'+row+'\\n[00:24]换行',wordLyrics:{
+        format:'yrc',text:'[0,24000](0,3000,0)'+row.slice(0,3)+'(3000,13000,0)'+row.slice(3,16)+'(16000,8000,0)'+row.slice(16),
+      }};
+      lyrics.page.cache.set(lyrics.trackId,timed);
+      lyrics.update();
+    })()`);
+    await until(()=>statusItem.getTitle()==='甲乙丙丁戊己庚辛壬癸子…','Initial lyric window');
+    await evaluate("desktopQA().store.seek(18).then(()=>true)");
+    await until(()=>statusItem.getTitle().endsWith('午未'),'Follow through the last word');
+    await evaluate("document.querySelector('.ms-tabs [data-ms-tab=me]').click()");
+    await until(()=>evaluate("!!document.querySelector('.ms-profile-options [data-ms-action=personal-settings]')?.offsetHeight"),'Profile while playing');
+    await evaluate("document.querySelector('.ms-profile-options [data-ms-action=personal-settings]').click()");
+    await until(()=>evaluate("!!document.querySelector('.ms-profile-dialog[open] #ms-menu-length')"),'Length during playback');
+    await setMenuLength(24);
+    await until(()=>statusItem.getTitle()==='甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未','Expand the same line during playback');
+    await setMenuLength(12);
+    await until(()=>statusItem.getTitle().startsWith('…') && statusItem.getTitle().endsWith('午未'),'Shrink without losing position');
+    await evaluate("document.querySelector('.ms-profile-dialog').close()");
+    await evaluate("document.querySelector('.ms-tabs [data-ms-tab=home]').click()");
+    await evaluate("desktopQA().store.seek(1).then(()=>true)");
+    await until(()=>statusItem.getTitle()==='甲乙丙丁戊己庚辛壬癸子…','Seek back within the line');
+    assert.equal(statusItem,first);
+    await evaluate(`(()=>{const {lyrics}=desktopQA();lyrics.page.cache.set(lyrics.trackId,${JSON.stringify(original)});lyrics.update();})()`);
+    await until(()=>statusItem.getTitle()==='连续播放验证','Restore cached fixture');
+    console.log('PASS native tray follows words, reveals line end and rewinds in place');
+    // AppKit can finish laying out a new title after getTitle() changes.
+    // Keep the simulated cursor on the live item until it enters the panel.
     const {screen} = require('electron');
     const cursor = screen.getCursorScreenPoint;
-    let point = {x:bounds.x+4,y:bounds.y+4};
-    screen.getCursorScreenPoint = ()=>point;
+    let point;
+    screen.getCursorScreenPoint = () => {
+      if (point) return point;
+      const {x,y,width,height}=statusItem.getBounds();
+      return {x:x+width/2, y:y+height/2};
+    };
     const card = ()=>BrowserWindow.getAllWindows().find(w=>w.getBounds().width===364);
     const ready = ()=>evaluate('!!desktopQA().widget.hover?.host');
     statusItem.emit('mouse-enter');
@@ -179,6 +262,8 @@ async function verify() {
     await until(()=>card() && ready(),'Hover controls ready');
     const panel = card();
     const frame = panel.getBounds();
+    const bounds=statusItem.getBounds();
+    assert.ok(bounds.width>10 && bounds.height>0);
     assert.ok(frame.y >= bounds.y+bounds.height);
     statusItem.emit('mouse-leave');
     point = {x:frame.x+90,y:frame.y+78};
@@ -214,7 +299,7 @@ async function verify() {
     await capture(panel,'menu-follow');
     point={x:frame.x+8,y:frame.y+frame.height+36};
     await until(()=>panel.isDestroyed(),'Dismiss after leaving both');
-    point={x:bounds.x+4,y:bounds.y+4};
+    point=undefined;
     statusItem.emit('mouse-enter');
     await until(()=>card() && ready(),'Reopen menu');
     await until(()=>evaluate('!!desktopQA().widget.hover?.buttons?.play'),'Controls restored');
@@ -247,17 +332,67 @@ async function verify() {
   await wait(420);
   await capture(widget,'widget-expanded');
   await capture(overlay,'floating-lyrics');
+  const inspectOverlay = code => overlay.webContents.executeJavaScript(code);
+  const opacity = () => inspectOverlay(`[getComputedStyle(document.body,'::before').opacity,
+    getComputedStyle(document.querySelector('button')).opacity]`);
+  const { Menu } = require('electron');
+  const popup = Menu.prototype.popup;
+  const mouse = (type, x, y, extra = {}) =>
+    overlay.webContents.debugger.sendCommand('Input.dispatchMouseEvent', {type,x,y,...extra});
+  overlay.webContents.debugger.attach('1.3');
+  try {
+    await mouse('mouseMoved',-10,-10);
+    await until(async()=> (await opacity()).join() === '0,0','Idle lyrics are transparent');
+    await mouse('mouseMoved',375,86);
+    await until(async()=> (await opacity()).join() === '1,1','Hover reveals bounds and close');
+    await capture(overlay,'floating-lyrics-hover');
+    const [x,y] = overlay.getPosition();
+    await mouse('mousePressed',370,85,{button:'left',buttons:1,clickCount:1});
+    await mouse('mouseMoved',350,69,{button:'left',buttons:1});
+    await mouse('mouseReleased',350,69,{button:'left',clickCount:1});
+    await until(()=>overlay.getPosition().some((pos,i)=>pos!==[x,y][i]),'Drag overlay');
+    // Inspect native menu items without presenting a system menu on the user's screen.
+    let items, selection;
+    Menu.prototype.popup = function (options) {
+      if (options.window !== overlay) return popup.call(this,options);
+      items = this.items;
+      items.find(item=>item.label===selection)?.click();
+      options.callback();
+    };
+    const choose = async label => {
+      selection = label;
+      await mouse('mousePressed',360,80,{button:'right',buttons:2,clickCount:1});
+      await mouse('mouseReleased',360,80,{button:'right',clickCount:1});
+    };
+    await choose('锁定位置');
+    await until(()=>evaluate('desktopQA().lyrics.options.locked'),'Right click locks overlay');
+    assert.equal(items.find(item=>item.label==='始终置顶').checked,true);
+    assert.ok(items.some(item=>item.label==='关闭桌面歌词'));
+    assert.equal(await evaluate('desktopQA().lyrics.dialog.querySelector("[name=locked]").checked'),true);
+    await choose('显示译文');
+    await until(()=>evaluate('!desktopQA().lyrics.options.bilingual'),'Hide translation');
+    assert.equal(items.find(item=>item.label==='锁定位置').checked,true);
+    await choose('显示译文');
+    await until(()=>evaluate('desktopQA().lyrics.options.bilingual'),'Restore translation');
+    await choose('始终置顶');
+    await until(()=>!overlay.isAlwaysOnTop(),'Unpin with context menu');
+    await choose('始终置顶');
+    await until(()=>overlay.isAlwaysOnTop(),'Pin with context menu');
+    await choose('鼠标穿透');
+    await until(()=>inspectOverlay('document.body.hasAttribute("data-pass")'),'Pass hides overlay controls');
+    await mouse('mouseMoved',-10,-10);
+    await until(async()=> (await opacity()).join() === '0,0','Hover disappears on leave');
+    console.log('PASS lyrics hover, drag, context menu and lock sync');
+  } finally {
+    Menu.prototype.popup = popup;
+    overlay.webContents.debugger.detach();
+  }
   await evaluate('desktopQA().widget.buttons.size.click()');
   await until(()=>widget.getContentBounds().width===352,'Compact size');
   await evaluate('desktopQA().widget.buttons.private.click()');
   assert.equal(await evaluate('desktopQA().widget.private'),true);
   await wait(280);
   await capture(widget,'widget-compact');
-  await evaluate(`(async()=>{
-    const {lyrics}=desktopQA();
-    lyrics.options.pass=true;lyrics.options.locked=true;lyrics.options.pinned=true;
-    lyrics.tick();
-  })()`);
   await until(()=>overlay.webContents.executeJavaScript('document.body.innerText.includes("连续播放验证")'),'Timed line');
   assert.equal(await evaluate("desktopQA().lyrics.page.playbackPresentation().following"),true);
   console.log('PASS offline PCM WAV advancing, matching timed line from player cache');
@@ -271,7 +406,7 @@ async function verify() {
   await evaluate('desktopQA().widget.buttons.close.click()');
   await until(()=>BrowserWindow.getAllWindows().length===2,'Independent widget close');
   assert.ok(!overlay.isDestroyed());
-  await evaluate('desktopQA().lyrics.stop()');
+  await inspectOverlay('document.querySelector("button").click()');
   await until(()=>BrowserWindow.getAllWindows().length===1,'Close overlay');
   if (process.platform==='darwin') {
     assert.ok(!statusItem.isDestroyed());
@@ -281,7 +416,7 @@ async function verify() {
     const menu = require('electron').Menu.getApplicationMenu().getMenuItemById('menu-lyrics');
     assert.equal(menu.checked,false);
     const persisted=JSON.parse(require('node:fs').readFileSync(require('node:path').join(app.getPath('userData'),'menu-lyrics.json')));
-    assert.deepEqual(persisted,{enabled:false});
+    assert.deepEqual(persisted,{enabled:false,length:12});
     await evaluate("desktopQA().lyrics.dialog.querySelector('[name=menuBar]').click()");
     await until(()=>statusItem && !statusItem.isDestroyed() && statusItem.getTitle()==='连续播放验证','Menu restored after enabling');
     assert.equal(menu.checked,true);

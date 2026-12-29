@@ -143,3 +143,19 @@ test('invalid queries never call upstream and invalid results cannot pollute the
   assert.deepEqual(data.tracks.map(t => t.id), ['netease:903']);
   assert.equal(CATALOG.some(t => ['qq:1', 'netease:x', 'qq:902'].includes(t.id)), false);
 });
+
+test('catalog items use a separate result shape and do not enter the playable song cache', async t => {
+  const items = [{ platform:'netease', title:'测试歌手', id:'881767' }];
+  const client = new RoomClient({ ...options, fetchImpl: async path => {
+    if (!path.includes('/api/search?')) return json(bootstrap());
+    const params = new URL(path, 'https://listen.test').searchParams;
+    assert.equal(params.get('kind'),'artist');
+    return json({ items, platforms:[{platform:'netease',state:'ok'}] });
+  } });
+  t.after(() => client.disconnect());
+  await client.connect();
+  const data = await client.searchTracks('测试歌手', { kind:'artist', platform:'netease' });
+  assert.deepEqual(data.items, items.map(item => ({ ...item, platforms:['netease'] })));
+  assert.ok(!CATALOG.some(track => track.id === 'netease:881767'));
+  await assert.rejects(client.searchTracks('测试', { kind:'account' }), { code:'INVALID_SEARCH_KIND' });
+});

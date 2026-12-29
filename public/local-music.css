@@ -1,3 +1,25 @@
+.lm-drop-cue {
+  position: fixed;
+  inset: 14px;
+  z-index: 300;
+  pointer-events: none;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 8px;
+  padding: 18px;
+  border: 2px dashed color-mix(in srgb, var(--theme-accent) 60%, transparent);
+  border-radius: 20px;
+  color: var(--theme-ink);
+  font-size: 18px;
+  text-align: center;
+  background: color-mix(in srgb, var(--theme-panel) 88%, transparent);
+  backdrop-filter: blur(10px);
+}
+.lm-drop-cue :is(.icon, .ms-icon) { width: 36px; height: 36px; color: var(--theme-accent); margin-bottom: 4px; }
+.lm-drop-cue small { font-size: 13px; color: var(--theme-muted); }
+#local-music-dialog .lm-drop-cue { position: absolute; inset: 6px; }
+
 .mobile-shell .ms-library-featured.lm-pair { display: contents; }
 .mobile-shell .lm-art {
   display: grid;

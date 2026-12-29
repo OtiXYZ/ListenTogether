@@ -2,7 +2,7 @@
 html body .lyrics-page[open] > .lp-header {
   height: 46px;
   min-height: 46px;
-  padding-inline-start: 82px;
+  padding-inline: 82px 18px;
   -webkit-app-region: drag;
 }
 html body .lyrics-page[open] .lp-header > .lp-back {

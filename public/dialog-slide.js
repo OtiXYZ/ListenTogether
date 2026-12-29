@@ -1,3 +1,5 @@
+import { motionEasing } from './animation-performance.js';
+
 const configuredDialogs = new WeakSet();
 const closingDialogs = new WeakMap();
 
@@ -171,24 +173,34 @@ export function switchDialogCard(from, to, render, reverse = false) {
   next.scrollTop = nextScroll;
   nextOffsets.forEach((top, i) => { next.children[i].scrollTop = top; });
 
-  // A single rigid track keeps the seam closed even when the two cards differ in width.
-  const easing = getComputedStyle(to).getPropertyValue('--dialog-slide-easing').trim() || 'ease-out';
+  // Lay out both pages once. Reveal the changing bounds without reflowing
+  // their text, and move one track so both edges always share a seam.
+  const easing = motionEasing(360, 'cubic-bezier(.22,.72,.24,1)');
   const timing = { duration: 360, easing, fill: 'both' };
-  const resize = to.animate([
-    { width: start.width + 'px', height: start.height + 'px' },
-    { width: end.width + 'px', height: end.height + 'px' },
-  ], timing);
-  const shift = '-' + track.firstElementChild.style.width;
-  const slide = track.animate([
-    { left: reverse ? shift : '0px' },
-    { left: reverse ? '0px' : shift },
-  ], timing);
+  const left = Math.min(start.left, end.left);
+  const top = Math.min(start.top, end.top);
+  const right = Math.max(start.right, end.right);
+  const bottom = Math.max(start.bottom, end.bottom);
+  const rect = [left, top, right - left, bottom - top];
+  const properties = ['--card-left', '--card-top', '--card-width', '--card-height'];
+  properties.forEach((name, i) => to.style.setProperty(name, rect[i] + 'px'));
+  const radius = getComputedStyle(to).borderRadius;
+  const mask = box => ({
+    clipPath: `inset(${box.top - top}px ${right - box.right}px ${bottom - box.bottom}px ${box.left - left}px round ${radius})`,
+  });
+  const resize = to.animate([mask(start), mask(end)], timing);
+  const seam = parseFloat(track.firstElementChild.style.width);
+  const position = (box, second) => ({
+    transform: `translate3d(${box.left - left - (second ? seam : 0)}px, ${box.top - top}px, 0)`,
+  });
+  const slide = track.animate([position(start, reverse), position(end, !reverse)], timing);
   const finish = () => {
     if (cardTransitions.get(to) !== finish) return;
     cardTransitions.delete(to);
     to.removeEventListener('close', finish);
     window.removeEventListener('resize', finish);
     resize.cancel();
+    for (const name of properties) to.style.removeProperty(name);
     slide.cancel();
     to.classList.remove('dialog-card-switching');
     if (!to.contains(track)) return;

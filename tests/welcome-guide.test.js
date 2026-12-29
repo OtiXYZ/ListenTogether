@@ -42,7 +42,8 @@ test('only the registered listener consumes their pending guide and closing it i
 
 test('each account opens its provider first and returns with the latest connection state', async t => {
   const { auth, accounts, guide } = fixture(t);
-  showWelcomeGuide(auth);
+  let finished = 0;
+  showWelcomeGuide(auth, { onFinish: () => finished++ });
   const opened = [];
   auth.open = ({ preferredPlatform, afterClose }) => {
     assert.equal(guide(), null);
@@ -57,6 +58,9 @@ test('each account opens its provider first and returns with the latest connecti
     assert.match(guide().querySelector(selector).textContent, /已连接/);
   }
   assert.deepEqual(opened, ['qq', 'netease', 'bilibili']);
+  assert.equal(finished, 0);
+  guide().querySelector('[data-wg-exit]').click();
+  assert.equal(finished, 1);
 });
 
 test('a new device starts on 星律 and the guide follows explicit theme choices across tabs', t => {

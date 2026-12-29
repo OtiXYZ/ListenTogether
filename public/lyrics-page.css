@@ -12,7 +12,7 @@ html.lyrics-open{overflow:hidden}
 @property --lp-color-3{syntax:"<color>";inherits:true;initial-value:#25272b}
 @property --lp-cover-motion{syntax:"<number>";inherits:false;initial-value:0}
 @property --lp-classic-beat-mix{syntax:"<number>";inherits:false;initial-value:0}
-.lyrics-page{--lp-view-duration:420ms;--lp-view-easing:cubic-bezier(.25,.75,.24,1);--lp-color-1:#494c54;--lp-color-2:#3c3f46;--lp-color-3:#25272b;--lp-white:#fff9ef;position:fixed;inset:0;width:100%;max-width:none;height:100dvh;max-height:none;margin:0;padding:0;border:0;border-radius:0;overflow:hidden;background:var(--lp-color-3);color:var(--lp-white);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;isolation:isolate;box-sizing:border-box}
+.lyrics-page{--lp-view-duration:420ms;--lp-view-easing:var(--player-view-easing,cubic-bezier(.25,.75,.24,1));--lp-color-1:#494c54;--lp-color-2:#3c3f46;--lp-color-3:#25272b;--lp-white:#fff9ef;position:fixed;inset:0;width:100%;max-width:none;height:100dvh;max-height:none;margin:0;padding:0;border:0;border-radius:0;overflow:hidden;background:var(--lp-color-3);color:var(--lp-white);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;isolation:isolate;box-sizing:border-box}
 .lyrics-page[open]{display:flex;flex-direction:column}
 
 @media (prefers-reduced-motion: no-preference) {
@@ -20,15 +20,19 @@ html.lyrics-open{overflow:hidden}
 }
 .lyrics-page::backdrop{background:var(--theme-overlay, #25272b);-webkit-backdrop-filter:none;backdrop-filter:none}
 @media (prefers-reduced-motion: no-preference) {
-  html.lyrics-entering .lyrics-page[open] { animation: lp-page-enter 340ms cubic-bezier(.22,.72,.24,1) both; }
+  html.lyrics-entering .lyrics-page[open] { animation: lp-page-enter 340ms var(--player-enter-easing, cubic-bezier(.22,.72,.24,1)) both; }
 }
 html:is(.lyrics-entering,.lyrics-leaving) .lyrics-page[open] { transition:none; }
 html:is(.lyrics-entering,.lyrics-leaving) .lyrics-page::backdrop { background:transparent; }
 html:is(.lyrics-entering,.lyrics-leaving) .lp-color-cloud { animation-play-state:paused; }
+html:is(.lyrics-entering,.lyrics-leaving) .lyrics-page[open] { will-change: transform; }
 html.lyrics-leaving .lyrics-page[open] { pointer-events:none; }
 @keyframes lp-page-enter {
   from { transform:translateY(100%); }
   to { transform:translateY(0); }
+}
+:root[data-animation-rate="60"] .lyrics-page .lp-line {
+  transition-timing-function: var(--lyric-line-easing, ease);
 }
 .lyrics-page *{box-sizing:border-box}
 .lyrics-page button,.lyrics-page input{font:inherit;-webkit-tap-highlight-color:transparent}
@@ -36,9 +40,10 @@ html.lyrics-leaving .lyrics-page[open] { pointer-events:none; }
 .lyrics-page button:disabled{cursor:default;opacity:.3}
 .lyrics-page button:focus-visible,.lyrics-page input:focus-visible,.lp-scroll:focus-visible{outline:2px solid #fff8;outline-offset:6px}
 .lyrics-page svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}
+canvas.lp-art-haze { filter: none; }
 .lp-backdrop{position:absolute;inset:0;z-index:-1;overflow:hidden;pointer-events:none;background:var(--lp-color-3)}
 .lp-art-haze{position:absolute;inset:-25%;width:150%;height:150%;object-fit:cover;filter:blur(100px) saturate(1.5);opacity:.52;transform:scale(1.15)}
-.lp-color-cloud{position:absolute;inset:-30%;background:radial-gradient(ellipse at 18% 28%,var(--lp-color-1),transparent 62%),radial-gradient(ellipse at 78% 18%,var(--lp-color-2),transparent 60%),radial-gradient(ellipse at 70% 84%,var(--lp-color-3),transparent 70%);filter:blur(65px);opacity:.85;animation:lp-drift 24s ease-in-out infinite alternate}
+.lp-color-cloud{position:absolute;inset:-30%;background:radial-gradient(ellipse at 18% 28%,var(--lp-color-1),transparent 62%),radial-gradient(ellipse at 78% 18%,var(--lp-color-2),transparent 60%),radial-gradient(ellipse at 70% 84%,var(--lp-color-3),transparent 70%);opacity:.85;animation:lp-drift 24s ease-in-out infinite alternate}
 .lp-shade{position:absolute;inset:0;background:linear-gradient(115deg,#00000029,#00000052 65%,#00000070),linear-gradient(0deg,#0000003d,transparent 50%)}
 .lp-header {
   position: relative;
@@ -261,7 +266,7 @@ html.lyrics-leaving .lyrics-page[open] { pointer-events:none; }
   .lp-controls{margin-top:18px}.lp-times{font-size:10px;margin-top:1px}.lp-transport{margin-top:12px}.lyrics-page .lp-play{width:57px;height:57px;background:none}.lp-play svg{width:39px;height:39px}.lp-transport .lp-icon svg{width:26px;height:26px}.lp-volume{margin-top:8px;width:80%}.lp-audio-note{margin-top:7px;font-size:8px;min-height:12px}
   .lp-lyric-pane{padding-top:6px}.lp-lyric-heading{display:none}.lp-lines{padding:38vh 10px 43vh 3px}.lyrics-page .lp-line{font-size:28px;line-height:1.6;padding:13px 0}.lp-scroll{mask-image:linear-gradient(transparent,#000 10%,#000 82%,transparent);-webkit-mask-image:linear-gradient(transparent,#000 10%,#000 82%,transparent)}.lp-follow{bottom:20px!important}
   .lp-empty{padding-top:0}.lyrics-page .lp-empty h2{font-size:24px}
-  .lp-art-haze{filter:blur(65px);opacity:.65}.lp-color-cloud{filter:blur(45px)}
+  .lp-art-haze{opacity:.65}img.lp-art-haze{filter:blur(65px)}
 }
 @media(max-width:760px) and (max-height:730px){.lp-header{height:58px}.lp-track{margin-top:10px}.lp-kicker{display:none}.lyrics-page .lp-title{font-size:23px}.lp-controls{margin-top:11px}.lp-volume{margin-top:3px}.lp-transport{margin-top:5px}.lp-audio-note{margin-top:3px}}
 @media(prefers-reduced-motion:reduce){.lyrics-page,.lyrics-page *,.lyrics-page *::before,.lyrics-page *::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
@@ -540,6 +545,25 @@ html.lyrics-leaving .lyrics-page[open] { pointer-events:none; }
 }
 
 .lp-motion-stage, .lp-cover-scene { display: none; }
+/* Composite the moving artwork separately from the pulsing gradients. */
+@media (prefers-reduced-motion: no-preference) {
+  .lyrics-page[open]:is([data-classic-beat="true"], [data-effects="kinetic"]) .lp-art-haze {
+    will-change: transform;
+  }
+  .lyrics-page[open]:is([data-classic-beat="true"], [data-effects="kinetic"]) .lp-color-cloud {
+    will-change: opacity;
+  }
+  .lyrics-page[open][data-effects="kinetic"] .lp-color-cloud {
+    will-change: transform, opacity;
+    backface-visibility: hidden;
+  }
+  .lyrics-page[open][data-effects="kinetic"] .lp-cover-scene {
+    will-change: transform;
+  }
+  .lyrics-page[open][data-effects="kinetic"] .lp-cover-scene span {
+    will-change: opacity;
+  }
+}
 .lyrics-page[data-effects="classic"] :is(.lp-art-haze, .lp-color-cloud) {
   --lp-classic-beat-mix: 0;
   scale: calc(1 + var(--lp-beat, 0) * var(--lp-classic-beat-mix) * .18);

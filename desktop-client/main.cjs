@@ -23,7 +23,7 @@ const hidden = !app.isPackaged && process.argv.includes('--test-hidden') && (!ro
 let player;
 let menuLyrics, hover;
 function publishMenuSetting() {
-  if (trusted() && menuLyrics) player.webContents.send('tp:menu-lyrics-state', menuLyrics.enabled);
+  if (trusted() && menuLyrics) player.webContents.send('tp:menu-lyrics-state', menuLyrics.enabled, menuLyrics.lengthSetting);
 }
 
 let positions = {};
@@ -102,7 +102,7 @@ function openPanel({url, frameName, features}) {
   return {action:'allow', overrideBrowserWindowOptions:{
     ...layout(role, lyrics || compact ? 0 : 1,positions[role]),
     parent:undefined, frame:false, useContentSize:true, show:false, skipTaskbar:true,
-    transparent:lyrics, backgroundColor: lyrics ? '#00000000' : '#243244',
+    transparent:lyrics, acceptFirstMouse:lyrics, backgroundColor: lyrics ? '#00000000' : '#243244',
     alwaysOnTop:true, resizable:false, fullscreenable:false, minimizable:false,
     maximizable:false, autoHideMenuBar:true, title:lyrics ? '同频 · 桌面歌词' : '同频 · 桌面小组件',
     webPreferences:{...preferences,backgroundThrottling:false},
@@ -142,12 +142,13 @@ function owner(event) {
 ipcMain.on('tp:hover-ready',event=>{
   if (owner(event)) hover?.ready();
 });
-ipcMain.on('tp:menu-lyrics', (event, text) => {
-  if (owner(event) && !ending && typeof text === 'string') menuLyrics?.show(text);
+ipcMain.on('tp:menu-lyrics', (event, text, offset) => {
+  if (owner(event) && !ending && typeof text === 'string') menuLyrics?.show(text, offset);
 });
 ipcMain.on('tp:menu-lyrics-setting', (event, value) => {
   if (!owner(event) || !menuLyrics) return;
   if (typeof value === 'boolean') menuLyrics.setEnabled(value);
+  else if (typeof value === 'number') menuLyrics.setLength(value);
   else publishMenuSetting();
 });
 
@@ -159,6 +160,26 @@ ipcMain.handle('tp:lyrics',(event,options)=>{
   panel.setAlwaysOnTop(state.pinned,'floating');
   panel.setIgnoreMouseEvents(state.pass);
   return true;
+});
+ipcMain.handle('tp:lyrics-menu',(event,options)=>{
+  const panel = windows.get('lyrics');
+  if (!owner(event) || !panel || panel.isDestroyed() || !overlayFlags(options) || options.pass) return;
+  return new Promise(resolve=>{
+    const choose = action => () => resolve(action);
+    const toggle = (key,label) => ({ label, type:'checkbox', checked:options[key] === true, click:choose(key) });
+    const menu = Menu.buildFromTemplate([
+      toggle('pinned','始终置顶'),
+      toggle('locked','锁定位置'),
+      {label:'鼠标穿透',click:choose('pass')},
+      {type:'separator'},
+      toggle('bilingual','显示译文'),
+      toggle('highlight','逐字高亮'),
+      {label:'桌面歌词设置…',click:choose('settings')},
+      {type:'separator'},
+      {label:'关闭桌面歌词',click:choose('close')},
+    ]);
+    menu.popup({window:panel, callback:()=>setImmediate(()=>resolve(null))});
+  });
 });
 ipcMain.on('tp:widget',(event,compact)=>{
   const widget = windows.get('widget');

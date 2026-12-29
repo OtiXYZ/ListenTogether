@@ -1,9 +1,10 @@
 --- a/app.js
 +++ b/app.js
-@@ -186,6 +186,18 @@
+@@ -186,6 +186,19 @@
  window.addEventListener('pagehide', () => desktopWidget.close());
  protectPlaybackToggle(lyricsPage.dialog.querySelector('.lp-play'), () => !lyricsPage.preview && playbackPress());
  const desktopLyrics = new DesktopLyrics(lyricsPage);
++desktopLyrics.onMenuChange = () => mobileShell?.syncMenuLyrics();
 +window.tongpinDesktop?.onCompanion(role => {
 +  if (!store || !state?.user) return notify('登录同频后即可打开桌面窗口。');
 +  if (role === 'hover-closed') {
@@ -19,7 +20,7 @@
  lyricsPage.moreDialog.querySelector('[data-lp-more="desktop"] span').textContent = desktopLyricsLabel;
  const inSharedRoom=()=>state?.playbackScope==='room';
  const duoSpace = new DuoSpace({
-@@ -573,14 +585,17 @@
+@@ -573,14 +586,17 @@
  }
 
  async function readSession() {
@@ -39,7 +40,7 @@
    try {
      const session = await readSession();
      if (usageExiting || !hasAcceptedUsage()) return;
-@@ -594,7 +609,18 @@
+@@ -594,7 +610,18 @@
    }
  }
 
@@ -58,7 +59,7 @@
    $('#app').innerHTML = `<main class="boot-screen"><section><p role="status">暂时无法连接房间，请稍后重试。</p>
      <button type="button" class="button primary">重试连接</button></section></main>`;
    $('.boot-screen button').addEventListener('click', openRoom, { once: true });
-@@ -634,7 +660,7 @@
+@@ -634,7 +661,7 @@
    mobileShell?.destroy();
    mobileShell=null;
    lyricsPage.close();
@@ -67,7 +68,7 @@
    lyricsPage.update({track:null,connected:false});
    document.body.classList.remove('session-active','responsive-listening-ui');
    unsubscribe?.();
-@@ -652,6 +678,7 @@
+@@ -652,6 +679,7 @@
    homeMusic={ feeds:{}, version:0 };
    document.querySelectorAll('dialog[open]').forEach(d=>d.close());
    if (androidShell) renderAndroidConnection();
@@ -75,7 +76,7 @@
    else $('#app').innerHTML='<div class="boot-screen">同频 · 正在连接房间…</div>';
    try {
      await oldPlatformAuth?.destroy();
-@@ -668,6 +695,7 @@
+@@ -668,6 +696,7 @@
  async function startSession(){
    if (usageExiting || !hasAcceptedUsage()) return;
    if (androidShell) $('#android-room-connection [role="status"]').textContent = '正在获取房间状态，请稍候。';
@@ -83,7 +84,7 @@
    else $('#app').innerHTML='<div class="boot-screen">同频 · 正在连接房间…</div>';
    const client = new RoomClient({ soloFirst: true, deviceId: playerDevice, syncListeningStats: true, onError: error => { if (store === client) report(error); } });
    connectingClient=client;
-@@ -729,6 +757,7 @@
+@@ -729,6 +758,7 @@
      abControls.render(loop);
    }, onError:report });
    audioStatus=audio.getStatus();
@@ -91,7 +92,7 @@
    audio.audio.id='client-audio';audio.audio.hidden=true;$('#app').append(audio.audio);
    unsubscribe=store.subscribe(render);render(state);
    showPendingRoomInvite();
-@@ -867,6 +896,25 @@
+@@ -867,6 +897,25 @@
    desktopWidget.update();
    refreshLyricsPage();
  }
@@ -117,7 +118,7 @@
 
  function refreshLyricsPage() {
    lyricsPage.update({
-@@ -896,7 +944,7 @@
+@@ -896,7 +945,7 @@
      solo:!inSharedRoom(),
      members:state.members.length,
      status:audioStatus,
@@ -126,7 +127,21 @@
    });
    desktopLyrics.update();
  }
-@@ -1574,7 +1622,8 @@
+@@ -1443,5 +1492,4 @@
+     legacyAndroidUpdate,
+     onInfo:openInfo,
+-    onAppDownloads:openAppDownloads,
+     onContact:openContact,
+     onUsage:()=>showUsageConsent({ review: true, slide: true }),
+@@ -1459,3 +1507,7 @@
+     onPlaybackPage:playbackSettingsScreen.open,
+     onDesktopWidget: androidShell || iosShell ? null : () => desktopWidget.open(),
++    onMenuLyrics: window.tongpinDesktop?.menuLyrics?.enable,
++    get menuLyricsEnabled() { return desktopLyrics.menuEnabled; },
++    get menuLyricsLength() { return desktopLyrics.menuLength; },
++    onMenuLyricsLength: window.tongpinDesktop?.menuLyrics?.setLength,
+     onDefaultVolume:value=>store.setDefaultVolume(value),
+@@ -1574,7 +1626,8 @@
      <div id="version-options"></div></div>`, { slide: 'up', from });
    const active = () => versionSession === session && store === session.client && dialog.open;
    const quality = audio?.getStatus().effectiveQuality || 'auto';
@@ -419,7 +434,7 @@
 +    const seconds = this.lyricTime(reading && (!folia || presentation.playing) ? audio.currentTime : presentation.elapsed);
      const kick = reading ? this.beat.sample(audio, stamp, !this.state.status?.weakNetwork) : 0;
      const style = this.dialog.style;
-     if (kinetic || classicBeat || folia) style.setProperty('--lp-beat', kick.toFixed(3));
+     const target = folia ? style : this.backdropStyle || style;
 @@ -1076,7 +1149,7 @@
        this.kinetic.setLines([]);
        container.innerHTML = this.lines.map((line, index) => {
@@ -456,8 +471,8 @@
 -    const line = this.$(`[data-line="${Math.max(0, this.active)}"]`);
 +    const line = this.$('.lp-lines').children[Math.max(0, this.active)];
      if (!line || !scroller.clientHeight) return;
-     const top = scroller.scrollTop + line.getBoundingClientRect().top - scroller.getBoundingClientRect().top - scroller.clientHeight * .39 + line.offsetHeight / 2;
-     scroller.scrollTo({ top, behavior: smooth && !matchMedia('(prefers-reduced-motion:reduce)').matches ? 'smooth' : 'instant' });
+     const lines = this.$('.lp-lines');
+     this.moveToLine(scroller, lines, line, smooth);
 @@ -1174,13 +1252,14 @@
 
    clearLyricSelection() {
@@ -852,7 +867,8 @@
 +}
 --- a/desktop-lyrics.js
 +++ b/desktop-lyrics.js
-@@ -1,10 +1,13 @@
+@@ -1,10 +1,14 @@
++import { mountLyricsOverlay } from './lyrics-overlay.js';
 +import { currentLyricIndex } from './lyrics-page.js';
  import { settingsSwitch } from './mobile-shell.js';
  import { appPath } from './app-path.js';
@@ -868,14 +884,19 @@
  export const desktopLyricsLabel = local ? '桌面歌词' : pipSupported ? '歌词画中画' : '';
  const endpoint = appPath('/api/desktop-lyrics');
  const defaults = { pinned: true, locked: false, pass: false, bilingual: true, highlight: true, size: 34, color: '#8de9ff' };
-@@ -43,15 +46,31 @@
+@@ -43,15 +47,36 @@
    constructor(page) {
      this.page = page;
      this.options = { ...defaults };
 +    this.onTime = () => this.tick();
 +    this.lastMenuLine = '';
-+    menuBar?.onChange(enabled => {
++    this.lastMenuOffset = 0;
++    menuBar?.onChange((enabled, length) => {
++      this.menuLength = length;
++      const changed = this.menuEnabled !== enabled;
 +      this.menuEnabled = enabled;
++      this.onMenuChange?.();
++      if (!changed) return;
 +      if (enabled) this.lastMenuLine = '';
 +      if (this.dialog) this.sync();
 +      this.update();
@@ -903,7 +924,7 @@
        && !s.scopeChanging && !s.soloNeedsTakeover;
    }
 
-@@ -70,13 +89,14 @@
+@@ -70,13 +95,14 @@
          <button class="button outline" data-do="recover">恢复鼠标并解锁</button>
          <button class="button outline" data-do="stop">关闭歌词</button>
        </div>
@@ -919,16 +940,16 @@
          ${toggle('pinned', '始终置顶')}
          ${toggle('locked', '锁定位置')}
          ${toggle('pass', '鼠标穿透')}
-@@ -87,7 +107,7 @@
+@@ -87,7 +113,7 @@
      for (const field of dialog.querySelectorAll('.ms-settings-switch input')) {
        field.name = field.id.slice('desktop-lyrics-'.length);
      }
 -    this.help = (local
-+    this.help = desktop ? '拖动歌词调整位置。开启穿透后，可在这里恢复，或从主窗口的「窗口」菜单关闭悬浮窗。' : (local
++    this.help = desktop ? '拖动歌词调整位置，右键打开菜单。开启穿透后，可在这里恢复，或从主窗口的「窗口」菜单关闭悬浮窗。' : (local
        ? '透明悬浮窗需要 macOS 本机服务启用 --desktop-lyrics。拖动窗口调整位置，穿透后从这里恢复。'
        : '透明和鼠标穿透需要 macOS 本机版，请从启用桌面歌词的本机服务打开同频。')
        + (pipSupported ? ' 画中画由浏览器置顶，背景不透明。' : ' 当前浏览器不支持文档画中画。')
-@@ -105,6 +125,7 @@
+@@ -105,6 +131,7 @@
      });
      dialog.addEventListener('input', ({ target }) => {
        const key = target.name;
@@ -936,8 +957,10 @@
        if (!Object.hasOwn(defaults, key)) return;
        this.options[key] = target.type === 'checkbox' ? target.checked : key === 'size' ? target.valueAsNumber : target.value;
        if (key === 'pass' && target.checked) this.options.locked = true;
-@@ -135,7 +156,8 @@
-       ? '拖动悬浮窗可调整位置，鼠标穿透后从这里解锁。'
+@@ -134,8 +161,9 @@
+     this.$('.desktop-lyrics-help').textContent = native
+-      ? '拖动悬浮窗可调整位置，鼠标穿透后从这里解锁。'
++      ? '拖动歌词调整位置，右键打开菜单。鼠标穿透后从这里解锁。'
        : this.session ? '画中画由浏览器置顶，背景不透明。' : this.help;
      for (const field of this.dialog.querySelectorAll('input')) {
 -      if (field.type === 'checkbox') field.checked = this.options[field.name];
@@ -946,7 +969,7 @@
        else field.value = this.options[field.name];
      }
      this.$('output').textContent = this.options.size + ' px';
-@@ -147,7 +169,35 @@
+@@ -147,7 +175,41 @@
      const session = this.session = { mode };
      this.sync('正在连接…');
      try {
@@ -957,22 +980,28 @@
 +        session.window = panel;
 +        panel.opener = null;
 +        const render = createPip(panel);
-+        const doc = panel.document;
-+        doc.body.style.cssText = 'background:transparent;text-shadow:0 2px 5px #000,0 0 3px #000;user-select:none;overflow:hidden';
-+        doc.querySelector('main').style.cssText = 'box-sizing:border-box;width:100vw;max-height:100vh;overflow:auto';
-+        const close = doc.createElement('button');
-+        close.textContent = '关闭';
-+        close.style.cssText = 'position:absolute;right:14px;top:10px;background:#162333bb;color:white;padding:6px 14px;border-radius:16px;border:0;-webkit-app-region:no-drag';
-+        close.onclick = () => { if (this.session === session) this.stop(); };
-+        doc.body.append(close);
++        const setInteraction = mountLyricsOverlay(panel, {
++          close: () => { if (this.session === session) this.stop(); },
++          menu: async () => {
++            const action = await desktop.lyricsMenu?.(this.options);
++            if (!action || this.session !== session) return;
++            if (action === 'close') return this.stop();
++            if (action === 'settings') {
++              desktop.returnToPlayer();
++              if (!this.dialog.open) this.open();
++              return;
++            }
++            // Use the settings form's input handler, including the lock/pass rules.
++            this.dialog.querySelector('input[name="' + action + '"]')?.click();
++          },
++        });
 +        panel.onpagehide = () => { if (this.session === session) this.stop(); };
 +        session.render = frame => {
 +          const { locked, pass, pinned } = frame;
 +          const flags = JSON.stringify([locked, pass, pinned]);
 +          if (flags !== session.flags) {
 +            session.flags = flags;
-+            doc.body.style.setProperty('-webkit-app-region',locked ? 'no-drag' : 'drag');
-+            close.hidden = locked;
++            setInteraction(frame);
 +            desktop.lyrics({ locked, pass, pinned }).catch(() => false).then(ok => {
 +              if (!ok && this.session === session) this.stop('桌面歌词连接已断开。');
 +            });
@@ -983,7 +1012,7 @@
          session.window = await window.documentPictureInPicture.requestWindow({ width: 640, height: 150 });
          if (this.session !== session) return session.window.close();
          session.render = createPip(session.window);
-@@ -162,25 +212,50 @@
+@@ -162,25 +224,51 @@
        this.sync();
        this.update();
        if (this.session !== session) return;
@@ -1002,7 +1031,7 @@
 -    this.session = null;
 +  // One playback clock feeds the menu and the optional floating window.
 +  syncClock() {
-+    const period = this.session ? 80 : this.menuEnabled ? 250 : 0;
++    const period = this.session || this.menuEnabled ? 80 : 0;
 +    if (this.period !== period) {
 +      clearInterval(this.timer);
 +      this.period = period;
@@ -1015,10 +1044,11 @@
 +    audio?.addEventListener('timeupdate', this.onTime);
 +  }
 +
-+  menuLine(text) {
-+    if (!menuBar || this.lastMenuLine === text) return;
++  menuLine(text, offset = 0) {
++    if (!menuBar || (this.lastMenuLine === text && this.lastMenuOffset === offset)) return;
 +    this.lastMenuLine = text;
-+    menuBar.display(text);
++    this.lastMenuOffset = offset;
++    menuBar.display(text, offset);
 +  }
 +
 +  resetClock() {
@@ -1042,7 +1072,7 @@
      if (session?.token) void send(session.token, { close: true }).catch(() => {});
      if (this.dialog) {
        this.sync(message);
-@@ -199,13 +274,18 @@
+@@ -199,13 +287,18 @@
    }
 
    update() {
@@ -1064,7 +1094,7 @@
      this.controller?.abort();
      this.trackId = track.id;
      this.data = null;
-@@ -214,7 +294,7 @@
+@@ -214,7 +307,7 @@
 
      const { signal } = this.controller = new AbortController();
      page.fetchLyrics(track.id, signal).then(data => {
@@ -1073,7 +1103,7 @@
        page.cache.set(track.id, data);
        if (page.cache.size > 30) page.cache.delete(page.cache.keys().next().value);
        this.use(data);
-@@ -233,7 +313,12 @@
+@@ -233,7 +326,12 @@
    }
 
    tick() {
@@ -1087,21 +1117,24 @@
      const page = this.page;
      const { track, localAudio } = page.state;
      if (!this.session && this.dialog?.open && this.data !== page.cache.get(track.id) && page.cache.has(track.id)) {
-@@ -244,6 +329,13 @@
+@@ -244,6 +342,16 @@
      const elapsed = cursor.following && localAudio && audio?.readyState >= 1 && !audio.seeking && !audio.error
        ? audio.currentTime : cursor.elapsed;
      const time = page.lyricTime(elapsed);
 +    if (this.menuEnabled) {
 +      const lines = this.trackId === track.id && this.timeline?.lines;
 +      const index = lines && cursor.observed ? currentLyricIndex(lines, time) : -1;
-+      // The menu needs a single plain line, not the overlay's translated and word-timed frames.
-+      this.menuLine((lines && lines[index]?.text) || track.title || '同频');
++      // Word progress is independent of the floating window's highlight toggle.
++      if (index >= 0) {
++        const line = desktopLine(this.timeline, time, track.duration, { highlight: true, menu: true });
++        this.menuLine(line.text, line.highlight);
++      } else this.menuLine(track.title || '同频');
 +    }
 +    if (!this.session && !this.dialog?.open) return;
      const line = this.trackId === track.id && this.timeline && cursor.observed
        ? desktopLine(this.timeline, time, track.duration, this.options)
        : { text: track.title || '同频', translation: '', highlight: 0 };
-@@ -257,6 +349,7 @@
+@@ -257,6 +365,7 @@
      }
      if (!session) return;
      if (key === session.last && Date.now() - session.sentAt < 1600) return;
@@ -1109,3 +1142,102 @@
      if (session.render) session.render(frame);
      else if (session.token && !session.pending) {
        session.pending = true;
+--- a/desktop-lyrics-clock.js
++++ b/desktop-lyrics-clock.js
+@@ -58,4 +58,4 @@
+ // Pass the same adjusted seconds as the main lyric renderer. Never seek audio here.
+-export function desktopLine(timeline, seconds, duration, { bilingual, highlight }) {
++export function desktopLine(timeline, seconds, duration, { bilingual, highlight, menu = false }) {
+   const { lines, message } = timeline;
+   const index = currentLyricIndex(lines, seconds);
+@@ -67,9 +67,11 @@
+   if (highlight) {
+     // Ordinary LRC has no word stamps. Estimate only within the current line.
+-    if (!line.stamps) {
++    const estimate = menu ? 'menuEstimate' : 'estimate';
++    if (!line.stamps && !line[estimate]) {
+       const end = lines[index + 1]?.time ?? (duration > line.time ? duration : line.time + 5);
+-      line.stamps = distribute(line.text, line.time, Math.min(8, end - line.time));
++      const span = end - line.time;
++      line[estimate] = distribute(line.text, line.time, menu ? span : Math.min(8, span));
+     }
+-    for (const character of line.stamps) {
++    for (const character of line.stamps || line[estimate]) {
+       if (character.time > seconds) break;
+       count += character.length;
+--- a/mobile-shell.js
++++ b/mobile-shell.js
+@@ -526,3 +526,4 @@
+       if (event.target.id === 'ms-show-volume-slider') this.callbacks.onShowVolumeSlider?.(event.target.checked);
+       if (event.target.id === 'ms-show-dock-gradient') this.callbacks.onShowDockGradient?.(event.target.checked);
++      if (event.target.id === 'ms-menu-lyrics') this.callbacks.onMenuLyrics?.(event.target.checked);
+       if (event.target.hasAttribute('data-interface-experiment')) {
+@@ -1670,5 +1671,4 @@
+           ${this.inRoom ? profileOption('settings', '房间设置', 'settings') : ''}
+           <button type="button" data-ms-action="bug-feedback" aria-labelledby="ms-feedback-label" aria-describedby="ms-feedback-hint"><span class="ms-option-icon">${icon('feedback')}</span><span id="ms-feedback-label">Bug 反馈</span><small id="ms-feedback-hint">发送播放情况</small></button>
+-          ${profileOption('app-downloads', 'App 下载', 'import')}
+           ${profileOption('contact', '联系我', 'contact')}
+           <button type="button" data-ms-action="about" aria-haspopup="dialog"><span class="ms-option-icon">${icon('info')}</span><span>关于</span>${icon('arrow')}</button>
+@@ -1684,3 +1684,9 @@
+       ${about ? this.renderAbout() : this.renderPersonalSettings()}`;
+     if (!about) bindDefaultVolumeSetting(this.profileDialog.querySelector('#ms-default-volume'), value => this.callbacks.onDefaultVolume?.(value));
++    const length = this.profileDialog.querySelector('#ms-menu-length');
++    if (length) {
++      this.syncMenuLyrics();
++      length.addEventListener('input', () => this.paintMenuLength(length));
++      length.addEventListener('change', () => this.callbacks.onMenuLyricsLength(length.valueAsNumber));
++    }
+     this.profileDialog.querySelector('h1').id = 'ms-profile-dialog-title';
+@@ -1718,2 +1724,41 @@
++  menuLyricsSettings() {
++    const { onMenuLyrics, menuLyricsEnabled, menuLyricsLength } = this.callbacks;
++    if (!onMenuLyrics) return '';
++    const toggle = settingsSwitch('ms-menu-lyrics', '顶栏歌词', menuLyricsEnabled);
++    if (!menuLyricsLength) return toggle;
++    const { min, max, value } = menuLyricsLength;
++    return `${toggle}
++      <div class="ms-default-volume" ${menuLyricsEnabled ? '' : 'hidden'}>
++        <div class="ms-default-volume-label">
++          <label for="ms-menu-length">顶栏歌词长度</label>
++          <output for="ms-menu-length" aria-hidden="true">${value} 字</output>
++        </div>
++        <input id="ms-menu-length" type="range" min="${min}" max="${max}" value="${value}" aria-describedby="ms-menu-length-hint">
++        <p id="ms-menu-length-hint">长句跟着播放进度滚动。实际显示长度取决于菜单栏空间。</p>
++      </div>`;
++  }
++
++  paintMenuLength(input) {
++    const label = input.value + ' 字';
++    input.closest('.ms-default-volume').querySelector('output').value = label;
++    input.setAttribute('aria-valuetext', label);
++    input.style.setProperty('--fill', (input.valueAsNumber - input.min) * 100 / (input.max - input.min) + '%');
++  }
++
++  syncMenuLyrics() {
++    const toggle = this.profileDialog?.querySelector('#ms-menu-lyrics');
++    if (!toggle) return;
++    const enabled = this.callbacks.menuLyricsEnabled;
++    if (toggle.checked !== enabled) {
++      toggle.checked = enabled;
++      toggle.dispatchEvent(new Event('tongpin:control-sync', { bubbles: true }));
++    }
++    const length = this.profileDialog.querySelector('#ms-menu-length');
++    if (!length) return;
++    length.parentElement.hidden = !enabled;
++    length.value = this.callbacks.menuLyricsLength.value;
++    this.paintMenuLength(length);
++  }
++
+   renderPersonalSettings() {
+     const { defaultVolume, showVolumeSlider, showDockGradient } = this.state;
+@@ -1732,3 +1777,4 @@
+             ${profileOption('playback-page', '播放页', 'wave')}
+             ${this.callbacks.onDesktopWidget ? profileOption('desktop-widget', '桌面小组件', 'music', { dialog: false }) : ''}
++            ${this.menuLyricsSettings()}
+             ${settingsSwitch('ms-show-dock-gradient', '底栏渐变背景', showDockGradient !== false)}
+@@ -2343,5 +2389,4 @@
+     if (action === 'update-report') { this.callbacks.onUpdateReport?.(); return; }
+     if (action === 'check-update') { this.callbacks.onCheckUpdate?.(); return; }
+-    if (action === 'app-downloads') { this.callbacks.onAppDownloads?.(); return; }
+     if (action === 'contact') { this.callbacks.onContact?.(); return; }
+     if (action === 'open-source') { this.callbacks.onOpenSource?.(); return; }

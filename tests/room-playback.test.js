@@ -1033,3 +1033,38 @@ test('room recommendations keep unknown availability and fill gaps using recent 
   assert.ok(ids(result).includes(tracks[3].id));
   assert.ok(ids(result).includes(tracks[2].id));
 });
+
+test('artist entry from a player seed issues one queue receipt including matched secondary sources', async t => {
+  const lead = { ...tracks[0], artist:'甲', title:'共同作品', duration:201 };
+  const duet = { ...lead, platform:'qq', id:'qq:0123456789ABCD', sourceId:'0123456789ABCD', title:'另一首' };
+  const f = await fixture(t, {
+    availableTracks:[lead],
+    searchTracks:async (query, options) => {
+      assert.equal(query, '甲');
+      assert.equal(options.kind, 'artist');
+      assert.equal(options.platform, 'qq');
+      return { items:[{platform:'qq', title:'甲', id:'000qqABC123456'}] };
+    },
+    readMusicPage:async ({ view, platform, id, seed }) => {
+      assert.equal(view, 'artist');
+      if (platform === 'netease') {
+        assert.equal(seed.id, lead.id);
+        return {title:'甲',tracks:[lead],albums:[{title:'唱片一',id:'92'}]};
+      }
+      assert.equal(id, '000qqABC123456');
+      return {title:'甲',tracks:[duet],albums:[{title:'唱片一',id:'002defghABCD01'},{title:'唱片二',id:'003defghABCD02'}]};
+    },
+  });
+  const cookie = await f.login();
+  await f.load(cookie);
+  const response = await f.request('/api/music-page?space=solo&view=artist&trackId=' + lead.id, cookie);
+  assert.equal(response.status, 200);
+  const page = response.data;
+  assert.deepEqual(page.platforms,['netease','qq']);
+  assert.deepEqual(ids(page.tracks),[lead.id,duet.id]);
+  assert.deepEqual(page.albums.map(row=>row.platform),['netease','qq']);
+  const path = '/api/room?space=solo';
+  const room = (await f.request(path, cookie)).data.room;
+  const changed = await f.mutate(path,cookie,{ action:'play-catalog',pageId:page.pageId,trackId:duet.id,...intent(room) });
+  assert.equal(changed.current.id,duet.id);
+});
