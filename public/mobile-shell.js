@@ -1,4 +1,5 @@
 import { syncAudioChoice } from './audio-choice.js';
+import { watchTabletRotation } from './tablet-motion.js';
 import { canUseLocalMusic } from './local-music.js';
 import { roomReactionEntry } from './room-reactions.js';
 import { RoomReadiness, readinessControl } from './room-readiness.js';
@@ -21,6 +22,7 @@ export const TONGPIN_VERSION = '2.2.0';
 export const ANDROID_DOWNLOAD_URL = 'https://music-direct.otisuki.xyz/music/downloads/Tongpin-Android-latest.apk';
 
 const GLYPHS = {
+  siteBell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9Zm-8 12a2.3 2.3 0 0 0 4 0"/>',
   home: '<path d="m3 10 9-7 9 7v10h-6v-6H9v6H3z"/>',
   room: '<path d="M4 11a8 8 0 0 1 16 0v6a3 3 0 0 1-3 3h-1v-8h4M4 12h4v8H7a3 3 0 0 1-3-3z"/>',
   music: '<path d="M9 18V5l12-2v13M9 9l12-2"/><ellipse cx="6" cy="18" rx="3" ry="3"/><ellipse cx="18" cy="16" rx="3" ry="3"/>',
@@ -360,11 +362,13 @@ export class MobileShell {
     this.queueRailMedia = window.matchMedia('(min-width: 980px)');
     this.onResize = () => {
       if (this.queueRailOpen && !this.wideQueue) {
+        const offset = this.queueRail.querySelector('.ms-sheet-list')?.scrollTop;
         this.setQueueRail(false, false);
-        if (this.visible) this.openQueue();
+        if (this.visible) this.openQueue({ restoreOffset: offset ?? 0 });
       } else if (this.sheet?.open && !this.sheet.hasAttribute('data-player-queue') && (!this.visible || this.wideQueue)) {
+        const offset = this.sheet.querySelector('.ms-sheet-list')?.scrollTop;
         this.sheet.close();
-        if (this.wideQueue) this.openQueue();
+        if (this.wideQueue) this.openQueue({ restoreOffset: offset ?? 0 });
       }
     };
     this.media.addEventListener('change', this.onResize);
@@ -566,9 +570,11 @@ export class MobileShell {
       }
     });
     this.root.append(this.profileDialog);
+    this.stopRotation = watchTabletRotation(this.root);
   }
 
   destroy() {
+    this.stopRotation?.();
     cancelAnimationFrame(this.miniProgressFrame);
     this.localMusic?.destroy();
     this.readiness.clear();
@@ -1399,7 +1405,8 @@ export class MobileShell {
       this.libraryMode = 'overview';
     }
     if (this.libraryMode !== 'overview') {
-      const playlist = this.libraryMode === 'playlist' && playlists.find(p => `playlist:${p.id}` === state.view);
+      const playlist = this.libraryMode === 'playlist'
+        ? playlists.find(p => `playlist:${p.id}` === state.view) : null;
       if (this.libraryMode === 'playlist' && !playlist) this.libraryMode = 'overview';
       else return this.renderCollection(playlist);
     }
@@ -1658,6 +1665,7 @@ export class MobileShell {
         </div>
         <div class="ms-profile-options">
           <button type="button" data-ms-action="listening-reports" aria-haspopup="dialog"><span class="ms-option-icon">${icon('chart')}</span><span>听歌报告</span>${icon('arrow')}</button>
+          ${profileOption('site-notices', '同频公告', 'siteBell')}
           <button type="button" data-ms-action="personal-settings" aria-haspopup="dialog"><span class="ms-option-icon">${icon('settings')}</span><span>设置</span>${icon('arrow')}</button>
           ${this.inRoom ? profileOption('settings', '房间设置', 'settings') : ''}
           <button type="button" data-ms-action="bug-feedback" aria-labelledby="ms-feedback-label" aria-describedby="ms-feedback-hint"><span class="ms-option-icon">${icon('feedback')}</span><span id="ms-feedback-label">Bug 反馈</span><small id="ms-feedback-hint">发送播放情况</small></button>
@@ -2011,9 +2019,17 @@ export class MobileShell {
     repeat.setAttribute('title', `切换为${REPEAT_LABELS[NEXT_REPEAT[mode]]}`);
   }
 
-  openQueue({ modal = false } = {}) {
+  openQueue({ modal = false, restoreOffset } = {}) {
+    // A breakpoint change moves an already open queue. Don't animate the entire
+    // page width again while Android is rotating the window.
+    const moving = restoreOffset !== undefined;
     if (this.wideQueue && !modal) {
+      if (moving) this.root.setAttribute('data-queue-reflow', '');
       this.setQueueRail(!this.queueRailOpen);
+      if (moving) {
+        this.queueRail.querySelector('.ms-sheet-list').scrollTop = restoreOffset;
+        requestAnimationFrame(() => requestAnimationFrame(() => this.root?.removeAttribute('data-queue-reflow')));
+      }
       return;
     }
     if (this.sheet.open) return;
@@ -2021,7 +2037,8 @@ export class MobileShell {
     this.roomSuggestions.update(this.state, true);
     this.renderQueue(this.sheet);
     this.readiness.paint(this.sheet);
-    openSlidingDialog(this.sheet, 'bottom');
+    openSlidingDialog(this.sheet, 'bottom', { immediate: moving });
+    if (moving) this.sheet.querySelector('.ms-sheet-list').scrollTop = restoreOffset;
     this.updateQueueToggle();
   }
 
@@ -2322,6 +2339,7 @@ export class MobileShell {
       this.root.querySelector('[data-ms-action="bug-feedback"]')?.focus();
       return;
     }
+    if (action === 'site-notices') { this.callbacks.onSiteNotices?.(); return; }
     if (action === 'update-report') { this.callbacks.onUpdateReport?.(); return; }
     if (action === 'check-update') { this.callbacks.onCheckUpdate?.(); return; }
     if (action === 'app-downloads') { this.callbacks.onAppDownloads?.(); return; }

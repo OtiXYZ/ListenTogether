@@ -204,6 +204,8 @@ export class LyricsPage {
     this.narrow = matchMedia('(max-width: 760px)');
     this.portrait = matchMedia('(orientation: portrait)');
     this.wideWeb = android ? null : desktopEffectsMedia();
+    // A landscape tablet can fit both panes even without a mouse or hover.
+    this.tabletLandscape = matchMedia('(min-width: 761px) and (min-height: 501px) and (orientation: landscape)');
     this.applyEffects(readPlaybackEffects());
     watchPlaybackEffects(effects => this.applyEffects(effects));
     const updateMotion = () => {
@@ -227,6 +229,7 @@ export class LyricsPage {
     this.narrow.addEventListener('change', updateLayout);
     this.portrait.addEventListener('change', updateLayout);
     this.wideWeb?.addEventListener('change', updateLayout);
+    this.tabletLandscape.addEventListener('change', updateLayout);
     document.addEventListener('visibilitychange', updateMotion);
     guardTransportPress(this.dialog, () => this.state);
     this.dialog.addEventListener('click', event => {
@@ -370,12 +373,15 @@ export class LyricsPage {
   syncPanes() {
     const kinetic = this.effects.style !== 'classic';
     const desktopKinetic = kinetic && this.wideWeb?.matches === true;
-    const singlePane = this.narrow.matches || (kinetic && !desktopKinetic);
+    const tabletKinetic = kinetic && !desktopKinetic && this.tabletLandscape?.matches === true;
+    const splitKinetic = desktopKinetic || tabletKinetic;
+    const singlePane = this.narrow.matches || (kinetic && !splitKinetic);
     this.dialog.toggleAttribute('data-single-pane', singlePane);
-    this.dialog.toggleAttribute('data-desktop-kinetic', desktopKinetic);
+    this.dialog.toggleAttribute('data-desktop-kinetic', splitKinetic);
+    this.dialog.toggleAttribute('data-tablet-kinetic', tabletKinetic);
     this.dialog.toggleAttribute('data-blur-controls', desktopKinetic && this.effects.blurControls === true);
     this.$('.lp-art-wrap').inert = singlePane && this.mode === 'lyrics';
-    this.$('.lp-lyric-pane').inert = (singlePane || desktopKinetic) && this.mode === 'cover';
+    this.$('.lp-lyric-pane').inert = (singlePane || splitKinetic) && this.mode === 'cover';
     this.dialog.dataset.classicBeat = String(this.effects.style === 'classic' && this.effects.classicBeat);
     const square = this.effects.portraitLayout === 'square' && this.theme === 'resonance'
       && !kinetic && this.narrow.matches && this.portrait.matches;

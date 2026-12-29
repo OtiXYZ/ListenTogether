@@ -27,6 +27,7 @@ import { DesktopLyrics, desktopLyricsLabel } from './desktop-lyrics.js';
 import { LyricsPage } from './lyrics-page.js';
 import { createPlaybackSettingsScreen } from './playback-effects.js';
 import { PlatformAuth } from './platform-auth.js';
+import { mountNotices } from './site-notices.js';
 import { showUpdateReport } from './update-report.js';
 import { queueWelcomeGuide, consumeWelcomeGuide, showWelcomeGuide } from './welcome-guide.js';
 import { hasPlaybackFailure, playbackControl, protectPlaybackToggle, roomPreparationLabel, toggleRoomPlayback } from './playback-actions.js';
@@ -94,6 +95,7 @@ const $=s=>document.querySelector(s);
 const trackById=id=>CATALOG.find(t=>t.id===id)||starterTracks.find(t=>t.id===id)||forYouTracks?.find(t=>t.id===id)||discovery.tracks.find(t=>t.id===id)||homeMusicTrack(id);
 const neteaseArtworkPath=id=>trackArtworkPath(id,path=>store?.playbackPath(path)||path);
 const homePath=location.pathname.endsWith('/music.html')?appPath('music.html'):APP_BASE;
+let siteNotices;
 let store=null,audio=null,state=null,unsubscribe=null,toastTimer;
 let repairTask = null;
 let audioStatus={state:'idle',kind:null},lastError='',lastErrorAt=0;
@@ -644,6 +646,7 @@ async function returnToLogin() {
   clearAndroidMediaState();
   clearWebMediaState();
   store?.clearLocalRoomPause();
+  siteNotices?.stop(); siteNotices=null;
   store?.disconnect();
   store=null;
   state=null;
@@ -1450,6 +1453,7 @@ function mountMobileShell() {
     onSourceSharingRender: updateSourceSharingPanel,
     onQuality:openQuality,
     onGuide:()=>showWelcomeGuide(platformAuth),
+    onSiteNotices:()=>siteNotices?.show(),
     onUpdateReport:()=>showUpdateReport(state, icon, { review: true }),
     onTheme:openThemePicker,
     onPlaybackPage:playbackSettingsScreen.open,
@@ -1514,6 +1518,10 @@ function render(nextState) {
     notify('账号或歌单已更新，已结束上一次查询。');
   }
   duoSpace.observe(state);
+  if (siteNotices?.username !== state.user.username) {
+    siteNotices?.stop();
+    siteNotices=mountNotices(state.user.username);
+  }
   if (discoveryUser!==state.user.username) resetDiscovery(state.user.username);
   sleepTimer?.update(state);
   soloRadio.update(store,state);
@@ -2579,6 +2587,7 @@ function stopForUsageExit(){
   store?.clearPlaybackFeedback();
   store?.clearLocalRoomPause();
   connectingClient?.clearPlaybackFeedback();
+  siteNotices?.stop(); siteNotices=null;
   store?.disconnect();
   listeningReportsPanel.close();
   store = null;

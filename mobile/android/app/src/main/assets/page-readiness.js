@@ -46,7 +46,8 @@
 
     function update() {
       var lyricsVisible = root.classList.contains('lyrics-open') && !root.classList.contains('lyrics-entering') && !root.classList.contains('lyrics-leaving');
-      var next = root.getAttribute('data-theme') === 'night' || lyricsVisible;
+      var theme = root.getAttribute('data-theme');
+      var next = theme === 'night' || theme === 'resonance' || lyricsVisible;
       if (next === lightIcons) return;
       lightIcons = next;
       bridge.postMessage(JSON.stringify({ type: 'TONGPIN_SYSTEM_BARS', version: 1, immersive: lightIcons }));

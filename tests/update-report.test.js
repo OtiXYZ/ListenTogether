@@ -27,10 +27,15 @@ test('report is scoped to the listener, remembers the edition and can be reviewe
   localStorage.setItem('tongpin-update-report:旧用户', '2026-12-26.2');
   const first = show('旧用户');
   assert.match(first.textContent, /2\.2\.0 更新报告/);
-  assert.match(first.textContent, /后台查询全部/);
-  assert.match(first.textContent, /智能歌单/);
-  assert.match(first.textContent, /投票再来一次/);
-  assert.match(first.textContent, /交叉淡化/);
+  for (const feature of [
+    '星律', '字体', '全屏封面', '听歌识曲', '多平台找同版', '会员状态', '后台查询全部', '修复副本',
+    '智能歌单', '本地音乐', '音源优先级', '播放详情', '单曲记忆', '无缝播放', '智能交叉淡化',
+    '十段均衡器', 'A-B 循环', '歌词时间校准', '桌面歌词', '迷你播放器', '桌面小组件',
+    '互动', '投票再来一次', '全员可播检测', '酷狗会员', '公平随机', '加权随机', '均衡随机',
+    '听歌报告', '双人专属空间', '共听日历',
+  ]) {
+    assert.ok(first.textContent.includes(feature), feature);
+  }
   assert.equal(show('旧用户', { review: true }), first);
   first.querySelector('footer button').click();
   assert.equal(show('旧用户'), null);
@@ -50,7 +55,9 @@ test('returning listeners can switch to 星律 at the top of the report without 
   const report = show('回访');
   const content = report.querySelector('section');
   assert.equal(content.firstElementChild, report.querySelector('.update-theme'));
-  assert.match(content.children[1].textContent, /系统字体、YuanSC 或小赖字体/);
+  assert.equal(content.children[1].querySelector('h3').textContent, '试试全屏封面');
+  assert.match(content.children[1].textContent, /我的 → 设置 → 播放页 → 手机竖屏布局/);
+  assert.match(content.children[2].textContent, /系统字体、YuanSC 或小赖字体/);
   assert.equal(document.documentElement.dataset.theme, 'blue');
   report.querySelector('[data-switch-theme]').click();
   assert.equal(document.documentElement.dataset.theme, 'resonance');
@@ -59,6 +66,7 @@ test('returning listeners can switch to 星律 at the top of the report without 
   assert.equal(show('回访'), null);
   const review = show('回访', { review: true });
   assert.equal(review.querySelector('[data-switch-theme]'), null);
+  assert.equal(review.querySelector('section').firstElementChild.querySelector('h3').textContent, '试试全屏封面');
   assert.match(review.textContent, /YuanSC/);
 });
 

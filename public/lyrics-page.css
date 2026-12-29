@@ -712,6 +712,13 @@ html.lyrics-leaving .lyrics-page[open] { pointer-events:none; }
   align-items: stretch;
   isolation: isolate;
 }
+/* Leave room for five touch targets and the title beside the two track actions. */
+.lyrics-page[data-tablet-kinetic] {
+  --lp-side-width: clamp(36vw, 440px, 44vw);
+}
+.lyrics-page[data-tablet-kinetic] .lp-body {
+  --lp-panel-width: min(365px, calc(var(--lp-side-width) - 8vw));
+}
 .lyrics-page[data-desktop-kinetic] .lp-left {
   grid-area: 1 / 1;
   display: grid;

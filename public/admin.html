@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex,nofollow">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'">
+<title>同频 · 控制面板</title>
+<link rel="icon" href="./assets/admin-mark.svg">
+<link rel="stylesheet" href="./admin.css">
+<script type="module" src="./admin.js"></script>
+</head>
+<body>
+<form id="gate" class="card">
+  <div class="brand"><img src="./assets/admin-mark.svg" alt="">同频 <small>控制面板</small></div>
+  <h1>管理员登录</h1>
+  <p id="operator-help">此入口仅限独立管理账号。听众登录不授予管理权限。</p>
+  <label for="operator">用户名</label>
+  <input id="operator" autocomplete="username" placeholder="输入管理员用户名" required maxlength="32">
+  <label for="key">管理密码</label>
+  <input id="key" type="password" placeholder="输入管理密码" autocomplete="current-password" required maxlength="256">
+  <div id="repeat-field" hidden>
+    <label for="repeat-key">确认管理密码</label>
+    <input id="repeat-key" type="password" autocomplete="new-password" maxlength="256" placeholder="再输入一次">
+  </div>
+  <p id="error" role="alert"></p>
+  <button class="primary">进入控制面板</button>
+</form>
+<div id="shell" hidden>
+  <aside>
+    <div class="brand"><img src="./assets/admin-mark.svg" alt="">同频 <small>控制面板</small></div>
+    <nav aria-label="控制面板">
+      <button data-tab="overview" data-icon="grid">数据概览</button>
+      <button data-tab="users" data-icon="users">用户数据</button>
+      <button data-tab="notices" data-icon="speaker">公告管理</button>
+    </nav>
+    <div class="account"><i data-icon="shield"></i><b>管理员</b><button id="exit" data-icon="exit" aria-label="退出控制面板" title="退出控制面板"></button></div>
+  </aside>
+  <main>
+    <header><div><h1>数据概览</h1><small id="sync"></small></div>
+      <div class="actions"><button id="refresh" class="outline" aria-label="刷新数据" title="刷新数据" data-icon="refresh"></button>
+      <button id="new" class="primary" data-icon="plus">发布公告</button></div>
+    </header>
+    <p id="problem" role="alert" hidden></p>
+    <section id="overview">
+      <div id="metrics"></div>
+      <div class="card plot">
+        <div class="row"><h2>用户趋势</h2>
+          <div id="range"><button value="7">近 7 天</button><button value="14">近 14 天</button><button value="30">近 30 天</button></div>
+        </div>
+        <div id="legend"><span>收听用户</span><span>新增用户</span></div>
+        <div id="chart"></div>
+      </div>
+    </section>
+    <section class="card" id="history">
+      <div class="row"><h2>近期公告</h2><button id="all" data-icon="arrow">查看全部</button></div>
+      <div id="table"></div>
+      <div id="paging"></div>
+    </section>
+    <section class="card" id="users" hidden>
+      <div class="row"><h2>注册用户</h2><form id="search"><input type="search" aria-label="搜索用户名" placeholder="搜索用户名" maxlength="32"><button class="outline">查询</button></form></div>
+      <div id="people"></div>
+      <div id="pages"></div>
+    </section>
+  </main>
+</div>
+<dialog id="editor" aria-labelledby="draftHeading">
+  <form id="draft">
+    <div class="row"><h2 id="draftHeading">发布公告</h2><button type="button" data-close data-icon="close" aria-label="关闭"></button></div>
+    <label>标题<input name="title" maxlength="48" required placeholder="输入公告标题"></label>
+    <label>正文<textarea name="content" maxlength="1000" rows="6" required placeholder="写下想告诉大家的事…"></textarea></label>
+    <div class="row"><label>公告类型<select name="category"><option>日常公告</option><option>功能更新</option><option>维护通知</option></select></label>
+      <label>展示时间<select name="days"><option value="1">24 小时</option><option value="7" selected>7 天</option><option value="30">30 天</option><option value="0">长期展示</option></select></label></div>
+    <p>发布给所有已登录用户，支持随时撤回。</p>
+    <p role="alert"></p>
+    <footer><button type="button" data-close>取消</button><button class="primary" data-icon="arrow">预览公告</button></footer>
+  </form>
+</dialog>
+<dialog id="detail" aria-labelledby="subject">
+  <div class="row"><h2 id="heading"></h2><button data-close data-icon="close" aria-label="关闭"></button></div>
+  <article><small></small><h3 id="subject"></h3><p></p></article>
+  <div id="received"></div><p role="alert"></p>
+  <footer><button id="cancel">返回编辑</button><button class="primary" id="confirm">确认发布</button></footer>
+</dialog>
+<div role="status" id="toast" hidden></div>
+</body></html>

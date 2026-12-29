@@ -5,6 +5,7 @@ import { createPlaylistRepair, repairStatus } from './playlist-repair.js';
  * Hosted accounts use device credentials. Loopback development can use test names.
  */
 import { attachReactions, carryReactions, react } from './room-reactions.js';
+import { operations, noticeFeed } from './operations.js';
 import { timingSafeEqual } from 'node:crypto';
 import {
   clearPasswordAttempts, hashAccountPassword, matchesAccountPassword, MAX_ACCOUNT_PASSWORD,
@@ -2512,6 +2513,9 @@ export function createHandler({ recognitionFetch, readQQBadges = qqTrackBadges, 
       const path = url.pathname.replace(/\/$/, '');
       if (!env.DB) bad('database-unavailable', '音乐库正在准备，请稍后再试。', 503);
       const time = now();
+      if (path.startsWith('/api/admin/')) {
+        return await operations(request,env,url,time,{bad,body,json:timedJson});
+      }
       if (isXenoBridgePath(path)) {
         authorizeXenoBridge(request, env, directXenoBridge && path === url.pathname);
         const roomId = xenoBridgeRoomId(env);
@@ -2578,7 +2582,7 @@ export function createHandler({ recognitionFetch, readQQBadges = qqTrackBadges, 
       const scopedRequest = url.searchParams.has('space') || url.searchParams.has('roomId');
       const device = scopedRequest || path === '/api/spaces' ? playbackDevice(url.searchParams) : null;
       const mediaRequest = path.match(/^\/api\/(bilibili|catalog)\/media\/(.*)$/);
-      const legacyPresence = path !== '/api/duo-space' && path !== '/api/song-recognition' && !scopedRequest && !mediaRequest && path !== '/api/spaces' && path !== '/api/listening-stats' && path !== '/api/listening-reports' && path !== '/api/smart-playlists' && path !== '/api/qq/track-vip' && !path.startsWith('/api/home-music');
+      const legacyPresence = path !== '/api/notices' && path !== '/api/duo-space' && path !== '/api/song-recognition' && !scopedRequest && !mediaRequest && path !== '/api/spaces' && path !== '/api/listening-stats' && path !== '/api/listening-reports' && path !== '/api/smart-playlists' && path !== '/api/qq/track-vip' && !path.startsWith('/api/home-music');
       let isolatedSignup = false;
       const touchPresence = sidHash => legacyPresence && !isolatedSignup && !spaces.hasScopedSession(env, sidHash);
       if (isRegistration) {
@@ -2708,6 +2712,9 @@ export function createHandler({ recognitionFetch, readQQBadges = qqTrackBadges, 
         return response;
       }
       const session = await authenticate(request, env, time, { names, revisionChecked: true, touchPresence: !deviceLogin && touchPresence });
+      if (path === '/api/notices') {
+        return await noticeFeed(request,env,session.username,time,{bad,body,json:timedJson});
+      }
       const ownerHash = deviceLogin && (!scopedRequest || path === '/api/bootstrap') ? await signupClientHash(env, session.username) : null;
       isolatedSignup = deviceLogin && !scopedRequest && Boolean(ownerHash);
       if (deviceLogin && touchPresence(session.sidHash)) await recordPresence(env, session, time);
@@ -3015,7 +3022,7 @@ export function createHandler({ recognitionFetch, readQQBadges = qqTrackBadges, 
           if (wanted === username) bad('same-username', '这就是你现在的名字。', 400);
           const { retired } = await nameRegistry(env.DB);
           if (allowedNames.includes(wanted) || retired.has(wanted)) bad('username-taken', '这个名字已经有人用了，换一个吧。', 409);
-          const account = await env.DB.prepare('SELECT last_renamed_at, signup_client_hash FROM user_accounts WHERE username = ?').bind(username).first();
+          const account = await env.DB.prepare('SELECT created_at, last_renamed_at, signup_client_hash FROM user_accounts WHERE username = ?').bind(username).first();
           const lastRenamed = Number(account?.last_renamed_at) || 0;
           if (lastRenamed && time - lastRenamed < NAME_WINDOW) {
             bad('rename-rate-limited', `每个账号 24 小时内只能改一次名字，约 ${hoursUntil(time, lastRenamed)} 小时后再试。`, 429);
@@ -3023,7 +3030,8 @@ export function createHandler({ recognitionFetch, readQQBadges = qqTrackBadges, 
           await env.DB.batch([
             env.DB.prepare('INSERT INTO retired_names (username, retired_at) VALUES (?, ?) ON CONFLICT(username) DO UPDATE SET retired_at = excluded.retired_at').bind(username, time),
             env.DB.prepare('DELETE FROM user_accounts WHERE username = ?').bind(username),
-            env.DB.prepare('INSERT INTO user_accounts (username, created_at, last_renamed_at, signup_client_hash) VALUES (?, ?, ?, ?)').bind(wanted, time, time, account?.signup_client_hash ?? null),
+            env.DB.prepare('INSERT INTO user_accounts (username, created_at, last_renamed_at, signup_client_hash) VALUES (?, ?, ?, ?)').bind(wanted, account?.created_at ?? time, time, account?.signup_client_hash ?? null),
+            env.DB.prepare('UPDATE notice_receipts SET username = ? WHERE username = ?').bind(wanted, username),
             env.DB.prepare('UPDATE sessions SET username = ? WHERE username = ?').bind(wanted, username),
             ...(deviceLogin ? [env.DB.prepare('UPDATE account_devices SET username = ? WHERE username = ?').bind(wanted, username)] : []),
             env.DB.prepare('UPDATE account_passwords SET username = ? WHERE username = ?').bind(wanted, username),

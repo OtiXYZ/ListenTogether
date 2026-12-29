@@ -364,6 +364,32 @@ test('square cover restores the old controls in portrait and keeps the same butt
   assert.equal(page.$('.lp-tools button'), more);
 });
 
+test('landscape tablets keep artwork beside motion lyrics and restore one pane on rotation', t => {
+  const { window } = new JSDOM('<dialog><div class="lp-art-wrap"></div><div class="lp-lyric-pane"></div></dialog>');
+  t.after(() => window.close());
+  const dialog = window.document.querySelector('dialog');
+  const page = Object.assign(Object.create(LyricsPage.prototype), {
+    dialog, $: selector => dialog.querySelector(selector), mode: 'lyrics',
+    narrow: { matches: false }, wideWeb: null, tabletLandscape: { matches: true },
+    effects: { style: 'folia', foliaMode: 'pendolo', blurControls: true },
+  });
+  const cover = page.$('.lp-art-wrap'), lyrics = page.$('.lp-lyric-pane');
+  page.syncPanes();
+  assert.equal(dialog.hasAttribute('data-single-pane'), false);
+  assert.equal(dialog.hasAttribute('data-blur-controls'), false);
+  assert.equal(cover.inert, false);
+  assert.equal(lyrics.inert, false);
+  page.tabletLandscape.matches = false;
+  page.syncPanes();
+  assert.equal(dialog.hasAttribute('data-single-pane'), true);
+  assert.equal(cover.inert, true);
+  page.tabletLandscape.matches = true;
+  page.mode = 'cover';
+  page.syncPanes();
+  assert.equal(cover.inert, false);
+  assert.equal(lyrics.inert, true);
+});
+
 test('one button alternates the cover and lyrics without seeking or replacing the control', t => {
   const { page, calls, click } = lyricPageFixture();
   const previousFrame = globalThis.requestAnimationFrame;
