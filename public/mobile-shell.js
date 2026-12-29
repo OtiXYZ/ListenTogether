@@ -20,7 +20,7 @@ import { VoteProgress, voteProgressMarkup } from './vote-progress.js';
 import { homeDailyVisible, homeMusicSections, homeMusicTitle, listeningSearch, placeTrackMenu, renderHomeMusicPage, renderListeningHome, renderRoomForm, renderRoomLobby, renderTrackMenu } from './listening-home.js';
 import { appearanceChange, canUseAppearanceOptions, experimentEnabled, interfaceExperiments, setAnimationRate, setExperiment } from './theme.js';
 
-export const TONGPIN_VERSION = '2.2.2';
+export const TONGPIN_VERSION = '2.2.3';
 export const ANDROID_DOWNLOAD_URL = 'https://music-direct.otisuki.xyz/music/downloads/Tongpin-Android-latest.apk';
 
 const GLYPHS = {
@@ -120,7 +120,7 @@ const imageURL = (value, fallback = appPath('assets/favicon.svg')) => {
 };
 const badge = platform => {
   const [label, mark, style] = {
-    netease: ['网易云', '云', 'cloud'], qq: ['QQ 音乐', 'Q', 'qq'], bilibili: ['B 站', 'B', 'bili'],
+    local: ['本地', '♪', 'other'], netease: ['网易云', '云', 'cloud'], qq: ['QQ 音乐', 'Q', 'qq'], bilibili: ['B 站', 'B', 'bili'],
     kugou: ['酷狗音乐', 'K', 'kugou'], bodian: ['波点音乐', '波', 'bodian'],
   }[platform] || ['平台音源', '♪', 'other'];
   return `<span class="ms-source ms-source-${style}" aria-label="${label}"><i aria-hidden="true">${mark}</i><span>${label}</span></span>`;
@@ -440,7 +440,7 @@ export class MobileShell {
     this.queueRail.addEventListener('dragend', () => this.clearQueueDrag());
     this.queueRail.addEventListener('keydown', event => this.onQueueKey(event));
     document.fonts?.addEventListener('loadingdone', this.onTitleResize);
-    guardTransportPress(this.root, () => this.state);
+    guardTransportPress(this.root, () => this.locals()?.playback || this.state);
     this.onClick = event => this.handleClick(event);
     this.root.addEventListener('click', this.onClick);
     this.root.addEventListener('change', event => {
@@ -1782,35 +1782,49 @@ export class MobileShell {
   }
 
   updateMini() {
-    const state = this.state;
+    const local = this.locals()?.playback;
+    const state = local || this.state;
+    const status = local?.status || this.status;
     const preparationLabel = roomPreparationLabel(state);
     const track = state.current || this.getTrack(state.currentId);
     const mini = this.root.querySelector('.ms-mini');
     const trackId = track?.id || '';
-    if (mini.dataset.track !== trackId || mini.dataset.scope !== state.playbackScope) {
+    if (mini.dataset.track !== trackId || mini.dataset.scope !== state.playbackScope ||
+        (local && mini.dataset.localRevision !== String(this.localMusic.revision))) {
+      mini.dataset.localRevision = local ? String(this.localMusic.revision) : '';
+      const widget = mini.querySelector('.desktop-widget-open');
+      if (widget) widget.hidden = Boolean(local);
+      mini.querySelector('.ms-mini-queue').setAttribute('aria-controls', local ? 'local-music-dialog' : 'ms-queue-sheet');
       mini.dataset.track = trackId;
       mini.dataset.scope = state.playbackScope;
-      mini.querySelector('.ms-mini-art').innerHTML = track ? this.trackImage(track) : icon('music');
+      const art = mini.querySelector('.ms-mini-art');
+      if (local && track.cover) {
+        const image = document.createElement('img');
+        image.alt = '';
+        image.onerror = () => { if (image.parentNode === art) art.innerHTML = icon('music'); };
+        image.src = track.cover;
+        art.replaceChildren(image);
+      } else art.innerHTML = track && !local ? this.trackImage(track) : icon('music');
       mini.querySelector('.ms-mini-meta strong').textContent = track?.title || (this.inRoom ? '下一首心动，等你来点' : '暂无播放');
       mini.querySelector('.ms-mini-badges').hidden = !track;
     }
-    const source = this.status.currentId === trackId && this.status.resolvedPlatform || track?.platform;
+    const source = status.currentId === trackId && status.resolvedPlatform || track?.platform;
     if (mini.dataset.source !== (source || '')) {
       mini.dataset.source = source || '';
       mini.querySelector('.ms-mini-source').innerHTML = source ? badge(source) : '';
     }
     renderTrackVip(this.root.querySelector('.ms-mini-vip'), source === track?.platform ? track : null);
-    const failed = !preparationLabel && hasPlaybackFailure(state.currentId, this.status);
+    const failed = !preparationLabel && hasPlaybackFailure(state.currentId, status);
     const feedback = this.root.querySelector('.ms-playback-feedback');
     if (feedback) feedback.hidden = !failed;
-    const notice = playbackNotice(state, this.status, true);
-    const subtitle = preparationLabel || notice || (failed ? '失败 · 点播放重试' : this.status.state === 'blocked' ? '点播放开始听'
-        : this.status.state === 'loading' ? '正在获取音源…' : isPlayingSharedAudio(state, this.status) ? '正在使用会员增益' : track?.artist || '');
+    const notice = playbackNotice(state, status, true);
+    const subtitle = preparationLabel || notice || (failed ? '失败 · 点播放重试' : status.state === 'blocked' ? '点播放开始听'
+        : status.state === 'loading' ? '正在获取音源…' : isPlayingSharedAudio(state, status) ? '正在使用会员增益' : track?.artist || '');
     const subtitleNode = mini.querySelector('.ms-mini-subtitle');
     if (subtitleNode.textContent !== subtitle) subtitleNode.textContent = subtitle;
     subtitleNode.toggleAttribute('data-interrupted', Boolean(notice || failed));
     subtitleNode.hidden = !subtitle;
-    const qualityStatus = this.status.currentId === state.currentId ? this.status : {};
+    const qualityStatus = status.currentId === state.currentId ? status : {};
     const qualityLabel = formatAudioQuality(qualityStatus, { compact: true });
     const qualityNode = mini.querySelector('.ms-mini-quality');
     const qualityText = qualityNode.querySelector('.ms-mini-quality-label');
@@ -1826,9 +1840,9 @@ export class MobileShell {
     if (qualityNode.dataset.limited !== limited) qualityNode.dataset.limited = limited;
     const remoteSolo = state.soloNeedsTakeover;
     const playing = !remoteSolo && !preparationLabel && !state.localRoomPaused && !state.localSoloPaused && (state.playing || state.playPending)
-      && this.status.currentId === state.currentId && this.status.state === 'playing';
+      && status.currentId === state.currentId && status.state === 'playing';
     const play = this.root.querySelector('.ms-mini-play');
-    const { label, showPause, disabled } = playbackControl(state, this.status);
+    const { label, showPause, disabled } = playbackControl(state, status);
     const symbol = showPause ? 'pause' : 'play';
     if (play.dataset.symbol !== symbol || !play.children.length) {
       play.dataset.symbol = symbol;
@@ -1841,18 +1855,18 @@ export class MobileShell {
     const next = mini.querySelector('.ms-mini-next');
     const voted = this.inRoom && state.votes?.includes(state.user.username);
     next.setAttribute('aria-label', this.inRoom ? voted ? '已投票切歌' : '投票切歌' : '下一首');
-    const canNext = this.inRoom ? roomCanAdvance(state) : state.playbackOrder?.canNext ?? Boolean(state.queue.length);
+    const canNext = local ? local.canSkip : this.inRoom ? roomCanAdvance(state) : state.playbackOrder?.canNext ?? Boolean(state.queue.length);
     next.disabled = play.disabled || state.connected === false || state.soloNeedsTakeover || !canNext || voted;
     const mute = mini.querySelector('.ms-mini-mute');
     const volume = mini.querySelector('#ms-mini-volume');
-    const muted = state.muted === true || (volume !== null && state.volume === 0);
+    const muted = this.state.muted === true || (volume !== null && this.state.volume === 0);
     if (mute.getAttribute('aria-pressed') !== String(muted)) {
       mute.setAttribute('aria-pressed', String(muted));
       mute.setAttribute('aria-label', muted ? '取消静音' : '静音');
       mute.innerHTML = icon(muted ? 'mute' : 'volume');
     }
     if (volume) {
-      const percent = Math.round((muted ? 0 : state.volume ?? .65) * 100);
+      const percent = Math.round((muted ? 0 : this.state.volume ?? .65) * 100);
       if (volume.valueAsNumber !== percent) {
         volume.valueAsNumber = percent;
         volume.dispatchEvent(new Event('tongpin:control-sync', { bubbles: true }));
@@ -1870,12 +1884,14 @@ export class MobileShell {
 
   updateMiniProgress(duration, playing) {
     cancelAnimationFrame(this.miniProgressFrame);
+    this.miniProgressFrame = null;
     const fill = this.root.querySelector('.ms-mini-progress i');
     const smooth = playing && duration > 0 && this.callbacks.getPlaybackTime
       && !matchMedia('(prefers-reduced-motion: reduce)').matches;
     // Follow the local audio clock between room snapshots, including seeks and stalls.
     const draw = () => {
-      const time = (smooth ? this.callbacks.getPlaybackTime() : null) ?? this.state.outputElapsed ?? this.state.elapsed ?? 0;
+      const time = this.locals()?.current ? this.localMusic.media.currentTime
+        : (smooth ? this.callbacks.getPlaybackTime() : null) ?? this.state.outputElapsed ?? this.state.elapsed ?? 0;
       const progress = duration > 0 ? Math.min(1, Math.max(0, time / duration)) : 0;
       fill.style.transform = `translateX(${(progress - 1) * 100}%)`;
       if (smooth) this.miniProgressFrame = requestAnimationFrame(draw);
@@ -2337,6 +2353,13 @@ export class MobileShell {
     if (fromQueue && !this.sheet.classList.contains('dialog-slide-visible')) return;
     const action = button.dataset.msAction;
     const id = button.dataset.msId;
+    const local = this.locals();
+    if (local?.current && button.closest('.ms-mini')) {
+      if (action === 'player') return this.callbacks.onOpenPlayer?.({ fromMini:true });
+      if (action === 'queue') return local.handle('show-queue');
+      if (action === 'play') return local.handle('toggle');
+      if (action === 'vote') return local.handle('next');
+    }
     // A user can cancel the start while its original play() is still pending.
     const command = action === 'play' && playbackControl(this.state, this.status).showPause ? 'pause' : action;
     const key = `${command}:${id || ''}`;

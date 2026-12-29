@@ -1,5 +1,14 @@
+import { renderNotice } from './notice-content.js';
+import { noticeEditor, publishNotice } from './notice-editor.js';
+
 const $ = selector => document.querySelector(selector);
+const composer = noticeEditor($('#editor'));
 const paths = {
+  bullets:'M8 6h13M8 12h13M8 18h13M3 6h.5M3 12h.5M3 18h.5',
+  quote:'M10 6H6q-3 0-3 4v3h7v6H3v-5M21 6h-4q-3 0-3 4v3h7v6h-7v-5',
+  link:'M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2m3 6a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2',
+  picture:'M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM3 17l5-5 3 3 4-5 6 7M9 8a1 1 0 1 1-2 0 1 1 0 1 1 2 0',
+
   grid:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
   users:'M3 20v-2a5 5 0 0 1 5-5h3a5 5 0 0 1 5 5v2 M13 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0 M16 4a3.5 3.5 0 0 1 0 7 M18 14q4 1 3.5 6',
   speaker:'M3 10v4a1 1 0 0 0 1 1h5l10 5V4L9 9H4a1 1 0 0 0-1 1 M6 15l1 6h4l-1-5 M9 9v6 M22 10v4',
@@ -31,6 +40,7 @@ async function api(path, data) {
     method:data?'POST':'GET',keepalive:path==='logout',headers:{...(token?{Authorization:'Bearer '+token}:{}),...(data?{'Content-Type':'application/json'}:{})},
     body:data?JSON.stringify(data):undefined,
   });
+  if (response.status===413) throw Error('正文或图片过大，请缩小后重试。');
   const result=await response.json();
   if (token!==key) throw new Error('管理会话已切换。');
   if (!response.ok) {
@@ -45,10 +55,10 @@ function logout() {
   clearInterval(timer);
   document.querySelectorAll('dialog[open]').forEach(el=>el.close());
   $('#gate').hidden=false; $('#shell').hidden=true;
-  $('#draft').reset(); $('#search').reset();query='';page=0;
+  composer.reset(); $('#search').reset();query='';page=0;
   $('#cancel').onclick=null; $('#people').replaceChildren(); $('#pages').replaceChildren();
   $('#paging').replaceChildren(); $('#sync').textContent=''; $('#problem').hidden=true;
-  for(const id of ['people','metrics','chart','table','received','subject','detail article p']) $('#'+id).replaceChildren();
+  for(const id of ['people','metrics','chart','table','received','subject','notice-body']) $('#'+id).replaceChildren();
   $('#key').value=''; $('#operator').value=''; $('#repeat-key').value=''; $('#operator').focus();
 }
 function feedback(message) {
@@ -261,8 +271,9 @@ $('#paging').onclick=e=>{
   void load().catch(fail);
 };
 $('#new').onclick=()=>{
-  $('#draft').reset();$('#editor [role=alert]').textContent='';
+  composer.reset();$('#editor [role=alert]').textContent='';
   $('#editor').showModal();
+  $('#editor').scrollTop=0;
 };
 document.querySelectorAll('[data-close]').forEach(button=>button.onclick=()=>button.closest('dialog').close());
 $('#draft').onsubmit=e=>{
@@ -271,8 +282,11 @@ $('#draft').onsubmit=e=>{
   if(!values.title.trim()||!values.content.trim()){
     $('#editor [role=alert]').textContent='请填写标题和正文。';return;
   }
+  let draft;
+  try { draft=composer.read(); }
+  catch(error) { $('#editor [role=alert]').textContent=error.message; return; }
   $('#editor').close();
-  detail({...values,days:Number(values.days),requestId:crypto.randomUUID()},'publish');
+  detail({...values,...draft,days:Number(values.days),requestId:crypto.randomUUID()},'publish');
 };
 $('#table').onclick=e=>{
   const button=e.target.closest('button');
@@ -303,7 +317,18 @@ function detail(n,action){
   $('#heading').textContent=publish?'确认发布':remove?'撤回公告？':'公告详情';
   $('#subject').textContent=n.title;
   $('#detail article small').textContent=n.category+' · '+(publish?(n.days?n.days+' 天':'长期展示'):date(n.published));
-  $('#detail article p').textContent=n.content;
+  const body=$('#notice-body');
+  if (n.rich) {
+    const pending=operation;
+    body.textContent='正在加载图文…';
+    api('notices?detail='+n.id).then(({document})=>{
+      if (pending===operation && $('#detail').open) renderNotice(body,document);
+    }).catch(error=>{
+      if (pending!==operation) return;
+      renderNotice(body,n);
+      $('#detail [role=alert]').textContent=error.message;
+    });
+  } else renderNotice(body,n);
   $('#detail [role=alert]').textContent='';
   if(publish) $('#received').textContent='同频用户登录后，会在播放器内看到这条公告。';
   else receiptSummary(n,remove);
@@ -313,19 +338,32 @@ function detail(n,action){
   $('#confirm').textContent=remove?'确认撤回':'确认发布';
   $('#cancel').onclick=()=>{$('#detail').close();if(publish)$('#editor').showModal();};
   $('#detail').showModal();
+  $('#detail').scrollTop=0;
+  $('#detail article').scrollTop=0;
   if(action==='view')void refreshDetail().catch(()=>{$('#detail [role=alert]').textContent='暂时无法刷新回执。';});
 }
 $('#confirm').onclick=async()=>{
   const task=operation;
   if(!task)return;
   const remove=task.action==='withdraw';
-  $('#confirm').disabled=true;
+  const confirm=$('#confirm');
+  const original = confirm.textContent;
+  const modal = $('#detail');
+  modal.oncancel = e=>e.preventDefault();
+  modal.querySelectorAll('button').forEach(b=>b.disabled=true);
   try{
-    await api(task.action,remove?{id:task.n.id}:task.n);
+    if (remove) await api(task.action,{id:task.n.id});
+    else await publishNotice(api,task.n,status=>{ $('#confirm').textContent=status; });
     if(operation!==task)return;
     $('#detail').close();
+    if (!remove) composer.reset();
+    operation=null;
     feedback(remove?'公告已撤回':'公告已发布');
     navigate(tab==='users'?'notices':tab);
   }catch(error){$('#detail [role=alert]').textContent=error.message;}
-  finally{$('#confirm').disabled=false;}
+  finally{
+    modal.oncancel=null;
+    modal.querySelectorAll('button').forEach(b=>b.disabled=false);
+    confirm.textContent=original;
+  }
 };

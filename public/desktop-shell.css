@@ -35,8 +35,6 @@
     min-height: 0;
     overflow-y: auto;
     margin: 32px 0 20px;
-    scrollbar-width: thin;
-    scrollbar-color: var(--theme-border) transparent;
   }
 
   .session-active .nav-caption {

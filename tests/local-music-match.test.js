@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { completeLocalInfo, findLocalMatches, localMatches, localQuery, missingInfo } from '../public/local-music-match.js';
+import { completeLocalInfo, findLocalLrc, matchPlayingLrc, findLocalMatches, localMatches, localQuery, missingInfo } from '../public/local-music-match.js';
 
 const row = { id:'local:private', title:'测试样本', artist:'未知歌手', duration:180, digest:'private', cover:new Blob() };
 const song = { id:'netease:101', platform:'netease', title:'测试样本', artist:'测试歌手', album:'专辑甲', duration:181,
@@ -79,4 +79,59 @@ test('batch matching respects opt-in ids, manual edits made during lookup and de
   assert.equal(rows[0].edits.album,song.album);
   assert.equal(rows[2].artist,'已改歌手');
   assert.equal(rows[3].album,undefined);
+});
+
+test('playing and batch LRC lookups use only the scoped catalog ID, skip existing lyrics and preserve edits', async t => {
+  let saved = {...row, title:'测试歌手 - 测试样本', edits:{genre:'测试'}, playlistIds:['mine']};
+  const client = {
+    searchTracks:async query => {
+      assert.equal(query,'测试样本 测试歌手');
+      return { tracks:[song] };
+    },
+    playbackPath:path=>path+'&space=solo',
+  };
+  const store = {list:async()=>[saved],update:async (id,change)=>{ assert.equal(id,row.id); saved = change(saved); }};
+  let requests = 0;
+  const text = '[00:01.20]测试一\n[00:03.50]测试二';
+  t.mock.method(globalThis,'fetch',async (url,options)=>{
+    assert.equal(url,'/api/lyrics?trackId=netease%3A101&space=solo');
+    assert.equal(options.cache,'no-store');
+    requests++;
+    return Response.json({lrc:text});
+  });
+  assert.equal(await matchPlayingLrc(client,store,saved,signal),text);
+  assert.equal(saved.lyrics,text);
+  assert.deepEqual(saved.edits,{genre:'测试'});
+  assert.deepEqual(saved.playlistIds,['mine']);
+  assert.equal(await matchPlayingLrc(client,store,saved,signal),'');
+  const batch = () => completeLocalInfo(client,store,new Set([row.id]),signal,()=>{},{info:false,lyrics:true});
+  assert.equal((await batch()).lrcCount,0);
+  assert.equal(requests,1);
+  saved = {...saved,lyrics:''};
+  assert.equal((await batch()).lrcCount,1);
+  assert.equal(saved.artist,'未知歌手');
+  assert.equal(saved.lyrics,text);
+  assert.equal(requests,2);
+});
+
+test('LRC lookup rejects ambiguous versions, invalid timelines and stale results', async t => {
+  let response, requests=0;
+  t.mock.method(globalThis,'fetch',async()=>{requests++;return Response.json(response);});
+  const client = {playbackPath:path=>path,searchTracks:async()=>({tracks:[song]})};
+  assert.equal(await findLocalLrc(client,row,signal),'');
+  assert.equal(await matchPlayingLrc({...client,searchTracks:async()=>({tracks:[song,{...song,id:'qq:2',artist:'其他歌手'}]})},{},row,signal),'');
+  assert.equal(requests,0);
+  for (response of [{lrc:'[00:00]标记',instrumental:true},{lrc:'无时间轴'},{lrc:'[09:00]超长'}, {lrc:'[00:01]'+ 'a'.repeat(64000)}]) {
+    assert.equal(await findLocalLrc(client,song,signal),'');
+  }
+  response = {lrc:'[00:01]模拟结果'};
+  for (const change of [{lyrics:'手填'}, {title:'已改名'}, {duration:20}]) {
+    const current = {...row,...change};
+    const store = { update: async (_,apply) => assert.equal(apply(current),current) };
+    assert.equal(await matchPlayingLrc(client,store,row,signal),'');
+  }
+  const controller = new AbortController();
+  const store = {update:async (_,apply)=>{ controller.abort(); assert.equal(apply(row),row); }};
+  assert.equal(await matchPlayingLrc(client,store,row,controller.signal),'');
+  await assert.rejects(findLocalLrc(client,song,controller.signal),{name:'AbortError'});
 });

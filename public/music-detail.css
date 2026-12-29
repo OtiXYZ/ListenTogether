@@ -38,7 +38,7 @@ dialog.mp-detail .dialog-header h2 {
 dialog.mp-detail[open] > .dialog-body {
   grid-area:2/1; display:block; min-width:0; min-height:0;
   padding:0 0 var(--tp-safe-bottom,env(safe-area-inset-bottom,0px));
-  overflow:auto; overscroll-behavior:contain; scrollbar-width:thin;
+  overflow:auto; overscroll-behavior:contain;
 }
 .mp-detail .dialog-body[aria-busy=true] { cursor:progress; }
 .mp-detail .dialog-body[aria-busy=true] [data-page-body] { pointer-events:none; }

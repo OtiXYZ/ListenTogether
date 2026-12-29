@@ -90,8 +90,8 @@ const previewLyrics = `[00:00.00]把窗外的风声调小
 
 /** A view of the existing player. Opening or switching panes never creates audio. */
 export class LyricsPage {
-  constructor({ onPlay, onSeek, onVolume, onNext, onPrevious, onQueue, onABLoop, onDesktopLyrics, onSleepTimer, onVersions, onDetails, onQuality, onUnlock, onAccounts, onFeedback, onLocalRoomPause, onMusicPage, fetchLyrics, getAudio, playbackPath = path => path } = {}) {
-    this.callbacks = { onPlay, onSeek, onVolume, onNext, onPrevious, onQueue, onABLoop, onDesktopLyrics, onSleepTimer, onVersions, onDetails, onQuality, onUnlock, onAccounts, onFeedback, onLocalRoomPause, onMusicPage };
+  constructor({ onPlay, onSeek, onVolume, onNext, onPrevious, onQueue, onABLoop, onDesktopLyrics, onSleepTimer, onVersions, onDetails, onQuality, onUnlock, onAccounts, onFeedback, onLocalRoomPause, onMusicPage, onLocalAction, fetchLyrics, getAudio, playbackPath = path => path } = {}) {
+    this.callbacks = { onPlay, onSeek, onVolume, onNext, onPrevious, onQueue, onABLoop, onDesktopLyrics, onSleepTimer, onVersions, onDetails, onQuality, onUnlock, onAccounts, onFeedback, onLocalRoomPause, onMusicPage, onLocalAction };
     this.getAudio = getAudio;
     this.playbackPath = playbackPath;
     this.fetchLyrics = fetchLyrics || (async (id, signal) => {
@@ -176,6 +176,9 @@ export class LyricsPage {
         <button type="button" data-lp-more="details" hidden aria-haspopup="dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7v.5"/></svg><span>播放详情</span></button>
         <button type="button" data-lp-more="quality" hidden>${icon('quality')}<span>本机播放音质</span></button>
         <button type="button" data-lp-more="offset" aria-haspopup="dialog" disabled>${icon('lyrics')}<span>歌词时间校准<small class="lp-timer-state"></small></span></button>
+        <button type="button" data-lp-more="find-lrc" hidden>${icon('lyrics')}<span>自动查找 LRC</span></button>
+        <button type="button" data-lp-more="edit" hidden>${icon('list')}<span>编辑歌曲信息</span></button>
+        <button type="button" data-lp-more="save" hidden>${icon('source')}<span>存到歌单</span></button>
         <button type="button" data-lp-more="local-lrc" aria-describedby="lp-lrc-note" hidden>${icon('lyrics')}<span>载入本机歌词</span></button>
         <small id="lp-lrc-note" class="lp-timer-state" role="status" hidden></small>
         <button type="button" data-lp-more="reset-lrc" hidden>${icon('source')}<span>恢复酷狗歌词</span></button>
@@ -694,6 +697,7 @@ export class LyricsPage {
       this.offset.reset();
     }
     const previousColor = this.state.userColor;
+    if (sameId && state.localLyrics?.lrc !== this.state.localLyrics?.lrc) this.loadedId = null;
     this.state = state;
     this.playbackPresentation();
     if (this.dialog.open) {
@@ -744,12 +748,12 @@ export class LyricsPage {
     if (!track) { this.close(); return; }
     const presentation = this.playbackPresentation();
     const trackChanged = this.loadedId !== track.id;
-    if (trackChanged) {
-      this.loadedId = track.id;
-      this.$('.lp-title').textContent = track.title;
-    }
-    const cover = this.safeImage(track.cover);
-    const proxy = this.preview ? '' : this.artworkProxy(track.id);
+    const local = track.platform === 'local';
+    if (trackChanged) this.loadedId = track.id;
+    const title = this.$('.lp-title');
+    if (title.textContent !== track.title) title.textContent = track.title;
+    const cover = local ? (track.cover?.startsWith('blob:') ? track.cover : '') : this.safeImage(track.cover);
+    const proxy = this.preview || local ? '' : this.artworkProxy(track.id);
     if (trackChanged || this.loadedCover !== cover || this.loadedArtworkProxy !== proxy) {
       this.loadedCover = cover;
       this.loadedArtworkProxy = proxy;
@@ -789,13 +793,14 @@ export class LyricsPage {
     this.$('[data-lp="next"]').setAttribute('aria-label', nextLabel);
     this.$('[data-lp="next"]').title=nextLabel;
     const soloControls = solo && !this.preview;
+    const onlineSolo = soloControls && !local;
     const previous = this.$('[data-lp="previous"]');
     previous.hidden = !soloControls;
     previous.disabled = !connected || !canPrevious;
     this.$('[data-lp="queue"]').disabled = this.preview;
     for (const destination of ['artist', 'album', 'radio']) {
       const browse = this.moreDialog.querySelector(`[data-lp-more="${destination}"]`);
-      browse.hidden = this.preview || !this.callbacks.onMusicPage
+      browse.hidden = this.preview || local || !this.callbacks.onMusicPage
         || (destination !== 'radio' && !canBrowseCatalog(track, this.state));
       browse.disabled = !connected;
     }
@@ -826,6 +831,7 @@ export class LyricsPage {
         });
       } else if (browseArtist && track.artist) link('artist', track.artist);
       else byline.textContent = track.artist || '';
+      if (local && track.album) byline.append((byline.textContent ? ' · ' : '') + track.album);
       if (browseAlbum && track.album && track.album !== '未知专辑') {
         if (byline.textContent) byline.append(' · ');
         link('album', track.album);
@@ -839,18 +845,22 @@ export class LyricsPage {
     localControl.disabled = Boolean(localRoomPaused && !connected);
     localControl.textContent = localRoomPaused ? '跟回房间' : '仅暂停本机';
     this.moreDialog.querySelector('[data-lp-more="desktop"]').hidden = !soloControls || !this.callbacks.onDesktopLyrics;
-    this.moreDialog.querySelector('[data-lp-more="ab-loop"]').hidden = !soloControls || !this.callbacks.onABLoop;
-    this.moreDialog.querySelector('[data-lp-more="sleep"]').hidden = !soloControls || !this.callbacks.onSleepTimer;
+    this.moreDialog.querySelector('[data-lp-more="ab-loop"]').hidden = !onlineSolo || !this.callbacks.onABLoop;
+    this.moreDialog.querySelector('[data-lp-more="sleep"]').hidden = !onlineSolo || !this.callbacks.onSleepTimer;
     const versions = this.moreDialog.querySelector('[data-lp-more="versions"]');
     const roomSources = !solo && !this.preview && this.state.recordingSources;
-    versions.hidden = (!soloControls && !roomSources) || !this.callbacks.onVersions;
+    versions.hidden = (!onlineSolo && !roomSources) || !this.callbacks.onVersions;
     const sourceName = { netease: '网易云', qq: 'QQ 音乐', kugou: '酷狗音乐', bodian: '波点音乐', bilibili: 'B 站' }[status.resolvedPlatform || track.platform];
     const versionsLabel = roomSources ? (sourceName ? `本机音源 · ${sourceName}` : '本机音源') : '切换音源';
     const versionText = this.moreDialog.querySelector('[data-lp-more="versions"] span');
     if (versionText.textContent !== versionsLabel) versionText.textContent = versionsLabel;
     versions.disabled = !connected || takeover || Boolean(preparationLabel);
-    this.moreDialog.querySelector('[data-lp-more="details"]').hidden = this.preview || !this.callbacks.onDetails;
-    this.moreDialog.querySelector('[data-lp-more="quality"]').hidden = this.preview || !this.callbacks.onQuality;
+    this.moreDialog.querySelector('[data-lp-more="details"]').hidden = this.preview || local || !this.callbacks.onDetails;
+    this.moreDialog.querySelector('[data-lp-more="quality"]').hidden = this.preview || local || !this.callbacks.onQuality;
+    for (const command of ['find-lrc','edit','save']) {
+      const action = this.moreDialog.querySelector(`[data-lp-more="${command}"]`);
+      action.hidden = !local || !this.callbacks.onLocalAction || (command === 'find-lrc' && Boolean(this.state.localLyrics?.lrc));
+    }
     this.updateLocalLyricsMenu(track);
     this.moreDialog.querySelector('[data-lp-more="accounts"]').hidden = this.preview || !this.callbacks.onAccounts
       || !failed || (status.code !== 'KUGOU_LOGIN_EXPIRED' && (status.code !== 'AUDIO_UNAVAILABLE' || status.resolveStage !== 'audio-url'
@@ -925,6 +935,7 @@ export class LyricsPage {
     }
     if (button.hidden || button.disabled) return;
     const action = button.dataset.lpMore;
+    const trackId = this.state.track?.id;
     const offsetKey = this.offset.key;
     if (action === 'local-lrc') {
       this.chooseLocalLyrics();
@@ -932,6 +943,10 @@ export class LyricsPage {
     }
     await dismissDialog(this.moreDialog);
     if (!this.dialog.open || button.hidden || button.disabled) return;
+    if (['find-lrc','edit','save'].includes(action)) {
+      if (this.state.track?.id === trackId) this.callbacks.onLocalAction?.(action, trackId);
+      return;
+    }
     if (action === 'offset') {
       if (offsetKey && this.offset.key === offsetKey) {
         this.follow();
@@ -1118,6 +1133,10 @@ export class LyricsPage {
     this.$('.lp-follow').hidden = true;
     clearTimeout(this.followTimer);
     if (this.preview) { this.setLyrics({ lrc: previewLyrics }); return; }
+    if (track.platform === 'local') {
+      this.setLyrics(this.state.localLyrics || { instrumental:true });
+      return;
+    }
     this.showMessage('正在寻找这一首的歌词', '让旋律先流动一会儿。');
     try {
       const data = (!force && this.cache.get(track.id)) || await this.fetchLyrics(track.id, controller.signal);

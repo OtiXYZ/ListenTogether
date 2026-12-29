@@ -155,6 +155,7 @@ export const siteNotices = sqliteTable("site_notices", {
   requestId: text("request_id").notNull().unique(),
   title: text("title").notNull(),
   content: text("content").notNull(),
+  documentJson: text("document_json"),
   category: text("category").notNull(),
   publishedAt: integer("published_at").notNull(),
   expiresAt: integer("expires_at"),

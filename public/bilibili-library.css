@@ -45,7 +45,6 @@
   .bilibili-content.song-search-body {
     overflow-y: auto;
     overscroll-behavior: contain;
-    scrollbar-width: thin;
   }
   .bilibili-content.song-search-body > .bilibili-results {
     flex: none;

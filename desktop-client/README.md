@@ -1,6 +1,6 @@
 # 同频桌面端 · Windows x64 / macOS
 
-## 2.2.2（构建 69）
+## 2.2.3（构建 70）
 
 在仓库根目录安装 Web 依赖，使用项目要求的 Node.js 和 Git。运行 `npm run check` 和 `npm test --prefix desktop-client`。进入 `desktop-client`，执行 `node prepare.cjs` 和 `npm run bundle:local`，使用全新输出目录构建。打包时 `renderer.mjs` 把 `renderer.patch` 应用于网页源码的独立副本，加入桌面小组件、菜单栏歌词、歌词窗口和断线重试。若网页入口结构变动导致补丁冲突，先合并相应的桌面逻辑，再运行桌面测试。
 

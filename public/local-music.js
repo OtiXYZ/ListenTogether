@@ -1,8 +1,7 @@
-import { currentLyricIndex, parseLrc } from './lyrics-page.js';
 import { audioBlob, fingerprint, openLocalStore, readSource } from './local-music-store.js';
 import { pickLocal, inputSources, dropSources, importLocal } from './local-music-import.js';
 import { cleanText, cover } from './local-music-tags.js';
-import { artistName, completeLocalInfo, findLocalMatches, localQuery, missingInfo } from './local-music-match.js';
+import { artistName, completeLocalInfo, findLocalLrc, findLocalMatches, localQuery, matchPlayingLrc, missingInfo } from './local-music-match.js';
 import { formatTime } from './room-client.js';
 
 const collator = new Intl.Collator('zh-CN', {numeric:true, sensitivity:'base'});
@@ -25,32 +24,36 @@ function fieldInput([key,label]) {
   return `<label>${label}<input class="text-input" name="${key}" maxlength="160" ${key === 'title' ? 'required' : ''}></label>`;
 }
 
-export function createLocalMusic({ client, dock, openDialog, dialogHeader, interruptOnline, notify, invalidate, icon, newPlaylistRequestId }) {
+// Only the two player views see this projection. Never add device tracks to RoomClient.
+export function localPlaybackState(row, media, cover, queue, loop) {
+  const index = queue.indexOf(row.id);
+  const track = { id:row.id, platform:'local', title:row.title, artist:row.artist, album:row.album,
+    duration:row.duration, cover };
+  return {
+    track, current:track, currentId:row.id, solo:true, playbackScope:'solo', connected:true,
+    playing:!media.paused, elapsed:media.currentTime,
+    canPrevious:loop || index > 0, canSkip:loop || index + 1 < queue.length,
+    status:{ currentId:row.id, kind:'full', state:media.paused ? 'paused' : 'playing' },
+    localAudio:{ trackId:row.id, currentTime:media.currentTime, readyState:media.readyState,
+      paused:media.paused, error:Boolean(media.error) },
+  };
+}
+
+export function createLocalMusic({ client, dock, openDialog, dialogHeader, interruptOnline, notify, invalidate, onPlayback, icon, newPlaylistRequestId }) {
   const username = client.getState().user.username;
-  const panel = document.createElement('div');
-  panel.className = 'lm-dock';
-  panel.hidden = true;
-  panel.innerHTML = `
-    <button class="lm-now" data-lm="player"><strong></strong><small></small></button>
-    <button class="ms-icon-button" data-lm="prev" aria-label="上一首">${icon('previous')}</button>
-    <button class="ms-icon-button" data-lm="toggle" aria-label="播放"></button>
-    <button class="ms-icon-button" data-lm="next" aria-label="下一首">${icon('next')}</button>
-    <button class="ms-icon-button" data-lm="stop" aria-label="停止本地播放">${icon('close')}</button>
-    <div class="lm-progress"><i></i></div>`;
-  dock.append(panel);
-  const $ = selector => panel.querySelector(selector);
-  const action = name => $('[data-lm="' + name + '"]');
+  const autoKey = 'tongpin-local-lrc:' + encodeURIComponent(username);
+  let autoLrc = false, lyricSearch;
+  try { autoLrc = localStorage.getItem(autoKey) === '1'; } catch { /* Session only. */ }
   const inputs = { files:document.createElement('input'), folder:document.createElement('input') };
   for (const input of Object.values(inputs)) {
     input.type = 'file';
     input.multiple = true;
     input.hidden = true;
-    panel.append(input);
+    dock.append(input);
   }
   inputs.files.accept = '.mp3,.flac,.wav,.m4a,.ogg,.opus,.aac,.lrc,.txt';
   inputs.folder.setAttribute('webkitdirectory','');
   const media = new Audio();
-  media.controls = true;
   media.preload = 'metadata';
   const lifetime = new AbortController();
   const active = () => !lifetime.signal.aborted;
@@ -86,44 +89,34 @@ export function createLocalMusic({ client, dock, openDialog, dialogHeader, inter
 
   function render() {
     if (!active()) return;
-    const row = rowById(current);
-    panel.hidden = !row;
-    if (row) {
-      $('.lm-now strong').textContent = row.title;
-      $('.lm-now small').textContent = '本地 · ' + row.artist;
-      const index = queue.indexOf(current);
-      action('prev').disabled = index <= 0 && mode !== 1;
-      action('next').disabled = index + 1 >= queue.length && mode !== 1;
-      if (dialog?.open && dialog.contains(media)) {
-        dialog.querySelector('.lm-playing').textContent = row.title + ' · ' + row.artist;
+    if (dialog?.open && dialog.querySelector('[data-lm="order"]')) {
+      if (!current) dialog.close();
+      else {
         dialog.querySelector('[data-lm="order"]').textContent = order[mode];
+        for (const button of dialog.querySelectorAll('[data-lm="queued"]')) {
+          button.setAttribute('aria-current', String(button.dataset.id === current));
+        }
       }
     }
     revision++;
     invalidate();
   }
 
-  function updateTransport() {
-    action('toggle').innerHTML = icon(media.paused ? 'play' : 'pause');
-    action('toggle').setAttribute('aria-label', media.paused ? '播放本地歌曲' : '暂停本地歌曲');
+  function seek(seconds) {
+    if (!current || !Number.isFinite(seconds) || media.readyState < 1) return;
+    media.currentTime = Math.max(0, Math.min(seconds, media.duration));
   }
-  media.onpause = media.onplay = updateTransport;
-  updateTransport();
 
-  function stop(closePlayer = true) {
+  function stop() {
     continuation = null;
     if (!pending) return;
     pending.abort();
     pending = current = null;
-    highlight = null;
     media.pause();
     media.removeAttribute('src');
     media.load();
     if (url) URL.revokeObjectURL(url);
     url = '';
-    if (closePlayer && dialog?.contains(media)) dialog.close();
-    panel.hidden = true;
-    $('.lm-progress i').style.width = '0%';
     render();
   }
 
@@ -136,10 +129,7 @@ export function createLocalMusic({ client, dock, openDialog, dialogHeader, inter
     for (const row of rows) byId.set(row.id, row);
     queue = queue.filter(rowById);
     if (current && !rowById(current)) stop();
-    else {
-      if (current && dialog?.open && dialog.contains(media)) lyrics(rowById(current).lyrics);
-      render();
-    }
+    else render();
     previous.forEach(value => URL.revokeObjectURL(value));
   }
 
@@ -157,9 +147,9 @@ export function createLocalMusic({ client, dock, openDialog, dialogHeader, inter
     if (job || !active() || !store || !canUseLocalMusic(client.getState())) return;
     job = new AbortController();
     const signal = job.signal;
-    const tools = dialog?.querySelector('.lm-tools');
-    const matchInfo = dialog?.querySelector('[name=matchInfo]');
-    if (matchInfo) matchInfo.disabled = true;
+    const tools = dialog?.querySelector('.lm-import-tools');
+    const options = dialog?.querySelectorAll('.lm-auto input') || [];
+    for (const option of options) option.disabled = true;
     if (tools) {
       for (const button of dialog.querySelectorAll('.lm-tools button, .lm-note button')) button.disabled = true;
       tools.querySelector('[data-lm="cancel"]').hidden = false;
@@ -174,7 +164,7 @@ export function createLocalMusic({ client, dock, openDialog, dialogHeader, inter
       if (active()) report(signal.aborted ? '已取消，已完成的导入已保存。' : error.name === 'Error' ? error.message : '操作失败，请检查权限与存储空间后重试。');
     } finally {
       job = null;
-      if (matchInfo) matchInfo.disabled = false;
+      for (const option of options) option.disabled = false;
       if (tools?.isConnected) {
         for (const button of dialog.querySelectorAll('.lm-tools button, .lm-note button')) button.disabled = false;
         tools.querySelector('[data-lm="cancel"]').hidden = true;
@@ -187,9 +177,10 @@ export function createLocalMusic({ client, dock, openDialog, dialogHeader, inter
   }
 
   function importDialog() {
+    lyricSearch?.abort();
     const folder = window.showDirectoryPicker || 'webkitdirectory' in inputs.folder;
     show('导入本地音乐', `
-      <div class="lm-tools">
+      <div class="lm-tools lm-import-tools">
         <button class="button primary" data-lm="files">选择文件</button>
         ${folder ? '<button class="button outline" data-lm="folder">选择文件夹</button>' : ''}
         <button class="button outline" data-lm="refresh">刷新曲库</button>
@@ -197,6 +188,9 @@ export function createLocalMusic({ client, dock, openDialog, dialogHeader, inter
       </div>
       <label class="lm-auto"><input type="checkbox" name="matchInfo">
         <span>导入或刷新时自动补全歌曲信息<small>用歌名和已知歌手联网搜索，匹配明确时补上歌手、专辑、发行年份、曲序和封面。</small></span>
+      </label>
+      <label class="lm-auto"><input type="checkbox" name="matchLrc" ${autoLrc ? 'checked' : ''}>
+        <span>自动查找 LRC<small>导入、刷新或播放时，用歌名和已知歌手联网补齐缺失的同步歌词。音频留在本机，开关按账号保存在此设备。</small></span>
       </label>
       <p>支持 MP3、FLAC、WAV、M4A、OGG、Opus 和 AAC，单个文件最大 256 MiB。可将音频和同名 LRC 或 TXT 歌词一起拖到这里。</p>
       <details class="lm-note"><summary>文件权限与存储</summary>
@@ -206,13 +200,18 @@ export function createLocalMusic({ client, dock, openDialog, dialogHeader, inter
         ${window.showDirectoryPicker ? '<button class="button outline" data-lm="copy-folder">普通选择文件夹</button>' : ''}
       </details>
       <details class="lm-errors" hidden><summary>查看跳过原因</summary><ul></ul></details>`);
+    dialog.querySelector('[name=matchLrc]').onchange = event => {
+      autoLrc = event.target.checked;
+      try { localStorage.setItem(autoKey, autoLrc ? '1' : '0'); }
+      catch { report('浏览器未允许保存设置，此开关仅本次有效。'); }
+    };
   }
 
-
-  let highlight = null;
   function ingest(items, refresh = false) {
     const optIn = dialog?.querySelector('[name=matchInfo]');
-    const online = dialog?.open && optIn?.checked;
+    const info = optIn?.checked;
+    const lyrics = dialog?.querySelector('[name=matchLrc]')?.checked;
+    const online = dialog?.open && (info || lyrics);
     return work(async signal => {
       if (refresh) items = await store.list();
       const imported = new Set();
@@ -224,10 +223,11 @@ export function createLocalMusic({ client, dock, openDialog, dialogHeader, inter
         const cancel = () => job?.abort();
         modal.addEventListener('close', cancel);
         try {
-          const { filled, failed, pending } = await completeLocalInfo(client, store, imported, signal,
-            (n,total) => report('正在匹配 ' + n + ' / ' + total));
-          result = ' · 补全 ' + filled + ' 首' + (pending ? ' · 待核对 ' + pending + ' 首' : '') +
-            (failed ? '，部分查询失败，可稍后刷新重试。' : '');
+          const { filled, failed, pending, lrcCount, lrcFailures } = await completeLocalInfo(client, store, imported, signal,
+            (n,total) => report('正在匹配 ' + n + ' / ' + total), { info, lyrics });
+          result = (info ? ' · 补全 ' + filled + ' 首' : '') + (lyrics ? ' · 已添加 LRC ' + lrcCount + ' 首' : '') +
+            (pending ? ' · 待核对 ' + pending + ' 首' : '') +
+            (failed || lrcFailures ? '，部分查询失败，可稍后刷新重试。' : '');
         } finally {
           modal.removeEventListener('close', cancel);
         }
@@ -258,31 +258,6 @@ export function createLocalMusic({ client, dock, openDialog, dialogHeader, inter
     } catch (error) {
       if (active() && error.name !== 'AbortError') report('选择失败，请展开「导入与权限」使用普通选择。');
     }
-  }
-
-  function lyrics(text) {
-    const details = dialog.querySelector('.lm-lyrics');
-    const body = details.querySelector('div');
-    body.replaceChildren();
-    details.hidden = !text;
-    const lines = parseLrc((text || '').split('\n', 1200).map(line => line.slice(0, 512)).join('\n')).slice(0,1500);
-    for (const line of lines) {
-      const p = document.createElement('p');
-      p.textContent = line.text;
-      body.append(p);
-    }
-    let last = -1;
-    highlight = () => {
-      const index = currentLyricIndex(lines, media.currentTime);
-      if (index === last) return;
-      body.children[last]?.removeAttribute('aria-current');
-      const node = body.children[index];
-      if (node) {
-        node.setAttribute('aria-current','true');
-        if (details.open) body.scrollTop = node.offsetTop - body.clientHeight / 2;
-      }
-      last = index;
-    };
   }
 
   function onlinePlayback(state) {
@@ -316,9 +291,26 @@ export function createLocalMusic({ client, dock, openDialog, dialogHeader, inter
     if (Number.isFinite(state.volume) && media.volume !== state.volume) media.volume = state.volume;
   }
 
+  async function lookupPlayingLyrics(row, playbackSignal) {
+    if (!autoLrc || row.lyrics || job || document.querySelector('dialog[open]:not(.lyrics-page)')) return;
+    lyricSearch = new AbortController();
+    const signal = AbortSignal.any([playbackSignal, lyricSearch.signal]);
+    try {
+      const text = await matchPlayingLrc(client, store, row, signal);
+      if (!text || signal.aborted || current !== row.id || rowById(current) !== row) return;
+      row.lyrics = text;
+      render();
+    } catch {
+      // Automatic lookup is optional. The player keeps working offline.
+    }
+  }
+
   async function play(row, sequence = queue) {
     if (!row || !active() || !canUseLocalMusic(client.getState())) return;
-    stop(false);
+    // Leave the current view mounted until the successor is ready.
+    continuation = null;
+    pending?.abort();
+    if (current) media.pause();
     const controller = new AbortController();
     pending = controller;
     const valid = () => pending === controller && active() && canUseLocalMusic(client.getState());
@@ -341,10 +333,11 @@ export function createLocalMusic({ client, dock, openDialog, dialogHeader, inter
       if (!valid()) return;
       queue = sequence.filter(rowById);
       current = row.id;
+      if (url) URL.revokeObjectURL(url);
       url = URL.createObjectURL(audioBlob(file, row.format));
       media.src = url;
-      panel.hidden = false;
-      if (dialog?.contains(media)) lyrics(row.lyrics);
+      media.addEventListener('playing', () => void lookupPlayingLyrics(row, controller.signal),
+        { once:true, signal:controller.signal });
       render();
       await media.play();
     } catch (error) {
@@ -432,7 +425,8 @@ export function createLocalMusic({ client, dock, openDialog, dialogHeader, inter
     return form;
   }
 
-  function edit(row) {
+  function edit(row, findLyrics = false) {
+    lyricSearch?.abort();
     let matchedCover;
     const form = formDialog('编辑歌曲信息', `
       <div class="lm-fields">${fields.slice(0,2).map(fieldInput).join('')}</div>
@@ -455,7 +449,15 @@ export function createLocalMusic({ client, dock, openDialog, dialogHeader, inter
           <input name="art" type="file" accept="image/jpeg,image/png" aria-label="选择封面图片" aria-describedby="lm-cover-name">
         </label>
       </div>
-      <label>歌词（支持 LRC）<textarea class="text-input" name="lyrics" rows="4" maxlength="64000" placeholder="输入歌词或粘贴 LRC 文本"></textarea></label>
+      <div class="lm-lrc">
+        <div class="lm-match-bar">
+          <label for="lm-lrc-text">歌词</label>
+          <button class="button outline" type="button" name="lookupLrc">${icon('search')}自动查找 LRC</button>
+        </div>
+        <small role="status">用歌名和已知歌手联网查找。</small>
+        <div class="lm-choices"></div>
+        <textarea id="lm-lrc-text" class="text-input" name="lyrics" rows="4" maxlength="64000" placeholder="输入歌词或粘贴 LRC 文本"></textarea>
+      </div>
       <p class="lm-edit-note">仅保存在本机音乐库，原文件标签不变。</p>`, '保存修改', async (form,signal) => {
       const edits = {};
       for (const [key] of fields) edits[key] = cleanText(form.elements[key].value);
@@ -480,8 +482,11 @@ export function createLocalMusic({ client, dock, openDialog, dialogHeader, inter
     const preview = form.querySelector('.lm-preview');
     const modal = form.closest('dialog');
     const button = form.elements.lookup;
-    const status = form.querySelector('.lm-match small');
-    const choices = form.querySelector('.lm-choices');
+    const lyricsButton = form.elements.lookupLrc;
+    const lyricsField = form.elements.lyrics;
+    const lyricsStatus = form.querySelector('.lm-lrc small');
+    const matchStatus = form.querySelector('.lm-match small');
+    const lyricsHint = () => lyricsField.value.trim() ? '已有歌词，清空后可重新查找。' : '用歌名和已知歌手联网查找。';
     const submit = form.querySelector('[type=submit]');
     let request, previewURL;
     function updateCover() {
@@ -498,10 +503,12 @@ export function createLocalMusic({ client, dock, openDialog, dialogHeader, inter
     function resetMatch() {
       request?.abort();
       request = null;
-      choices.replaceChildren();
+      for (const list of form.querySelectorAll('.lm-choices')) list.replaceChildren();
       button.disabled = false;
+      lyricsButton.disabled = Boolean(lyricsField.value.trim());
       submit.disabled = false;
-      status.textContent = '用歌名联网查询，填上歌手更准确。';
+      matchStatus.textContent = '用歌名联网查询，填上歌手更准确。';
+      lyricsStatus.textContent = lyricsHint();
     }
     modal.addEventListener('close', () => {
       request?.abort();
@@ -517,12 +524,17 @@ export function createLocalMusic({ client, dock, openDialog, dialogHeader, inter
       }
       matchedCover = null;
       updateCover();
+      lyricsButton.disabled = Boolean(lyricsField.value.trim());
+      lyricsStatus.textContent = lyricsHint();
     }
     for (const key of ['title','artist','album']) form.elements[key].oninput = clearSuggested;
     form.addEventListener('submit', resetMatch);
 
-    async function lookup(track) {
+    async function lookup(track, lrc = false) {
       resetMatch();
+      const status = lrc ? lyricsStatus : matchStatus;
+      const choices = form.querySelector(lrc ? '.lm-lrc .lm-choices' : '.lm-match .lm-choices');
+      if (lrc && lyricsField.value.trim()) return;
       const info = { duration:row.duration };
       for (const key of ['title','artist','album']) info[key] = cleanText(form.elements[key].value);
       if (!localQuery(info)) {
@@ -532,8 +544,8 @@ export function createLocalMusic({ client, dock, openDialog, dialogHeader, inter
       const controller = new AbortController();
       request = controller;
       const { signal } = controller;
-      button.disabled = submit.disabled = true;
-      status.textContent = '正在匹配歌曲…';
+      button.disabled = lyricsButton.disabled = submit.disabled = true;
+      status.textContent = lrc ? '正在查找同步歌词…' : '正在匹配歌曲…';
       try {
         if (!track) {
           const result = await findLocalMatches(client, info, signal);
@@ -544,11 +556,21 @@ export function createLocalMusic({ client, dock, openDialog, dialogHeader, inter
               const item = document.createElement('button');
               item.type = 'button';
               item.textContent = [option.title, option.artist, option.album, formatTime(option.duration)].filter(Boolean).join(' · ');
-              item.onclick = () => void lookup(option);
+              item.onclick = () => void lookup(option, lrc);
               choices.append(item);
             }
             return;
           }
+        }
+        if (lrc) {
+          const text = await findLocalLrc(client, track, signal);
+          if (signal.aborted || !modal.open || !form.isConnected || !canUseLocalMusic(client.getState()) || lyricsField.value.trim()) return;
+          if (text) {
+            lyricsField.value = text;
+            matched.set('lyrics',text);
+            status.textContent = '已找到同步歌词，请核对后保存。';
+          } else status.textContent = '这个版本没有可用的同步歌词，可手动粘贴 LRC。';
+          return;
         }
         info.cover = row.cover || matchedCover || form.elements.art.files[0];
         info.year = form.elements.year.value;
@@ -575,10 +597,21 @@ export function createLocalMusic({ client, dock, openDialog, dialogHeader, inter
         if (request === controller) {
           request = null;
           button.disabled = submit.disabled = false;
+          lyricsButton.disabled = Boolean(lyricsField.value.trim());
         }
       }
     }
     button.onclick = () => void lookup();
+    lyricsButton.onclick = () => void lookup(null,true);
+    lyricsField.oninput = () => {
+      matched.delete('lyrics');
+      resetMatch();
+    };
+    resetMatch();
+    if (findLyrics) {
+      void lookup(null,true);
+      lyricsField.scrollIntoView({ block:'nearest' });
+    }
   }
 
   function saveToPlaylist(row) {
@@ -643,31 +676,31 @@ export function createLocalMusic({ client, dock, openDialog, dialogHeader, inter
     };
   }
 
-  function player() {
-    show('本地播放', `<strong class="lm-playing"></strong><div class="lm-media"></div>
-      <div class="lm-transport">
-        <button data-lm="prev">上一首</button><button data-lm="order"></button>
-        <button data-lm="next">下一首</button><button data-lm="stop">停止</button>
-      </div>
-      <details class="lm-lyrics" open><summary>歌词</summary><div></div></details>
-      <h3>本地待播</h3><div class="lm-choices"></div>`);
-    dialog.querySelector('.lm-media').append(media);
+  function openQueue() {
+    show('本地待播', `<div class="lm-tools">
+      <button class="button outline" data-lm="order"></button>
+      <button class="button outline" data-lm="stop">停止本地播放</button>
+      </div><div class="lm-choices lm-queue"></div>`);
     const list = dialog.querySelector('.lm-choices');
     for (const id of queue) {
+      const row = rowById(id);
       const button = document.createElement('button');
       button.dataset.lm = 'queued';
       button.dataset.id = id;
-      button.textContent = rowById(id).title;
+      const title = document.createElement('span');
+      title.textContent = row.title + ' · ' + row.artist;
+      const time = document.createElement('small');
+      time.textContent = formatTime(row.duration);
+      button.append(title, time);
       list.append(button);
     }
-    lyrics(rowById(current).lyrics);
     render();
   }
 
   async function handle(command, id, playlistId, sequence) {
     if (!active() || !canUseLocalMusic(client.getState())) return;
     const row = rowById(id);
-    if (job && !['cancel','stop','toggle','prev','next'].includes(command)) return notify('请等当前操作完成。');
+    if (job && !['cancel','stop','toggle','resume','prev','next','show-queue','order','queued'].includes(command)) return notify('请等当前操作完成。');
     if (command === 'import') {
       if (!store) return notify('暂时无法访问本机存储，请允许浏览器使用 IndexedDB。');
       return importDialog();
@@ -682,16 +715,17 @@ export function createLocalMusic({ client, dock, openDialog, dialogHeader, inter
     if (command === 'stop') return stop();
     if (command === 'prev' || command === 'next') return step(command === 'next' ? 1 : -1);
     if (command === 'order') { mode = (mode + 1) % 3; render(); return; }
-    if (command === 'toggle') {
+    if (command === 'toggle' || command === 'resume') {
+      if (!current || command === 'resume' && !media.paused) return;
       if (!media.paused) media.pause();
       else await media.play().catch(() => report('请重新选择歌曲。'));
       return;
     }
-    if (command === 'player' && current) return player();
+    if (command === 'show-queue' && current) return openQueue();
     if (command === 'choose') return addToPlaylist(playlistId);
     if (!row) return;
     if (command === 'play' || command === 'queued') return play(row, sequence || queue);
-    if (command === 'edit') return edit(row);
+    if (command === 'edit' || command === 'find-lrc') return edit(row, command === 'find-lrc');
     if (command === 'save') return saveToPlaylist(row);
     if (command === 'grant') return work(async () => {
       const source = await store.source(id);
@@ -727,21 +761,18 @@ export function createLocalMusic({ client, dock, openDialog, dialogHeader, inter
     stop();
     store?.close();
     dialog?.close();
-    panel.remove();
+    for (const input of Object.values(inputs)) input.remove();
     artwork.forEach(value => URL.revokeObjectURL(value));
     artwork.clear();
     byId.clear();
     rows = queue = [];
   }
 
-  panel.onclick = event => {
-    const button = event.target.closest('[data-lm]');
-    if (button) void handle(button.dataset.lm);
-  };
-  media.ontimeupdate = () => {
-    $('.lm-progress i').style.width = (media.duration ? media.currentTime / media.duration * 100 : 0) + '%';
-    if (dialog?.open && dialog.contains(media)) highlight?.();
-  };
+  for (const type of ['play','pause','loadedmetadata','seeked','timeupdate']) {
+    media.addEventListener(type, () => {
+      if (current && active()) onPlayback(type);
+    }, { signal:lifetime.signal });
+  }
   const unsubscribe = client.subscribe(sync);
   sync(client.getState());
   openLocalStore(username).then(async db => {
@@ -751,7 +782,14 @@ export function createLocalMusic({ client, dock, openDialog, dialogHeader, inter
   }).catch(() => { if (active()) report('无法访问本机音乐库，请允许此网站使用 IndexedDB。'); });
 
   return {
-    destroy, stop, collection, art, handle,
+    destroy, stop, collection, art, handle, seek, media,
+    get playback() {
+      const row = rowById(current);
+      if (!row) return null;
+      const playback = localPlaybackState(row, media, art(row), queue, mode === 1);
+      playback.localLyrics = { lrc:row.lyrics || '', instrumental:!row.lyrics, localFile:true };
+      return playback;
+    },
     get revision() { return revision; },
     get current() { return current; },
     get sort() { return sort; },
