@@ -1,3 +1,5 @@
+import { canBrowseCatalog } from './music-detail.js';
+import { animationRate, motionEasing } from './animation-performance.js';
 import { syncAudioChoice } from './audio-choice.js';
 import { watchTabletRotation } from './tablet-motion.js';
 import { canUseLocalMusic } from './local-music.js';
@@ -16,9 +18,9 @@ import { formatRoomActivity, libraryPlaylists, canRefreshPlaylist, PLAYLIST_REFR
 import { dismissDialog, openSlidingDialog } from './dialog-slide.js';
 import { VoteProgress, voteProgressMarkup } from './vote-progress.js';
 import { homeDailyVisible, homeMusicSections, homeMusicTitle, listeningSearch, placeTrackMenu, renderHomeMusicPage, renderListeningHome, renderRoomForm, renderRoomLobby, renderTrackMenu } from './listening-home.js';
-import { appearanceChange, canUseAppearanceOptions, experimentEnabled, interfaceExperiments, setExperiment } from './theme.js';
+import { appearanceChange, canUseAppearanceOptions, experimentEnabled, interfaceExperiments, setAnimationRate, setExperiment } from './theme.js';
 
-export const TONGPIN_VERSION = '2.2.0';
+export const TONGPIN_VERSION = '2.2.1';
 export const ANDROID_DOWNLOAD_URL = 'https://music-direct.otisuki.xyz/music/downloads/Tongpin-Android-latest.apk';
 
 const GLYPHS = {
@@ -44,6 +46,7 @@ const GLYPHS = {
   play: '<path d="m9 5 11 7-11 7z" fill="currentColor" stroke="none"/>',
   pause: '<path d="M7 5h4v14H7zM15 5h4v14h-4z" fill="currentColor" stroke="none"/>',
   heart: '<path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.6a5.5 5.5 0 0 0 0-7.8Z"/>',
+  speed: '<path d="M3 18a10 10 0 1 1 18 0H3ZM12 14l4-5M6 12h1m10 0h1M12 6v1"/><circle cx="12" cy="14" r="1"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   import: '<path d="M12 3v12m-4-4 4 4 4-4M4 15v5h16v-5"/>',
   palette: '<path d="M12 3a9 9 0 1 0 0 18h1.5a1.5 1.5 0 0 0 1.1-2.5 1.5 1.5 0 0 1 1.1-2.5H17a4 4 0 0 0 4-4c0-5-4-9-9-9Z"/><path d="M7.5 12h.01M10 7.5h.01M15 7.5h.01M17.5 11.5h.01" stroke-width="2.5"/>',
@@ -327,7 +330,7 @@ function animateDiscoveries(page, before) {
     const dy = previous.top - next.top;
     if (Math.abs(dx) + Math.abs(dy) > 1) row.animate([
       { transform: `translate(${dx}px, ${dy}px)` }, { transform: 'translate(0, 0)' },
-    ], { duration: 250, easing: 'cubic-bezier(.22,.72,.24,1)' });
+    ], { duration: 250, easing: motionEasing(250, 'cubic-bezier(.22,.72,.24,1)') });
   }
 }
 
@@ -523,6 +526,7 @@ export class MobileShell {
       this.update(this.state, this.status);
     });
     this.root.addEventListener('change', event => {
+      if (event.target.id === 'ms-animation-rate') setAnimationRate(event.target.value);
       if (event.target.id === 'ms-show-volume-slider') this.callbacks.onShowVolumeSlider?.(event.target.checked);
       if (event.target.id === 'ms-show-dock-gradient') this.callbacks.onShowDockGradient?.(event.target.checked);
       if (event.target.hasAttribute('data-interface-experiment')) {
@@ -945,7 +949,7 @@ export class MobileShell {
     this.homePageAnimation = this.root.querySelector('.ms-page').animate([
       { transform: `translateX(${entering ? 14 : -14}px)`, opacity: .92 },
       { transform: 'translateX(0)', opacity: 1 },
-    ], { duration: 180, easing: 'cubic-bezier(.22,.7,.2,1)' });
+    ], { duration: 180, easing: motionEasing(180, 'cubic-bezier(.22,.7,.2,1)') });
   }
 
   cancelHomeChartTransition() {
@@ -978,7 +982,7 @@ export class MobileShell {
       viewport.style.minHeight = `${Math.min(outgoingHeight, viewport.parentElement.clientHeight)}px`;
       viewport.append(outgoing);
       const direction = to > from ? 1 : -1;
-      const options = { duration: 320, easing: 'cubic-bezier(.22,.7,.2,1)' };
+      const options = { duration: 320, easing: motionEasing(320, 'cubic-bezier(.22,.7,.2,1)') };
       const transition = { viewport, outgoing, animations: [
         outgoing.animate([{ transform: 'translateX(0)' }, { transform: `translateX(${-direction * 100}%)` }], options),
         incoming.animate([{ transform: `translateX(${direction * 100}%)` }, { transform: 'translateX(0)' }], options),
@@ -1016,9 +1020,11 @@ export class MobileShell {
     this.root.append(snapshot);
     snapshot.scrollTop = scrollTop;
     if (outgoing) outgoing.scrollTop = outgoingScrollTop;
-    const from = { transform: 'translateX(100%)', zIndex: 2 };
-    const to = { transform: 'translateX(0)', zIndex: 2 };
+    const from = { transform: 'translateX(100%)' };
+    const to = { transform: 'translateX(0)' };
     const animated = entering ? page : snapshot;
+    const previousZ = animated.style.zIndex;
+    animated.style.zIndex = '2';
     const style = getComputedStyle(animated);
     const animation = animated.animate(entering ? [from, to] : [to, from], {
       duration: parseFloat(style.getPropertyValue('--dialog-slide-duration')),
@@ -1026,6 +1032,7 @@ export class MobileShell {
     });
     this.libraryAnimation = animation;
     const cleanup = () => {
+      animated.style.zIndex = previousZ;
       snapshot.remove();
       if (this.libraryAnimation === animation) this.libraryAnimation = null;
     };
@@ -1171,7 +1178,7 @@ export class MobileShell {
       const animation = banner.animate([
         { height: `${height}px`, marginBottom, paddingTop, paddingBottom, opacity },
         { height: '0px', marginBottom: '0px', paddingTop: '0px', paddingBottom: '0px', opacity: 0 },
-      ], { duration: 280, easing: 'cubic-bezier(.22,.72,.24,1)', fill: 'forwards' });
+      ], { duration: 280, easing: motionEasing(280, 'cubic-bezier(.22,.72,.24,1)'), fill: 'forwards' });
       await animation.finished.catch(() => {});
     }
     if (this.newRoomId !== roomId) return;
@@ -1213,7 +1220,8 @@ export class MobileShell {
         const self = member.id === this.state.user.username;
         const networkBadge = connected && member.weakNetwork === true
           ? '<span class="ms-room-weak-network" title="房间连接较慢，缓冲后自动跟上">弱网</span>' : '';
-        return `<li class="ms-room-member">${this.avatar(member)}<div><strong>${escape(member.name || member.id)}${self ? '<span class="ms-room-self">你</span>' : ''}${networkBadge}</strong>${connected ? memberVipBadges(member) : ''}<p>${self ? '已经在同一个房间' : '音乐让我们待在一起'}</p></div></li>`;
+        return `<li class="ms-room-member"><button type="button" class="mp-member" data-ms-action="user-page" data-ms-id="${escape(member.id || member.username)}"
+          aria-label="查看${escape(member.name || member.id)}的主页" aria-haspopup="dialog">${this.avatar(member)}</button><div><strong>${escape(member.name || member.id)}${self ? '<span class="ms-room-self">你</span>' : ''}${networkBadge}</strong>${connected ? memberVipBadges(member) : ''}<p>${self ? '已经在同一个房间' : '音乐让我们待在一起'}</p></div></li>`;
       }).join('') : '<li class="ms-room-info-empty">暂时没有在线成员</li>'}</ul>
     </section>`;
   }
@@ -1504,7 +1512,7 @@ export class MobileShell {
       : playlist ? `<div class="ms-playlist-actions">${add}${localAdd}${repair}${organizer}${copy}${refresh}<button class="ms-text-button" data-ms-action="delete-playlist" data-ms-id="${escape(playlist.id)}" aria-label="移除这张歌单">${icon('trash')}</button></div>` : '';
     const empty = device ? (music.queueView
       ? this.empty('本地待播为空', '在歌曲菜单中选择「加入待播」。')
-      : this.emptyState('这里还没有本地音乐', '从这台设备选择音频文件或文件夹。', localImportButton()))
+      : this.emptyState('这里还没有本地音乐', '把音频文件或文件夹拖到这里，或点下方按钮选择。', localImportButton()))
       : bilibili ? this.empty('这里还没有收藏的 B 站视频', '搜索视频或粘贴分享链接来收藏。', 'bilibili-search', '搜索 B 站视频')
       : playlist ? this.empty('这张歌单还没有歌曲。', '')
       : this.empty(favorites ? '把每一次心动收藏起来' : '听过的歌，会留在这里', favorites ? '在播放器点亮爱心，就能在这里找到。' : '让一首歌陪你慢慢听完。', 'library-back', '去看看我的歌单');
@@ -1522,7 +1530,7 @@ export class MobileShell {
     </div>` : '';
     const catalog = filter ? this.catalogById() : null;
     const backLabel = this.homeCollection ? '返回首页' : '返回我的音乐';
-    const frame = `${this.header(playlist && !device ? '歌单' : title, { backLabel, showSearch: !opening && (Boolean(filter) || bilibili), bilibili, collectionFilter: true })}<main class="ms-main ms-collection-page"><section class="ms-collection-intro"><div class="ms-collection-art${favorites ? ' ms-favorite-art' : history ? ' ms-history-art' : ''}">${playlist ? this.playlistArtwork(playlist) : icon(favorites ? 'heart' : 'clock')}</div><div><h2>${escape(title)}</h2>${device ? '<span class="ms-private-label">仅本机独听</span>' : playlist && !custom ? badge(playlist.platform) + (refresh ? ' <span class="ms-private-label">只读</span>' : '') : `<span class="ms-private-label">${custom ? '自建歌单' : '只属于你的音乐'}</span>`}${opening ? '' : `<p>${ids.length} ${bilibili ? '条视频' : '首歌曲'}${custom && localRows.length ? ' · 含 ' + localRows.length + ' 首本地' : ''}</p>`}${playAll}</div></section>
+    const frame = `${this.header(playlist && !device ? '歌单' : title, { backLabel, showSearch: !opening && (Boolean(filter) || bilibili), bilibili, collectionFilter: true })}<main class="ms-main ms-collection-page"${device ? ' data-lm-library' : ''}><section class="ms-collection-intro"><div class="ms-collection-art${favorites ? ' ms-favorite-art' : history ? ' ms-history-art' : ''}">${playlist ? this.playlistArtwork(playlist) : icon(favorites ? 'heart' : 'clock')}</div><div><h2>${escape(title)}</h2>${device ? '<span class="ms-private-label">仅本机独听</span>' : playlist && !custom ? badge(playlist.platform) + (refresh ? ' <span class="ms-private-label">只读</span>' : '') : `<span class="ms-private-label">${custom ? '自建歌单' : '只属于你的音乐'}</span>`}${opening ? '' : `<p>${ids.length} ${bilibili ? '条视频' : '首歌曲'}${custom && localRows.length ? ' · 含 ' + localRows.length + ' 首本地' : ''}</p>`}${playAll}</div></section>
       <div class="ms-collection-toolbar"><span>${icon('list')}${bilibili ? '视频列表' : '歌曲列表'} ${opening ? '' : `<b>${ids.length}</b>`}</span>${toolbar}</div>
       ${note ? `<p class="ms-import-note" role="status">${note}</p>` : ''}
       ${filter}
@@ -1617,7 +1625,14 @@ export class MobileShell {
       const save = !queued && !this.inRoom && this.callbacks.onSaveTrack ? `<button type="button" class="ms-icon-button ms-track-save" data-ms-action="save-track"
         data-ms-id="${escape(id)}" ${menuItem} aria-label="存到歌单：${title}" title="存到歌单" aria-haspopup="dialog"
         ${offline ? 'disabled' : ''}>${icon('save')}${caption('存到歌单')}</button>` : '';
-      return `${audition}${like}${removeFromPlaylist}${playNext}${save}
+      const browse = collectionMenu && this.callbacks.onMusicPage && canBrowseCatalog(track,this.state)
+        ? ['artist', 'album'].map(view => {
+          const label = view === 'artist' ? '查看歌手' : '查看专辑';
+          return `<button type="button" class="ms-icon-button ms-track-action" data-ms-action="music-page" data-ms-view="${view}"
+            data-ms-id="${escape(id)}" ${menuItem} aria-label="${label}：${title}" aria-haspopup="dialog" ${offline ? 'disabled' : ''}>
+            ${icon(view === 'artist' ? 'user' : 'music')}${caption(label)}</button>`;
+        }).join('') : '';
+      return `${audition}${like}${removeFromPlaylist}${playNext}${save}${browse}
         <button type="button" class="ms-track-action ms-icon-button" data-ms-action="${addAction}" data-ms-id="${escape(id)}" ${menuItem}
           ${offline || (!queued && added) ? 'disabled' : ''} aria-label="${addLabel}：${title}"${collectionMenu ? ` title="${addLabel}"` : ''}>${icon(queued ? 'close' : added ? 'check' : 'plus')}${caption(addLabel)}</button>`;
     };
@@ -1654,8 +1669,10 @@ export class MobileShell {
     return `${this.header('我的', { showSearch: false })}
       <main class="ms-main ms-profile-page">
         <section class="ms-profile-intro">
-          ${this.avatar(me, 'ms-profile-avatar')}
-          <h2>${escape(state.user.username)}</h2>
+          <button type="button" class="mp-person" data-ms-action="user-page" aria-haspopup="dialog" aria-label="查看我的主页">
+            ${this.avatar(me, 'ms-profile-avatar')}
+          </button>
+          <h2><button type="button" data-ms-action="user-page" aria-haspopup="dialog">${escape(state.user.username)}${icon('arrow')}</button></h2>
         </section>
         <div class="ms-profile-counts">
           <button data-ms-action="library-tab"><strong>${state.playlists.length}</strong><span>我的歌单</span></button>
@@ -1729,6 +1746,13 @@ export class MobileShell {
           <h2 id="ms-appearance-settings-title">外观</h2>
           <div class="ms-profile-options ms-settings-card">
             ${profileOption('theme', '主题', 'palette')}
+            <label class="ms-animation-rate">
+              <span class="ms-option-icon">${icon('speed')}</span><span>动画性能</span>
+              <select id="ms-animation-rate">
+                <option value="display" ${animationRate() === 'display' ? 'selected' : ''}>跟随屏幕刷新率</option>
+                <option value="60" ${animationRate() === '60' ? 'selected' : ''}>60 帧</option>
+              </select>
+            </label>
             ${profileOption('playback-page', '播放页', 'wave')}
             ${this.callbacks.onDesktopWidget ? profileOption('desktop-widget', '桌面小组件', 'music', { dialog: false }) : ''}
             ${settingsSwitch('ms-show-dock-gradient', '底栏渐变背景', showDockGradient !== false)}
@@ -1966,7 +1990,7 @@ export class MobileShell {
         const offset = previousTop - row.getBoundingClientRect().top;
         if (Math.abs(offset) > 1) row.animate([
           { transform: `translateY(${offset}px)` }, { transform: 'translateY(0)' },
-        ], { duration: 280, easing: 'cubic-bezier(.22,.72,.24,1)' });
+        ], { duration: 280, easing: motionEasing(280, 'cubic-bezier(.22,.72,.24,1)') });
       }
     }
     if (focused) {
@@ -2285,6 +2309,18 @@ export class MobileShell {
     }
   }
 
+  openMusicCollection(action, id, button) {
+    if (button?.dataset.msView === 'local' && !this.locals()) return;
+    const view = action === 'playlist' ? `playlist:${id}` : button?.dataset.msView;
+    this.homeCollection = button?.classList.contains('tg-feature-play') ? { view, trackId: button.dataset.msFocusTrack } : null;
+    this.collectionTrigger = action === 'playlist' ? `[data-ms-action="playlist"][data-ms-id="${CSS.escape(id)}"]`
+      : `[data-ms-action="collection"][data-ms-view="${CSS.escape(button?.dataset.msView)}"]`;
+    this.tab = 'library'; this.libraryMode = action === 'playlist' ? 'playlist' : button?.dataset.msView;
+    if (view !== 'local') this.callbacks.onView?.(view, { openPlaylist: action === 'playlist' });
+    this.update(this.state, this.status);
+    if (!this.homeCollection) this.scrollTop();
+  }
+
   async handleClick(event) {
     const button = event.target.closest('[data-ms-action]') || event.target.closest('.tg-home-feature')?.querySelector('.tg-feature-play');
     if (!button || button.disabled || !this.state) return;
@@ -2332,6 +2368,14 @@ export class MobileShell {
       this.openProfileDialog(action);
       return;
     }
+    if (action === 'user-page') {
+      this.callbacks.onUserPage?.(id || this.state.user.username);
+      return;
+    }
+    if (action === 'music-page') {
+      this.callbacks.onMusicPage?.(button.dataset.msView, id);
+      return;
+    }
     if (action === 'edit-avatar') { this.callbacks.onEditAvatar?.(); return; }
     if (action === 'bug-feedback') { void this.callbacks.onFeedback?.(button); return; }
     if (action === 'feedback-location') {
@@ -2364,15 +2408,7 @@ export class MobileShell {
       return;
     }
     if (action === 'playlist' || action === 'collection') {
-      if (button.dataset.msView === 'local' && !this.locals()) return;
-      const view = action === 'playlist' ? `playlist:${id}` : button.dataset.msView;
-      this.homeCollection = button.classList.contains('tg-feature-play') ? { view, trackId: button.dataset.msFocusTrack } : null;
-      this.collectionTrigger = action === 'playlist' ? `[data-ms-action="playlist"][data-ms-id="${CSS.escape(id)}"]`
-        : `[data-ms-action="collection"][data-ms-view="${CSS.escape(button.dataset.msView)}"]`;
-      this.tab = 'library'; this.libraryMode = action === 'playlist' ? 'playlist' : button.dataset.msView;
-      if (view !== 'local') this.callbacks.onView?.(view, { openPlaylist: action === 'playlist' });
-      this.update(this.state, this.status);
-      if (!this.homeCollection) this.scrollTop();
+      this.openMusicCollection(action, id, button);
       return;
     }
     if (action === 'queue') { this.openQueue(); return; }

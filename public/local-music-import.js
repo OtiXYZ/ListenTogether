@@ -31,6 +31,36 @@ export function inputSources(files) {
   }));
 }
 
+// File access on the drag data store ends as soon as the drop handler returns.
+// Snapshot loose files and directory entries before the first asynchronous read.
+export function dropSources(transfer) {
+  const files = inputSources(transfer.files);
+  const entries = Array.from(transfer.items || []).filter(item => item.kind === 'file')
+    .map(item => item.webkitGetAsEntry?.());
+  if (!entries.some(entry => entry?.isDirectory)) return files;
+  return droppedTree(entries, files);
+}
+
+async function* droppedTree(entries, files, depth = 0, group) {
+  if (depth > 12) throw new Error('文件夹层级过深，请选择更小的子目录');
+  for (const [index, entry] of entries.entries()) {
+    if (entry?.isDirectory) {
+      const reader = entry.createReader();
+      // Chromium returns at most 100 entries in each batch.
+      while (true) {
+        const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+        if (!batch.length) break;
+        yield* droppedTree(batch, [], depth + 1, entry);
+      }
+    } else if (files[index]) {
+      yield files[index];
+    } else if (entry?.isFile) {
+      const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
+      yield { file, group };
+    }
+  }
+}
+
 function failure(error) {
   if (error.name === 'QuotaExceededError') return '浏览器空间不足，请释放空间或改用文件授权';
   if (error.name === 'NotFoundError') return '文件已移动或丢失';

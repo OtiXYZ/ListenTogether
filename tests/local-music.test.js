@@ -3,7 +3,7 @@ import { canUseLocalMusic, localEntries } from '../public/local-music.js';
 import assert from 'node:assert/strict';
 import { readTags, decodeText, cleanText } from '../public/local-music-tags.js';
 import { checkSize, maxBytes, fingerprint, localMetadata, readSource } from '../public/local-music-store.js';
-import { importLocal, pickLocal, inputSources } from '../public/local-music-import.js';
+import { importLocal, pickLocal, inputSources, dropSources } from '../public/local-music-import.js';
 
 function word(n, little = false) {
   const bytes = Buffer.alloc(4);
@@ -73,6 +73,29 @@ test('private projection excludes payload, fingerprint, artwork and file referen
   assert.equal(view.source,'local');
   assert.equal(view.id,row.id);
   assert.doesNotMatch(JSON.stringify(view),/secret|digest|blob|device-only|private edit|playlistIds/);
+});
+
+test('file drops snapshot the protected file list and keep sidecars in their own directories', async () => {
+  const file = name => new File(['fixture'], name);
+  const loose = [file('歌.wav'), file('歌.lrc')];
+  const transfer = {files:loose, items:[]};
+  const files = dropSources(transfer);
+  loose.length = 0;
+  assert.deepEqual(files.map(item => item.file.name), ['歌.wav','歌.lrc']);
+  assert.equal(files[0].group, files[1].group);
+
+  const entry = name => ({isFile:true, file:resolve=>resolve(file(name))});
+  const folder = (...batches) => ({isDirectory:true, createReader:()=>({
+    readEntries:resolve=>resolve(batches.shift() || []),
+  })});
+  const roots = [folder([entry('歌.wav')], [entry('歌.lrc')]), folder([entry('歌.wav')])];
+  const items = roots.map(root => ({kind:'file', webkitGetAsEntry:()=>root}));
+  const dropped = dropSources({items, files:[]});
+  items.length = 0;
+  const sources = await Array.fromAsync(dropped);
+  assert.deepEqual(sources.map(item => item.file.name), ['歌.wav','歌.lrc','歌.wav']);
+  assert.equal(sources[0].group, sources[1].group);
+  assert.notEqual(sources[0].group, sources[2].group);
 });
 
 test('folder iterator stays inside explicit selection, pairs groups, ignores unsupported extensions', async () => {

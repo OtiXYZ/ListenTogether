@@ -22,7 +22,8 @@ button, input, select, a, textarea, [role=button], [contenteditable], dialog,
   backdrop-filter: blur(20px) saturate(125%);
 }
 @media (min-width: 721px) {
-  html body.session-active:not(.compact-music-ui) .mobile-shell .ms-tabs {
+  /* Keep the Mac window controls clear even when a theme sets padding-top. */
+  html:not([data-tp-windows]) body.session-active:not(.compact-music-ui) .mobile-shell .ms-tabs {
     padding-block-start: 52px;
   }
   html body.session-active:not(.compact-music-ui) .mobile-shell .ms-rail-brand {
@@ -37,6 +38,13 @@ button, input, select, a, textarea, [role=button], [contenteditable], dialog,
   }
 }
 
+html:not([data-tp-windows]) body.session-active dialog.mp-detail[open] > .dialog-header {
+  padding-inline-start:94px;
+}
+html[data-tp-windows] body.session-active dialog.mp-detail[open] > .dialog-header {
+  padding-inline-end:var(--tp-caption-end);
+  min-height:var(--tp-window-height, 64px);
+}
 html body .lyrics-page[open] > .lp-header { -webkit-app-region: drag; }
 html body .lyrics-page[open] .lp-header > .lp-back { -webkit-app-region: no-drag; }
 

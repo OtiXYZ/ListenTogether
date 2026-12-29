@@ -1,6 +1,7 @@
 import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { useMotionValue } from 'framer-motion';
+import { setGlobalVisualizerFrameRate } from '@/utils/frameRateLimiter';
 import '@/i18n/config';
 import VisualizerRenderer from '@/components/visualizer/VisualizerRenderer';
 import type { VisualizerSharedProps } from '@/components/visualizer/definition';
@@ -46,6 +47,7 @@ type ClockMessage = {
   bands?: FrequencyBands;
   reducedMotion?: boolean;
   rate?: number;
+  frameRate?: 60 | 'off';
   sampleHorizon?: number;
   trackId?: string;
   requestId?: number;
@@ -242,6 +244,7 @@ function TongpinRenderer() {
   ), [track?.mode, markDrawn, markFailed]);
 
   useEffect(() => {
+    let frameRate: ClockMessage['frameRate'];
     function receive(event: MessageEvent<TrackMessage | ClockMessage | ColorsMessage | LayoutMessage | PendoloOptionsMessage | CappellaOptionsMessage>) {
       if (event.source !== window.parent || event.origin !== location.origin || !event.data) return;
       const data = event.data;
@@ -277,6 +280,11 @@ function TongpinRenderer() {
         setCappellaOptions({ cappellaAvatars: data.cappellaAvatars, cappellaStickers: data.cappellaStickers === true });
       } else if (data.type === 'tongpin:folia-clock' && Number.isFinite(data.seconds)) {
         if (!activeTrack.current || (data.trackId && activeTrack.current.track.id !== data.trackId)) return;
+        const nextRate = data.frameRate === 60 ? 60 : 'off';
+        if (frameRate !== nextRate) {
+          frameRate = nextRate;
+          setGlobalVisualizerFrameRate(nextRate);
+        }
         const play = data.playing === true;
         // The host already shifted the lyric cursor. Only shift the bounds here.
         const offsetMs = Number.isFinite(data.offsetMs) ? data.offsetMs! : 0;

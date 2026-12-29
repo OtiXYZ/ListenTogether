@@ -202,3 +202,40 @@ test('a slow catalog timing out leaves the other services usable for matching', 
   assert.deepEqual(result.tracks, [{ id: 'netease:1' }]);
   assert.deepEqual(result.platforms.map(item => item.state), ['ok', 'error']);
 });
+
+test('artist discovery interleaves provider IDs, deduplicates, and only returns public metadata', async () => {
+  const result = await searchTracks('歌手', { kind: 'artist', fetchImpl: async (url, init) => {
+    if (url.includes('163.com')) {
+      assert.equal(new URLSearchParams(init.body).get('type'), '100');
+      return json({ code: 200, result: { artists: [
+        { name: '甲', id: 42, picUrl: 'http://p1.music.126.net/a.jpg', ignored: 'private' },
+        { name: '甲', id: 42 }, { name: '乙', id: 69 }, { name: '无效', id: '0' },
+      ] } });
+    }
+    assert.equal(new URL(url).searchParams.get('key'), '歌手');
+    return json({ code:0, data:{ singer:{ itemlist:[
+      { name:'甲', mid:'000v8ubl4VVuEb', id:42, pic:'https://outside.invalid/image.jpg' },
+      { name:'无效', mid:'../wrong' },
+    ] } } });
+  } });
+  assert.deepEqual(result.items.map(item => [item.platform,item.id,item.title]), [
+    ['netease','42','甲'], ['qq','000v8ubl4VVuEb','甲'], ['netease','69','乙'],
+  ]);
+  assert.equal(result.items[1].cover, '');
+  assert.doesNotMatch(JSON.stringify(result), /private|outside\.invalid/);
+  assert.equal(result.tracks, undefined);
+});
+
+test('album discovery preserves artist credits and can survive an unavailable source', async () => {
+  const result = await searchTracks('测试专辑', { kind:'album', fetchImpl: async (url, init) => {
+    if (!url.includes('163.com')) throw new Error('offline');
+    assert.equal(new URLSearchParams(init.body).get('type'), '10');
+    return json({ code:200, result:{ albums:[{ id:123, name:'测试专辑', artist:{ name:'甲' } }] } });
+  } });
+  assert.equal(result.items[0].subtitle, '甲');
+  assert.deepEqual(result.platforms.map(row=>row.state), ['ok','error']);
+  const qq = await searchTracks('测试专辑', { platform:'qq', kind:'album', fetchImpl:async () =>
+    json({code:0,data:{album:{itemlist:[{name:'首张专辑',mid:'000CP9uT2Atfeu',singer:'乙'}]}}}) });
+  assert.equal(qq.items[0].id,'000CP9uT2Atfeu');
+  assert.equal(qq.items[0].subtitle,'乙');
+});

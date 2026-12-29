@@ -1,3 +1,5 @@
+import { canBrowseCatalog } from './music-detail.js';
+import { motionEasing, nextMotionFrame } from './animation-performance.js';
 import { appPath, appURL } from './app-path.js';
 import { extractArtworkPalette, NEUTRAL_ARTWORK_COLORS } from './artwork-palette.js';
 import { FoliaLyrics } from './folia-lyrics.js';
@@ -199,6 +201,14 @@ export class LyricsPage {
       this.refreshEffects(this.playbackPresentation());
     });
     this.beat = new LyricBeat();
+    this.backdropStyle = this.$('.lp-backdrop').style;
+    this.hazeSource = this.$('.lp-art-haze');
+    if (this.hazeSource) {
+      this.hazeCanvas = document.createElement('canvas');
+      this.hazeCanvas.className = 'lp-art-haze';
+      this.hazeCanvas.hidden = true;
+      this.hazeSource.after(this.hazeCanvas);
+    }
     this.motionCaption = this.$('.lp-motion-caption');
     this.reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
     this.narrow = matchMedia('(max-width: 760px)');
@@ -209,10 +219,15 @@ export class LyricsPage {
     this.applyEffects(readPlaybackEffects());
     watchPlaybackEffects(effects => this.applyEffects(effects));
     const updateMotion = () => {
+      if (this.reducedMotion.matches) this.cancelFollowMotion();
       if (this.reducedMotion.matches || document.hidden) this.stopViewAnimations();
       if (this.dialog.open) this.refreshEffects(this.playbackPresentation());
     };
-    const updateLayout = () => { this.stopViewAnimations(); this.syncPanes(); updateMotion(); };
+    const updateLayout = () => {
+      this.stopViewAnimations();
+      this.syncPanes();
+      updateMotion();
+    };
     document.addEventListener('tongpin:appearance-change', () => {
       const centered = document.documentElement.hasAttribute('data-tongpin-lyrics-layout');
       const theme = document.documentElement.dataset.theme;
@@ -222,6 +237,7 @@ export class LyricsPage {
       this.stopViewAnimations();
       this.syncPanes();
       if (!this.dialog.open) return;
+      if (this.hazeCanvas && !this.hazeCanvas.hidden) this.paintHaze();
       if (this.moreDialog.open) this.positionMore();
       this.refreshEffects(this.playbackPresentation());
     });
@@ -253,6 +269,7 @@ export class LyricsPage {
       document.documentElement.classList.remove('lyrics-open', 'lyrics-entering');
       this.resetExit();
       this.stopViewAnimations();
+      this.cancelFollowMotion();
       this.hideFolia();
       this.stopEffects();
       this.abort?.abort();
@@ -309,6 +326,7 @@ export class LyricsPage {
     this.resize = new ResizeObserver(() => { if (this.dialog.open && !this.browsing && this.playbackPresentation().following) this.scrollCurrent(false); });
     this.resize.observe(this.$('.lp-scroll'));
     this.pendoloResize = new ResizeObserver(() => {
+      if (this.dialog.open && this.hazeCanvas && !this.hazeCanvas.hidden) this.paintHaze();
       if (this.moreDialog.open) this.positionMore();
       if (!this.dialog.open || this.foliaBackdrop.track?.mode !== 'pendolo') return;
       this.foliaBackdrop.setWheelCenterY(this.pendoloWheelCenterY());
@@ -333,6 +351,7 @@ export class LyricsPage {
     this.loadedId = null;
     this.browsing = false;
     this.syncPanes();
+    if (this.hazeCanvas && !this.hazeCanvas.hidden) this.paintHaze();
     const root = document.documentElement;
     root.classList.toggle('lyrics-entering', (fromMini || !preview) && matchMedia('(prefers-reduced-motion: no-preference)').matches);
     this.dialog.showModal();
@@ -349,10 +368,11 @@ export class LyricsPage {
     const root = document.documentElement;
     root.classList.remove('lyrics-entering');
     root.classList.add('lyrics-leaving');
+    const duration = Math.max(100, 270 * (1 - top / height));
     const animation = this.dialog.animate([
       { transform: `translateY(${top}px)` },
       { transform: 'translateY(100%)' },
-    ], { duration: Math.max(100, 270 * (1 - top / height)), easing: 'cubic-bezier(.42,0,.72,.78)', fill: 'forwards' });
+    ], { duration, easing: motionEasing(duration, 'cubic-bezier(.42,0,.72,.78)'), fill: 'forwards' });
     this.exitAnimation = animation;
     const finish = () => { if (this.exitAnimation === animation) this.close(); };
     animation.finished.then(finish, finish);
@@ -477,6 +497,7 @@ export class LyricsPage {
   stopEffects() {
     if (this.effectsFrame) cancelAnimationFrame(this.effectsFrame);
     this.effectsFrame = 0;
+    this.scheduleEffects = null;
     this.beat.stop();
   }
 
@@ -587,10 +608,16 @@ export class LyricsPage {
     const seconds = reading && (!folia || presentation.playing) ? audio.currentTime : presentation.elapsed;
     const kick = reading ? this.beat.sample(audio, stamp, !this.state.status?.weakNetwork) : 0;
     const style = this.dialog.style;
-    if (kinetic || classicBeat || folia) style.setProperty('--lp-beat', kick.toFixed(3));
+    const target = folia ? style : this.backdropStyle || style;
+    if (kinetic || classicBeat || folia) {
+      // Scope each pulse to the background when the lyrics don't use it.
+      if (this.beatStyle !== target) this.beatStyle?.removeProperty('--lp-beat');
+      this.beatStyle = target;
+      target.setProperty('--lp-beat', kick.toFixed(3));
+    }
     if (kinetic) {
-      style.setProperty('--lp-drift-x', still ? '0' : Math.sin(seconds * .48).toFixed(4));
-      style.setProperty('--lp-drift-y', still ? '0' : Math.sin(seconds * .67 + .4).toFixed(4));
+      target.setProperty('--lp-drift-x', still ? '0' : Math.sin(seconds * .48).toFixed(4));
+      target.setProperty('--lp-drift-y', still ? '0' : Math.sin(seconds * .67 + .4).toFixed(4));
     }
     if (kinetic && this.mode === 'cover' && this.effects.floatCover) this.moveCover(seconds, kick, stamp, animate);
     else this.coverMotionTime = undefined;
@@ -616,10 +643,11 @@ export class LyricsPage {
       this.kinetic.render(cursor, index, end, kick, still);
     }
     if (animate) {
-      this.effectsFrame ||= requestAnimationFrame(now => {
+      this.scheduleEffects ??= nextMotionFrame(now => {
         this.effectsFrame = 0;
         this.refreshEffects(this.playbackPresentation(), now);
       });
+      this.effectsFrame ||= this.scheduleEffects();
     } else {
       this.stopEffects();
     }
@@ -719,7 +747,6 @@ export class LyricsPage {
     if (trackChanged) {
       this.loadedId = track.id;
       this.$('.lp-title').textContent = track.title;
-      this.$('.lp-artist').textContent = track.artist;
     }
     const cover = this.safeImage(track.cover);
     const proxy = this.preview ? '' : this.artworkProxy(track.id);
@@ -769,9 +796,43 @@ export class LyricsPage {
     for (const destination of ['artist', 'album', 'radio']) {
       const browse = this.moreDialog.querySelector(`[data-lp-more="${destination}"]`);
       browse.hidden = this.preview || !this.callbacks.onMusicPage
-        || (destination !== 'radio' && !['qq', 'netease'].includes(track.platform)
-          && !(track.platform === 'kugou' && this.state.kugouDiscovery));
+        || (destination !== 'radio' && !canBrowseCatalog(track, this.state));
       browse.disabled = !connected;
+    }
+    const byline = this.$('.lp-artist');
+    const browseArtist = !this.moreDialog.querySelector('[data-lp-more="artist"]').hidden;
+    const browseAlbum = !this.moreDialog.querySelector('[data-lp-more="album"]').hidden;
+    const credits = track.artists?.filter(person => person?.name && person.id) || [];
+    const signature = JSON.stringify([track.id, track.artist, credits, track.album, browseArtist, browseAlbum]);
+    if (signature !== this.bylineKey) {
+      this.bylineKey = signature;
+      const link = (view, name, id) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.setAttribute('aria-haspopup', 'dialog');
+        button.title = (view === 'artist' ? '查看歌手：' : '查看专辑：') + name;
+        button.textContent = name;
+        button.addEventListener('click', () => {
+          if (document.getSelection()?.isCollapsed === false) return;
+          this.callbacks.onMusicPage?.(view, id);
+        });
+        byline.append(button);
+      };
+      byline.textContent = '';
+      if (browseArtist && credits.length && credits.map(person => person.name).join(' / ') === track.artist) {
+        credits.forEach((person, index) => {
+          if (index) byline.append(' / ');
+          link('artist', person.name, person.id);
+        });
+      } else if (browseArtist && track.artist) link('artist', track.artist);
+      else byline.textContent = track.artist || '';
+      if (browseAlbum && track.album && track.album !== '未知专辑') {
+        if (byline.textContent) byline.append(' · ');
+        link('album', track.album);
+      }
+    }
+    if (browseArtist || browseAlbum) {
+      for (const button of byline.children) button.disabled = !connected;
     }
     const localControl = this.moreDialog.querySelector('[data-lp-more="local-room-pause"]');
     localControl.hidden = this.preview || solo || !this.callbacks.onLocalRoomPause;
@@ -950,11 +1011,12 @@ export class LyricsPage {
   }
 
   requestArtwork(image, source) {
+    if (image === this.hazeSource && this.hazeCanvas && image.src !== source) this.hazeCanvas.hidden = true;
     // The browser may continue to paint the last successful image while
     // loading the next src. Hide both the old cover and its backdrop.
     image.dataset.artworkPending = '';
     const placeholder = source === appURL('assets/favicon.svg');
-    if (image.classList?.contains('lp-art-haze')) image.hidden = placeholder;
+    if (image.classList?.contains('lp-art-haze')) image.hidden = placeholder || this.hazeCanvas?.hidden === false;
     else if (placeholder) {
       image.dataset.artworkPlaceholder = '';
       image.alt = '暂无专辑封面';
@@ -966,6 +1028,38 @@ export class LyricsPage {
   showLoadedArtwork(image) {
     if (image.complete && image.naturalWidth > 0 && image.currentSrc === image.src) {
       delete image.dataset.artworkPending;
+      if (image === this.hazeSource && !image.hidden) this.paintHaze();
+    }
+  }
+
+  paintHaze() {
+    const image = this.hazeSource;
+    const canvas = this.hazeCanvas;
+    if (!image?.naturalWidth || !image.naturalHeight || !canvas) return;
+    // This layer is already blurred by 65–100 CSS pixels. Rasterize it once
+    // at cover scale, instead of filtering a full Retina surface on each open.
+    const w = innerWidth, h = innerHeight;
+    if (!w || !h) return;
+    const resonance = this.theme === 'resonance';
+    const key = [image.currentSrc, w, h, resonance];
+    if (!canvas.hidden && this.hazeKey?.every((v, i) => v === key[i])) return;
+    const ratio = 128 / Math.max(w, h);
+    canvas.width = Math.max(1, Math.round(w * ratio));
+    canvas.height = Math.max(1, Math.round(h * ratio));
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx || !('filter' in ctx)) return;
+    const scale = Math.max(canvas.width / image.naturalWidth, canvas.height / image.naturalHeight);
+    const width = image.naturalWidth * scale, height = image.naturalHeight * scale;
+    const radius = resonance ? 90 : this.narrow.matches ? 65 : 100;
+    ctx.filter = `blur(${radius * ratio / 1.5}px) saturate(${resonance ? .68 : 1.5})`;
+    try {
+      ctx.drawImage(image, (canvas.width - width) / 2, (canvas.height - height) / 2, width, height);
+      image.hidden = true;
+      canvas.hidden = false;
+      this.hazeKey = key;
+    } catch {
+      image.hidden = false;
+      canvas.hidden = true;
     }
   }
 
@@ -1019,6 +1113,7 @@ export class LyricsPage {
     this.browsing = false;
     this.kinetic?.setLines([]);
     this.syncFolia();
+    this.cancelFollowMotion();
     this.$('.lp-lines').replaceChildren();
     this.$('.lp-follow').hidden = true;
     clearTimeout(this.followTimer);
@@ -1063,6 +1158,7 @@ export class LyricsPage {
   }
 
   renderLyrics() {
+    this.cancelFollowMotion();
     this.clearLyricSelection();
     this.lyricSeekAvailable = undefined;
     this.browsing = false;
@@ -1148,11 +1244,42 @@ export class LyricsPage {
     if (scroller.hidden || this.$('.lp-lyric-pane').inert) return;
     const line = this.$(`[data-line="${Math.max(0, this.active)}"]`);
     if (!line || !scroller.clientHeight) return;
-    const top = scroller.scrollTop + line.getBoundingClientRect().top - scroller.getBoundingClientRect().top - scroller.clientHeight * .39 + line.offsetHeight / 2;
-    scroller.scrollTo({ top, behavior: smooth && !matchMedia('(prefers-reduced-motion:reduce)').matches ? 'smooth' : 'instant' });
+    const lines = this.$('.lp-lines');
+    this.moveToLine(scroller, lines, line, smooth);
+  }
+
+  cancelFollowMotion() {
+    if (!this.followMotion) return;
+    const scroller = this.$('.lp-scroll');
+    const lines = this.$('.lp-lines');
+    // A gesture or a second seek must start at the visible position.
+    const transform = getComputedStyle(lines).transform;
+    const offset = transform === 'none' ? 0 : new DOMMatrixReadOnly(transform).m42;
+    this.followMotion.cancel();
+    this.followMotion = null;
+    scroller.scrollTop -= offset;
+  }
+
+  moveToLine(scroller, lines, line, smooth) {
+    this.cancelFollowMotion();
+    const start = scroller.scrollTop;
+    // Rows are positioned relative to .lp-scroll. Ignore the highlight scale.
+    const top = line.offsetTop - scroller.clientHeight * .39 + line.offsetHeight / 2;
+    scroller.scrollTo({ top, behavior: 'instant' });
+    const distance = scroller.scrollTop - start;
+    if (!smooth || !distance || this.reducedMotion.matches || !lines.animate) return;
+    // Commit the clamped destination once. Move the text as a single layer.
+    const duration = 330;
+    const motion = lines.animate([
+      { transform: `translateY(${distance}px)` },
+      { transform: 'translateY(0)' },
+    ], { duration, easing: motionEasing(duration, 'cubic-bezier(.22,.72,.24,1)') });
+    this.followMotion = motion;
+    motion.onfinish = () => { if (this.followMotion === motion) this.followMotion = null; };
   }
 
   browseLyrics() {
+    this.cancelFollowMotion();
     this.browsing = true;
     this.$('.lp-follow').hidden = !this.lines.some(line => line.time !== null);
     clearTimeout(this.followTimer);

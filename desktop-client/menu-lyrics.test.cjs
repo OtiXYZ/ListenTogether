@@ -17,7 +17,24 @@ test('one safe line, grapheme boundaries, smaller budget on a narrow screen',()=
   assert.ok(!compact.endsWith('‍…'));
 });
 
-test('tray is reused, menu follows the setting and only the boolean is stored', t=>{
+test('follow the active word through the whole line and seek back without splitting graphemes',()=>{
+  const text='甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉戌亥';
+  const at=offset=>caption(text,1440,offset,8);
+  assert.equal(at(0),'甲乙丙丁戊己庚…');
+  assert.equal(at(1),at(0));
+  assert.ok(at(11).includes('子'));
+  assert.ok(at(11).startsWith('…') && at(11).endsWith('…'));
+  assert.equal(at(text.length),'…巳午未申酉戌亥');
+  for (let i=text.length-1;i>=0;i--) assert.ok(at(i+1).includes(text[i]));
+  const family='👨‍👩‍👧‍👦';
+  const mixed='序  章 '+family+' '+text;
+  const frame=caption(mixed,1440,mixed.indexOf(family)+family.length,8);
+  assert.ok(frame.includes(family));
+  assert.equal(caption('短句',1440,2,8),'短句');
+  assert.equal(caption(text,1440,12,24),text);
+});
+
+test('tray is reused, menu follows the setting and only preferences are stored', t=>{
   const root=fs.mkdtempSync(join(tmpdir(),'tp-status-test-'));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
   const preference=join(root,'mode.json');
@@ -54,21 +71,33 @@ test('tray is reused, menu follows the setting and only the boolean is stored', 
   assert.equal(bar.enabled,false);
   bar.show('已关闭');
   assert.equal(native.length,1);
-  assert.deepEqual(JSON.parse(fs.readFileSync(preference)),{enabled:false});
+  assert.deepEqual(JSON.parse(fs.readFileSync(preference)),{enabled:false,length:24});
   assert.equal(createMenuLyrics(init).enabled,false);
+  bar.setLength(8);
+  assert.equal(createMenuLyrics(init).lengthSetting.value,8);
+  for (const invalid of [null,7,33,NaN,Infinity,8.5,'32']) bar.setLength(invalid);
+  assert.equal(bar.lengthSetting.value,8);
+  assert.equal(native.length,1);
   bar.setEnabled(true);
-  bar.show('第二行');
+  bar.show(text,text.length);
+  assert.equal(native.at(-1).lines.at(-1),caption(text,width,text.length,8));
+  bar.setLength(16);
+  assert.equal(native.at(-1).lines.at(-1),caption(text,width,text.length,16));
+  assert.equal(native.length,2);
+  bar.show(text,0);
+  assert.equal(native.at(-1).lines.at(-1),caption(text,width,0,16));
+  assert.deepEqual(JSON.parse(fs.readFileSync(preference)),{enabled:true,length:16});
   bar.clear();
   assert.equal(native.at(-1).gone,true);
-  assert.deepEqual(changes,[false,true]);
+  assert.deepEqual(changes,[false,false,true,true]);
 });
 
 test('Mac menu follows the local cursor, shares cached data, and clears stale rows',async t=>{
-  const seen=[];
+  const seen=[], offsets=[];
   let preference;
   globalThis.window=new EventTarget();
   window.tongpinDesktop={
-    menuLyrics:{onChange:fn=>{preference=fn;},display:text=>seen.push(text)},
+    menuLyrics:{onChange:fn=>{preference=fn;},display:(text, offset)=>{seen.push(text);offsets.push(offset);}},
   };
   t.after(()=>{delete globalThis.window;});
   const renderer=fs.mkdtempSync(join(__dirname,'test-profile-'));
@@ -95,6 +124,29 @@ test('Mac menu follows the local cursor, shares cached data, and clears stale ro
   seconds=0;
   view.tick();
   assert.equal(seen.at(-1),'甲');
+  view.options.highlight=false;
+  const row='甲乙丙丁戊己庚辛壬癸子丑';
+  page.cache.set('a',{
+    lrc:'[00:01]'+row+'\n[00:13]切行',
+    wordLyrics:{format:'yrc',text:'[1000,12000](1000,400,0)甲(2000,400,0)乙(8000,5000,0)'+row.slice(2)},
+  });
+  view.update();
+  const seekTo=time=>{seconds=time;view.tick();return offsets.at(-1);};
+  assert.equal(seekTo(0),1);
+  assert.equal(seekTo(6.9),2,'hold on the long gap before the next word');
+  assert.equal(seekTo(7),3);
+  assert.equal(seekTo(11.9),row.length);
+  assert.equal(seekTo(0),1,'rewind within the same line');
+  assert.equal(view.lastMenuLine,row,'hover still has the entire line');
+  page.cache.set('a',{lrc:'[00:01]'+row+'\n[00:13]切行'});
+  view.update();
+  const {desktopLine} = await import(require('node:url').pathToFileURL(join(renderer,'desktop-lyrics-clock.js')));
+  assert.equal(desktopLine(view.timeline,9.1,20,{highlight:true}).highlight,row.length,'independent overlay estimate');
+  assert.equal(seekTo(8.1),9,'plain LRC uses the entire 12-second line');
+  assert.equal(seekTo(11.9),row.length);
+  assert.equal(seekTo(12),1);
+  assert.equal(seen.at(-1),'切行');
+  seconds=0;
   const requests=[];
   page.fetchLyrics=(_,signal)=>{
     const wait=Promise.withResolvers();

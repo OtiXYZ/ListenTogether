@@ -8,10 +8,10 @@
  */
 import { catalogSource, searchPlatforms } from '../public/catalog-sources.js';
 import { searchKugou } from './kugou.js';
-import { kugouLinkHash, searchKugouLink } from './kugou-discovery.js';
+import { kugouDiscovery as discoverKugou, kugouLinkHash, searchKugouLink } from './kugou-discovery.js';
 import { searchBodian } from './bodian.js';
 import { searchBilibili } from './bilibili.js';
-import { neteaseSongDetailsURL, normalizeNetEaseTrack, normalizeQQTrack, ProviderError } from './music-providers.js';
+import { neteaseSongDetailsURL, normalizeNetEaseTrack, normalizeQQTrack, normalizeCatalogItem, ProviderError } from './music-providers.js';
 import { SEARCH_TIMEOUT_MS, aborted, unavailable, safeTotal, requestJson, tracksFrom } from './search-helpers.js';
 export { SEARCH_TIMEOUT_MS };
 
@@ -26,13 +26,17 @@ const messages = {
   bilibili: 'B 站视频搜索暂时不可用，请稍后重试。',
 };
 
-async function searchNetEase(query, limit, options) {
-  const deadline = performance.now() + SEARCH_TIMEOUT_MS;
-  const body = new URLSearchParams({ s: query, type: '1', limit: String(limit), offset: '0' }).toString();
-  const result = await requestJson('https://music.163.com/api/search/get', {
+function neteaseMetadata(query, limit, type, options) {
+  const body = new URLSearchParams({ s: query, type, limit: String(limit), offset: '0' }).toString();
+  return requestJson('https://music.163.com/api/search/get', {
     ...options, method: 'POST', body,
     headers: { Referer: 'https://music.163.com/', 'Content-Type': 'application/x-www-form-urlencoded' },
   });
+}
+
+async function searchNetEase(query, limit, options) {
+  const deadline = performance.now() + SEARCH_TIMEOUT_MS;
+  const result = await neteaseMetadata(query, limit, '1', options);
   const songs = result.result?.songs;
   if (result.code !== 200 || !result.result || (!Array.isArray(songs) && !(songs === undefined && result.result.songCount === 0))) throw unavailable();
   const rows = songs || [];
@@ -82,12 +86,49 @@ async function searchQQ(query, limit, options) {
   return { tracks: tracksFrom(rows, normalizeQQTrack, limit), total: safeTotal(songs.total_num, rows.length) };
 }
 
+async function searchCatalog(platform, query, kind, limit, { fetchImpl, signal, callKugou }) {
+  if (platform === 'kugou') {
+    const { items } = await discoverKugou({ type: kind, q: query }, { callKugou, signal });
+    return items.map(item => ({ ...item, platform }));
+  }
+  const artist = kind === 'artist';
+  let rows;
+  if (platform === 'netease') {
+    const data = await neteaseMetadata(query, limit, artist ? '100' : '10', { fetchImpl, signal });
+    if (data.code !== 200 || !data.result) throw unavailable();
+    rows = artist ? data.result.artists : data.result.albums;
+    if (rows === undefined && data.result[kind + 'Count'] === 0) return [];
+  } else {
+    // QQ's public suggestions carry the singer/album MID accepted by the detail API.
+    const params = new URLSearchParams({ key: query, format: 'json', platform: 'yqq.json', inCharset: 'utf8', outCharset: 'utf-8' });
+    const data = await requestJson('https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg?' + params, {
+      fetchImpl, signal, headers: { Referer: 'https://y.qq.com/' },
+    });
+    if (data.code !== 0) throw unavailable();
+    rows = data.data?.[artist ? 'singer' : 'album']?.itemlist;
+  }
+  if (!Array.isArray(rows)) throw unavailable();
+  const items = new Map();
+  for (const row of rows.slice(0, 100)) {
+    const item = normalizeCatalogItem(row, platform, kind);
+    if (item) items.set(item.id, item);
+    if (items.size === limit) break;
+  }
+  return [...items.values()];
+}
+
 /** Returns at most `limit` songs, alternating the selected providers. */
 export async function searchTracks(input, { platform = 'all', limit = 20, signal, fetchImpl = fetch, catalogProviders,
+  kind = 'song', callKugou,
   kugouDiscovery = false, includeCatalogs = false, includeVideos = false, providerDeadline } = {}) {
   if (typeof input !== 'string' || /[\u0000-\u001f\u007f]/.test(input)) throw new ProviderError('INVALID_SEARCH_QUERY', '请输入歌名或歌手。', 400);
   const query = input.trim();
-  const hash = kugouDiscovery && ['all', 'kugou'].includes(platform) && kugouLinkHash(query);
+  const catalog = kind !== 'song';
+  const metadataSources = callKugou ? [...PLATFORMS, 'kugou'] : PLATFORMS;
+  if (catalog && (!['artist', 'album'].includes(kind) || (platform !== 'all' && !metadataSources.includes(platform)))) {
+    throw new ProviderError('INVALID_SEARCH_KIND', '请选择有效的音乐分类和平台。', 400);
+  }
+  const hash = !catalog && kugouDiscovery && ['all', 'kugou'].includes(platform) && kugouLinkHash(query);
   if (!query || (!hash && [...query].length > 80)) throw new ProviderError('INVALID_SEARCH_QUERY', '搜索词需要 1 到 80 个字。', 400);
   if (platform !== 'all' && !searchPlatforms.includes(platform)) throw new ProviderError('INVALID_SEARCH_PLATFORM', '请选择有效的搜索平台。', 400);
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 30) throw new ProviderError('INVALID_SEARCH_LIMIT', '搜索数量需要在 1 到 30 首之间。', 400);
@@ -96,32 +137,37 @@ export async function searchTracks(input, { platform = 'all', limit = 20, signal
     const { tracks, total } = await searchKugouLink(hash, { signal, fetchImpl });
     return { query, platform, tracks, platforms: [{ platform: 'kugou', state: 'ok', total }] };
   }
-  const selected = platform === 'all' ? [
+  const selected = platform !== 'all' ? [platform] : catalog ? metadataSources : [
     ...PLATFORMS,
     ...(includeCatalogs ? searchPlatforms.filter(catalogSource) : kugouDiscovery ? ['kugou'] : []),
     ...(includeVideos ? ['bilibili'] : []),
-  ] : [platform];
+  ];
   // A slow catalog must leave time for checking the returned playback grants.
   const probe = signal && providerDeadline ? AbortSignal.any([signal, providerDeadline]) : providerDeadline || signal;
   const results = await Promise.all(selected.map(async name => {
     try {
+      if (catalog) {
+        const items = await searchCatalog(name, query, kind, limit, { signal: probe, fetchImpl, callKugou });
+        return { name, items, total: items.length, state: 'ok' };
+      }
       const search = catalogProviders?.[name] ?? providers[name];
       const result = await search(query, limit, { signal: probe, fetchImpl });
       return { name, ...result, state: 'ok' };
     } catch (error) {
       if (signal?.aborted || (!providerDeadline?.aborted && error?.code === 'REQUEST_ABORTED')) throw aborted();
-      return { name, tracks: [], total: null, state: 'error', message: messages[name] };
+      return { name, [catalog ? 'items' : 'tracks']: [], total: null, state: 'error', message: messages[name] };
     }
   }));
   if (signal?.aborted) throw aborted();
-  const tracks = [];
-  for (let index = 0; tracks.length < limit && results.some(result => index < result.tracks.length); index++) {
+  const key = catalog ? 'items' : 'tracks';
+  const rows = [];
+  for (let index = 0; rows.length < limit && results.some(result => index < result[key].length); index++) {
     for (const result of results) {
-      if (result.tracks[index] && tracks.length < limit) tracks.push(result.tracks[index]);
+      if (result[key][index] && rows.length < limit) rows.push(result[key][index]);
     }
   }
   return {
-    query, platform, tracks,
+    query, platform, [key]: rows,
     platforms: results.map(result => ({ platform: result.name, state: result.state, total: result.total, ...(result.message ? { message: result.message } : {}) })),
   };
 }

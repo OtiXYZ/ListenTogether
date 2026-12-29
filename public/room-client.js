@@ -1728,9 +1728,9 @@ export class RoomClient {
     return this._roomAction(action);
   }
   /** Full-platform song search; local playlist filtering stays entirely in the UI. */
-  async searchTracks(query, { platform = 'all', signal } = {}) {
+  async searchTracks(query, { platform = 'all', kind = 'song', signal } = {}) {
     if (!this._active || !this._user) throw new ApiError('请先进入房间再搜索歌曲。', { code: 'ROOM_OFFLINE' });
-    const songHash = this._kugouDiscovery && ['all', 'kugou'].includes(platform) && kugouLinkHash(query);
+    const songHash = kind === 'song' && this._kugouDiscovery && ['all', 'kugou'].includes(platform) && kugouLinkHash(query);
     if (typeof query !== 'string' || !query.trim() || (!songHash && [...query.trim()].length > 80) || /[\u0000-\u001f\u007f-\u009f]/u.test(query)) throw new ApiError('请输入1到80个字的歌名、歌手或专辑。', { code: 'INVALID_SEARCH_QUERY' });
     if (songHash) {
       // Never include tracking parameters or the sharer's text in the search.
@@ -1738,6 +1738,7 @@ export class RoomClient {
       platform = 'kugou';
     }
     if (platform !== 'all' && !searchPlatforms.includes(platform)) throw new ApiError('请选择有效的音乐平台。', { code: 'INVALID_SEARCH_PLATFORM' });
+    if (!['song', 'artist', 'album'].includes(kind)) throw new ApiError('请选择有效的搜索分类。', { code: 'INVALID_SEARCH_KIND' });
     this._searchController?.abort();
     const controller = new AbortController();
     const sequence = ++this._searchSequence;
@@ -1745,9 +1746,18 @@ export class RoomClient {
     if (signal?.aborted) abort(); else signal?.addEventListener('abort', abort, { once: true });
     this._searchController = controller;
     try {
-      const data = await this._request(`/api/search?q=${encodeURIComponent(query.trim())}&platform=${encodeURIComponent(platform)}`, { signal: controller.signal });
+      const category = kind === 'song' ? '' : '&kind=' + kind;
+      const data = await this._request(`/api/search?q=${encodeURIComponent(query.trim())}&platform=${encodeURIComponent(platform)}${category}`, { signal: controller.signal });
       if (controller.signal.aborted || sequence !== this._searchSequence) throw new DOMException('搜索已取消。', 'AbortError');
-      if (!data || !Array.isArray(data.tracks) || !Array.isArray(data.platforms)) throw new ApiError('平台暂时没有返回有效搜索结果。', { code: 'INVALID_RESPONSE' });
+      if (!data || !Array.isArray(kind === 'song' ? data.tracks : data.items) || !Array.isArray(data.platforms)) throw new ApiError('平台暂时没有返回有效搜索结果。', { code: 'INVALID_RESPONSE' });
+      if (kind !== 'song') {
+        const items = data.items.filter(item => ['netease','qq','kugou'].includes(item?.platform)
+          && (platform === 'all' || item.platform === platform) && typeof item.id === 'string'
+          && typeof item.title === 'string' && item.title).slice(0, 30);
+        return { items: items.map(item => ({ ...item, platforms: Array.isArray(item.platforms)
+          ? item.platforms.filter(name => ['netease', 'qq', 'kugou'].includes(name)) : [item.platform] })),
+          platforms: data.platforms.filter(item => searchPlatforms.includes(item?.platform)) };
+      }
       const sourcePatterns = { kugou: catalogSource('kugou').id, netease: /^\d{1,24}$/, qq: /^[a-zA-Z0-9]{1,40}$/, bilibili: /^BV[A-Za-z0-9]{10}(?:-p[2-9]|-p[1-9]\d{1,3})?$/ };
       const tracks = data.tracks.filter(track => track && (!songHash || track.sourceId === songHash)
         && Object.hasOwn(sourcePatterns, track.platform) && sourcePatterns[track.platform].test(String(track.sourceId || ''))

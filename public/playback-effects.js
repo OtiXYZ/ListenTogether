@@ -1,3 +1,4 @@
+import { motionEasing } from './animation-performance.js';
 const storageKey = 'tongpin-playback-effects-v1';
 const changeEvent = 'tongpin-playback-effects-change';
 export const foliaModes = [
@@ -239,7 +240,7 @@ export function createPlaybackSettingsScreen(dialog, { rootBackLabel }) {
     if (reducedMotion.matches) return;
     return view.animate(
       [{ transform: from }, { transform: `translateX(${to})` }],
-      { duration: 300, easing: 'cubic-bezier(.22, .72, .24, 1)' },
+      { duration: 300, easing: motionEasing(300, 'cubic-bezier(.22, .72, .24, 1)') },
     );
   }
 
@@ -289,7 +290,7 @@ export function createPlaybackSettingsScreen(dialog, { rootBackLabel }) {
     for (const motion of activeView.getAnimations()) motion.cancel();
     const motion = reducedMotion.matches ? null : activeView.animate(
       [{ transform: position }, { transform: 'translateX(100%)' }],
-      { duration: 260, easing: 'cubic-bezier(.32, .1, .65, .92)' },
+      { duration: 260, easing: motionEasing(260, 'cubic-bezier(.32, .1, .65, .92)') },
     );
     if (motion) void motion.finished.then(() => dialog.close(), () => {});
     else dialog.close();

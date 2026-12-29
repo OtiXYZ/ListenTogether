@@ -4,6 +4,7 @@ import { createPlaylistRepair, repairStatus } from './playlist-repair.js';
  * Bilibili uses an authenticated stream for its required referrer.
  * Hosted accounts use device credentials. Loopback development can use test names.
  */
+import { artistCatalog, groupArtistHits, prepareArtist, validCatalogId } from './artist-catalog.js';
 import { attachReactions, carryReactions, react } from './room-reactions.js';
 import { operations, noticeFeed } from './operations.js';
 import { timingSafeEqual } from 'node:crypto';
@@ -3182,11 +3183,10 @@ export function createHandler({ recognitionFetch, readQQBadges = qqTrackBadges, 
         const id = url.searchParams.get('catalogId');
         const seed = trackId ? await knownTrack(env.DB, username, trackId, time, searchedTrack, scope.id) : null;
         const platform = seed?.platform ?? url.searchParams.get('platform');
-        const validId = platform === 'qq' ? /^[A-Za-z0-9]{10,24}$/ : /^[1-9][0-9]{0,23}$/;
         const kgPage = enableKugou && platform === 'kugou' && ['album', 'artist', 'chart'].includes(view);
         if ((!kgPage && (!['album', 'artist', 'radio'].includes(view) || !(SEARCH_PLATFORMS.includes(platform) || (view === 'radio' && platform === 'kugou'))))
           || (view === 'chart' && (!id || seed))
-          || (id && !validId.test(id)) || (!id && !seed) || (view === 'radio' && (!seed || id))
+          || (id && !validCatalogId(platform, id)) || (!id && !seed) || (view === 'radio' && (!seed || id))
           || (view !== 'radio' && platform === 'bilibili')) {
           bad('invalid-music-page', '这首歌没有可用的歌手或专辑资料。');
         }
@@ -3203,20 +3203,44 @@ export function createHandler({ recognitionFetch, readQQBadges = qqTrackBadges, 
             readMusicPage({ view, platform, id, seed }, { signal }));
           const similar = view === 'radio' && seed.artist && seed.artist !== '未知艺术家'
             ? discoverTracks(seed.artist.split(' / ')[0]) : Promise.resolve([]);
-          const [page, suggested] = await Promise.all([
+          const [primary, suggested] = await Promise.all([
             view === 'radio' ? read.catch(() => ({})) : read, similar,
           ]);
           if (signal.aborted) bad('music-page-cancelled', '歌曲资料请求已取消或超时。', 499);
-          const unique = [];
-          const connected = kgPage && kgConnected(env, session);
           const ids = new Set(seed && view === 'radio' ? [seed.id] : []);
-          for (const row of [...(page.tracks || []), ...suggested]) {
-            const track = kgPage ? trackForListener(normalizePlaylistTrack(row), connected) : normalizeTrack(row);
-            if (!track || ids.has(track.id) || (view === 'radio' && (sameRecording(seed, track)
-              || unique.some(item => sameRecording(item, track))))) continue;
-            ids.add(track.id);
-            unique.push(withTrackVip(track));
-            if (unique.length >= (view === 'radio' ? 30 : MAX_MUSIC_PAGE_TRACKS)) break;
+          const unique = [];
+          let page = primary;
+          if (view === 'artist') {
+            const connected = enableKugou && kgConnected(env, session);
+            const prepare = (data, source) => prepareArtist(data, source, row => source === 'kugou'
+              ? trackForListener(normalizePlaylistTrack(row), connected) : withTrackVip(normalizeTrack(row)));
+            page = prepare(primary, platform);
+            // Leave room for scope validation and queue permissions on slow networks.
+            const budget = Math.min(4400, 7700 - (now() - receivedAt));
+            if (budget > 250) {
+              page = await artistCatalog(page, {
+                platforms: enableKugou ? ['netease', 'qq', 'kugou'] : ['netease', 'qq'],
+                signal: AbortSignal.any([signal, AbortSignal.timeout(Math.floor(budget))]),
+                search: (name, provider, signal) => searchTracks(name, { platform: provider, kind: 'artist', limit: 6, signal, callKugou }),
+                read: async (provider, id, signal) => {
+                  const data = provider === 'kugou' ? await readKugouPage({ view, id }, { signal, callKugou })
+                    : await readMusicPage({ view, platform: provider, id }, { signal });
+                  return prepare(data, provider);
+                },
+              });
+            }
+            if (signal.aborted) bad('music-page-cancelled', '歌曲资料请求已取消或超时。', 499);
+            unique.push(...page.tracks.slice(0, MAX_MUSIC_PAGE_TRACKS));
+          } else {
+            const connected = kgPage && kgConnected(env, session);
+            for (const row of [...(page.tracks || []), ...suggested]) {
+              const track = kgPage ? trackForListener(normalizePlaylistTrack(row), connected) : normalizeTrack(row);
+              if (!track || ids.has(track.id) || (view === 'radio' && (sameRecording(seed, track)
+                || unique.some(item => sameRecording(item, track))))) continue;
+              ids.add(track.id);
+              unique.push(withTrackVip(track));
+              if (unique.length >= (view === 'radio' ? 30 : MAX_MUSIC_PAGE_TRACKS)) break;
+            }
           }
           let fromLibrary = false;
           if (view === 'radio' && unique.length < 8) {
@@ -3233,10 +3257,11 @@ export function createHandler({ recognitionFetch, readQQBadges = qqTrackBadges, 
           await recheckMediaScope();
           const pageId = saveCatalogReceipt(musicPageReceipts, { view, sidHash: key, spaceId: scope.id, seedId: seed?.id,
             ...(view === 'album' && { title: page.title || seed?.album, truncated: Boolean(page.truncated || page.tracks?.length !== unique.length) }),
-            tracks: unique.filter(t => !t.catalogOnly), ...(kgPage && { lookupOnly: unique.filter(t => t.catalogOnly) }) });
+            tracks: unique.filter(t => !t.catalogOnly), ...((kgPage || view === 'artist') && { lookupOnly: unique.filter(t => t.catalogOnly) }) });
           searchCatalog.add(key, unique.slice(0, SEARCH_TRACKS), now());
-          const albums = (page.albums || []).filter(album => typeof album.id === 'string' && validId.test(album.id) && album.title).slice(0, 16);
-          return timedJson({ pageId, view, platform, tracks: unique, albums, truncated: Boolean(page.truncated),
+          const albums = view === 'artist' ? page.albums : (page.albums || [])
+            .filter(album => validCatalogId(platform, album?.id) && album.title).slice(0, 16);
+          return timedJson({ pageId, view, platform, ...(page.platforms && { platforms: page.platforms }), tracks: unique, albums, truncated: Boolean(page.truncated),
             cover: page.cover || seed?.cover || '', fromLibrary,
             title: view === 'radio' ? (seed.title + ' · 单曲电台') : page.title || (view === 'album' ? seed?.album : seed?.artist) || '音乐资料' });
         } finally {
@@ -3272,13 +3297,19 @@ export function createHandler({ recognitionFetch, readQQBadges = qqTrackBadges, 
         return timedJson({ playlist: { ...playlist, tracks: playlist.tracks.map(withTrackVip) } });
       }
       if (path === '/api/search' && request.method === 'GET') {
-        for (const key of ['q', 'platform', 'limit']) if (url.searchParams.getAll(key).length > 1) bad('INVALID_SEARCH_QUERY', '搜索参数重复，请重新搜索。');
+        for (const key of ['q', 'platform', 'limit', 'kind']) if (url.searchParams.getAll(key).length > 1) bad('INVALID_SEARCH_QUERY', '搜索参数重复，请重新搜索。');
         const query = (url.searchParams.get('q') || '').trim();
         const platform = url.searchParams.get('platform') || 'all';
         if (platform !== 'all' && !searchPlatforms.includes(platform)) bad('INVALID_SEARCH_PLATFORM', '请选择有效的搜索平台。');
-        const kgLink = enableKugou && ['all', 'kugou'].includes(platform) && kugouLinkHash(query);
+        const kind = url.searchParams.get('kind') ?? 'song';
+        const catalog = kind !== 'song';
+        const metadataSources = ['netease', 'qq', ...(enableKugou ? ['kugou'] : [])];
+        if (catalog && (!['artist', 'album'].includes(kind) || (platform !== 'all' && !metadataSources.includes(platform)))) {
+          bad('INVALID_SEARCH_KIND', '请选择有效的音乐分类和平台。');
+        }
+        const kgLink = !catalog && enableKugou && ['all', 'kugou'].includes(platform) && kugouLinkHash(query);
         if (!query || (!kgLink && [...query].length > 80) || /[\u0000-\u001f\u007f-\u009f]/u.test(query)) bad('INVALID_SEARCH_QUERY', '请输入1到80个字的歌名、歌手或专辑。');
-        const allowed = kgLink ? ['kugou'] : platform === 'all' ? searchPlatforms : [platform];
+        const allowed = kgLink ? ['kugou'] : platform === 'all' ? (catalog ? metadataSources : searchPlatforms) : [platform];
         const rawLimit = url.searchParams.get('limit');
         const limit = rawLimit === null ? 20 : /^\d{1,2}$/.test(rawLimit) ? Number(rawLimit) : 0;
         if (limit < 1 || limit > 30) bad('INVALID_SEARCH_LIMIT', '每次搜索最多返回30首歌曲。');
@@ -3294,13 +3325,24 @@ export function createHandler({ recognitionFetch, readQQBadges = qqTrackBadges, 
         try {
           const options = { limit, signal: controller.signal };
           const result = await searchTracks(query, { ...options, platform, ...(enableKugou && { kugouDiscovery: true }),
-            ...(platform === 'all' && !kgLink && { includeCatalogs: true, includeVideos: true }) });
+            ...(catalog ? { kind, callKugou } : platform === 'all' && !kgLink && { includeCatalogs: true, includeVideos: true }) });
           if (controller.signal.aborted || activeSearches.get(session.sidHash) !== controller) bad('SEARCH_CANCELLED', '搜索已取消。', 499);
           if (!await authenticate(request, env, now(), { required: false, touchPresence })) { searchCatalog.clear(session.sidHash); bad('unauthorized', '请先输入名字登录。', 401); }
           if (controller.signal.aborted || activeSearches.get(session.sidHash) !== controller) bad('SEARCH_CANCELLED', '搜索已取消。', 499);
-          if (!result || !Array.isArray(result.tracks) || !Array.isArray(result.platforms)) bad('INVALID_SEARCH_RESPONSE', '平台暂时没有返回有效搜索结果，请重试。', 502);
-          const tracks = [...new Map(result.tracks.map(normalizeTrack).filter(track => track && allowed.includes(track.platform)).map(track => [track.id, track])).values()].slice(0, limit * (platform === 'all' ? 2 : 1));
+          if (!result || !Array.isArray(catalog ? result.items : result.tracks) || !Array.isArray(result.platforms)) bad('INVALID_SEARCH_RESPONSE', '平台暂时没有返回有效搜索结果，请重试。', 502);
           const platforms = result.platforms.filter(item => item && allowed.includes(item.platform)).map(item => ({ platform: item.platform, state: item.state === 'ok' ? 'ok' : 'error', total: Number.isSafeInteger(item.total) && item.total >= 0 ? item.total : null, ...(item.state === 'ok' ? {} : { message: `${searchPlatformNames[item.platform]}暂时搜索失败，可重试或切换平台。` }) }));
+          if (catalog) {
+            const items = result.items.filter(item => item && allowed.includes(item.platform)
+              && typeof item.title === 'string' && item.title.trim() && validCatalogId(item.platform, item.id))
+              .slice(0, limit).map(({ platform, id, title, subtitle, cover }) => ({
+                platform, id, title: title.trim().slice(0, 250),
+                subtitle: typeof subtitle === 'string' ? subtitle.slice(0, 250) : '',
+                cover: typeof cover === 'string' ? cover.slice(0, 2048) : '',
+              }));
+            const rows = kind === 'artist' && platform === 'all' ? groupArtistHits(items) : items;
+            return timedJson({ query, platform, kind, items: rows, platforms });
+          }
+          const tracks = [...new Map(result.tracks.map(normalizeTrack).filter(track => track && allowed.includes(track.platform)).map(track => [track.id, track])).values()].slice(0, limit * (platform === 'all' ? 2 : 1));
           const catalogs = tracks.filter(t => catalogSource(t.platform));
           if (catalogs.length) {
             const account = kgConnected(env, session);

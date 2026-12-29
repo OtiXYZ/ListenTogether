@@ -39,10 +39,13 @@ test('Folia ignores readiness from a stale frame or a previous selection of the 
   signal({ ...render, requestId: 3 });
   assert.equal(states.at(-1), 'rendered');
   player.tick({ seconds: 3, playing: true }, 100, () => ({ bass: 5 }));
-  player.tick({ seconds: 3.01, playing: true }, 110);
+  player.tick({ seconds: 3.001, playing: true }, 100);
+  assert.equal(messages.at(-1).message.seconds, 3);
+  player.tick({ seconds: 3.008, playing: true }, 108.33, () => ({ bass: 7 }));
+  assert.equal(messages.at(-1).message.frameRate, 'off');
   player.tick({ seconds: 8, playing: false }, 115);
-  assert.deepEqual(messages.slice(-2).map(({ message }) => [message.seconds, message.requestId]), [[3, 3], [8, 3]]);
-  assert.deepEqual(messages.at(-2).message.bands, { bass: 5 });
+  assert.deepEqual(messages.slice(-3).map(({ message }) => [message.seconds, message.requestId]), [[3, 3], [3.008, 3], [8, 3]]);
+  assert.deepEqual(messages.at(-3).message.bands, { bass: 5 });
   player.hide();
   assert.equal(player.frame, null);
 });

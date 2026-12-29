@@ -47,7 +47,7 @@ function appearanceChoices() {
     <p class="wg-tip">更多样式见「设置 → 播放页 → 播放动效」。</p>`;
 }
 
-export function showWelcomeGuide(auth, returnTo) {
+export function showWelcomeGuide(auth, { returnTo, onFinish } = {}) {
   if (!auth || auth.destroyed || document.querySelector('.welcome-guide[open]')) return;
   const guide = document.createElement('dialog');
   guide.className = 'welcome-guide';
@@ -82,7 +82,12 @@ export function showWelcomeGuide(auth, returnTo) {
     if (guide.open) title.focus({ preventScroll: true });
   }
   renderStep(false);
-  guide.addEventListener('close', () => guide.remove(), { once: true });
+  let openingProvider = false;
+  guide.addEventListener('close', () => {
+    guide.remove();
+    // Signing in to a provider temporarily closes the guide and then reopens it.
+    if (!openingProvider && !auth.destroyed) onFinish?.();
+  }, { once: true });
   guide.addEventListener('change', ({ target }) => {
     if (target.name === 'guide-theme' && target.checked) setTheme(target.value);
   });
@@ -98,12 +103,13 @@ export function showWelcomeGuide(auth, returnTo) {
     if (button === back && appearance) return renderStep(false);
     if (button === next && !appearance) return renderStep(true);
     const platform = button?.dataset.guidePlatform;
+    openingProvider = Boolean(platform);
     await dismissDialog(guide);
     // Leave the top layer free for the provider's own verification window.
     if (platform && !auth.destroyed) {
       await auth.open({ preferredPlatform: platform, afterClose: () => {
         if (!auth.destroyed && !document.querySelector('dialog[open]:not(.ms-profile-dialog)')) {
-          showWelcomeGuide(auth, platform);
+          showWelcomeGuide(auth, { returnTo: platform, onFinish });
         }
       } });
     }

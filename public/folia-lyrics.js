@@ -1,8 +1,8 @@
+import { animationRate } from './animation-performance.js';
 import { appURL } from './app-path.js';
 
 const messagePrefix = 'tongpin:folia-';
 const loadTimeout = 15000;
-const frameInterval = 1000 / 30;
 
 export class FoliaLyrics {
   constructor(stage, onState) {
@@ -91,13 +91,18 @@ export class FoliaLyrics {
 
   tick(clock, stamp, readBands) {
     if (!this.frame) return;
+    const frameRate = animationRate() === '60' ? 60 : 'off';
     const previous = this.lastClock;
-    const sameOffset = previous?.offsetMs === clock.offsetMs;
+    const sameOffset = previous?.offsetMs === clock.offsetMs && previous?.frameRate === frameRate;
+    // Pass fresh audio bands at the display cadence. Without bands the iframe
+    // already advances its own clock on every paint, so only send corrections.
     const continuous = sameOffset && previous?.playing && clock.playing && previous.reducedMotion === clock.reducedMotion;
-    if (continuous && stamp - this.clockSentAt < frameInterval && Math.abs(previous.seconds - clock.seconds) < .2) return;
+    const elapsed = stamp - this.clockSentAt;
+    if (continuous && (elapsed === 0 || (!readBands && elapsed < 1000 / 30))
+      && Math.abs(previous.seconds - clock.seconds) < .2) return;
     if (sameOffset && !clock.playing && previous?.seconds === clock.seconds && previous.playing === clock.playing
       && previous.reducedMotion === clock.reducedMotion && previous.beat === clock.beat) return;
-    this.lastClock = { ...clock, requestId: this.track.requestId, bands: readBands?.() };
+    this.lastClock = { ...clock, frameRate, requestId: this.track.requestId, bands: readBands?.() };
     this.clockSentAt = stamp;
     this.send('clock', this.lastClock);
   }

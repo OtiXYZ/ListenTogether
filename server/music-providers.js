@@ -243,6 +243,20 @@ function imageUrl(value, platform) {
   } catch { return ''; }
 }
 
+// Only stable source IDs and display metadata can enter the catalog browser.
+export function normalizeCatalogItem(row, platform, kind) {
+  if (!row || !['artist', 'album'].includes(kind) || !['qq', 'netease'].includes(platform)) return null;
+  const qq = platform === 'qq';
+  const id = qq ? row.mid : String(row.id);
+  const title = safeText(row.name);
+  if (!title || !(qq ? qqSongId(id) : numericId(id))) return null;
+  const album = kind === 'album';
+  const artist = qq ? row.singer : row.artist?.name;
+  const cover = qq ? imageUrl(row.pic, platform) || (album ? qqAlbumCover(id) : '')
+    : imageUrl(row.picUrl || row.img1v1Url, platform);
+  return { platform, id, title, subtitle: album ? safeText(artist) : '', cover };
+}
+
 function providerArtists(rows, platform) {
   const artists = rows.flatMap(row => {
     const id = String(platform === 'qq' ? row?.mid : row?.id);
