@@ -26,7 +26,7 @@ body.session-active.compact-music-ui dialog.usage-consent-dialog {
 .usage-consent-dialog::backdrop { background: var(--theme-overlay, #2731257d); }
 .usage-consent-dialog .usage-consent-header { flex: none; padding: 27px 28px 18px; }
 .usage-consent-header h2 { margin: 0; font-size: 22px; line-height: 1.4; font-weight: 650; letter-spacing: -.02em; text-wrap: balance; }
-.usage-consent-content { min-height: 0; padding: 0 28px 12px; overflow-y: auto; overscroll-behavior: contain; scrollbar-color: var(--theme-border, #a1ad95) var(--theme-soft, #edf0e6); scrollbar-width: thin; }
+.usage-consent-content { min-height: 0; padding: 0 28px 12px; overflow-y: auto; overscroll-behavior: contain; }
 .usage-consent-content p { max-width: 70ch; margin: 0 0 12px; color: var(--theme-muted, #58634e); font-size: 14px; line-height: 1.85; overflow-wrap: anywhere; }
 .usage-consent-content > section:first-child { margin-top: 0; }
 .usage-consent-choice { padding-top: 10px; }

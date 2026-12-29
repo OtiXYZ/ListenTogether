@@ -5,9 +5,10 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex,nofollow">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https: data: blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'">
 <title>同频 · 控制面板</title>
 <link rel="icon" href="./assets/admin-mark.svg">
+<link rel="stylesheet" href="./site-notices.css">
 <link rel="stylesheet" href="./admin.css">
 <script type="module" src="./admin.js"></script>
 </head>
@@ -69,17 +70,46 @@
   <form id="draft">
     <div class="row"><h2 id="draftHeading">发布公告</h2><button type="button" data-close data-icon="close" aria-label="关闭"></button></div>
     <label>标题<input name="title" maxlength="48" required placeholder="输入公告标题"></label>
-    <label>正文<textarea name="content" maxlength="1000" rows="6" required placeholder="写下想告诉大家的事…"></textarea></label>
+    <section class="composer" aria-label="公告正文">
+      <div class="row compose-bar">
+        <label for="notice-source">正文</label>
+        <div class="compose-tabs">
+          <button type="button" aria-pressed="true" data-pane="write">编辑</button>
+          <button type="button" aria-pressed="false" data-pane="preview">预览</button>
+        </div>
+      </div>
+      <div class="compose-paper">
+        <div class="format-tools" role="group" aria-label="正文格式">
+          <button type="button" data-format="heading" title="小标题" aria-label="小标题">H</button>
+          <button type="button" data-format="bold" title="加粗" aria-label="加粗"><b>B</b></button>
+          <button type="button" data-format="italic" title="斜体" aria-label="斜体"><i>I</i></button>
+          <button type="button" data-format="list" title="列表" aria-label="列表" data-icon="bullets"></button>
+          <button type="button" data-format="quote" title="引用" aria-label="引用" data-icon="quote"></button>
+          <button type="button" data-format="link" title="插入链接" aria-label="插入链接" data-icon="link"></button>
+          <button type="button" data-format="picture" data-icon="picture">插图</button>
+          <input type="file" accept="image/png,image/jpeg,image/webp" multiple hidden id="notice-pictures">
+        </div>
+        <textarea id="notice-source" name="content" maxlength="6000" rows="8" required placeholder="写下想告诉大家的事…"></textarea>
+        <div class="compose-output" hidden></div>
+      </div>
+      <div class="row compose-meta">
+        <select name="format" aria-label="正文格式"><option value="markdown">Markdown</option><option value="text">纯文本</option></select>
+        <button type="button" id="load-markdown" title="将 .md 文件插入光标位置">导入 .md</button>
+        <input type="file" id="markdown-file" accept=".md,.markdown,text/markdown" hidden>
+        <span id="compose-count"></span>
+      </div>
+      <p id="compose-help" aria-live="polite"></p>
+    </section>
     <div class="row"><label>公告类型<select name="category"><option>日常公告</option><option>功能更新</option><option>维护通知</option></select></label>
       <label>展示时间<select name="days"><option value="1">24 小时</option><option value="7" selected>7 天</option><option value="30">30 天</option><option value="0">长期展示</option></select></label></div>
-    <p>发布给所有已登录用户，支持随时撤回。</p>
+
     <p role="alert"></p>
     <footer><button type="button" data-close>取消</button><button class="primary" data-icon="arrow">预览公告</button></footer>
   </form>
 </dialog>
 <dialog id="detail" aria-labelledby="subject">
   <div class="row"><h2 id="heading"></h2><button data-close data-icon="close" aria-label="关闭"></button></div>
-  <article><small></small><h3 id="subject"></h3><p></p></article>
+  <article><small></small><h3 id="subject"></h3><div id="notice-body"></div></article>
   <div id="received"></div><p role="alert"></p>
   <footer><button id="cancel">返回编辑</button><button class="primary" id="confirm">确认发布</button></footer>
 </dialog>

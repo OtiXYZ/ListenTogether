@@ -203,6 +203,10 @@ export class DesktopLyrics {
     if (!this.eligible()) return this.stop();
     const page = this.page;
     const { track } = page.state;
+    if (track.platform === 'local') {
+      if (this.trackId !== track.id || this.data?.lrc !== page.state.localLyrics?.lrc) this.use(page.state.localLyrics);
+      return;
+    }
     const cached = page.cache.get(track.id);
     if (cached && cached !== this.data) return this.use(cached);
     if (track.id === this.trackId) return;
@@ -236,8 +240,9 @@ export class DesktopLyrics {
     if (!this.eligible()) return this.stop();
     const page = this.page;
     const { track, localAudio } = page.state;
-    if (!this.session && this.dialog?.open && this.data !== page.cache.get(track.id) && page.cache.has(track.id)) {
-      return this.use(page.cache.get(track.id));
+    if (!this.session && this.dialog?.open) {
+      const data = page.state.localLyrics || page.cache.get(track.id);
+      if (data && (this.trackId !== track.id || this.data !== data)) return this.use(data);
     }
     const cursor = page.playbackPresentation();
     const audio = page.getAudio?.();

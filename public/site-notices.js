@@ -1,3 +1,4 @@
+import { renderNotice } from './notice-content.js';
 import { apiRequest } from './room-client.js';
 
 const make=(tag, label, cls)=>{
@@ -103,8 +104,35 @@ export function mountNotices(username) {
     control.textContent='✓ 已确认收到';
     control.disabled=true;
   }
+  async function showDocument(item, container) {
+    const article=container.closest('article');
+    const confirm=article.querySelector('.tp-confirm');
+    article.setAttribute('aria-busy','true');
+    confirm.disabled=true;
+    try {
+      const data = await apiRequest('/api/notices?detail='+item.id, {signal:deadline(12000)});
+      if (data.username !== username) return stop();
+      if (signal.aborted || !container.isConnected || selected !== item.id || !dialog.open) return;
+      renderNotice(container, data.document);
+    } catch (error) {
+      if (signal.aborted || !container.isConnected || selected !== item.id) return;
+      if (error.status === 410) return discard(item.id);
+      if (error.status === 401) return stop();
+      container.replaceChildren(make('p',item.content,'notice-plain'), button('重试加载图文',()=>{
+        container.replaceChildren(make('p','正在加载图文…'));
+        void showDocument(item, container);
+      },'tp-back'));
+    } finally {
+      if (container.isConnected && selected===item.id && dialog.open && !signal.aborted) {
+        article.removeAttribute('aria-busy');
+        confirm.disabled=confirmed.has(item.id) || Boolean(item.confirmed);
+        observer.observe(article.querySelector('[data-notice]'));
+      }
+    }
+  }
   function draw(){
     observer.disconnect();
+    dialog.querySelector('.notice-viewer')?.close();
     list.replaceChildren();
     const item=records.find(n=>n.id===selected);
     title.textContent=item?'公告详情':'同频公告';
@@ -113,7 +141,12 @@ export function mountNotices(username) {
       const subject=make('h3',item.title);
       subject.dataset.notice=item.id;
       article.append(button('‹  全部公告',()=>{selected=null;draw();},'tp-back'),
-        make('small',item.category+'  ·  '+stamp(item.published)),subject,make('p',item.content));
+        make('small',item.category+'  ·  '+stamp(item.published)),subject);
+      const body = make('div');
+      article.append(body);
+      if (item.rich) {
+        body.append(make('p','正在加载图文…'));
+      } else renderNotice(body,item);
       if(item.expires) article.append(make('small','展示至 '+stamp(item.expires)));
       const confirm=button(item.confirmed?'✓ 已确认收到':'确认收到',async()=>{
         confirm.disabled=true;
@@ -128,7 +161,8 @@ export function mountNotices(username) {
       article.append(confirm);
       list.append(article);
       list.scrollTop=0;
-      observer.observe(subject);
+      if (item.rich) void showDocument(item,body);
+      else observer.observe(subject);
       return;
     }
     if (!records.length) list.append(make('p',failed?'暂时无法刷新公告。':loading?'正在获取公告…':'暂无公告','tp-empty'));
@@ -185,11 +219,16 @@ export function mountNotices(username) {
       if(current && !records.some(n=>n.id===current)) hideBanner();
       if(selected && !records.some(n=>n.id===selected)) selected=null;
       updateBadge();
+      const itemStillOpen=selected && list.querySelector('article [data-notice]')?.dataset.notice===String(selected);
       if(dialog.open && (!list.childElementCount || list.querySelector('.tp-empty,.tp-back:only-child') ||
-          previous.map(n=>[n.id,!!n.opened,!!n.confirmed]).join()!==records.map(n=>[n.id,!!n.opened,!!n.confirmed]).join())) draw();
+          (!itemStillOpen && previous.map(n=>[n.id,!!n.opened,!!n.confirmed]).join()!==records.map(n=>[n.id,!!n.opened,!!n.confirmed]).join()))) draw();
+      if (itemStillOpen && records.find(n=>n.id===selected)?.confirmed) {
+        confirmed.add(selected);
+        updateConfirm();
+      }
       if (dialog.open) {
         for (const row of list.querySelectorAll('[data-notice]')) {
-          observer.unobserve(row);observer.observe(row);
+          if (!row.closest('[aria-busy=true]')) {observer.unobserve(row);observer.observe(row);}
         }
       } else {
         offer();

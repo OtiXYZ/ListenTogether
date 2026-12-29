@@ -120,3 +120,53 @@ article p,article h3{overflow-wrap:anywhere;user-select:text}h3{font-size:19px;m
 #gate h1{margin-bottom:9px}
 #gate .primary{margin-top:12px}
 #gate p[role=alert]{color:#ad3a34}
+
+#editor {width:min(710px,100vw - 28px);padding:24px 28px}
+#editor .row label {min-width:0}
+#editor .row>label {margin-bottom:6px}
+#editor .composer {margin-bottom:18px}
+.compose-bar label {margin:0;flex:0 0 auto}
+.compose-tabs {display:flex;background:#f0f3f8;border-radius:9px;padding:3px;gap:2px}
+.compose-tabs button {min-height:29px;border-radius:7px;font-size:13px;padding:4px 14px;color:#556780}
+.compose-tabs button[aria-pressed=true] {background:white;color:var(--blue);box-shadow:0 1px 4px #1f36521a;font-weight:600}
+.compose-paper {margin-top:9px;border:1px solid #dce3ed;border-radius:12px;overflow:hidden}
+.compose-paper:focus-within {border-color:#6597f8;box-shadow:0 0 0 3px #286dea13}
+.format-tools {display:flex;gap:4px;background:#f7f9fc;padding:6px 10px;align-items:center;border-bottom:1px solid var(--line);overflow-x:auto}
+.format-tools button {padding:6px;min-height:32px;min-width:32px;color:#40516b;font-size:15px}
+.format-tools button:hover:enabled {background:#e7eefb;color:var(--blue)}
+.format-tools svg {width:17px;height:17px}
+.format-tools [data-format=picture] {margin-left:auto;color:var(--blue);font-size:13px;font-weight:600}
+#editor #notice-source {width:100%;border:0;box-shadow:none;outline:none;margin:0;min-height:182px;max-height:42dvh;line-height:1.8;border-radius:0;padding:14px 16px;font-size:15px;color:var(--ink);resize:vertical}
+#editor .compose-output {min-height:226px;max-height:49dvh;overflow:auto;padding:16px;color:#34455c}
+#editor .compose-meta {margin:7px 0 0;color:var(--muted);font-size:12px}
+#editor #load-markdown {font-size:12px;border-radius:6px;padding:2px 7px;min-height:28px;margin-right:auto;color:var(--blue)}
+#editor .compose-meta select {margin:0;font-size:12px;line-height:1.4;color:#4c6080;padding:0 4px;height:26px;border:0;background:none;width:auto;cursor:pointer}
+#editor #compose-help {font-size:12px;color:var(--muted);line-height:1.6;margin:4px 0 0;overflow-wrap:anywhere}
+#detail {width:min(560px,100vw - 28px)}
+#detail article {max-height:64dvh;overflow:auto;overscroll-behavior:contain}
+#detail .notice-body {margin-top:14px;color:#35445c}
+#editor footer,#detail footer {margin-top:15px}
+#editor footer .primary,#detail footer .primary {min-width:115px}
+@media(max-width:580px) {
+  #editor,#detail {padding:18px 16px;max-height:94dvh}
+  #editor .format-tools {padding:5px;gap:1px}
+  .format-tools button {min-width:29px;padding:5px;min-height:35px}
+  .format-tools [data-format=picture] {gap:4px}
+  #editor #notice-source {min-height:150px;max-height:36dvh;font-size:16px}
+  #editor .compose-output {min-height:197px}
+  #editor .row {gap:9px}
+  #editor :is(input,select) {font-size:16px}
+  #editor dialog.notice-viewer>button {padding:0}
+  #detail article {padding:14px}
+}
+@media(prefers-reduced-motion:no-preference) {
+  #editor[open],#detail[open],.notice-viewer[open] {animation:notice-appear .18s cubic-bezier(.2,.7,.23,1)}
+  @keyframes notice-appear {from {opacity:0;transform:translateY(10px)}}
+}
+
+@media(max-width:400px) {
+  #editor .compose-meta {gap:4px}
+  #editor #load-markdown {padding-inline:2px}
+  #editor .compose-meta select {max-width:99px}
+  #editor .compose-meta span {white-space:nowrap}
+}

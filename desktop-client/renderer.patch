@@ -1,8 +1,8 @@
 --- a/app.js
 +++ b/app.js
 @@ -186,6 +186,19 @@
- window.addEventListener('pagehide', () => desktopWidget.close());
- protectPlaybackToggle(lyricsPage.dialog.querySelector('.lp-play'), () => !lyricsPage.preview && playbackPress());
+ }
+ protectPlaybackToggle(lyricsPage.dialog.querySelector('.lp-play'), () => !lyricsPage.preview && playerPress());
  const desktopLyrics = new DesktopLyrics(lyricsPage);
 +desktopLyrics.onMenuChange = () => mobileShell?.syncMenuLyrics();
 +window.tongpinDesktop?.onCompanion(role => {
@@ -117,16 +117,16 @@
 +if (desktopShell) window.addEventListener('focus', refreshDesktopPosition);
 
  function refreshLyricsPage() {
-   lyricsPage.update({
+   const local = localMusic?.playback;
 @@ -896,7 +945,7 @@
-     solo:!inSharedRoom(),
-     members:state.members.length,
-     status:audioStatus,
--    localAudio:audio?{trackId:audio.getStatus().currentId,currentTime:audio.currentTime,readyState:audio.audio.readyState,paused:audio.audio.paused,error:Boolean(audio.audio.error)}:null,
-+    localAudio:localAudioSample(),
+       solo:!inSharedRoom(),
+       members:state.members.length,
+       status:audioStatus,
+-      localAudio:audio?{trackId:audio.getStatus().currentId,currentTime:audio.currentTime,readyState:audio.audio.readyState,paused:audio.audio.paused,error:Boolean(audio.audio.error)}:null,
++      localAudio:localAudioSample(),
+     }),
    });
    desktopLyrics.update();
- }
 @@ -1443,5 +1492,4 @@
      legacyAndroidUpdate,
      onInfo:openInfo,
@@ -1072,7 +1072,7 @@
      if (session?.token) void send(session.token, { close: true }).catch(() => {});
      if (this.dialog) {
        this.sync(message);
-@@ -199,13 +287,18 @@
+@@ -199,17 +287,22 @@
    }
 
    update() {
@@ -1087,6 +1087,10 @@
 +    this.syncClock();
      const page = this.page;
      const { track } = page.state;
+     if (track.platform === 'local') {
+       if (this.trackId !== track.id || this.data?.lrc !== page.state.localLyrics?.lrc) this.use(page.state.localLyrics);
+       return;
+     }
      const cached = page.cache.get(track.id);
      if (cached && cached !== this.data) return this.use(cached);
 -    if (track.id === this.trackId) return;
@@ -1116,7 +1120,7 @@
 +    if (this.page.state.track.id !== this.trackId && this.period) return this.update();
      const page = this.page;
      const { track, localAudio } = page.state;
-     if (!this.session && this.dialog?.open && this.data !== page.cache.get(track.id) && page.cache.has(track.id)) {
+     if (!this.session && this.dialog?.open) {
 @@ -244,6 +342,16 @@
      const elapsed = cursor.following && localAudio && audio?.readyState >= 1 && !audio.seeking && !audio.error
        ? audio.currentTime : cursor.elapsed;

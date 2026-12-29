@@ -137,3 +137,51 @@ test('only a private single-use authorization can create the operator and sessio
   f.tick(900001);
   assert.ok((await f.call('admin/login',{data:{username,password}})).token);
 });
+
+test('Markdown details respect listener visibility and operator history without adding images to polling', async t=>{
+  const f=await fixture(t);
+  const cookie=await f.login('测试甲');
+  const draft={...f.draft(),format:'markdown',content:'## 更新\n\n**欢迎**\n\n- 新闻\n- 公告'};
+  const {id}=await f.admin('publish',draft);
+  assert.equal((await f.admin('publish',draft)).id,id);
+  await f.admin('publish',{...draft,content:draft.content.replace('**欢迎**','欢迎')},409);
+  await f.admin('publish',{...f.draft(),format:'html'},400);
+  await f.admin('publish',{...f.draft(),format:'markdown',content:'长'.repeat(6001)},400);
+  const path='notices?detail='+id;
+  await f.call(path,{status:401});
+  await f.call('admin/'+path,{cookie,status:401});
+  const item=(await f.call('notices',{cookie})).items[0];
+  assert.equal(item.rich,1);
+  assert.ok(!item.content.includes('**'));
+  assert.ok(!item.document);
+  const result=await f.call(path,{cookie});
+  assert.equal(result.document.content,draft.content);
+  assert.equal((await f.admin(path)).document.content,draft.content);
+  assert.equal((await f.admin('notices')).items[0].opened,0);
+  f.tick(86400001);
+  await f.call(path,{cookie,status:410});
+  const again=await f.call('admin/login',{data:f.auth});
+  assert.equal((await f.call('admin/'+path,{token:again.token})).document.content,draft.content);
+});
+
+test('bad or incomplete images stay private and can never replace the previous notice',async t=>{
+  const f=await fixture(t);
+  const cookie=await f.login('测试甲');
+  const draft={...f.draft(),format:'markdown',content:'![封面](attachment:1)'};
+  const part=JSON.stringify({1:'data:image/jpeg;base64,PHN2Zz4='});
+  const upload={part,offset:0,requestId:draft.requestId};
+  await f.call('admin/notice-upload',{cookie,data:upload,status:401});
+  await f.admin('notice-upload',{...upload,offset:1},409);
+  await f.admin('notice-upload',{...upload,part:'x'.repeat(24001)},400);
+  await f.admin('notice-upload',upload);
+  await f.admin('publish',{...draft,uploaded:part.length-1},409);
+  await f.admin('publish',{...draft,uploaded:part.length},400);
+  await f.admin('publish',{...draft,content:'![图](https://example.test/1)'.repeat(7)},400);
+  assert.deepEqual((await f.call('notices',{cookie})).items,[]);
+  const plain={...f.draft(),content:'**旧文**\n![图片](attachment:1)'};
+  const {id}=await f.admin('publish',plain);
+  assert.equal((await f.call('notices?detail='+id,{cookie})).document.content,plain.content);
+  await f.admin('withdraw',{id});
+  await f.call('notices?detail='+id,{cookie,status:410});
+  assert.equal((await f.admin('notices?detail='+id)).document.format,'text');
+});

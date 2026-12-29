@@ -700,3 +700,22 @@ test('a pending media seek keeps the current lyric on the preceding observed aud
   assert.equal(f.page.active, 1);
   assert.equal(f.buttons[1].disabled, false);
 });
+
+test('local songs use the full player, reload edited LRC and never request artwork by local ID', t => {
+  const {page, node, state} = renderedLyricFixture(t);
+  const track = {id:'local:example', platform:'local', title:'样本', artist:'歌手', cover:'blob:cover', duration:42};
+  page.artworkProxy = () => assert.fail('local artwork has no proxy');
+  page.callbacks.onLocalAction = () => {};
+  page.callbacks.onQuality = () => {};
+  const loaded = [];
+  page.loadLyrics = () => loaded.push(page.state.localLyrics.lrc);
+  const local = lrc => state(1,'playing',{track,solo:true,localLyrics:{lrc}});
+  page.update(local(''));
+  assert.equal(node('.lp-art').src,'blob:cover');
+  assert.equal(node('[data-lp-more="quality"]').hidden,true);
+  assert.equal(node('[data-lp-more="find-lrc"]').hidden,false);
+  page.update(local('[00:00]测试'));
+  page.update(local('[00:00]测试'));
+  assert.equal(node('[data-lp-more="find-lrc"]').hidden,true);
+  assert.deepEqual(loaded,['','[00:00]测试']);
+});

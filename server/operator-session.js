@@ -16,7 +16,7 @@ function panelState(db) {
 // invitations must never implicitly grant access to administrative data.
 export async function operatorSession(request, db, path, time, {bad,body,json}) {
   const state = panelState(db);
-  for (const [id,until] of state.active) if (until<=time) state.active.delete(id);
+  for (const [id,{until}] of state.active) if (until<=time) state.active.delete(id);
   if (path==='/api/admin/login' || path==='/api/admin/setup') {
     if (request.method!=='POST') bad('admin-method','请通过登录表单进入。',405);
     const {username,password,proof} = await body(request,2048);
@@ -50,7 +50,7 @@ export async function operatorSession(request, db, path, time, {bad,body,json}) 
       state.failures=[];
       if (state.active.size>=8) state.active.delete(state.active.keys().next().value);
       const token=randomBytes(32).toString('hex');
-      state.active.set(hash(token),time+LIFETIME);
+      state.active.set(hash(token),{until:time+LIFETIME});
       return json({token});
     } finally {state.busy=false;}
   }
@@ -62,5 +62,5 @@ export async function operatorSession(request, db, path, time, {bad,body,json}) 
     state.active.delete(session);
     return json({ok:true});
   }
-  return null;
+  return state.active.get(session);
 }

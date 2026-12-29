@@ -150,14 +150,15 @@ if (iosShell) {
   },true);
 }
 const lyricsPage=new LyricsPage({
-  getAudio:()=>audio?.audio,
-  onPlay:()=>playRoom({ fromControl: true }).catch(report),
+  getAudio:()=>localMusic?.current ? localMusic.media : audio?.audio,
+  onPlay:()=>localMusic?.current ? localMusic.handle('toggle') : playRoom({ fromControl: true }).catch(report),
   onUnlock:()=>audio?.unlock().catch(report),
-  onSeek:position=>seekPlayback(position).catch(report),
+  onSeek:position=>localMusic?.current ? localMusic.seek(position) : seekPlayback(position).catch(report),
   onVolume:volume=>store?.setVolume(volume),
-  onNext:()=>voteRoom().catch(report),
-  onPrevious:()=>previousSoloTrack().catch(report),
-  onQueue:()=>mobileShell?.openQueue({ modal: true }),
+  onNext:()=>localMusic?.current ? localMusic.handle('next') : voteRoom().catch(report),
+  onPrevious:()=>localMusic?.current ? localMusic.handle('prev') : previousSoloTrack().catch(report),
+  onQueue:()=>localMusic?.current ? localMusic.handle('show-queue') : mobileShell?.openQueue({ modal: true }),
+  onLocalAction:(command,id)=>localMusic?.handle(command,id),
   onLocalRoomPause:()=>toggleLocalRoomPause().catch(report),
   onMusicPage: (view, catalogId) => {
     const track = state?.current;
@@ -190,7 +191,11 @@ const desktopWidget = new DesktopWidget({
   },
 });
 window.addEventListener('pagehide', () => desktopWidget.close());
-protectPlaybackToggle(lyricsPage.dialog.querySelector('.lp-play'), () => !lyricsPage.preview && playbackPress());
+function playerPress() {
+  const local = localMusic?.playback;
+  return local ? {client:localMusic, state:local, status:local.status} : playbackPress();
+}
+protectPlaybackToggle(lyricsPage.dialog.querySelector('.lp-play'), () => !lyricsPage.preview && playerPress());
 const desktopLyrics = new DesktopLyrics(lyricsPage);
 lyricsPage.moreDialog.querySelector('[data-lp-more="desktop"] span').textContent = desktopLyricsLabel;
 const inSharedRoom=()=>state?.playbackScope==='room';
@@ -881,40 +886,45 @@ function refreshCompanionViews() {
 }
 
 function refreshLyricsPage() {
+  const local = localMusic?.playback;
+  fullscreenLike.hidden = Boolean(local);
+  if (!local && lyricsPage.state.track?.platform === 'local') lyricsPage.close();
   lyricsPage.update({
-    track:state.current,
-    kugouDiscovery:state.kugouDiscovery,
-    recordingSources:state.recordingSources,
-    scopeVersion:state.scopeVersion,
     user:state.user,
     userColor:state.members.find(member=>member.id===state.user.username)?.color,
-    elapsed:state.elapsed,
-    playing:state.playing && !state.soloNeedsTakeover,
-    playPending:state.playPending,
-    pausePending:state.pausePending,
-    soloNeedsTakeover:state.soloNeedsTakeover,
-    soloFinishedNaturally:state.soloFinishedNaturally,
-    preparationLabel:roomPreparationLabel(state),
+    scopeVersion:state.scopeVersion,
     volume:state.muted?0:state.volume,
     showVolumeSlider:state.showVolumeSlider,
-    connected:state.connected,
-    recoveringSync:state.recoveringSync,
-    awaitingSync:state.awaitingSync,
-    scopeChanging:state.scopeChanging,
-    localRoomPaused:state.localRoomPaused,
-    localSoloPaused:state.localSoloPaused,
-    canSkip:canSkipTrack(state),
-    canPrevious:Boolean(state.playbackOrder?.canPrevious && !roomPreparationLabel(state)),
-    solo:!inSharedRoom(),
-    members:state.members.length,
-    status:audioStatus,
-    localAudio:audio?{trackId:audio.getStatus().currentId,currentTime:audio.currentTime,readyState:audio.audio.readyState,paused:audio.audio.paused,error:Boolean(audio.audio.error)}:null,
+    ...(local || {
+      track:state.current,
+      kugouDiscovery:state.kugouDiscovery,
+      recordingSources:state.recordingSources,
+      elapsed:state.elapsed,
+      playing:state.playing && !state.soloNeedsTakeover,
+      playPending:state.playPending,
+      pausePending:state.pausePending,
+      soloNeedsTakeover:state.soloNeedsTakeover,
+      soloFinishedNaturally:state.soloFinishedNaturally,
+      preparationLabel:roomPreparationLabel(state),
+      connected:state.connected,
+      recoveringSync:state.recoveringSync,
+      awaitingSync:state.awaitingSync,
+      scopeChanging:state.scopeChanging,
+      localRoomPaused:state.localRoomPaused,
+      localSoloPaused:state.localSoloPaused,
+      canSkip:canSkipTrack(state),
+      canPrevious:Boolean(state.playbackOrder?.canPrevious && !roomPreparationLabel(state)),
+      solo:!inSharedRoom(),
+      members:state.members.length,
+      status:audioStatus,
+      localAudio:audio?{trackId:audio.getStatus().currentId,currentTime:audio.currentTime,readyState:audio.audio.readyState,paused:audio.audio.paused,error:Boolean(audio.audio.error)}:null,
+    }),
   });
   desktopLyrics.update();
 }
 
 function openPlayer({ fromMini = false } = {}) {
-  if(!state?.current){notify('先从首页或歌单挑一首喜欢的歌。');return;}
+  if(!localMusic?.current && !state?.current){notify('先从首页或歌单挑一首喜欢的歌。');return;}
   if(lyricsPage.dialog.open)return;
   closeDialogs();
   refreshLyricsPage();
@@ -1267,26 +1277,35 @@ function pauseFromMediaControl(command) {
 
 const webMedia = androidShell ? null : new WebMediaSession({ handlers: {
   onPlay:()=>{
+    if (localMusic?.current) return localMusic.handle('resume');
     recordMediaCommand('web-media-play', state);
     if (!state?.connected || state.playPending || state.pausePending) return;
     if (state.localRoomPaused) toggleLocalRoomPause().catch(report);
     else if (state.localSoloPaused || !state.playing || ['blocked','error'].includes(audioStatus.state)) playRoom().catch(report);
   },
-  onPause:pauseFromMediaControl,
-  onSeek:seconds=>{ if(state?.connected&&!roomPreparationLabel(state)) seekPlayback(seconds).catch(report); },
-  onSeekRelative:delta=>{ if(!state?.connected||roomPreparationLabel(state)) return; const duration=Number(state.current?.duration)||Infinity; seekPlayback(Math.max(0,Math.min(duration,Number(state.elapsed)+delta))).catch(report); },
+  onPause:command=>localMusic?.current ? localMusic.media.pause() : pauseFromMediaControl(command),
+  onSeek:seconds=>{ if(localMusic?.current) return localMusic.seek(seconds); if(state?.connected&&!roomPreparationLabel(state)) seekPlayback(seconds).catch(report); },
+  onSeekRelative:delta=>{ if(localMusic?.current) return localMusic.seek(localMusic.media.currentTime + delta); if(!state?.connected||roomPreparationLabel(state)) return; const duration=Number(state.current?.duration)||Infinity; seekPlayback(Math.max(0,Math.min(duration,Number(state.elapsed)+delta))).catch(report); },
   onPrevious:()=>{
+    if (localMusic?.current) return localMusic.handle('prev');
     if (!state?.connected || roomPreparationLabel(state)) return;
     if (inSharedRoom()) seekPlayback(0).catch(report);
     else previousSoloTrack().catch(report);
   },
-  onNext:()=>{ if(canSkipTrack(state)) voteRoom().catch(report); },
+  onNext:()=>{ if(localMusic?.current) return localMusic.handle('next'); if(canSkipTrack(state)) voteRoom().catch(report); },
 } });
 
 function clearWebMediaState(){ webMedia?.clear(); }
 
 function updateWebMediaState(){
   if(!webMedia) return;
+  const local = localMusic?.playback;
+  if (local) {
+    webMedia.update({ track:local.track, playing:local.playing, connected:true, status:local.status.state,
+      position:local.elapsed, duration:local.track.duration, canSeek:local.localAudio.readyState >= 1,
+      canNext:local.canSkip, canPrevious:local.canPrevious });
+    return;
+  }
   const track=state?.current;
   if(!track||!(state?.connected || state?.recoveringSync && audioStatus.state==='playing')||state.soloNeedsTakeover){ webMedia.clear(); return; }
   const sameTrack=audioStatus.currentId===track.id;
@@ -1320,6 +1339,18 @@ function androidArtworkURL(cover) {
 
 function updateAndroidMediaState() {
   if (!androidShell) return;
+  const local = localMusic?.playback;
+  if (local) {
+    clearAndroidBufferWindow();
+    if (!local.playing && !androidMediaState) return;
+    const { track } = local;
+    publishAndroidMediaState(track.id, {
+      title:track.title, artist:track.artist, album:track.album, artwork:'', status:local.status.state,
+      durationMs:Math.round(track.duration*1000), canSeek:local.localAudio.readyState >= 1,
+      canNext:local.canSkip, canPrevious:local.canPrevious,
+    }, Math.round(local.elapsed*1000));
+    return;
+  }
   const track=state.current;
   if (!track || !audio || state.soloNeedsTakeover) { clearAndroidMediaState(); return; }
   const sameTrack=audioStatus.currentId===track.id;
@@ -1352,7 +1383,13 @@ function updateAndroidMediaState() {
     canPrevious:state.connected && !preparing && !state.scopeChanging && !inSharedRoom() && Boolean(state.playbackOrder?.canPrevious),
     canSeek:state.connected && hasPosition && audioStatus.kind==='full' && durationMs>0,
   };
-  const key=JSON.stringify([track.id, data]);
+  publishAndroidMediaState(track.id, data, positionMs, hasPosition);
+}
+
+function publishAndroidMediaState(trackId, data, positionMs, hasPosition = true) {
+  const { durationMs } = data;
+  const playing = data.status === 'playing';
+  const key=JSON.stringify([trackId, data]);
   const now=performance.now();
   if (androidMediaState?.key===key) {
     // Android interpolates progress. Refresh only when the local timeline moves away from it.
@@ -1491,14 +1528,31 @@ function mountMobileShell() {
   localMusic = shell.localMusic = createLocalMusic({
     client:store, dock:shell.root.querySelector('.ms-dock'), openDialog, dialogHeader, notify, icon, newPlaylistRequestId,
     invalidate:()=> {
-      if (mobileShell === shell && shell.state && shell.tab === 'library') shell.update(store.getState(), shell.status);
+      if (mobileShell !== shell || !shell.state) return;
+      if (shell.tab === 'library') shell.update(store.getState(), shell.status);
+      else shell.updateMini();
+      refreshLocalPlayback();
+    },
+    onPlayback:type=>{
+      if (mobileShell !== shell || !shell.state) return;
+      if (type !== 'timeupdate') shell.updateMini();
+      else if (!shell.miniProgressFrame) shell.updateMiniProgress(localMusic.playback.track.duration, false);
+      refreshLocalPlayback();
     },
     interruptOnline:()=>{
+      desktopWidget.close();
       soloPlayIntent=null;
       audio?.cancelRoomStart();
     },
   });
-  protectPlaybackToggle(mobileShell.root.querySelector('.ms-mini-play'), playbackPress);
+  protectPlaybackToggle(mobileShell.root.querySelector('.ms-mini-play'), playerPress);
+}
+
+function refreshLocalPlayback() {
+  if (!state?.user) return;
+  refreshLyricsPage();
+  updateWebMediaState();
+  updateAndroidMediaState();
 }
 async function changePlaylistRefresh(id) {
   const playlist = state.playlists.find(item => item.id === id);
@@ -2644,6 +2698,13 @@ function stopForUsageExit(){
 
 if (androidShell) {
   window.TongpinMediaCommand=async (action, positionMs)=>{
+    if (localMusic?.current) {
+      if (action === 'pause' || action === 'pause-local') localMusic.media.pause();
+      if (action === 'play') await localMusic.handle('resume');
+      if (action === 'next' || action === 'previous') await localMusic.handle(action === 'next' ? 'next' : 'prev');
+      if (action === 'seek' && Number.isFinite(positionMs)) localMusic.seek(positionMs / 1000);
+      return;
+    }
     const room=store?.getState();
     if (!androidMediaState || !room?.current || !audio) return;
     // A route loss must never pause other listeners. The system also shows

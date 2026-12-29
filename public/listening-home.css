@@ -683,8 +683,6 @@ html[data-tongpin-android] .ms-home-page > .listening-home:not(.tg-home)
   overflow: auto hidden;
   overscroll-behavior-inline: contain;
   scroll-snap-type: x proximity;
-  scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--theme-border) 80%, transparent) transparent;
   padding: 2px 3px 14px;
   margin-inline: -3px;
 }

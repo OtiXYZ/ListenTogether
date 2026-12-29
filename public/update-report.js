@@ -2,7 +2,7 @@ import { dismissDialog, openSlidingDialog } from './dialog-slide.js';
 import { setTheme } from './theme.js';
 
 // Web releases can change without changing the installed Android version.
-const edition = '2.2.2';
+const edition = '2.2.3';
 const shown = new Set();
 
 export function showUpdateReport(state, icon, { review = false } = {}) {
@@ -18,12 +18,13 @@ export function showUpdateReport(state, icon, { review = false } = {}) {
   report.className = 'update-report';
   report.setAttribute('aria-labelledby', 'update-title');
   const items = [
-    ['import', '把歌单带进房间', '在「一起听 → 房间歌单」点「导入歌单」，选自己的歌单、喜欢的歌，或粘贴网易云、QQ 音乐、酷狗的公开歌单链接。'],
-    ['users', '大家一起选歌', '导入后，房间成员可以调整顺序、移除或补充歌曲。点「开始一起听」从第一首开播。每份房间歌单最多 100 首。'],
+    ['music', '本地音乐也能全屏听', '点迷你播放器展开完整播放页，切歌、拖动进度、看歌词都和在线听歌一样。没有封面时，迷你播放器会显示音符。'],
+    ['search', '给本地歌曲找歌词', '在「本地音乐 → 导入音乐」开启「自动查找 LRC」，导入、刷新曲库和播放时会联网查找缺失的歌词。也能在播放页的「更多」里单独查找。'],
+    ['list', '看公告，读图文', '公告支持 Markdown 和配图，点图片就能放大查看。各端滚动条也换成了跟随主题的细滑块。'],
   ];
   const recommendTheme = document.documentElement.dataset.theme !== 'resonance';
   report.innerHTML = `<header>
-    <div class="update-date"><span class="tiny-wave" aria-hidden="true"><i></i><i></i><i></i></span>${edition} 更新报告 · <strong>一起听</strong></div>
+    <div class="update-date"><span class="tiny-wave" aria-hidden="true"><i></i><i></i><i></i></span>${edition} 更新报告 · <strong>本地音乐</strong></div>
     <h2 id="update-title" tabindex="-1" autofocus>同频，更新啦！</h2>
     <button type="button" class="icon-button" aria-label="关闭更新报告">${icon('close')}</button>
   </header>

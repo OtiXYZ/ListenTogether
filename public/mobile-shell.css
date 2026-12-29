@@ -1728,6 +1728,10 @@
     padding-block-start: var(--ms-header-overlap);
     scroll-padding-block-start: var(--ms-header-overlap);
   }
+  /* Keep the top of the draggable thumb clear of the overlaid header. */
+  .mobile-shell .ms-page > .ms-header + .ms-main::-webkit-scrollbar-track:vertical {
+    margin-top: var(--ms-header-overlap, 0px);
+  }
   @media (width < 1050px) {
     :where(html:not([data-tongpin-android], [data-tongpin-ios])) .mobile-shell .ms-page:has(> .ms-room-page-combined) > .ms-room-header {
       background: transparent;

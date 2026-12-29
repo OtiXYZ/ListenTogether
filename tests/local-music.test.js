@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { canUseLocalMusic, localEntries } from '../public/local-music.js';
+import { canUseLocalMusic, localEntries, localPlaybackState } from '../public/local-music.js';
 import assert from 'node:assert/strict';
 import { readTags, decodeText, cleanText } from '../public/local-music-tags.js';
 import { checkSize, maxBytes, fingerprint, localMetadata, readSource } from '../public/local-music-store.js';
@@ -181,4 +181,22 @@ test('refresh reads the stored file but writes only tags and keeps concurrent pl
   assert.equal(result.updated,1);
   assert.equal(updated.title,'My title');
   assert.deepEqual(updated.playlistIds,['a','b']);
+});
+
+test('shared player follows the local decoder without exposing the library row or the server queue', () => {
+  const row = {id:'local:test',title:'测试',artist:'测试歌手',duration:42,lyrics:'private',cover:'private',digest:'private'};
+  const audio = {paused:false,currentTime:6.25,readyState:4};
+  const playing = localPlaybackState(row,audio,'blob:cover',[row.id,'local:second'],false);
+  assert.equal(playing.track.platform,'local');
+  assert.equal(playing.currentId,playing.localAudio.trackId);
+  assert.equal(playing.localAudio.currentTime,6.25);
+  assert.equal(playing.status.state,'playing');
+  assert.equal(playing.track.cover,'blob:cover');
+  assert.equal(playing.canPrevious,false);
+  assert.equal(playing.canSkip,true);
+  assert.doesNotMatch(JSON.stringify(playing),/private|local:second/);
+  const paused = localPlaybackState(row,{...audio,paused:true},'',[row.id],true);
+  assert.equal(paused.status.state,'paused');
+  assert.equal(paused.canPrevious,true);
+  assert.equal(paused.canSkip,true);
 });

@@ -1,3 +1,4 @@
+import { NOTICE_BODY_LIMIT } from './notice-documents.js';
 import { allowsDesktopLyrics, createDesktopLyrics } from './desktop-lyrics.js';
 import { createServer } from 'node:http';
 import { hash } from 'node:crypto';
@@ -459,7 +460,8 @@ export function createLocalServer({
             else if (value !== undefined) headers.set(name, value);
           }
           const diagnosticRequest = pathname === '/api/diagnostics' || pathname === PLAYBACK_FEEDBACK_PATH;
-          const bodyLimit = xenoBridge ? 1024 : diagnosticRequest ? MAX_BATCH_BYTES : pathname === '/api/song-recognition' ? CLIP_BYTES : pathname === '/api/profile/avatar' ? 25_000 : BODY_LIMIT;
+          const noticeWrite = pathname === '/api/admin/notice-upload' || pathname === '/api/admin/publish';
+          const bodyLimit = noticeWrite ? NOTICE_BODY_LIMIT : xenoBridge ? 1024 : diagnosticRequest ? MAX_BATCH_BYTES : pathname === '/api/song-recognition' ? CLIP_BYTES : pathname === '/api/profile/avatar' ? 25_000 : BODY_LIMIT;
           const payload = ['GET', 'HEAD'].includes(incoming.method) ? undefined : await readBody(incoming, bodyLimit);
           const request = new Request(url, { method: incoming.method, headers, signal: controller.signal, ...(payload === undefined ? {} : { body: payload }) });
           let changedSpace;

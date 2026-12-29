@@ -1800,7 +1800,7 @@ private struct NativeRenameView: View {
 }
 
 private struct NativeDownloadsView: View {
-    private let downloadVersion = "2.2.2"
+    private let downloadVersion = "2.2.3"
     let theme: NativeTheme
     @Environment(\.dismiss) private var dismiss
 
