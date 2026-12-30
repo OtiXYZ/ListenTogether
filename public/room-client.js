@@ -74,7 +74,7 @@ const browserStorage = (name = 'localStorage') => { try { return globalThis[name
 const browserSessionStorage = () => typeof window === 'undefined' ? null : browserStorage('sessionStorage');
 const storedVolume = value => Number.isFinite(value) ? clamp(value, 0, 1) : null;
 const pendingPlaylistImport = job => job.status === 'queued' || job.status === 'running';
-const scopedPlaybackRequest = /^\/api\/(?:bootstrap|room|room-recaps|room-playlists|room-suggestions|room-readiness|music-page|resolve|artwork|lyrics|versions|favorites(?:\/bilibili)?|history)(?:\?|$)/;
+const scopedPlaybackRequest = /^\/api\/(?:bootstrap|room|room\/source-sharing|room-recaps|room-playlists|room-suggestions|room-readiness|music-page|resolve|artwork|lyrics|versions|favorites(?:\/bilibili)?|history)(?:\?|$)/;
 
 export function soloDeviceId(storage, navigation = globalThis.performance) {
   const key = 'tongpin-solo-output-device';
@@ -1791,6 +1791,15 @@ export class RoomClient {
   }
 
   voteSkip() { return this._roomAction({ action: 'vote', currentId: this._room.current?.id ?? null }); }
+  async setSourceSharing(platform, enabled) {
+    const roomId = this._joinedRoom?.id || 'shared';
+    await this._request('/api/room/source-sharing', {
+      method: 'POST', body: { platform, enabled, roomId, ...(enabled && { consent: 'sharing-v1' }) },
+    });
+    this._cancelPoll();
+    await this.refresh();
+  }
+
   setRoomName(name) { return this._roomAction({ action: 'rename', name }); }
   readRoomRecaps(before, signal) {
     const query = before == null ? '' : '?before=' + encodeURIComponent(before);

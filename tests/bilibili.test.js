@@ -231,6 +231,9 @@ test('Bilibili favorites survive bootstrap and only current room audio uses a ve
   await request('/api/favorites/bilibili', a, { url: videoURL });
   await request('/api/favorites/bilibili', a, { url: videoURL });
   assert.deepEqual((await request('/api/bootstrap', a)).data.favorites.map(t => t.id), [id]);
+  assert.equal((await request('/api/room/source-sharing', a, {
+    roomId: 'shared', platform: 'bilibili', enabled: true, consent: 'sharing-v1',
+  })).status, 200);
   for (let i = 0; i < 25; i++) {
     if ((await request('/api/room', a)).data.room.sourceSharing.bilibili.mine) break;
     await delay(10);

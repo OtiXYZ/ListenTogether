@@ -2,7 +2,7 @@ import { dismissDialog, openSlidingDialog } from './dialog-slide.js';
 import { setTheme } from './theme.js';
 
 // Web releases can change without changing the installed Android version.
-const edition = '2.2.3';
+const edition = '2.2.4';
 const shown = new Set();
 
 export function showUpdateReport(state, icon, { review = false } = {}) {
@@ -18,13 +18,13 @@ export function showUpdateReport(state, icon, { review = false } = {}) {
   report.className = 'update-report';
   report.setAttribute('aria-labelledby', 'update-title');
   const items = [
-    ['music', '本地音乐也能全屏听', '点迷你播放器展开完整播放页，切歌、拖动进度、看歌词都和在线听歌一样。没有封面时，迷你播放器会显示音符。'],
-    ['search', '给本地歌曲找歌词', '在「本地音乐 → 导入音乐」开启「自动查找 LRC」，导入、刷新曲库和播放时会联网查找缺失的歌词。也能在播放页的「更多」里单独查找。'],
-    ['list', '看公告，读图文', '公告支持 Markdown 和配图，点图片就能放大查看。各端滚动条也换成了跟随主题的细滑块。'],
+    ['info', '会员增益默认关闭', '在「一起听」打开房间，点「会员增益」旁的「声明与设置」，查看实验用途、共享范围和版权联系邮箱。'],
+    ['user', '自己选择共享的平台', '确认平台和权利人允许共享后，勾选授权确认，再点对应平台的「确认开启」。只有本次登录的当前房间能使用。'],
+    ['close', '随时关闭共享', '点「我在共享」进入管理页，就能关闭对应平台的共享。离房或换绑账号后需要重新确认。'],
   ];
   const recommendTheme = document.documentElement.dataset.theme !== 'resonance';
   report.innerHTML = `<header>
-    <div class="update-date"><span class="tiny-wave" aria-hidden="true"><i></i><i></i><i></i></span>${edition} 更新报告 · <strong>本地音乐</strong></div>
+    <div class="update-date"><span class="tiny-wave" aria-hidden="true"><i></i><i></i><i></i></span>${edition} 更新报告 · <strong>会员增益</strong></div>
     <h2 id="update-title" tabindex="-1" autofocus>同频，更新啦！</h2>
     <button type="button" class="icon-button" aria-label="关闭更新报告">${icon('close')}</button>
   </header>
@@ -35,7 +35,7 @@ export function showUpdateReport(state, icon, { review = false } = {}) {
       <button type="button" class="button primary" data-switch-theme="resonance">切换到星律</button>
     </div>` : ''}
     ${items.map(([glyph, title, detail]) => `<div class="update-item">${icon(glyph)}<div><h3>${title}</h3><p>${detail}</p></div></div>`).join('')}
-    <p class="update-polish">调整了 Mac 侧栏和播放页的间距，拉开了听歌报告中「制作分享卡」按钮与下方说明的距离。</p>
+    <p class="update-polish">关闭后会停止提供新音源，已经取得的音频可能继续播放。</p>
   </section>
   <footer><button type="button" class="button primary">知道了</button></footer>`;
   report.addEventListener('close', () => report.remove(), { once: true });

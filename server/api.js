@@ -1881,7 +1881,10 @@ export function createHandler({ recognitionFetch, readQQBadges = qqTrackBadges, 
     ? env.MUSIC_ACCOUNTS.cookie(owner, 'kugou') : undefined;
   const kgConnected = (env, owner) => Boolean(parseKugouCookie(kgCookie(env, owner)));
   const clientDiagnostics = createClientDiagnostics({ now });
-  const spaces = createPlaybackSpaces({ bad, initialRoom });
+  const sharingByRoom = new WeakMap();
+  const spaces = createPlaybackSpaces({ bad, initialRoom,
+    onDeparture: (key, sidHash) => sharingByRoom.get(key)?.delete(sidHash),
+  });
   const readiness = createRoomReadiness({ now, resolveTrack, searchTracks, normalizeTrack });
   const discoverTracks = createTrackDiscovery({ searchTracks, now });
   const homeRecommendations = createHomeRecommendations({ discoverTracks, similarTracks, searchTracks, homeCharts, readMusicPage, normalizeTrack, now });
@@ -2219,7 +2222,6 @@ export function createHandler({ recognitionFetch, readQQBadges = qqTrackBadges, 
   const activeSearches = new Map();
   const roomMutations = new WeakMap();
   const readinessByRoom = new WeakMap();
-  const sharingByRoom = new WeakMap();
   const joinsByRoom = new WeakMap();
   const mediaHandles = new Map();
   // A receipt for an already authorized queue preload, never a playback URL.
@@ -2264,9 +2266,9 @@ export function createHandler({ recognitionFetch, readQQBadges = qqTrackBadges, 
     const { owner, platform } = offer;
     const saved = await env.DB.prepare('SELECT username, expires_at FROM sessions WHERE sid_hash = ?').bind(owner.sidHash).first();
     return saved?.username === owner.username && saved.expires_at > time
+      && (space?.kind !== 'room' || await spaces.membership(env.DB, owner, time, space.id))
       && offers.get(owner.sidHash)?.get(platform) === offer && env.PRESENCE.isOnline(owner.sidHash, time)
-      && env.MUSIC_ACCOUNTS.cookie(owner, platform) === cookie
-      && (space?.kind !== 'room' || await spaces.membership(env.DB, owner, time, space.id));
+      && env.MUSIC_ACCOUNTS.cookie(owner, platform) === cookie;
   }
 
   async function canRequestKugou(env, space, listener) {
@@ -2312,40 +2314,38 @@ export function createHandler({ recognitionFetch, readQQBadges = qqTrackBadges, 
     return result;
   }
 
-  function checkOwnMembership(env, offers, owner, space) {
-    if (!offers) return;
-    const time = now();
-    const mine = offers.get(owner.sidHash) || new Map();
-    for (const platform of membershipPlatforms(env)) {
-      const cached = mine.get(platform);
-      if (cached?.pending || cached?.checkAfter > time || membershipChecks >= MEMBERSHIP_CHECK_LIMIT) continue;
-      const cookie = env.MUSIC_ACCOUNTS.cookie(owner, platform);
-      if (!cookie) continue;
-      if (!offers.has(owner.sidHash) && offers.size >= MAX_SHARING_SESSIONS) {
-        const offline = [...offers.keys()].find(sidHash => !env.PRESENCE.isOnline(sidHash, time));
-        if (!offline) return;
-        stopSharing(offers, offline);
+  // Only an explicit request can create an offer. Snapshot reads may renew an
+  // existing one, but never grant consent to a new platform or account.
+  async function verifyOffer(env, offers, offer, cookie, space) {
+    const { owner, platform } = offer;
+    offer.pending = true;
+    let verified = false;
+    try {
+      const fingerprint = await tokenHash(cookie);
+      if (offer.fingerprint && offer.fingerprint !== fingerprint) return false;
+      const member = await accountMembership(owner, platform, cookie, fingerprint);
+      if (member !== true || !await donorStillOnline(env, offers, offer, cookie, now(), space)) return false;
+      offer.fingerprint = fingerprint;
+      offer.member = true;
+      offer.checkAfter = now() + MEMBER_RECHECK_MS;
+      verified = true;
+      return true;
+    } finally {
+      offer.pending = false;
+      if (!verified && offers.get(owner.sidHash)?.get(platform) === offer) {
+        stopSharing(offers, owner.sidHash, platform);
       }
-      const offer = cached || { owner, platform, member: false, fingerprint: null };
-      offer.pending = true;
-      mine.set(platform, offer);
-      offers.set(owner.sidHash, mine);
-      void (async () => {
-        try {
-          const fingerprint = await tokenHash(cookie);
-          const member = await accountMembership(owner, platform, cookie, fingerprint);
-          if (!await donorStillOnline(env, offers, offer, cookie, now(), space)) {
-            if (mine.get(platform) === offer && offers.get(owner.sidHash) === mine) stopSharing(offers, owner.sidHash, platform);
-            return;
-          }
-          offer.fingerprint = fingerprint;
-          offer.member = member === true;
-        } catch { offer.member = false; }
-        finally {
-          offer.checkAfter = now() + (offer.member ? MEMBER_RECHECK_MS : UNKNOWN_RECHECK_MS);
-          offer.pending = false;
-        }
-      })();
+    }
+  }
+
+  function checkOwnMembership(env, offers, owner, space) {
+    const mine = offers?.get(owner.sidHash);
+    if (!mine) return;
+    for (const [platform, offer] of mine) {
+      if (offer.pending || offer.checkAfter > now() || membershipChecks >= MEMBERSHIP_CHECK_LIMIT) continue;
+      const cookie = env.MUSIC_ACCOUNTS.cookie(owner, platform);
+      if (!cookie) stopSharing(offers, owner.sidHash, platform);
+      else void verifyOffer(env, offers, offer, cookie, space).catch(() => {});
     }
   }
 
@@ -2924,7 +2924,7 @@ export function createHandler({ recognitionFetch, readQQBadges = qqTrackBadges, 
           if (!room && active === sessionSoloId(owner.sidHash)) params.set('independent', '1');
         }
         return spaces.scope(env, owner, params, time, {
-          passivePresence: passivePresence || (path === '/api/room' && (request.method === 'POST' || url.searchParams.get('observe') === '1')),
+          passivePresence: passivePresence || path === '/api/room/source-sharing' || (path === '/api/room' && (request.method === 'POST' || url.searchParams.get('observe') === '1')),
           ...options,
         });
       };
@@ -2997,6 +2997,32 @@ export function createHandler({ recognitionFetch, readQQBadges = qqTrackBadges, 
       };
       const offersFor = space => space.kind === 'solo' ? null : shareOffers(space.env, space.kind === 'room' || legacySharing, space.key);
       const offers = scope ? offersFor(scope) : null;
+      if (path === '/api/room/source-sharing' && request.method === 'POST') {
+        const { platform, enabled, consent, roomId } = await body(request, 1024);
+        if (!offers || roomId !== scope.id || !membershipPlatforms(env).includes(platform) || typeof enabled !== 'boolean') {
+          bad('invalid-sharing', '请在当前房间选择可用的音乐平台。', 400);
+        }
+        if (!enabled) {
+          stopSharing(offers, session.sidHash, platform);
+          return timedJson({ enabled: false });
+        }
+        if (consent !== 'sharing-v1') bad('sharing-consent-required', '请阅读使用声明并确认共享授权。', 400);
+        const cookie = env.MUSIC_ACCOUNTS.cookie(session, platform);
+        if (!cookie) bad('sharing-disconnected', '请先连接该平台的音乐账号。', 409);
+        if (!offers.has(session.sidHash) && offers.size >= MAX_SHARING_SESSIONS) {
+          const offline = [...offers.keys()].find(hash => !scope.env.PRESENCE.isOnline(hash, now()));
+          if (!offline) bad('sharing-limit', '当前房间共享人数已满。', 409);
+          stopSharing(offers, offline);
+        }
+        const mine = offers.get(session.sidHash) || new Map();
+        const offer = { owner: session, platform, member: false };
+        mine.set(platform, offer);
+        offers.set(session.sidHash, mine);
+        if (!await verifyOffer(scope.env, offers, offer, cookie, scope)) {
+          bad('sharing-unverified', '未能确认当前账号的有效会员身份，增益未开启。', 409);
+        }
+        return timedJson({ enabled: true });
+      }
       if (path === '/api/diagnostics' && request.method === 'POST') {
         return clientDiagnostics(await body(request, MAX_BATCH_BYTES), { session, sink: env.CLIENT_DIAGNOSTICS });
       }

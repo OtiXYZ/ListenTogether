@@ -130,6 +130,9 @@ async function joinRoom(t, options = {}) {
   assert.equal(joined.status, 200, JSON.stringify(joined.data.error));
   const scope = 'space=room&roomId=' + roomId;
   const route = '/api/room?' + scope;
+  const consent = await f.request('/api/room/source-sharing?' + scope, owner,
+    { roomId, platform: 'kugou', enabled: true, consent: 'sharing-v1' });
+  assert.equal(consent.status, options.member === false ? 409 : 200, JSON.stringify(consent.data));
   return { ...f, owner, guest, roomId, route, scope, resolvePath: '/api/resolve?trackId=' + encodeURIComponent(id) + '&' + scope };
 }
 
@@ -266,6 +269,16 @@ test('a search result gives no room request rights after disconnect or in solo',
   assert.equal(refused.status, 422, JSON.stringify(refused.data.error));
   assert.equal((await f.request(f.route, f.guest)).data.room.current, null);
   assert.equal(f.grants.length, 0);
+});
+
+test('leaving and rejoining a room clears the prior account consent', async t => {
+  const f = await joinRoom(t);
+  assert.equal((await f.request(f.route, f.owner)).data.room.sourceSharing.kugou.mine, true);
+  assert.equal((await f.request('/api/spaces', f.owner, { action: 'leave' })).status, 200);
+  assert.equal((await f.request('/api/spaces', f.owner, { action: 'join', expectedRoomId: f.roomId })).status, 200);
+  const room = (await f.request(f.route, f.owner)).data.room;
+  assert.deepEqual(room.sourceSharing.kugou, { active: false, mine: false, connected: true });
+  assert.equal((await f.request(f.route, f.guest)).data.room.sourceSharing.kugou.active, false);
 });
 
 test('an online verified Kugou member shares the current room recording until they leave', async t => {

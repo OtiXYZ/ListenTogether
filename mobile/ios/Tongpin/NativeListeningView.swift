@@ -16,6 +16,7 @@ struct NativeAppView: View {
     @State private var roomInfo = false
     @State private var roomHistoryOpen = false
     @State private var showingRoomRecaps = false
+    @State private var showingSharing = false
     @State private var registering = false
     @State private var homeFeedPath: [NativeHomeFeed] = []
 
@@ -57,7 +58,13 @@ struct NativeAppView: View {
                 NativeRoomRecapsView(model: model, roomId: id).id(id)
             }
         }
-        .onChange(of: model.roomId) { _, _ in showingRoomRecaps = false }
+        .sheet(isPresented: $showingSharing) {
+            if let id = model.roomId { RoomSharingSettings(model: model, roomId: id).id(id) }
+        }
+        .onChange(of: model.roomId) { _, _ in
+            showingRoomRecaps = false
+            showingSharing = false
+        }
         .sheet(isPresented: $showTerms) {
             NavigationStack {
                 ScrollView {
@@ -531,11 +538,16 @@ struct NativeAppView: View {
 
     private var roomSourceSharing: some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionTitle("会员增益")
+            HStack {
+                sectionTitle("会员增益")
+                Spacer()
+                Button(model.mySharing.isEmpty ? "声明与设置" : "我在共享 · 管理") { showingSharing = true }
+                    .font(.subheadline).foregroundStyle(palette.accent)
+            }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 95), spacing: 8)], spacing: 8) {
                 ForEach([("netease", "网易云"), ("qq", "QQ 音乐"), ("bilibili", "B 站"), ("kugou", "酷狗音乐")], id: \.0) { platform in
                     let active = model.roomSourceSharing?[platform.0]
-                    let status = active.map { $0 ? "已开启" : "暂无在线会员" } ?? "状态暂不可用"
+                    let status = model.mySharing.contains(platform.0) ? "你在共享" : active.map { $0 ? "有人共享" : "暂无共享" } ?? "状态暂不可用"
                     VStack(alignment: .leading, spacing: 5) {
                         Label(platform.1, systemImage: active == true ? "checkmark.circle.fill" : "circle")
                             .font(.subheadline.weight(.semibold))
@@ -582,6 +594,64 @@ struct NativeAppView: View {
     }
 
     private func time(_ seconds: Double) -> String { String(format: "%d:%02d", Int(seconds) / 60, Int(seconds) % 60) }
+}
+
+private struct RoomSharingSettings: View {
+    @ObservedObject var model: NativeAppModel
+    let roomId: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var accepted = false
+    @State private var pending: String?
+    @State private var failure = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text("「会员增益」是同频用于学习和测试多人同步播放、音源匹配与音质切换的实验功能。")
+                    Text("开启后，如果房间内其他听众只能试听或音质受限，同频可能用你绑定的在线会员账号，为他们获取当前歌曲的整曲音源或更高音质版本。")
+                    Text("本声明不授予音乐使用权。请先确认平台和权利人允许这种共享。授权范围不明确时，请勿开启。请勿出租、出售会员权益或擅自下载、录制、转发音频。")
+                    Link("版权联系 · xenithoxetine@gmail.com", destination: URL(string: "mailto:xenithoxetine@gmail.com")!)
+                }
+                Section("我在本房间的共享") {
+                    Text("每个平台默认关闭，仅在本次登录的当前房间生效。离房或手动关闭后停止提供新音源，已获取的音频可能继续播放。").font(.footnote)
+                    if model.sharingAccounts.isEmpty {
+                        Text("请先在「音乐账号」中连接会员账号。")
+                    } else if !model.sharingAccounts.isSubset(of: model.mySharing) {
+                        Toggle("我已阅读声明，确认获得共享所需的授权。", isOn: $accepted)
+                            .disabled(pending != nil)
+                    }
+                    ForEach([("netease", "网易云"), ("qq", "QQ 音乐"), ("bilibili", "B 站"), ("kugou", "酷狗音乐")], id: \.0) { id, name in
+                        if model.sharingAccounts.contains(id) {
+                            let mine = model.mySharing.contains(id)
+                            Button {
+                                pending = id
+                                failure = ""
+                                Task {
+                                    defer { pending = nil }
+                                    do {
+                                        try await model.setSourceSharing(id, enabled: !mine, in: roomId)
+                                        dismiss()
+                                    } catch { failure = error.localizedDescription }
+                                }
+                            } label: {
+                                HStack {
+                                    Text(name)
+                                    Spacer()
+                                    if pending == id { ProgressView() }
+                                    else { Text(mine ? "关闭共享" : "确认开启") }
+                                }
+                            }.disabled(pending != nil || (!mine && !accepted))
+                        }
+                    }
+                    if !failure.isEmpty { Text(failure).foregroundStyle(.red) }
+                }
+            }
+            .navigationTitle("会员增益使用声明")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("完成") { dismiss() } } }
+        }
+    }
 }
 
 private struct HomeFeedTile: View {
@@ -1035,7 +1105,7 @@ private struct NativeRoomGate: View {
                 Text("口令加入").tag(1)
                 Text("创建房间").tag(2)
             }.pickerStyle(.segmented).disabled(model.isLoading)
-            Text("进房后，其他成员能看到你的昵称、头像和会员标识，并共享在线会员增益。")
+            Text("房间成员可见彼此的昵称和头像。会员增益默认关闭，开启后房间成员可见你共享的平台和会员标识。")
                 .font(.footnote).foregroundStyle(palette.muted).frame(maxWidth: .infinity, alignment: .leading)
 
             if mode == 0 {

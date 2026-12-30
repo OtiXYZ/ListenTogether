@@ -381,6 +381,8 @@ final class NativeAppModel: ObservableObject {
     @Published private(set) var canRetryPlayback = false
     @Published private(set) var recoveringSource = false
     @Published private(set) var roomSourceSharing: [String: Bool]?
+    @Published private(set) var sharingAccounts = Set<String>()
+    @Published private(set) var mySharing = Set<String>()
     @Published private(set) var playbackUsesSharedSource = false
     @Published var joinCode = ""
     @Published var loginName = ""
@@ -762,7 +764,12 @@ final class NativeAppModel: ObservableObject {
         let trackChanged = current?.id != track?.id
         let playbackChanged = trackChanged || version != currentPlaybackVersion
         let priorSharing = roomSourceSharing
-        let sharing = (room["sourceSharing"] as? [String: [String: Any]])?.compactMapValues { $0["active"] as? Bool }
+        let platforms = room["sourceSharing"] as? [String: [String: Any]]
+        let sharing = platforms?.compactMapValues { $0["active"] as? Bool }
+        let connected = Set((platforms ?? [:]).compactMap { $0.value["connected"] as? Bool == true ? $0.key : nil })
+        let mine = Set((platforms ?? [:]).compactMap { $0.value["mine"] as? Bool == true ? $0.key : nil })
+        if sharingAccounts != connected { sharingAccounts = connected }
+        if mySharing != mine { mySharing = mine }
         if trackChanged {
             sourceRecoveryUsed = false
             recoveringSource = false
@@ -1135,6 +1142,16 @@ final class NativeAppModel: ObservableObject {
     func add(_ track: MusicTrack) async { await roomAction("enqueue", ["trackId": track.id]) }
     func playNext(_ track: MusicTrack) async { await roomAction("play-next", ["trackId": track.id]) }
     func removeFromQueue(_ track: MusicTrack) async { await roomAction("remove", ["trackId": track.id]) }
+    func setSourceSharing(_ platform: String, enabled: Bool, in expectedRoom: String) async throws {
+        guard roomId == expectedRoom else { throw CancellationError() }
+        let version = scopeGeneration
+        var data: [String: Any] = ["platform": platform, "enabled": enabled, "roomId": expectedRoom]
+        if enabled { data["consent"] = "sharing-v1" }
+        _ = try await request(scoped("/api/room/source-sharing"), method: "POST", body: data)
+        guard version == scopeGeneration else { throw CancellationError() }
+        try await refresh(includeLibrary: false)
+    }
+
     func setRoomPlaybackMode(_ mode: String) async {
         guard roomId != nil, mode == "sequential" || Self.roomPoolModes.contains(mode), mode != roomPlaybackMode,
               !isChangingRoomPlayback else { return }
@@ -2061,6 +2078,8 @@ final class NativeAppModel: ObservableObject {
         canNext = false
         roomId = id
         roomSourceSharing = nil
+        sharingAccounts.removeAll()
+        mySharing.removeAll()
         startAt = nil
         startTimestamp = nil
         roomTransitionPending = false
