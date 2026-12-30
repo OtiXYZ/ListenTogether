@@ -451,6 +451,19 @@
 
 .room-source-sharing { margin: 0 0 18px; }
 .room-source-sharing-title { margin: 0 0 5px; color: var(--theme-ink); font-size: 12px; font-weight: 650; }
+.sharing-heading, .sharing-option { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.room-source-sharing .sharing-heading .room-source-sharing-title { margin: 0; }
+.sharing-heading button { min-height: 36px; padding: 7px 0; border: 0; background: none; color: var(--theme-accent-ink, var(--theme-ink)); font: inherit; font-size: 12px; cursor: pointer; }
+.dialog-body.sharing-settings { display: grid; gap: 12px; color: var(--theme-ink); font-size: 14px; line-height: 1.65; }
+.sharing-settings p { margin: 0; }
+.sharing-settings .sharing-option .button { min-height: 42px; }
+.sharing-settings .sharing-option .button:disabled { opacity: .58; }
+.sharing-settings .sharing-option .button:enabled { color: var(--theme-ink); background: var(--theme-soft); }
+.sharing-settings a { color: inherit; overflow-wrap: anywhere; text-decoration: underline; text-underline-offset: 3px; }
+.sharing-options { display: grid; gap: 9px; border-top: 1px solid var(--theme-line); padding-top: 14px; }
+.sharing-ack { display: flex; align-items: flex-start; gap: 9px; cursor: pointer; }
+.sharing-ack input { flex: none; width: 18px; height: 18px; margin: 2px 0 0; accent-color: var(--accent); }
+.sharing-settings .form-error:empty { display: none; }
 .room-source-sharing-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; }
 .room-source-sharing-platform { display: flex; align-items: center; justify-content: center; gap: 4px; padding: 5px 1px; border: 1px solid var(--theme-line); border-radius: 8px; background: var(--theme-soft); color: var(--theme-ink); font-size: 12px; font-weight: 550; white-space: nowrap; }
 .room-source-sharing-indicator { flex: 0 0 7px; height: 7px; border-radius: 50%; background: var(--theme-danger-ink); }

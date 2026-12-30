@@ -304,7 +304,7 @@ export function renderListeningHome({
     </div>`;
 }
 
-export const roomSharingNotice = '房间成员可见彼此的昵称、头像和会员标识。在线会员增益适用于网易云、QQ 音乐、B 站和酷狗音乐，整曲与音质以本次授权为准。';
+export const roomSharingNotice = '房间成员可见彼此的昵称和头像。会员增益默认关闭。开启后，其他成员可见你共享的平台和会员标识。';
 
 export function renderRoomLobby({ rooms, error, connected, icon }) {
   const disabled = connected ? '' : 'disabled';

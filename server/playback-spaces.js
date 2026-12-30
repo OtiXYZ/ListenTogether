@@ -27,7 +27,7 @@ const CAN_RENEW_ACTIVITY = `(last_active_at > ? OR EXISTS (
 const SESSION_SOLO_PREFIX = 'solo:session:';
 export const sessionSoloId = sidHash => SESSION_SOLO_PREFIX + sidHash;
 
-export function createPlaybackSpaces({ bad, initialRoom }) {
+export function createPlaybackSpaces({ bad, initialRoom, onDeparture }) {
   const instances = new WeakMap();
   function instance(db) {
     if (!instances.has(db)) instances.set(db, { runtimes: new Map(), fingers: new Map(), misses: new Map(), cleanedAt: -Infinity });
@@ -44,7 +44,11 @@ export function createPlaybackSpaces({ bad, initialRoom }) {
 
   function forget(env, sidHash) {
     const { fingers, runtimes } = instance(env.DB);
-    runtimes.get(fingers.get(sidHash))?.presence.forget(sidHash);
+    const room = runtimes.get(fingers.get(sidHash));
+    if (room) {
+      room.presence.forget(sidHash);
+      onDeparture?.(room, sidHash);
+    }
     fingers.delete(sidHash);
   }
 

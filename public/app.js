@@ -451,7 +451,10 @@ function refreshActivityTimes() {
 
 function sourceSharingPanel(location) {
   return `<section class="room-source-sharing" aria-labelledby="${location}-sharing-title">
-    <h3 id="${location}-sharing-title" class="room-source-sharing-title">会员增益</h3>
+    <div class="sharing-heading">
+      <h3 id="${location}-sharing-title" class="room-source-sharing-title">会员增益</h3>
+      <button type="button" data-action="manage-sharing" aria-haspopup="dialog">声明与设置</button>
+    </div>
     <div class="room-source-sharing-row">${sourceSharingPlatforms.map(([id, name]) => `
       <div class="room-source-sharing-platform" data-sharing-platform="${id}">
         <span>${name}</span>
@@ -464,12 +467,16 @@ function sourceSharingPanel(location) {
 function updateSourceSharingPanel(panel) {
   const sharing = state.sourceSharing;
   const online = state.connected !== false;
+  const count = Object.values(sharing || {}).filter(platform => platform.mine).length;
+  const manage = panel.querySelector('[data-action="manage-sharing"]');
+  const label = count && online ? `我在共享 ${count} 项 · 管理` : '声明与设置';
+  if (manage.textContent !== label) manage.textContent = label;
   for (const [id] of sourceSharingPlatforms) {
     const platform = sharing?.[id];
     const active = platform?.active === true;
     const item = panel.querySelector(`[data-sharing-platform="${id}"]`);
     const status = item.querySelector('.room-source-sharing-status');
-    const message = !online ? '正在重连' : !platform ? '状态不可用' : active ? '已开启' : '暂无在线会员';
+    const message = !online ? '正在重连' : !platform ? '状态不可用' : platform.mine ? '你在共享' : active ? '有人共享' : '暂无共享';
     if (status.textContent !== message) {
       status.textContent = message;
       item.title = message;
@@ -480,6 +487,65 @@ function updateSourceSharingPanel(panel) {
 
 function refreshSourceSharing() {
   document.querySelectorAll('.room-source-sharing').forEach(updateSourceSharingPanel);
+}
+
+function openSharingSettings() {
+  const client = store;
+  const version = state.scopeVersion;
+  const roomId = state.joinedRoom?.id;
+  const sharing = state.sourceSharing;
+  const linked = sourceSharingPlatforms.filter(([id]) => sharing?.[id]?.connected);
+  const dialog = openDialog('info', `${dialogHeader('info', '会员增益使用声明')}
+    <div class="dialog-body sharing-settings">
+      <p>「会员增益」是同频用于学习和测试多人同步播放、音源匹配与音质切换的实验功能。</p>
+      <p>开启后，如果房间内其他听众只能试听或音质受限，同频可能用你绑定的在线会员账号，为他们获取当前歌曲的整曲音源或更高音质版本。</p>
+      <p>本声明不授予音乐使用权。请先确认平台和权利人允许这种共享。授权范围不明确时，请勿开启。请勿出租、出售会员权益或擅自下载、录制、转发音频。</p>
+      <p>版权联系 · <a href="mailto:xenithoxetine@gmail.com">xenithoxetine@gmail.com</a></p>
+      <div class="sharing-options">
+        <strong>我在本房间的共享</strong>
+        <p class="form-hint">每个平台默认关闭，仅在本次登录的当前房间生效。离房或手动关闭后停止提供新音源，已获取的音频可能继续播放。</p>
+        ${linked.some(([id]) => !sharing[id].mine) ? '<label class="sharing-ack"><input type="checkbox">我已阅读声明，确认获得共享所需的授权。</label>' : ''}
+        ${linked.map(([id, name]) => `<div class="sharing-option"><span>${name}</span>
+          <button type="button" class="button outline" aria-label="${name} · ${sharing[id].mine ? '关闭共享' : '确认开启'}" data-share="${id}" data-enable="${!sharing[id].mine}">${sharing[id].mine ? '关闭共享' : '确认开启'}</button></div>`).join('')}
+        ${!sharing ? '<p>当前房间暂时无法使用会员增益。</p>' : !linked.length ? '<p>请先在「音乐账号」中连接会员账号。</p>' : ''}
+        <p class="form-error" role="alert"></p>
+      </div>
+    </div>`, { slide: true });
+  const options = dialog.querySelector('.sharing-options');
+  const consent = options.querySelector('input');
+  const buttons = options.querySelectorAll('[data-share]');
+  const error = options.querySelector('[role="alert"]');
+  function syncButtons() {
+    for (const button of buttons) button.disabled = button.dataset.enable === 'true' && !consent?.checked;
+  }
+  consent?.addEventListener('change', syncButtons);
+  syncButtons();
+  options.addEventListener('click', async event => {
+    const button = event.target.closest('[data-share]');
+    if (!button || button.disabled) return;
+    const { share, enable } = button.dataset;
+    if (store !== client || !inSharedRoom() || version !== state.scopeVersion || state.joinedRoom?.id !== roomId) {
+      error.textContent = '房间已切换，请重新打开设置。';
+      return;
+    }
+    if (consent) consent.disabled = true;
+    for (const item of buttons) item.disabled = true;
+    const enabled = enable === 'true';
+    const label = button.textContent;
+    button.textContent = enabled ? '验证中…' : '关闭中…';
+    error.textContent = '';
+    try {
+      await client.setSourceSharing(share, enabled);
+      if (options.isConnected && dialog.open) await dismissDialog(dialog);
+      const name = sourceSharingPlatforms.find(([id]) => id === share)[1];
+      notify(`${name}会员增益已${enabled ? '开启' : '关闭'}。`);
+    } catch (problem) {
+      button.textContent = label;
+      error.textContent = problem.message || '操作失败，请重试。';
+      if (consent) consent.disabled = false;
+      syncButtons();
+    }
+  });
 }
 
 function accountInviteText() {
@@ -2077,7 +2143,7 @@ function renderSearchResults(){
   const searchFeedback = loading ? '正在搜索歌曲…'
     : global && failures.length ? `${failures.map(p => platformName(p.platform)).join('、')}暂时无法搜索${results.length ? '，以下显示已返回的结果。' : '，请稍后重试。'}`
     : global && rows.length && catalogSource(session.platform)
-      ? results.some(roomRequest) ? '房间有酷狗会员在线，你也可以点歌。能否播放整首以酷狗授权为准。'
+      ? results.some(roomRequest) ? '本房间有成员开启了酷狗共享，你也可以点歌。能否播放整首以酷狗授权为准。'
       : results.some(track => track.catalogOrigin === 'kugou') ? '点播时会核对整曲权限，受限版本可用「找同版」。'
       : results.some(track => track.catalogOrigin === 'kugou-cloud') ? '标有「酷狗云盘」的歌曲来自站点共享的上传文件。'
       : results.some(track => !track.catalogOnly) ? '标有「授权曲库」的歌曲可在同频播放。' : '未匹配到授权音频，可打开原曲页或查找同版本。'
@@ -2324,7 +2390,7 @@ function openSettings() {
 function openInfo() {
   openDialog('info', `${dialogHeader('info','播放与音源说明')}
     <div class="dialog-body playback-info" tabindex="-1" autofocus>
-      <p>网易云和 QQ 音乐由浏览器直接播放，B 站音轨通过同频的登录会话转送。酷狗会员在线时，房间里每个人都能点歌。播放时优先使用自己的音源，整曲和音质以酷狗当次授权为准。酷狗云盘和授权曲库只播放站点已共享的文件。</p>
+      <p>网易云和 QQ 音乐由浏览器直接播放，B 站音轨通过同频的登录会话转送。在线酷狗会员主动开启增益后，房间成员可点播对应曲目。播放时优先使用自己的音源，整曲和音质以酷狗当次授权为准。酷狗云盘和授权曲库只播放站点已共享的文件。</p>
       <ul class="info-list">
         <li>${icon('check')}你的歌单与收藏，按用户名保存</li>
         <li>${icon('check')}一起听时共享房间的播放进度和待播列表</li>
@@ -2918,6 +2984,7 @@ document.addEventListener('click',async event=>{
     return;
   }
   if(action==='close-dialog'){void dismissDialog(button.closest('dialog'));return;}
+  if(action==='manage-sharing'){openSharingSettings();return;}
   if(action==='music-accounts'){void openMusicAccounts();return;}
   if(action==='logout'){confirmLogout();return;}
   busy.add(key);button.setAttribute('aria-busy','true');

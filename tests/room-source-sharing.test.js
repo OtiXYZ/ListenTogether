@@ -122,7 +122,9 @@ async function fixture(t, { resolveDonor, checkMembership = async (platform, coo
     assert.fail(`The ${platform} sharing state did not become ${expectedMine ? 'active' : 'inactive'}`);
   };
   const resolve = (session, trackId = TRACK) => request(`/api/resolve?trackId=${encodeURIComponent(trackId)}&quality=lossless`, session);
-  const prepare = async ({ bindDonor = true } = {}) => {
+  const consent = (session, platform = 'netease', enabled = true) => post('/api/room/source-sharing', session,
+    { roomId: 'shared', platform, enabled, consent: 'sharing-v1' });
+  const prepare = async ({ bindDonor = true, optIn = true } = {}) => {
     const a = await login('柠七');
     const b = await login('叶舟');
     if (accountsEnabled && bindDonor) bind(a, DONOR);
@@ -131,12 +133,13 @@ async function fixture(t, { resolveDonor, checkMembership = async (platform, coo
     assert.equal((await action(a, { action: 'enqueue', trackId: TRACK })).status, 200);
     assert.equal((await action(a, { action: 'enqueue', trackId: NEXT_TRACK })).status, 200);
     assert.equal((await action(a, { action: 'play' })).status, 200);
+    if (accountsEnabled && legacySharing && bindDonor && optIn) assert.equal((await consent(a)).status, 200);
     return { a, b };
   };
-  return { origin, request, post, login, bind, action, room, waitForSharing, resolve, prepare, calls, advance: ms => { time += ms; } };
+  return { origin, request, post, login, bind, consent, action, room, waitForSharing, resolve, prepare, calls, advance: ms => { time += ms; } };
 }
 
-test('verified member sharing is automatic and only belongs to the bound session', async t => {
+test('verified member sharing requires opt-in and only belongs to the bound session', async t => {
   const f = await fixture(t);
   const { a, b } = await f.prepare({ bindDonor: false });
   assert.deepEqual((await f.request('/api/room', b)).data.room.sourceSharing, { netease: state(), qq: state() });
@@ -146,9 +149,14 @@ test('verified member sharing is automatic and only belongs to the bound session
   f.bind(a, DONOR);
   f.bind(a, 'uin=123; qqmusic_key=fixture-unknown-cookie', 'qq');
   assert.equal((await f.request('/api/bootstrap', a)).status, 200);
+  assert.deepEqual((await f.room(a)).sourceSharing.netease, state(false, false, true));
+  assertNotShared(await f.resolve(b));
+  assert.equal((await f.post('/api/room/source-sharing', a, { roomId: 'shared', platform: 'netease', enabled: true })).status, 400);
+  assert.equal((await f.consent(a, 'qq')).status, 409);
+  assert.equal((await f.consent(a)).status, 200);
   const ownRoom = await f.waitForSharing(a);
   assert.deepEqual(ownRoom.sourceSharing, { netease: state(true, true, true), qq: state(false, false, true) });
-  assert.ok((await f.post('/api/room/source-sharing', a, { platform: 'netease', enabled: false })).status >= 400);
+  assert.equal((await f.consent(b, 'netease', false)).status, 200);
   assert.deepEqual((await f.room(a)).sourceSharing.netease, state(true, true, true));
 
   const duplicate = await f.login('柠七');
@@ -158,6 +166,7 @@ test('verified member sharing is automatic and only belongs to the bound session
   assert.deepEqual(listenerView.members.find(member => member.name === '柠七').musicMembership, { netease: true });
   assert.equal(listenerView.members.find(member => member.name === '叶舟').musicMembership, undefined);
   f.bind(duplicate, QQ_DONOR, 'qq');
+  assert.equal((await f.consent(duplicate, 'qq')).status, 200);
   await f.waitForSharing(duplicate, 'qq');
   const combined = await f.room(b);
   assert.equal(combined.members.length, 2);
@@ -196,6 +205,7 @@ test('a late positive membership check cannot enable a disconnected or replaced 
       } });
       const { a, b } = await f.prepare({ bindDonor: false });
       f.bind(a, DONOR);
+      const pending = f.consent(a);
       try {
         const bootstrap = await f.request('/api/bootstrap', a);
         assert.equal(bootstrap.status, 200, 'room startup does not wait for membership');
@@ -206,6 +216,7 @@ test('a late positive membership check cannot enable a disconnected or replaced 
           f.bind(a, DONOR);
         } else f.bind(a, OWN);
       } finally { finish(true); }
+      assert.equal((await pending).status, 409);
       for (let attempt = 0; attempt < 3; attempt++) {
         assert.deepEqual((await f.room(a)).sourceSharing.netease, state(false, false, true));
         await delay(15);
@@ -215,6 +226,25 @@ test('a late positive membership check cannot enable a disconnected or replaced 
       assertNotShared(result);
     });
   }
+});
+
+test('sharing defaults off, requires the current room and stops on withdrawal', async t => {
+  let checks = 0;
+  const f = await fixture(t, { checkMembership: async () => { checks++; return true; } });
+  const { a, b } = await f.prepare({ optIn: false });
+  assert.deepEqual((await f.room(a)).sourceSharing.netease, state(false, false, true));
+  assert.equal((await f.post('/api/room/source-sharing', a, {
+    platform: 'netease', roomId: 'other', enabled: true, consent: 'sharing-v1',
+  })).status, 400);
+  assert.equal(checks, 0);
+  assertNotShared(await f.resolve(b));
+  assert.equal((await f.consent(a)).status, 200);
+  assert.equal((await f.resolve(b)).data.shared, true);
+  assert.equal((await f.post('/api/room/source-sharing', a, {
+    roomId: 'shared', platform: 'netease', enabled: false,
+  })).status, 200);
+  assert.deepEqual((await f.room(a)).sourceSharing.netease, state(false, false, true));
+  assertNotShared(await f.resolve(b));
 });
 
 test('a listener uses their own complete source before sharing and never shares queued or other-platform tracks', async t => {
@@ -263,6 +293,7 @@ test('a public NetEase candidate still reaches the client when no donor has a co
   assertNotShared(withoutDonor);
 
   f.bind(a, DONOR);
+  assert.equal((await f.consent(a)).status, 200);
   await f.waitForSharing(a);
   const withoutFullSource = await f.resolve(b);
   assert.equal(withoutFullSource.status, 200);
@@ -291,6 +322,7 @@ test('QQ sharing uses the donor QQ binding independently of NetEase', async t =>
   const a = await f.login('柠七');
   const b = await f.login('叶舟');
   f.bind(a, QQ_DONOR, 'qq');
+  assert.equal((await f.consent(a, 'qq')).status, 200);
   assert.equal((await f.post('/api/playlists/import', a, { url: 'qq:123' })).status, 200);
   assert.equal((await f.action(a, { action: 'enqueue', trackId: QQ_TRACK })).status, 200);
   assert.equal((await f.action(a, { action: 'play' })).status, 200);
@@ -308,6 +340,7 @@ test('eligible donors are chosen randomly and another donor is tried after a ref
     const { a, b } = await f.prepare();
     const second = await f.login('丰年听雨');
     f.bind(second, SECOND_DONOR);
+    assert.equal((await f.consent(second)).status, 200);
     await f.waitForSharing(a);
     await f.waitForSharing(second);
     return b;
@@ -389,7 +422,7 @@ test('disconnect, logout and the donor going offline block subsequent shared res
 });
 
 test('a donor result arriving after disconnect or a track change cannot be issued', async t => {
-  for (const reason of ['disconnect', 'change track']) {
+  for (const reason of ['disconnect', 'withdraw', 'change track']) {
     await t.test(reason, async t => {
       let started, finish;
       const entered = new Promise(resolve => { started = resolve; });
@@ -404,7 +437,9 @@ test('a donor result arriving after disconnect or a track change cannot be issue
       const pending = f.resolve(b);
       try {
         assert.equal(await Promise.race([entered.then(() => 'donor entered'), pending.then(() => 'resolve returned early')]), 'donor entered');
-        if (reason === 'disconnect') {
+        if (reason === 'withdraw') {
+          assert.equal((await f.consent(a, 'netease', false)).status, 200);
+        } else if (reason === 'disconnect') {
           assert.equal((await f.request('/api/music-accounts/netease', a, { method: 'DELETE', body: {} })).status, 200);
         } else {
           assert.equal((await f.action(a, { action: 'vote', currentId: TRACK })).status, 200);
@@ -526,7 +561,7 @@ test('legacy room sharing requires operator opt-in and platform accounts', async
     await t.test(reason, async t => {
       let checks = 0;
       const f = await fixture(t, { ...options, checkMembership: async () => { checks++; return true; } });
-      const { a, b } = await f.prepare();
+      const { a, b } = await f.prepare({ optIn: false });
       assert.equal((await f.request('/api/bootstrap', a)).data.room.sourceSharing ?? null, null);
       assert.equal((await f.resolve(b)).status, 422);
       assert.equal(checks, 0);
@@ -544,6 +579,7 @@ test('replacing a verified account immediately removes the previous membership f
   assert.ok(!room.members.some(member => member.musicMembership?.netease));
   assertNotShared(await f.resolve(b));
   f.bind(a, SECOND_DONOR);
+  assert.equal((await f.consent(a)).status, 200);
   await f.waitForSharing(a);
   assert.equal((await f.resolve(b)).data.url, secondDonorUrl);
 });

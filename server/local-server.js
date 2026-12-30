@@ -466,7 +466,7 @@ export function createLocalServer({
           const request = new Request(url, { method: incoming.method, headers, signal: controller.signal, ...(payload === undefined ? {} : { body: payload }) });
           let changedSpace;
           const result = await dispatch(request, { directXenoBridge: xenoBridge, onPlaybackChange: ({ id }) => { changedSpace = id; } });
-          const refreshNeeded = result.ok && ((['/api/room', '/api/spaces', '/api/xeno/request'].includes(pathname) && incoming.method === 'POST') || (pathname === '/api/profile/avatar' && incoming.method === 'PUT') || ['/api/login', '/api/logout'].includes(pathname));
+          const refreshNeeded = result.ok && ((['/api/room', '/api/room/source-sharing', '/api/spaces', '/api/xeno/request'].includes(pathname) && incoming.method === 'POST') || (pathname === '/api/profile/avatar' && incoming.method === 'PUT') || ['/api/login', '/api/logout'].includes(pathname));
           try {
             if (controller.signal.aborted || outgoing.destroyed) { await result.body?.cancel(); return; }
             await writeResponse(result, outgoing, incoming.method === 'HEAD', /^\/api\/(bilibili|catalog)\/media\//.test(pathname));
