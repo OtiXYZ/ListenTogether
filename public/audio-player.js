@@ -1,5 +1,6 @@
 import { SourcePreferences, networkClass, selectSource } from './source-preferences.js';
 import { outputQuality } from './listening-reports-recorder.js';
+import { AndroidSpatialAudio, watchSpatialRoute } from './android-spatial-audio.js';
 import { PlayerEqualizer } from './player-eq.js';
 import { availableAlternatives, compareSources, sameRecording } from './song-versions.js';
 import { catalogSource } from './catalog-sources.js';
@@ -239,6 +240,8 @@ export class AudioPlayer {
   } = {}) {
     this.client = client;
     this.audio = audio || new Audio();
+    this._spatial = watchSpatialRoute(globalThis.TongpinSpatial);
+    this._webDecoder = null;
     this._drift = new PlaybackDrift();
     this._intentSeek = null;
     this._seekWait = null;
@@ -817,7 +820,7 @@ export class AudioPlayer {
       this._alternateRetryAt = this._standardRetryAt = 0;
       this._upgradedThisTrack = false;
       if (quality === this._sourceRequestQuality) this._qualityChange = null;
-      else if (!state.playing || this._ending || this._loading || this._buffering
+      else if (this._webDecoder || !state.playing || this._ending || this._loading || this._buffering
         || this._visibilityTarget?.hidden || this._status.state !== 'playing'
         || !(this.audio.duration - this.currentTime > RECOVERY_RESERVE + 1)) {
         this._qualityChange = 'deferred';
@@ -1163,6 +1166,7 @@ export class AudioPlayer {
   }
 
   _preloadNext(state) {
+    if (this._webDecoder) return;
     const trackId = state.queue?.[0];
     if (state.recordingSources && this.sourcePreferences.active(trackId)) {
       if (this._next) this._discardNext();
@@ -1255,6 +1259,7 @@ export class AudioPlayer {
   }
 
   _syncAlternate(state) {
+    if (this._webDecoder) return;
     if (this.sourcePreferences.value.mode === 'data') {
       if (this._alternate) this._discardAlternate();
       return;
@@ -1979,7 +1984,39 @@ export class AudioPlayer {
     return previous;
   }
 
+  _loadDecoder(url, recovery) {
+    // Keep timeline validation and room sync in the existing player. Only
+    // native-capable direct sources can transfer to the system music route.
+    if (this._spatial?.available && this._kind === 'full' && !this._publicOuter && !recovery
+        && !this.equalizer.settings.enabled && AndroidSpatialAudio.supports(url)) {
+      const web = this.audio;
+      const decoder = new AndroidSpatialAudio(this._spatial, () => {
+        if (this.audio !== decoder || this._destroyed) return;
+        const level = decoder.volume;
+        this._restoreWebDecoder();
+        web.volume = level;
+        web.src = url.href;
+        web.load();
+      });
+      this._webDecoder = web;
+      this._switchMedia(decoder);
+    }
+    this.audio.src = url.href;
+  }
+
+  _restoreWebDecoder() {
+    if (!this._webDecoder) return;
+    const web = this._webDecoder;
+    this._webDecoder = null;
+    this.audio.release();
+    this._playPromise = null;
+    this._autoStart = null;
+    this._switchMedia(web);
+    if (!this._destroyed) this.equalizer.select(web);
+  }
+
   _clearMedia() {
+    this._restoreWebDecoder();
     const media = this.audio;
     media.removeAttribute?.('src');
     media.load?.();
@@ -2010,6 +2047,7 @@ export class AudioPlayer {
     this._metadataSince = null;
     this._sourceSample = null;
     this._finishDurationWait(false);
+    this._restoreWebDecoder();
     if (this.equalizer.sources.has(this.audio)) this._clearMedia();
     this._resolvedPlatform = null;
     this._resolvedId = null;
@@ -2090,7 +2128,7 @@ export class AudioPlayer {
         this._gaplessBackup = this._swapDecoder(media);
       } else {
         if (media) this._releasePreload({ media });
-        if (!mixed) this.audio.src = this._url;
+        if (!mixed) this._loadDecoder(url, recovery);
       }
       this.equalizer.select(this.audio);
       this._sourceSample = { generation, since: this._monotonicNow(), network: networkClass(),
@@ -3022,6 +3060,7 @@ export class AudioPlayer {
 
   destroy() {
     this._destroyed = true;
+    if (this._spatial) this._spatial.bridge.onmessage = null;
     this.equalizer.destroy();
     this._finishDurationWait(false);
     this._resumeSourceOnSync = null;
