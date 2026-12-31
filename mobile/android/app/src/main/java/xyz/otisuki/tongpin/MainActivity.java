@@ -93,6 +93,7 @@ public final class MainActivity extends Activity {
     private LoadingPanel loading;
     private WebView web;
     private String pageReadiness;
+    private SpatialOutput spatialOutput;
     private String pendingInvite;
     private long inviteSequence;
     private PageLoad pageLoad;
@@ -308,6 +309,7 @@ public final class MainActivity extends Activity {
                 denyMicrophone();
                 clearPending();
                 completeFilePicker(null);
+                if (Build.VERSION.SDK_INT >= 33 && spatialOutput != null) spatialOutput.close();
                 clearMedia();
                 if (pageLoad == null || pageLoad.started) beginPage(view);
                 pageLoad.started = true;
@@ -420,6 +422,17 @@ public final class MainActivity extends Activity {
                 diagnostic(null, "connector-asset-unavailable", 0);
             }
             WebViewCompat.addWebMessageListener(web, "TongpinNative", Collections.singleton(SITE_ORIGIN), this::onBridgeMessage);
+            if (Build.VERSION.SDK_INT >= 33) {
+                if (spatialOutput != null) spatialOutput.close();
+                spatialOutput = new SpatialOutput(this, () -> runMediaCommand("pause-local", 0));
+                WebViewCompat.addWebMessageListener(web, "TongpinSpatial", Collections.singleton(SITE_ORIGIN),
+                    (source, message, sourceOrigin, mainFrame, reply) -> {
+                        if (source == web && mainFrame && TrustedWebClient.httpsHost(sourceOrigin, SITE_HOST)
+                            && connectorPage() && message.getType() == WebMessageCompat.TYPE_STRING) {
+                            spatialOutput.command(message.getData(), reply);
+                        }
+                    });
+            }
             String origin = JSONObject.quote(SITE_ORIGIN);
             String androidMode = "if (window.top === window && location.origin === " + origin
                 + " && location.pathname === '/music/') { Object.defineProperty(window, 'TongpinAndroidShell', { value: " + origin
@@ -893,6 +906,7 @@ public final class MainActivity extends Activity {
         denyMicrophone();
         clearPending();
         completeFilePicker(null);
+        if (Build.VERSION.SDK_INT >= 33 && spatialOutput != null) spatialOutput.close();
         clearMedia();
         if (pageLoad != null) mainThread.removeCallbacksAndMessages(pageLoad);
         pageLoad = null;

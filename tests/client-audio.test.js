@@ -585,6 +585,79 @@ class FakeClient {
   async onEnded(id, revision) { this.calls.push(['ended', id, revision]); }
 }
 
+test('Android keeps the web decoder on disabled routes and does not forward untrusted URLs', async t => {
+  const sent = [];
+  const bridge = { postMessage(data) { sent.push(JSON.parse(data)); } };
+  globalThis.TongpinSpatial = bridge;
+  t.after(() => { delete globalThis.TongpinSpatial; });
+  const client = new FakeClient();
+  const web = new FakeAudio();
+  const player = new AudioPlayer(client, { audio: web, syncInterval: 0, storage: null });
+  t.after(() => player.destroy());
+  bridge.onmessage({ data: 'disabled' });
+  await flush();
+  assert.equal(player.audio, web);
+  assert.equal(web.src, 'https://m10.music.126.net/song.mp3');
+  bridge.onmessage({ data: 'enabled' });
+  client.resolve = async () => ({ url: 'https://m10.music.126.net.example.org/test.mp3', kind: 'full' });
+  client.emit({ currentId: track2.id, current: track2 });
+  await flush();
+  assert.equal(web.src, 'https://m10.music.126.net.example.org/test.mp3');
+  assert.deepEqual(sent, [{ action: 'watch' }]);
+});
+
+test('Android spatial route shares the transport clock and releases stale decoders on track changes', async t => {
+  const commands = [];
+  const bridge = { postMessage(data) {
+    const message = JSON.parse(data);
+    if (message.action === 'watch') this.onmessage({ data: 'enabled' });
+    else commands.push(message);
+  } };
+  globalThis.TongpinSpatial = bridge;
+  t.after(() => { delete globalThis.TongpinSpatial; });
+  const client = new FakeClient({ playbackScope: 'solo', connected: true, expectedPosition: 0 });
+  const web = new FakeAudio();
+  const player = new AudioPlayer(client, { audio: web, syncInterval: 0, storage: null });
+  t.after(() => player.destroy());
+  await flush();
+  assert.equal(commands[0].action, 'load');
+  assert.equal(web.src, '');
+  const id = commands[0].id;
+  const receive = (event, ms = 0, serial = 0) => bridge.onmessage({ data: JSON.stringify({ id, event, ms, serial }) });
+  receive('ready', 100000);
+  assert.equal(player.audio.duration, 100);
+  assert.equal(player.audio.paused, true);
+  const decoder = player.audio;
+  const playing = decoder.play();
+  receive('playing');
+  await playing;
+  assert.equal(decoder.paused, false);
+  decoder.currentTime = 30;
+  decoder.currentTime = 60;
+  receive('seeked', 30000, 1);
+  assert.equal(decoder.seeking, true);
+  receive('seeked', 60000, 2);
+  assert.equal(decoder.seeking, false);
+  assert.ok(Math.abs(decoder.currentTime - 60) < .1);
+  decoder.muted = true;
+  assert.equal(commands.at(-1).value, 0);
+  decoder.pause();
+  assert.equal(commands.at(-1).action, 'pause');
+  const stale = bridge.onmessage;
+  client.emit({ currentId: track2.id, current: track2 });
+  await flush();
+  assert.ok(commands.some(command => command.id === id && command.action === 'release'));
+  const next = commands.find(command => command.action === 'load' && command.id !== id);
+  assert.ok(next);
+  stale({ data: JSON.stringify({ id, event: 'fallback' }) });
+  assert.notEqual(player.audio, web);
+  bridge.onmessage({ data: JSON.stringify({ id: next.id, event: 'fallback' }) });
+  assert.equal(player.audio, web);
+  assert.equal(web.src, next.url);
+  assert.equal(player._spatial.active, null);
+  assert.equal(client.calls.filter(([name]) => name === 'resolve').length, 2);
+});
+
 async function crossfadePair(t, changes = {}, reserve = 10) {
   const client = new FakeClient({ playbackScope: 'solo', soloOutput: 'local', scopeVersion: 1,
     playbackVersion: 4, connected: true, playing: true, queue: [track2.id], nextDuration: 100,
