@@ -2,7 +2,7 @@ import { dismissDialog, openSlidingDialog } from './dialog-slide.js';
 import { setTheme } from './theme.js';
 
 // Web releases can change without changing the installed Android version.
-const edition = '2.2.4';
+const edition = '2.2.5';
 const shown = new Set();
 
 export function showUpdateReport(state, icon, { review = false } = {}) {
@@ -18,13 +18,13 @@ export function showUpdateReport(state, icon, { review = false } = {}) {
   report.className = 'update-report';
   report.setAttribute('aria-labelledby', 'update-title');
   const items = [
-    ['info', '会员增益默认关闭', '在「一起听」打开房间，点「会员增益」旁的「声明与设置」，查看实验用途、共享范围和版权联系邮箱。'],
-    ['user', '自己选择共享的平台', '确认平台和权利人允许共享后，勾选授权确认，再点对应平台的「确认开启」。只有本次登录的当前房间能使用。'],
-    ['close', '随时关闭共享', '点「我在共享」进入管理页，就能关闭对应平台的共享。离房或换绑账号后需要重新确认。'],
+    ['user', '酷狗概念版扫码', '在「音乐账号 → 酷狗音乐」点「用酷狗概念版扫码」，用概念版扫一扫并确认。要切回酷狗音乐，也可以在这里重新扫码。'],
+    ['info', '扫码确认后再切换', '两个版本共用一个连接位置。新账号授权成功后才会替换原连接，取消扫码可以继续使用原账号。'],
+    ['volume', 'Android 空间音频', 'Android 13 及以上版本请先更新安装包。连接支持的耳机，在系统中开启空间音频和头部追踪，再切到下一首。'],
   ];
   const recommendTheme = document.documentElement.dataset.theme !== 'resonance';
   report.innerHTML = `<header>
-    <div class="update-date"><span class="tiny-wave" aria-hidden="true"><i></i><i></i><i></i></span>${edition} 更新报告 · <strong>会员增益</strong></div>
+    <div class="update-date"><span class="tiny-wave" aria-hidden="true"><i></i><i></i><i></i></span>${edition} 更新报告 · <strong>酷狗概念版与空间音频</strong></div>
     <h2 id="update-title" tabindex="-1" autofocus>同频，更新啦！</h2>
     <button type="button" class="icon-button" aria-label="关闭更新报告">${icon('close')}</button>
   </header>
@@ -35,7 +35,7 @@ export function showUpdateReport(state, icon, { review = false } = {}) {
       <button type="button" class="button primary" data-switch-theme="resonance">切换到星律</button>
     </div>` : ''}
     ${items.map(([glyph, title, detail]) => `<div class="update-item">${icon(glyph)}<div><h3>${title}</h3><p>${detail}</p></div></div>`).join('')}
-    <p class="update-polish">关闭后会停止提供新音源，已经取得的音频可能继续播放。</p>
+    <p class="update-polish">空间效果取决于手机、耳机和音源声道。系统不支持时沿用原播放器。</p>
   </section>
   <footer><button type="button" class="button primary">知道了</button></footer>`;
   report.addEventListener('close', () => report.remove(), { once: true });

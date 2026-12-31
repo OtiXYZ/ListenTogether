@@ -24,19 +24,19 @@ function fixture(t) {
 
 test('report is scoped to the listener, remembers the edition and can be reviewed', t => {
   const show = fixture(t);
-  localStorage.setItem('tongpin-update-report:旧用户', '2026-12-29.1');
+  localStorage.setItem('tongpin-update-report:旧用户', '2.2.4');
   const first = show('旧用户');
-  assert.match(first.textContent, /2\.2\.4 更新报告/);
-  for (const feature of ['会员增益默认关闭', '声明与设置', '确认开启', '关闭共享']) {
+  assert.match(first.textContent, /2\.2\.5 更新报告/);
+  for (const feature of ['酷狗概念版扫码', '音乐账号', 'Android 空间音频', '头部追踪']) {
     assert.ok(first.textContent.includes(feature), feature);
   }
-  assert.doesNotMatch(first.textContent, /2\.2\.0 更新报告|试试全屏封面/);
+  assert.doesNotMatch(first.textContent, /2\.2\.4 更新报告|试试全屏封面/);
   assert.equal(show('旧用户', { review: true }), first);
   first.querySelector('footer button').click();
   assert.equal(show('旧用户'), null);
-  assert.equal(localStorage.getItem('tongpin-update-report:旧用户'), '2.2.4');
+  assert.equal(localStorage.getItem('tongpin-update-report:旧用户'), '2.2.5');
   const other = show('其他听众', {}, { kugouDiscovery: true });
-  assert.match(other.textContent, /会员增益默认关闭/);
+  assert.match(other.textContent, /酷狗概念版扫码/);
   other.querySelector('header button').click();
   assert.ok(show('旧用户', { review: true }));
 });
@@ -50,7 +50,7 @@ test('returning listeners can switch to 星律 at the top of the report without 
   const report = show('回访');
   const content = report.querySelector('section');
   assert.equal(content.firstElementChild, report.querySelector('.update-theme'));
-  assert.equal(content.children[1].querySelector('h3').textContent, '会员增益默认关闭');
+  assert.equal(content.children[1].querySelector('h3').textContent, '酷狗概念版扫码');
   assert.equal(document.documentElement.dataset.theme, 'blue');
   report.querySelector('[data-switch-theme]').click();
   assert.equal(document.documentElement.dataset.theme, 'resonance');
@@ -59,7 +59,7 @@ test('returning listeners can switch to 星律 at the top of the report without 
   assert.equal(show('回访'), null);
   const review = show('回访', { review: true });
   assert.equal(review.querySelector('[data-switch-theme]'), null);
-  assert.equal(review.querySelector('section').firstElementChild.querySelector('h3').textContent, '会员增益默认关闭');
+  assert.equal(review.querySelector('section').firstElementChild.querySelector('h3').textContent, '酷狗概念版扫码');
 });
 
 test('acknowledging the recommendation keeps the selected theme', t => {
@@ -73,15 +73,15 @@ test('acknowledging the recommendation keeps the selected theme', t => {
   assert.equal(localStorage.getItem('tongpin-theme'), 'green');
 });
 
-test('an existing report receipt survives an upgrade and each fresh installation shows its report once', t => {
+test('a receipt for this version is honored and each fresh installation shows its report once', t => {
   const show = fixture(t);
   const key = 'tongpin-update-report:听众';
-  localStorage.setItem(key, '2.2.4');
+  localStorage.setItem(key, '2.2.5');
   assert.equal(show('听众'), null);
   localStorage.clear();
   const report = show('听众');
   assert.ok(report);
-  assert.equal(localStorage.getItem(key), '2.2.4');
+  assert.equal(localStorage.getItem(key), '2.2.5');
   report.close();
   assert.equal(show('听众'), null);
 });
