@@ -22,9 +22,9 @@ android {
         applicationId 'xyz.otisuki.tongpin'
         minSdk 28
         targetSdk 36
-        versionCode 71
+        versionCode 72
         // The 1.2.x updater requires at least three components in the APK version name.
-        versionName '2.2.4'
+        versionName '2.2.5'
         manifestPlaceholders.tongpinSiteHost = siteHost
         buildConfigField 'String', 'SITE_HOST', "\"${siteHost}\""
         buildConfigField 'String', 'SITE_ORIGIN', "\"https://${siteHost}\""

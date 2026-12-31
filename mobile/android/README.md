@@ -12,10 +12,10 @@ Android 13 及以上版本连接支持空间音频的耳机后，在系统耳机
 
 ## 构建调试 APK
 
-需要 JDK 17 或更高版本、Android SDK API 36 与 Build Tools 36.0.0。可以用 Android Studio 打开此目录，也可从该目录运行：
+需要 JDK 17 或更高版本、Android SDK API 36 与 Build Tools 36.0.0。已安装 SDK 和独立 JDK 时，直接在此目录运行以下命令。若使用 Gradle 下载的 JDK 17，把 JAVA_HOME 指向该 JDK 的 Contents/Home。
 
 ```sh
-export JAVA_HOME='/Applications/Android Studio.app/Contents/jbr/Contents/Home'
+export JAVA_HOME="$(/usr/libexec/java_home -v 17+)"
 export ANDROID_HOME="$HOME/Library/Android/sdk"
 ./gradlew :app:assembleDebug :app:lintDebug
 "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs app/build/outputs/apk/debug/app-debug.apk
