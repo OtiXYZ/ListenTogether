@@ -37,7 +37,7 @@ function device(value) {
   const { KUGOU_API_MID, KUGOU_API_DEV } = value || {};
   if (typeof KUGOU_API_MID !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(KUGOU_API_MID)
     || typeof KUGOU_API_DEV !== 'string' || !/^[A-F0-9]{10}$/.test(KUGOU_API_DEV)) return null;
-  return { KUGOU_API_MID, KUGOU_API_DEV };
+  return { KUGOU_API_MID, KUGOU_API_DEV, ...(value.lite === true && { lite: true }) };
 }
 
 function account(value) {
@@ -80,7 +80,12 @@ function profile(data) {
 function invoke(message, signal) {
   if (signal?.aborted) throw new KugouLoginError('REQUEST_ABORTED');
   return new Promise((resolve, reject) => {
-    const child = fork(worker, [], { env: {}, execArgv: [], stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+    // The SDK chooses its client at module load. Keep the edition local to
+    // this single request and out of the cookies sent to the provider.
+    const { lite, ...cookie } = message.cookie || {};
+    if (message.cookie) message = { ...message, cookie };
+    const env = lite === true || message.lite === true ? { platform: 'lite' } : {};
+    const child = fork(worker, [], { env, execArgv: [], stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
     const fail = () => finish(new KugouLoginError());
     const abort = () => finish(new KugouLoginError('REQUEST_ABORTED'));
     const timer = setTimeout(fail, 7000);
@@ -105,11 +110,11 @@ function invoke(message, signal) {
   });
 }
 
-export async function createKugouLogin({ signal, call = invoke } = {}) {
-  const data = await call({ action: 'create' }, signal);
+export async function createKugouLogin({ signal, call = invoke, lite = false } = {}) {
+  const data = await call({ action: 'create', ...(lite && { lite: true }) }, signal);
   const cookie = device(data?.device);
   if (!validKey(data?.key) || !cookie) throw new KugouLoginError();
-  return { public: { qrUrl: qrBase + data.key }, private: { key: data.key, cookie } };
+  return { public: { qrUrl: qrBase + data.key }, private: { key: data.key, cookie: { ...cookie, ...(lite && { lite: true }) } } };
 }
 
 export async function pollKugouLogin(flow, { signal, call = invoke } = {}) {
@@ -125,7 +130,7 @@ export async function pollKugouLogin(flow, { signal, call = invoke } = {}) {
   let details;
   try { details = await refreshKugouLogin(cookie, { signal, call }); }
   catch (error) { if (error?.code !== 'KUGOU_LOGIN_UNAVAILABLE') throw error; }
-  return { state: 'authorized', cookie, profile: { ...profile(result), ...details } };
+  return { state: 'authorized', cookie, profile: { ...profile(result), ...details, ...(auth.lite && { lite: true }) } };
 }
 
 export async function refreshKugouLogin(cookie, { signal, call = invoke } = {}) {

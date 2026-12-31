@@ -11,6 +11,7 @@ function connectedAccount(platform, account) {
   const result = { connected: true, nickname: typeof account.nickname === 'string' ? account.nickname.slice(0, 80) : '' };
   if (typeof account.member === 'boolean') result.member = account.member;
   if (platform === 'kugou') {
+    if (account.lite === true) result.lite = true;
     if (typeof account.avatar === 'string' && account.avatar.length <= 512
       && /^https:\/\/(?:c[1-4]\.kgimg\.com|imge\.kugou\.com)\/(?:v2\/)?(?:kugouicon|userhead|soft\/head)\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+\.(?:jpg|jpeg|png|webp)$/.test(account.avatar)) result.avatar = account.avatar;
   }
@@ -195,6 +196,7 @@ export class PlatformAuthSession {
     this.support = Object.fromEntries(PLATFORMS.map(platform => [platform, false]));
     this.requiresBrowserContext = defaultBrowserContext();
     this.neteaseWebQR = false;
+    this.kugouLite = false;
     this.flows = Object.fromEntries(PLATFORMS.map(platform => [platform, emptyFlow()]));
     this.runtime = Object.fromEntries(PLATFORMS.map(platform => [platform, { serial: 0, timer: null, expiryTimer: null, polling: null, pollController: null, failures: 0, interruptions: 0, rateLimits: 0, contextController: null, challengePending: false }]));
     this.pollingPaused = false;
@@ -205,7 +207,7 @@ export class PlatformAuthSession {
     this.scope = 0;
   }
 
-  getState() { return clone({ accounts: this.accounts, support: this.support, neteaseWebQR: this.neteaseWebQR, requiresBrowserContext: this.requiresBrowserContext, browserBridge: this.browserBridge, flows: this.flows, loading: this.loading, loadError: this.loadError }); }
+  getState() { return clone({ accounts: this.accounts, support: this.support, kugouLite: this.kugouLite, neteaseWebQR: this.neteaseWebQR, requiresBrowserContext: this.requiresBrowserContext, browserBridge: this.browserBridge, flows: this.flows, loading: this.loading, loadError: this.loadError }); }
   subscribe(listener) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
   emit() { if (!this.destroyed) for (const listener of this.listeners) listener(this.getState()); }
   valid(platform) { if (!PLATFORMS.includes(platform)) throw new Error('未知音乐平台。'); }
@@ -273,6 +275,7 @@ export class PlatformAuthSession {
     // Only this opening's server response may opt out of legacy SDK context.
     this.requiresBrowserContext = defaultBrowserContext();
     this.neteaseWebQR = false;
+    this.kugouLite = false;
     this.browserBridge = emptyBrowserBridge();
     if (this.flows.netease.state === 'browser_waiting') void this.cancel('netease');
     this.emit();
@@ -292,6 +295,7 @@ export class PlatformAuthSession {
         const required = data.requiresBrowserContext?.[platform];
         this.requiresBrowserContext[platform] = typeof required === 'boolean' ? required : platform === 'netease';
       }
+      this.kugouLite = data.kugouLite === true && this.support.kugou;
       this.neteaseWebQR = data.neteaseWebQR === true && this.support.netease
         && typeof this.deviceToken === 'function' && !usesNativeMusicConnector();
       const bridge = data.browserBridge?.netease;
@@ -384,8 +388,9 @@ export class PlatformAuthSession {
     }
   }
 
-  async start(platform, { reconnect = false, standardScan = false } = {}) {
+  async start(platform, { reconnect = false, standardScan = false, kugouLite = false } = {}) {
     this.valid(platform);
+    if (kugouLite && (platform !== 'kugou' || !this.kugouLite)) return;
     const renewing = reconnect && reconnectable(platform);
     if (!this.active || this.destroyed || this.loading || (this.accounts[platform].connected && !renewing)) return;
     if (!this.support[platform]) {
@@ -402,10 +407,11 @@ export class PlatformAuthSession {
     const webQR = platform === 'netease' && this.neteaseWebQR && !standardScan;
     const serial = ++runtime.serial;
     runtime.contextController = new AbortController();
-    this.flows[platform] = { ...emptyFlow(), state: 'starting', webQR };
+    this.flows[platform] = { ...emptyFlow(), state: 'starting', webQR, kugouLite };
     this.emit();
     try {
-      const body = await this.requestBody(platform, webQR ? { webQR: true } : {}, runtime.contextController.signal);
+      const method = webQR ? { webQR: true } : kugouLite ? { kugouLite: true } : {};
+      const body = await this.requestBody(platform, method, runtime.contextController.signal);
       if (!this.active || this.destroyed || serial !== runtime.serial || scope !== this.scope) return;
       const result = await this.request(`/api/music-accounts/${platform}/login`, { method: 'POST', body });
       if (!this.active || this.destroyed || serial !== runtime.serial || scope !== this.scope) {
@@ -420,7 +426,7 @@ export class PlatformAuthSession {
         if (flowId) await this.cancelRemote(platform, flowId);
         throw new Error('平台暂时没有返回可用的登录二维码，请重试。');
       }
-      this.flows[platform] = { ...emptyFlow(), state: 'waiting', webQR, flowId, qrUrl, qrImage, expiresAt };
+      this.flows[platform] = { ...emptyFlow(), state: 'waiting', webQR, kugouLite, flowId, qrUrl, qrImage, expiresAt };
       if (expiresAt > this.clock()) { this.emit(); this.schedule(platform, serial); }
       else this.expireFlow(platform);
     } catch (error) {
@@ -655,6 +661,7 @@ export class PlatformAuthSession {
     this.loading = false;
     this.requiresBrowserContext = defaultBrowserContext();
     this.neteaseWebQR = false;
+    this.kugouLite = false;
     this.browserBridge = emptyBrowserBridge();
     ++this.scope;
     await Promise.allSettled(PLATFORMS.filter(platform => platform !== 'qq' || !keepQQ).map(platform => this.cancel(platform)));
@@ -882,7 +889,8 @@ export class PlatformAuth {
     const platforms = listed.includes(this.preferredPlatform)
       ? [this.preferredPlatform, ...listed.filter(id => id !== this.preferredPlatform)]
       : listed;
-    const kugouHint = listed.includes('kugou') ? '，酷狗请用<span>酷狗音乐 App</span>' : '';
+    const kugouApps = state.kugouLite ? '<span>酷狗音乐</span>或<span>酷狗概念版</span>' : '<span>酷狗音乐 App</span>';
+    const kugouHint = listed.includes('kugou') ? `，酷狗请用${kugouApps}` : '';
     content.innerHTML = `<p class="pa-intro">网易云请用<span>网易云音乐 App</span>，QQ 音乐请用<span>QQ App</span>，B 站请用<span>哔哩哔哩 App</span>${kugouHint}扫码，并在手机官方页面确认。</p><p class="pa-privacy">扫码登录信息由同频加密保存，退出同频后清除。</p>${state.loadError ? `<div class="pa-load-error" role="alert">${escape(state.loadError)}<button type="button" class="pa-text-button" data-pa-action="refresh">重试</button></div>` : ''}<div class="pa-cards">${platforms.map(platform => this.card(platform, state)).join('')}</div><p class="pa-footer">连接账号不会自动确认会员或最高音质，实际播放音质以平台返回为准。</p>`;
     if (!state.loading && listed.some(id => state.accounts[id]?.connected)
       && listed.every(id => ['idle', 'expired', 'error', 'authorized', 'unavailable'].includes(state.flows[id]?.state))) {
@@ -935,15 +943,16 @@ export class PlatformAuth {
       : `可用另一台设备扫码${officialQRLink ? `，或${officialQRLink}` : ''}。${platform === 'qq' ? '在 QQ 确认后，同频会继续查询连接状态。' : ''}`;
     const scanState = flow.state === 'scanned'
       ? (mobileNetEase ? '已扫码，请在网易云音乐 App 确认后返回' : '已扫码，请在手机官方页面确认')
-      : `打开${SCANNERS[platform]}扫一扫`;
+      : `打开${flow.kugouLite ? '酷狗概念版' : SCANNERS[platform]}扫一扫`;
     const qr = scanning ? `<div class="pa-qr-panel"><div class="pa-qr-frame" data-pa-qr="${platform}">${qrImage ? `<img src="${qrImage}" width="216" height="216" alt="${NAMES[platform]}登录二维码"/>` : '<span class="pa-qr-placeholder">正在绘制二维码…</span>'}</div><p class="pa-qr-state" role="status">${scanState}</p>${flow.error ? `<p class="pa-card-error" role="status">${escape(flow.error)}</p>` : ''}<p class="pa-scan-hint">${scanHint}</p>${mobileNetEase ? '<button class="pa-button pa-button-outline" type="button" data-pa-action="poll-qr" data-pa-platform="netease">查询扫码状态</button><p class="pa-scan-hint" role="status" data-pa-poll-feedback></p>' : ''}<button class="pa-text-button" type="button" data-pa-action="cancel" data-pa-platform="${platform}">取消扫码</button></div>` : '';
     const verificationPanel = verification && platform === 'netease'
       ? netEaseVerificationPanel(flow, verificationUrl, mobileNetEase, connected) : '';
     let action = '';
     if (state.loading) action = '<div class="pa-card-placeholder">正在读取连接状态…</div>';
     else if (connected) {
+      const reconnectLabel = platform === 'kugou' && account.lite ? '用概念版重新连接' : '重新扫码连接';
       const reconnect = reconnectable(platform) && supported && !active && flow.state !== 'disconnecting'
-        ? `<button type="button" class="pa-button pa-button-outline" data-pa-action="reconnect" data-pa-platform="${platform}" ${flow.state === 'starting' ? 'disabled' : ''}>${flow.state === 'starting' ? '正在生成二维码…' : '重新扫码连接'}</button>` : '';
+        ? `<button type="button" class="pa-button pa-button-outline" data-pa-action="reconnect" data-pa-platform="${platform}" ${flow.state === 'starting' ? 'disabled' : ''}>${flow.state === 'starting' ? '正在生成二维码…' : reconnectLabel}</button>` : '';
       const avatar = platform === 'kugou' && account.avatar ? `<img class="pa-kugou-avatar" src="${escape(account.avatar)}" referrerpolicy="no-referrer" width="30" height="30" alt="">` : '';
       const library = platform === 'kugou' && this.onKugouLibrary && !active && !['starting', 'disconnecting'].includes(flow.state)
         ? '<button type="button" class="pa-button" data-pa-action="kugou-library" data-pa-platform="kugou">我的酷狗</button>' : '';
@@ -953,9 +962,16 @@ export class PlatformAuth {
     else if (!active) {
       const hint = flow.state === 'expired' ? '二维码已过期，请重新获取。'
         : webOption ? '用网易云音乐 App 扫码确认。如需验证，请按页面提示操作。' : '扫码后，在手机官方页面确认。';
+      const scanLabel = platform === 'kugou' && state.kugouLite ? '用酷狗音乐扫码' : '扫码连接';
       const button = flow.state === 'starting' ? '正在生成二维码…'
-        : ['expired', 'error'].includes(flow.state) ? '重新获取二维码' : webOption ? '免插件扫码连接' : '扫码连接';
+        : ['expired', 'error'].includes(flow.state) ? '重新获取二维码' : webOption ? '免插件扫码连接' : scanLabel;
       action = `<p class="pa-card-placeholder">${hint}</p><button type="button" class="pa-button" data-pa-action="start" data-pa-platform="${platform}" ${flow.state === 'starting' ? 'disabled' : ''}>${button}</button>`;
+    }
+    if (platform === 'kugou' && state.kugouLite && supported && !state.loading && !active
+        && !['starting', 'disconnecting'].includes(flow.state)) {
+      action += account.lite
+        ? '<button type="button" class="pa-button pa-button-outline" data-pa-action="kugou-standard" data-pa-platform="kugou">改用酷狗音乐扫码</button>'
+        : '<button type="button" class="pa-button pa-button-outline" data-pa-action="kugou-lite" data-pa-platform="kugou">用酷狗概念版扫码</button>';
     }
     if (webOption && !state.loading && !active && !['starting', 'disconnecting'].includes(flow.state)) {
       action += '<button class="pa-text-button pa-other-scan" type="button" data-pa-action="standard-scan" data-pa-platform="netease">改用普通扫码</button>';
@@ -967,7 +983,7 @@ export class PlatformAuth {
     const memberName = { netease: '音乐会员', qq: '音乐会员', bilibili: '大会员', kugou: '酷狗会员' }[platform];
     const membership = connected && !state.loading
       ? account.member === true ? ' · ' + memberName : account.member === false ? ' · 未查到有效会员' : ' · 会员状态待确认' : '';
-    return `<section class="pa-card pa-card-${platform}"><div class="pa-card-header"><span class="pa-platform-mark" aria-hidden="true">${{ netease: '云', qq: 'Q', bilibili: 'B', kugou: 'K' }[platform]}</span><div><h3 tabindex="-1" data-pa-focus-platform="${platform}">${NAMES[platform]}</h3><span class="pa-connection${connected ? ' pa-connected' : ''}">${isQQ ? '播放 · ' : ''}${label}${membership}</span>${recommendation}</div></div>${action}${qr}${verificationPanel}${browserPanel}${browserAction}${!active && flow.error ? `<p class="pa-card-error" role="alert">${escape(flow.error)}</p>` : ''}</section>`;
+    return `<section class="pa-card pa-card-${platform}"><div class="pa-card-header"><span class="pa-platform-mark" aria-hidden="true">${{ netease: '云', qq: 'Q', bilibili: 'B', kugou: 'K' }[platform]}</span><div><h3 tabindex="-1" data-pa-focus-platform="${platform}">${platform === 'kugou' && account.lite ? '酷狗概念版' : NAMES[platform]}</h3><span class="pa-connection${connected ? ' pa-connected' : ''}">${isQQ ? '播放 · ' : ''}${label}${membership}</span>${recommendation}</div></div>${action}${qr}${verificationPanel}${browserPanel}${browserAction}${!active && flow.error ? `<p class="pa-card-error" role="alert">${escape(flow.error)}</p>` : ''}</section>`;
   }
 
   async fillQRCodes(state) {
@@ -1028,7 +1044,11 @@ export class PlatformAuth {
     else if (action === 'recommendation-disconnect') this.changeQQRecommendation('DELETE');
     else if (action === 'start') this.manager.start(platform);
     else if (action === 'standard-scan' && platform === 'netease') this.manager.start(platform, { reconnect: true, standardScan: true });
-    else if (action === 'reconnect') this.manager.start(platform, { reconnect: true });
+    else if (action === 'kugou-lite' && platform === 'kugou') this.manager.start(platform, { reconnect: true, kugouLite: true });
+    else if (action === 'kugou-standard' && platform === 'kugou') this.manager.start(platform, { reconnect: true });
+    else if (action === 'reconnect') this.manager.start(platform, {
+      reconnect: true, kugouLite: platform === 'kugou' && this.manager.accounts.kugou.lite === true,
+    });
     else if (action === 'browser-connect' && canOfferNetEaseConnector()) this.manager.connectBrowser(platform);
     else if (action === 'cancel') this.manager.cancel(platform);
     else if (action === 'poll-qr' && platform === 'netease' && isMobileMusicWeb()) this.queryNetEaseQR(button);

@@ -113,10 +113,62 @@ async function fixture(t, refresh) {
   const now = () => time;
   const vault = new AccountVault({ directory, now });
   const service = new MusicAccountService({ vault, now, providers: { kugou: {
+    lite: { create: () => createKugouLogin({ call, lite: true }), poll: flow => pollKugouLogin(flow, { call }) },
     create: () => createKugouLogin({ call }), poll: flow => pollKugouLogin(flow, { call }), refresh,
   } } });
   return { service, vault, directory, now, advance(ms) { time += ms; } };
 }
+
+test('concept and standard QR sessions keep separate editions through approval, renewal and device registration', async t => {
+  const { service, vault } = await fixture(t);
+  const alice = owner(), bob = owner('b');
+  assert.equal(service.status(alice).kugouLite, true);
+  await assert.rejects(service.start(alice, 'qq', { kugouLite: true }), { status: 422 });
+  const [lite, standard] = await Promise.all([service.start(alice, 'kugou', { kugouLite: true }), service.start(bob, 'kugou')]);
+  assert.equal(lite.qrUrl, qrUrl);
+  const authorized = await service.poll(alice, 'kugou', lite.flowId);
+  await service.poll(bob, 'kugou', standard.flowId);
+  assert.deepEqual(authorized, { state: 'authorized', ...profile, lite: true });
+  const saved = service.cookie(alice, 'kugou');
+  assert.equal(parseKugouCookie(saved).lite, true);
+  assert.equal(parseKugouCookie(service.cookie(bob, 'kugou')).lite, undefined);
+  await refreshKugouLogin(saved, { call: message => {
+    assert.equal(message.cookie.lite, true);
+    return call(message);
+  } });
+  vault.updateKugouProfile(alice, saved, { nickname: '更新' });
+  assert.equal(service.status(alice).accounts.kugou.lite, true);
+  await registerKugouDevice(saved, { call: async message => {
+    const { userid, token, ...ids } = parseKugouCookie(saved);
+    assert.deepEqual(message.cookie, ids);
+    return { dfid: 'test-device-id' };
+  } });
+});
+
+test('concept scan offers the right scanner and cancels without replacing a connected account', async () => {
+  const manager = new PlatformAuthSession({
+    clock: () => 1000, setTimer: () => 1, clearTimer() {},
+    request: async (path, options) => {
+      if (path === '/api/music-accounts') return { accounts: { kugou: { connected: true, ...profile } }, support: { kugou: true }, kugouLite: true };
+      if (path.endsWith('/login')) {
+        assert.deepEqual(options.body, { kugouLite: true });
+        return { qrUrl, expiresAt: 60000, flowId: 'qr' };
+      }
+      return { ok: true };
+    },
+  });
+  await manager.open();
+  const card = () => PlatformAuth.prototype.card.call({}, 'kugou', manager.getState());
+  assert.match(card(), /用酷狗概念版扫码/);
+  await manager.start('kugou', { reconnect: true, kugouLite: true });
+  assert.match(card(), /打开酷狗概念版扫一扫/);
+  await manager.cancel('kugou');
+  assert.deepEqual(manager.getState().accounts.kugou, { connected: true, ...profile });
+  manager.accounts.kugou = { connected: true, ...profile, lite: true };
+  assert.match(card(), /用概念版重新连接/);
+  assert.match(card(), /改用酷狗音乐扫码/);
+  manager.destroy();
+});
 
 test('Kugou persistence is session-specific, encrypted and revocable without publishing user ids or tokens', async t => {
   const { service, directory, now } = await fixture(t);

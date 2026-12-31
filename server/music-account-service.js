@@ -19,7 +19,7 @@ const normalizeNickname = value => typeof value === 'string' ? value.replace(/[\
 function kugouFields(platform, profile) {
   if (platform !== 'kugou') return {};
   const avatar = kugouAvatar(profile?.avatar);
-  return { ...(avatar ? { avatar } : {}), ...(typeof profile?.member === 'boolean' ? { member: profile.member } : {}) };
+  return { ...(profile?.lite === true && { lite: true }), ...(avatar ? { avatar } : {}), ...(typeof profile?.member === 'boolean' ? { member: profile.member } : {}) };
 }
 const browserUserAgent = value => typeof value === 'string' && /^[\x20-\x7e]{1,512}$/.test(value) ? value : undefined;
 const VERIFICATION_HOSTS = new Set(['music.163.com', 'st.music.163.com', 'c.dun.163.com', 'ac.dun.163.com']);
@@ -89,6 +89,7 @@ export class MusicAccountService {
       })),
       support: Object.fromEntries(platforms.map(platform => [platform, this.supports(platform)])),
       requiresBrowserContext: Object.fromEntries(platforms.map(platform => [platform, this.providers[platform]?.requiresBrowserContext === true])),
+      ...(this.providers.kugou?.lite ? { kugouLite: true } : {}),
       ...(this.providers.netease?.webQR ? { neteaseWebQR: true } : {}),
       browserBridge: { netease: this.browserBridge?.supportsOrigin(origin) ? { available: true, keyId: this.browserBridge.keyId, extensionId: this.browserBridge.extensionId } : { available: false } },
     };
@@ -214,15 +215,18 @@ export class MusicAccountService {
     return new MusicAccountError('MUSIC_LOGIN_UNAVAILABLE', '音乐平台暂时无法登录，请稍后重试。', 502);
   }
 
-  async start(owner, platform, { signal, loginContext, userAgent, webQR = false } = {}) {
+  async start(owner, platform, { signal, loginContext, userAgent, webQR = false, kugouLite = false } = {}) {
     this._check(owner, platform); this._cleanup();
     const configured = this.providers[platform];
+    if (typeof kugouLite !== 'boolean' || (kugouLite && (platform !== 'kugou' || !configured?.lite))) {
+      throw new MusicAccountError('MUSIC_LOGIN_UNSUPPORTED', '当前服务不支持酷狗概念版扫码。', 422);
+    }
     if (typeof webQR !== 'boolean' || (webQR && (platform !== 'netease' || !configured?.webQR))) {
       throw new MusicAccountError('MUSIC_LOGIN_UNSUPPORTED', '当前服务不支持网页验证扫码，请改用普通扫码。', 422);
     }
     // Bind the transport once. A poll must never switch a QR or its proof to
     // another adapter, even if two tabs chose different ways to connect.
-    const provider = webQR ? configured.webQR : configured;
+    const provider = kugouLite ? configured.lite : webQR ? configured.webQR : configured;
     if (!provider) throw new MusicAccountError('MUSIC_LOGIN_UNSUPPORTED', '此平台的自动登录当前不可用。', 503);
     const context = platform === 'netease' ? browserContext(loginContext, provider.requiresBrowserContext) : undefined;
     if (context?.secureCaptcha) throw new MusicAccountError('NETEASE_CAPTCHA_NOT_REQUESTED', '本次登录没有待完成的安全验证。', 400);
@@ -383,6 +387,7 @@ export function createLocalMusicAccounts({ directory, providers, now = () => Dat
     qq: { create: createQQLogin, poll: pollQQLogin },
     bilibili: { create: createBilibiliLogin, poll: pollBilibiliLogin },
     ...(kugouLoginAvailable() ? { kugou: { create: createKugouLogin, poll: pollKugouLogin, refresh: refreshKugouLogin,
-      registerDevice: registerKugouDevice } } : {}),
+      registerDevice: registerKugouDevice,
+      lite: { create: options => createKugouLogin({ ...options, lite: true }), poll: pollKugouLogin } } } : {}),
   } });
 }

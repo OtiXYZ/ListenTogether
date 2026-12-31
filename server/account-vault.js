@@ -10,7 +10,7 @@ const copy = value => value ? JSON.parse(JSON.stringify(value)) : null;
 function accountProfile(platform, profile) {
   const nickname = typeof profile.nickname === 'string' ? profile.nickname.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 80) : '';
   if (platform !== 'kugou') return { nickname };
-  return { nickname, ...(typeof profile.avatar === 'string' && profile.avatar.length <= 512 ? { avatar: profile.avatar } : {}),
+  return { nickname, ...(profile.lite === true && { lite: true }), ...(typeof profile.avatar === 'string' && profile.avatar.length <= 512 ? { avatar: profile.avatar } : {}),
     ...(typeof profile.member === 'boolean' ? { member: profile.member } : {}) };
 }
 
@@ -87,7 +87,7 @@ export class AccountVault {
     const id = this._id(owner, 'kugou');
     const entry = this.get(owner, 'kugou');
     if (!entry || entry.cookie !== cookie) return;
-    const next = accountProfile('kugou', profile);
+    const next = accountProfile('kugou', { ...profile, lite: entry.lite });
     if (['nickname', 'avatar', 'member'].every(field => entry[field] === next[field])) return;
     // A profile check never renews the platform authorization or room session.
     this._write({ ...this.entries, [id]: { cookie, ...next, connectedAt: entry.connectedAt, expiresAt: entry.expiresAt,

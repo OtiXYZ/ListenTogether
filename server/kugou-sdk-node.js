@@ -24,7 +24,12 @@ export async function callKugou(method, params, { signal, account } = {}) {
     throw new ProviderError('KUGOU_DEVICE_UNAVAILABLE', '暂时无法向酷狗登记播放设备，请稍后重试。', 502);
   }
   if (pending >= 8) throw new ProviderError('KUGOU_BUSY', '酷狗请求较多，请稍后重试。', 429);
-  const child = fork(tool('sdk.cjs'), [], { env: {}, execArgv: [], stdio: ['ignore','ignore','ignore','ipc'] });
+  const env = account?.lite === true ? { platform: 'lite' } : {};
+  if (account) {
+    account = { ...account };
+    delete account.lite;
+  }
+  const child = fork(tool('sdk.cjs'), [], { env, execArgv: [], stdio: ['ignore','ignore','ignore','ipc'] });
   pending++;
   return new Promise((resolve, reject) => {
     let done = false;

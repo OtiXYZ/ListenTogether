@@ -3451,6 +3451,10 @@ export function createHandler({ recognitionFetch, readQQBadges = qqTrackBadges, 
         const loginContext = platform === 'netease' && ['login', 'poll'].includes(action) && (data.ydDeviceToken !== undefined || data.secureCaptcha !== undefined) ? { ydDeviceToken: data.ydDeviceToken, userAgent: request.headers.get('user-agent'), ...(data.secureCaptcha !== undefined ? { secureCaptcha: data.secureCaptcha } : {}) } : undefined;
         const options = { origin: url.origin, signal: request.signal, ...(loginContext ? { loginContext } : {}) };
         if (request.method === 'POST' && action === 'login') {
+          if (Object.hasOwn(data, 'kugouLite')) {
+            if (platform !== 'kugou' || typeof data.kugouLite !== 'boolean') bad('invalid-music-login-method', '扫码方式无效。', 400);
+            options.kugouLite = data.kugouLite;
+          }
           if (Object.hasOwn(data, 'webQR')) {
             if (platform !== 'netease' || typeof data.webQR !== 'boolean') bad('invalid-music-login-method', '扫码方式无效。', 400);
             options.webQR = data.webQR;
