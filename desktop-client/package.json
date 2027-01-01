@@ -1,7 +1,7 @@
 {
   "name": "tongpin-desktop",
-  "version": "2.2.5",
-  "buildNumber": 72,
+  "version": "2.2.6",
+  "buildNumber": 73,
   "description": "同频桌面端",
   "main": "main.cjs",
   "private": true,
