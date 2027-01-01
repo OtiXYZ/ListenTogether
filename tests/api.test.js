@@ -455,9 +455,19 @@ test('homepage charts are available before platform login and daily authorizatio
     qq: provider('https://y.qq.com/', 'qqmusic_key=home-test'),
   } });
   const apiKey = 'qmk-home-test-private';
+  const radarStarted = Promise.withResolvers();
+  const radarRelease = Promise.withResolvers();
+  let pauseRadar = false;
   const f = fixture({ MUSIC_ACCOUNTS, NETEASE_MUSIC_COOKIE: 'MUSIC_U=not-for-personal-lists' }, {
     homeCharts: async platform => [sampleTrack(platform === 'qq' ? 'QQChart01' : '119', platform)],
-    homeDaily: async (platform, _owner, credential) => {
+    homeDaily: async (platform, _owner, credential, kind) => {
+      if (kind === 'radar' && credential === 'MUSIC_U=home-test') {
+        if (pauseRadar) {
+          radarStarted.resolve();
+          await radarRelease.promise;
+        }
+        return { status: 'ready', tracks: [sampleTrack('321', 'netease')], updatedAt: now() };
+      }
       if (platform === 'qq' && credential === apiKey) return { status: 'ready', tracks: [sampleTrack('QQDaily01', 'qq')], updatedAt: now() };
       return { status: 'authorization-required', tracks: [] };
     },
@@ -484,7 +494,13 @@ test('homepage charts are available before platform login and daily authorizatio
     assert.equal(data.authorized, false);
     assert.equal(data.connected, false);
   }
+  assert.equal((await feed('qq', 'radar')).status, 400);
+  assert.equal((await feed('netease', 'radar')).data.status, 'authorization-required');
   await connect('netease');
+  const radar = (await feed('netease', 'radar')).data;
+  assert.deepEqual(radar.tracks.map(track => track.id), ['netease:321']);
+  assert.doesNotMatch(JSON.stringify(radar), /MUSIC_U|home-test/);
+  assert.equal((await feed('netease', 'radar', otherSession)).data.connected, false);
   const neteaseOnly = (await feed('netease', 'daily')).data;
   assert.equal(neteaseOnly.connected, true);
   assert.equal(neteaseOnly.authorized, false, 'a connected platform stays visible even if its feed needs reauthorization');
@@ -507,7 +523,15 @@ test('homepage charts are available before platform login and daily authorizatio
   await connect('qq');
   assert.equal((await feed('qq', 'daily')).data.connected, true);
   assert.equal((await feed('netease', 'daily')).data.connected, true);
+  pauseRadar = true;
+  const inFlight = feed('netease', 'radar');
+  await radarStarted.promise;
   assert.equal((await f.request('/api/music-accounts/netease', { method: 'DELETE', cookie: alice })).status, 200);
+  radarRelease.resolve();
+  const stale = (await inFlight).data;
+  assert.equal(stale.status, 'authorization-required');
+  assert.deepEqual(stale.tracks, []);
+  assert.deepEqual((await feed('netease', 'radar')).data.tracks, []);
   assert.equal((await feed('netease', 'daily')).data.connected, false);
   assert.equal((await feed('qq', 'daily')).data.connected, true);
   assert.equal((await f.request(credentialPath, { method: 'DELETE', cookie: alice })).status, 200);

@@ -16,16 +16,18 @@ function home(feeds) {
 for (const [name, qq, netease, cards] of [
   ['no platform login', false, false, ['chart']],
   ['only QQ logged in', true, false, ['qq', 'chart']],
-  ['only NetEase logged in', false, true, ['netease', 'chart']],
-  ['both platforms logged in', true, true, ['qq', 'netease', 'chart']],
+  ['only NetEase logged in', false, true, ['netease', 'netease', 'chart']],
+  ['both platforms logged in', true, true, ['qq', 'netease', 'netease', 'chart']],
 ]) {
   test(`homepage shows the correct cards with ${name}`, () => {
     const html = home({
       // A QQ recommendation key is independent of playback login and vice versa.
       'qq-daily': { connected: qq, authorized: !qq, status: qq ? 'authorization-required' : 'ready' },
       // An upstream error must not hide a connected platform.
+      'netease-radar': { connected: netease, authorized: netease, status: 'ready', tracks: [track] },
       'netease-daily': { connected: netease, authorized: netease, status: 'unavailable' },
     });
+    assert.equal(html.includes('网易云 · 私人雷达'), netease);
     assert.deepEqual([...html.matchAll(/data-platform-card="([^"]+)"/g)].map(([, card]) => card), cards);
     assert.match(html, new RegExp(`data-card-count="${cards.length}"`));
   });
@@ -69,14 +71,14 @@ test('entering a room keeps discovered songs visible and switches their actions 
   assert.doesNotMatch(html, /暂时没有新歌推荐|data-ms-action="solo-play"/);
 });
 
-for (const inRoom of [false, true]) {
-  test(`daily feed song actions use ${inRoom ? 'room' : 'personal'} playback`, () => {
-    const html = renderHomeMusicPage({ activeFeed: 'netease-daily',
-      feeds: { 'netease-daily': { status: 'ready', connected: true, tracks: [track] } },
+for (const inRoom of [false, true]) for (const kind of ['daily', 'radar']) {
+  test(`${kind} feed song actions use ${inRoom ? 'room' : 'personal'} playback`, () => {
+    const html = renderHomeMusicPage({ activeFeed: 'netease-' + kind,
+      feeds: { ['netease-' + kind]: { status: 'ready', connected: true, tracks: [track] } },
       image, icon, badge, currentId: null, queue: [], connected: true, inRoom });
     assert.match(html, new RegExp(`data-ms-action="${inRoom ? 'add' : 'solo-play'}" data-ms-id="netease:19"`));
     assert.match(html, new RegExp(`data-ms-action="${inRoom ? 'add' : 'solo-add'}" data-ms-id="netease:19"`));
-    assert.match(html, /data-tp-track-menu="netease-daily:netease:19"/);
+    assert.match(html, new RegExp('data-tp-track-menu="netease-' + kind + ':netease:19"'));
     if (inRoom) assert.doesNotMatch(html, /data-ms-action="solo-play"|data-ms-action="play-next"/);
   });
 }

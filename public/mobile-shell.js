@@ -17,7 +17,7 @@ import { guardTransportPress, hasPlaybackFailure, playbackControl, playbackNotic
 import { formatRoomActivity, libraryPlaylists, canRefreshPlaylist, PLAYLIST_REFRESH_FALLBACK } from './room-client.js';
 import { dismissDialog, openSlidingDialog } from './dialog-slide.js';
 import { VoteProgress, voteProgressMarkup } from './vote-progress.js';
-import { homeDailyVisible, homeMusicSections, homeMusicTitle, listeningSearch, placeTrackMenu, renderHomeMusicPage, renderListeningHome, renderRoomForm, renderRoomLobby, renderTrackMenu } from './listening-home.js';
+import { homePersonalVisible, homeMusicSections, homeMusicTitle, listeningSearch, placeTrackMenu, renderHomeMusicPage, renderListeningHome, renderRoomForm, renderRoomLobby, renderTrackMenu } from './listening-home.js';
 import { appearanceChange, canUseAppearanceOptions, experimentEnabled, interfaceExperiments, setAnimationRate, setExperiment } from './theme.js';
 
 export const TONGPIN_VERSION = '2.2.5';
@@ -29,6 +29,7 @@ const GLYPHS = {
   room: '<path d="M4 11a8 8 0 0 1 16 0v6a3 3 0 0 1-3 3h-1v-8h4M4 12h4v8H7a3 3 0 0 1-3-3z"/>',
   music: '<path d="M9 18V5l12-2v13M9 9l12-2"/><ellipse cx="6" cy="18" rx="3" ry="3"/><ellipse cx="18" cy="16" rx="3" ry="3"/>',
   disc: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/><path d="M12 6a6 6 0 0 0-6 6m6 6a6 6 0 0 0 6-6"/>',
+  radar: '<circle cx="12" cy="12" r="9"/><path d="M12 12l6.36-6.36M17 12a5 5 0 1 1-5-5"/><circle cx="12" cy="12" r="1"/>',
   wave: '<path d="M4 13h3l2-5 4 9 2-5h5"/>',
   user: '<circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/>',
   users: '<circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2M16 5a3 3 0 0 1 0 6m2 2a5 5 0 0 1 3 5v2"/>',
@@ -894,8 +895,8 @@ export class MobileShell {
   }
 
   canOpenHomeFeed(id) {
-    return id === 'chart' || (homeMusicSections.some(feed => feed.id === id && feed.kind === 'daily')
-      && homeDailyVisible(this.homeMusic?.feeds[id]));
+    return id === 'chart' || (homeMusicSections.some(feed => feed.id === id && feed.kind !== 'chart')
+      && homePersonalVisible(this.homeMusic?.feeds[id]));
   }
 
   ownsHomeFeedHistory() { return history.state?.tongpinHomeFeed?.owner === this.homeFeedHistoryOwner; }

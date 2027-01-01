@@ -20,10 +20,10 @@ struct NativeAppView: View {
     @State private var registering = false
     @State private var homeFeedPath: [NativeHomeFeed] = []
 
-    private var connectedHomeDailyFeeds: [NativeHomeFeed] {
-        [.qqDaily, .neteaseDaily].filter { model.homeFeeds[$0]?.connected == true }
+    private var connectedPersonalFeeds: [NativeHomeFeed] {
+        NativeHomeFeed.personal.filter { model.homeFeeds[$0]?.connected == true }
     }
-    private var homeFeedCards: [NativeHomeFeed] { connectedHomeDailyFeeds + [.qqChart] }
+    private var homeFeedCards: [NativeHomeFeed] { connectedPersonalFeeds + [.qqChart] }
 
     init(baseURL: URL, recoverLocalServer: (@Sendable () async throws -> Void)? = nil) {
         _model = StateObject(wrappedValue: NativeAppModel(baseURL: baseURL, recoverLocalServer: recoverLocalServer))
@@ -40,7 +40,7 @@ struct NativeAppView: View {
         .preferredColorScheme(palette.colorScheme)
         .task(id: consent) { if consent, model.username == nil { await model.start() } }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active && model.tab == 0 && consent { Task { await model.loadHomeDailyFeeds() } }
+            if phase == .active && model.tab == 0 && consent { Task { await model.loadPersonalHomeFeeds() } }
         }
         .onChange(of: homeFeedCards) { _, cards in
             if let selected = homeFeedPath.last, !cards.contains(selected) {
@@ -249,27 +249,27 @@ struct NativeAppView: View {
                 }.padding(.horizontal, 20).padding(.bottom, 18)
             }
             .refreshable {
-                async let homeFeeds: Void = model.loadHomeDailyFeeds(refresh: true)
+                async let homeFeeds: Void = model.loadPersonalHomeFeeds(refresh: true)
                 await model.loadRecommendations(refresh: true)
                 await homeFeeds
             }
         }
         .task(id: model.homeProfile) { await model.loadRecommendations() }
-        .task { await model.loadHomeDailyFeeds() }
+        .task { await model.loadPersonalHomeFeeds() }
     }
 
     private var platformMusic: some View {
         Group {
-            if !connectedHomeDailyFeeds.isEmpty { sectionTitle("平台推荐") }
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: homeFeedCards.count), spacing: 8) {
+            if !connectedPersonalFeeds.isEmpty { sectionTitle("平台推荐") }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: homeFeedCards.count == 4 ? 2 : homeFeedCards.count), spacing: 8) {
                 ForEach(homeFeedCards) { feed in homeFeedCard(feed) }
             }
-            .padding(.top, connectedHomeDailyFeeds.isEmpty ? 20 : 0)
+            .padding(.top, connectedPersonalFeeds.isEmpty ? 20 : 0)
         }
     }
 
     private func homeFeedCard(_ feed: NativeHomeFeed) -> some View {
-        let isChart = !feed.isDaily
+        let isChart = !feed.isPersonal
         let title = isChart ? "热歌榜" : feed.title
         let provider = isChart ? "QQ · 网易云" : feed.platformTitle
         let summary = isChart ? "QQ 音乐和网易云" : homeFeedSummary(feed)
@@ -895,12 +895,13 @@ private struct HomeFeedLuminance: Sendable {
 }
 
 private enum HomeFeedMotif {
-    case record, waveform, chart
+    case record, waveform, radar, chart
 
     init(feed: NativeHomeFeed) {
         switch feed {
         case .qqDaily: self = .record
         case .neteaseDaily: self = .waveform
+        case .neteaseRadar: self = .radar
         default: self = .chart
         }
     }
@@ -909,6 +910,7 @@ private enum HomeFeedMotif {
         switch self {
         case .record: "opticaldisc"
         case .waveform: "waveform"
+        case .radar: "scope"
         case .chart: "chart.bar.xaxis"
         }
     }
@@ -934,8 +936,8 @@ private enum HomeFeedMotif {
         switch (self, palette.dark) {
         case (.record, false): return Colors(0xEAF7F1, 0xC8EDE0, 0x183C33, 0x245E50, 0xD5F0E5)
         case (.record, true): return Colors(0x1D332D, 0x275046, 0xE8FFF6, 0xA3DECD, 0x315B50)
-        case (.waveform, false): return Colors(0xFFEFEA, 0xF7D3CE, 0x532B31, 0x863D4A, 0xF9DDD8)
-        case (.waveform, true): return Colors(0x3E2930, 0x623A42, 0xFFF0F2, 0xF2B8BE, 0x70434B)
+        case (.waveform, false), (.radar, false): return Colors(0xFFEFEA, 0xF7D3CE, 0x532B31, 0x863D4A, 0xF9DDD8)
+        case (.waveform, true), (.radar, true): return Colors(0x3E2930, 0x623A42, 0xFFF0F2, 0xF2B8BE, 0x70434B)
         case (.chart, false): return Colors(0xFFF5DF, 0xF8E0AB, 0x4C351B, 0x745023, 0xFAE8C0)
         case (.chart, true): return Colors(0x393021, 0x594622, 0xFFF2D8, 0xF4D49A, 0x66512B)
         }
@@ -943,7 +945,7 @@ private enum HomeFeedMotif {
 
     @ViewBuilder var art: some View {
         switch self {
-        case .record:
+        case .record, .radar:
             ZStack {
                 ForEach([76.0, 61.0, 46.0, 28.0], id: \.self) { diameter in
                     Circle().strokeBorder(lineWidth: 1.5).frame(width: diameter, height: diameter)
@@ -987,13 +989,13 @@ private struct NativeHomeFeedView: View {
     @State private var showMusicAccounts = false
     @State private var selectedChart: NativeHomeFeed = .qqChart
 
-    private var activeFeed: NativeHomeFeed { feed.isDaily ? feed : selectedChart }
+    private var activeFeed: NativeHomeFeed { feed.isPersonal ? feed : selectedChart }
     private var result: NativeHomeFeedResult? { model.homeFeeds[activeFeed] }
     private var loading: Bool { model.loadingHomeFeeds.contains(activeFeed) }
 
     var body: some View {
         VStack(spacing: 0) {
-            if !feed.isDaily {
+            if !feed.isPersonal {
                 Picker("榜单平台", selection: $selectedChart) {
                     Text("QQ 音乐").tag(NativeHomeFeed.qqChart)
                     Text("网易云").tag(NativeHomeFeed.neteaseChart)
@@ -1009,10 +1011,10 @@ private struct NativeHomeFeedView: View {
                         switch result.status {
                         case .ready: songs(result)
                         case .authorizationRequired:
-                            message("请在「音乐账号」重新授权后查看每日推荐。")
+                            message("请在「音乐账号」重新授权后查看\(activeFeed.kindTitle)。")
                             musicAccountsButton
                         case .unavailable:
-                            message("暂时无法加载\(activeFeed.isDaily ? "每日推荐" : "热歌榜")。")
+                            message("暂时无法加载\(activeFeed.kindTitle)。")
                             retryButton
                         }
                     } else {
@@ -1029,7 +1031,7 @@ private struct NativeHomeFeedView: View {
         .background(palette.canvas)
         .foregroundStyle(palette.ink)
         .tint(palette.accent)
-        .navigationTitle(feed.isDaily ? feed.title : "热歌榜")
+        .navigationTitle(feed.isPersonal ? feed.title : "热歌榜")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: activeFeed) { await model.loadHomeFeed(activeFeed) }
         .sheet(isPresented: $showMusicAccounts, onDismiss: reload) {
@@ -1058,7 +1060,7 @@ private struct NativeHomeFeedView: View {
             .foregroundStyle(palette.muted)
             ForEach(Array(result.tracks.enumerated()), id: \.element.id) { index, track in
                 HStack(spacing: 8) {
-                    if !feed.isDaily {
+                    if !feed.isPersonal {
                         Text("\(index + 1)")
                             .font(.caption.monospacedDigit().weight(index < 3 ? .bold : .regular))
                             .foregroundStyle(index < 3 ? palette.accent : palette.muted)

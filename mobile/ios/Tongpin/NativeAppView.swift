@@ -225,19 +225,23 @@ struct MusicTrack: Identifiable, Hashable {
 enum NativeHomeFeed: String, Identifiable {
     case qqDaily = "qq.daily"
     case neteaseDaily = "netease.daily"
+    case neteaseRadar = "netease.radar"
     case qqChart = "qq.chart"
     case neteaseChart = "netease.chart"
 
     var id: String { rawValue }
-    var isDaily: Bool { self == .qqDaily || self == .neteaseDaily }
+    static let personal: [NativeHomeFeed] = [.qqDaily, .neteaseDaily, .neteaseRadar]
+    var isPersonal: Bool { Self.personal.contains(self) }
+    var kind: String { self == .neteaseRadar ? "radar" : (isPersonal ? "daily" : "chart") }
     var platform: String { self == .qqDaily || self == .qqChart ? "qq" : "netease" }
     var platformTitle: String { platform == "qq" ? "QQ 音乐" : "网易云" }
     var kindTitle: String {
-        guard isDaily else { return "热歌榜" }
+        if self == .neteaseRadar { return "私人雷达" }
+        guard isPersonal else { return "热歌榜" }
         return platform == "qq" ? "每日 30 首" : "每日推荐"
     }
     var title: String { "\(platformTitle) · \(kindTitle)" }
-    var path: String { "/api/home-music?platform=\(platform)&kind=\(isDaily ? "daily" : "chart")" }
+    var path: String { "/api/home-music?platform=\(platform)&kind=\(kind)" }
 }
 
 struct NativeHomeFeedResult {
@@ -889,10 +893,17 @@ final class NativeAppModel: ObservableObject {
         try await mutate("enqueue", fields)
     }
 
-    func loadHomeDailyFeeds(refresh: Bool = false) async {
+    func loadPersonalHomeFeeds(refresh: Bool = false, accountChanged: Bool = false) async {
+        if accountChanged {
+            for feed in NativeHomeFeed.personal {
+                homeFeedRequests.removeValue(forKey: feed)
+                loadingHomeFeeds.remove(feed)
+                homeFeeds.removeValue(forKey: feed)
+            }
+        }
         await withTaskGroup(of: Void.self) { group in
-            for feed in [NativeHomeFeed.qqDaily, .neteaseDaily] {
-                group.addTask { [weak self] in await self?.loadHomeFeed(feed, refresh: refresh) }
+            for feed in NativeHomeFeed.personal {
+                group.addTask { [weak self] in await self?.loadHomeFeed(feed, refresh: refresh || accountChanged) }
             }
         }
     }
@@ -948,13 +959,6 @@ final class NativeAppModel: ObservableObject {
             ], feed: .qqDaily, previous: previous)
             await loadHomeFeed(.qqDaily, refresh: true)
         }
-    }
-
-    func refreshHomeAuthorization(_ feed: NativeHomeFeed) async {
-        homeFeedRequests.removeValue(forKey: feed)
-        loadingHomeFeeds.remove(feed)
-        homeFeeds.removeValue(forKey: feed)
-        await loadHomeFeed(feed, refresh: true)
     }
 
     private func loadLegacyDiscovery() async {

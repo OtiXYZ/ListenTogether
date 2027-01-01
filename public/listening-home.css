@@ -839,6 +839,12 @@ details.tg-menu-fallback .tg-menu-items { margin-top: 6px; }
 .tg-home .listening-platform-grid {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 225px), 1fr));
 }
+.listening-platform-grid[data-card-count="4"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+@media (min-width: 900px) {
+  .listening-platform-grid[data-card-count="4"] { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
 .tg-home .listening-platform-card[data-platform-card="chart"] {
   background: color-mix(in srgb, var(--theme-tint) 58%, var(--theme-panel));
   color: var(--theme-ink);
