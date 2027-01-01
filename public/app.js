@@ -266,7 +266,7 @@ async function loadHomeMusic(id) {
   const client=store;
   if (!client || !state?.user || !state.connected || mobileShell?.tab!=='home' || document.hidden) return;
   const openedChart=mobileShell.activeHomeFeed==='chart' ? `${mobileShell.homeChartPlatform}-chart` : null;
-  const sections=homeMusicSections.filter(section=>id ? section.id===id : section.kind==='daily' || section.id===openedChart);
+  const sections=homeMusicSections.filter(section=>id ? section.id===id : section.kind!=='chart' || section.id===openedChart);
   await Promise.all(sections.map(async section=>{
     const prior=homeMusic.feeds[section.id] || {};
     if (prior.pending || (!id && prior.expiresAt>Date.now())) return;
@@ -2676,10 +2676,14 @@ async function musicAccountChanged(platform, connected) {
   if (platform === 'kugou') await store?.refreshAccountLibrary().catch(report);
   notify(`${platformName(platform)}${connected ? '已连接' : '已断开连接'}`);
   if (platform==='netease' || platform==='qq') {
-    const id=`${platform}-daily`;
-    homeMusic.feeds[id]={ connected, status:'loading', tracks:[] };
+    const personal=homeMusicSections.filter(item=>item.platform===platform && item.kind!=='chart');
+    for (const { id } of personal) {
+      homeMusic.feeds[id]={ connected, status:'loading', tracks:[] };
+    }
     updateHomeMusic();
-    void loadHomeMusic(id);
+    if (connected) {
+      for (const { id } of personal) void loadHomeMusic(id);
+    }
   }
   if (state?.sourceSharing) void store?.refresh();
   await audio?.refreshAccountSource(platform, connected);

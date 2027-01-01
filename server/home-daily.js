@@ -44,23 +44,48 @@ async function loadQQDaily(key, fetchImpl, signal) {
   return tracks.length ? { status: 'ready', tracks } : unavailable();
 }
 
-async function loadNetEaseDaily(cookie, fetchImpl, signal) {
+const NETEASE_RADAR_ID = '3136952023';
+
+function neteaseFailure(result) {
+  return [301, 401, 403].includes(Number(result?.code)) ? needsAuthorization() : unavailable();
+}
+
+async function loadNetEaseFeed(cookie, fetchImpl, signal, kind) {
   if (!/^[\x20-\x7e]{1,16384}$/.test(cookie) || !/(?:^|;\s*)MUSIC_U=[^;\s]+(?:;|$)/.test(cookie)) return needsAuthorization();
   const csrfToken = /(?:^|;\s*)__csrf=([^;\s]*)/.exec(cookie)?.[1] ?? '';
   const { neteaseWeapi } = await import('./netease-enhanced-protocol.js');
-  const response = await timedFetch('https://music.163.com/weapi/v3/discovery/recommend/songs', {
-    fetchImpl, signal, method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: 'https://music.163.com', Referer: 'https://music.163.com/', Cookie: cookie },
-    body: new URLSearchParams(neteaseWeapi({ afresh: false, csrf_token: csrfToken })),
-  });
-  if (!response.ok) {
-    void response.body?.cancel().catch(() => {});
-    return [401, 403].includes(response.status) ? needsAuthorization() : unavailable();
+  async function request(path, data) {
+    const response = await timedFetch('https://music.163.com/weapi/' + path, {
+      fetchImpl, signal, method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: 'https://music.163.com', Referer: 'https://music.163.com/', Cookie: cookie },
+      body: new URLSearchParams(neteaseWeapi({ ...data, csrf_token: csrfToken })),
+    });
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => {});
+      return { code: response.status };
+    }
+    return JSON.parse(await responseText(response, { signal, maxBytes: 2 * 1024 * 1024 }));
   }
-  const result = JSON.parse(await responseText(response, { signal, maxBytes: 1024 * 1024 }));
-  if ([301, 401, 403].includes(Number(result?.code))) return needsAuthorization();
+
+  if (kind === 'radar') {
+    // Playlist detail can return a public list even for an expired MUSIC_U.
+    const user = await request('w/nuser/account/get', {});
+    if (Number(user?.code) !== 200) return neteaseFailure(user);
+    if (!/^[1-9]\d*$/.test(String(user.account?.id ?? user.profile?.userId))) return needsAuthorization();
+    const result = await request('v6/playlist/detail', { id: NETEASE_RADAR_ID, n: 1000, s: 0 });
+    if (Number(result?.code) !== 200) return neteaseFailure(result);
+    const list = result.playlist;
+    if (String(list?.id) !== NETEASE_RADAR_ID || !Array.isArray(list.tracks)) return unavailable();
+    const byId = new Map(list.tracks.map(row => [String(row?.id), row]));
+    const rows = list.trackIds?.length ? list.trackIds.map(row => byId.get(String(row?.id))) : list.tracks;
+    const tracks = rows.map(normalizeNetEaseTrack).filter(track => track?.duration > 0);
+    return tracks.length || (!rows.length && list.trackCount === 0) ? { status: 'ready', tracks } : unavailable();
+  }
+
+  const result = await request('v3/discovery/recommend/songs', { afresh: false });
+  if (Number(result?.code) !== 200) return neteaseFailure(result);
   const rows = result?.data?.dailySongs ?? result?.recommend;
-  if (Number(result?.code) !== 200 || !Array.isArray(rows)) return unavailable();
+  if (!Array.isArray(rows)) return unavailable();
   const tracks = rows.map(normalizeNetEaseTrack).filter(track => track?.duration > 0).slice(0, 50);
   return tracks.length || !rows.length ? { status: 'ready', tracks } : unavailable();
 }
@@ -69,20 +94,21 @@ async function loadNetEaseDaily(cookie, fetchImpl, signal) {
 export function createHomeDaily({ fetchImpl = globalThis.fetch, now = Date.now } = {}) {
   const cache = new Map();
   const pending = new Map();
-  return async function homeDaily(platform, sessionId, credential) {
+  return async function homeDaily(platform, sessionId, credential, kind = 'daily') {
+    if (kind !== 'daily' && !(platform === 'netease' && kind === 'radar')) return unavailable();
     if (platform === 'qq' ? !validQQDailyKey(credential) : !credential) return needsAuthorization();
     const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(credential)));
     const fingerprint = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
     const day = SHANGHAI_DAY.format(now());
-    const key = `${sessionId}:${platform}:${fingerprint}:${day}`;
+    const key = `${sessionId}:${platform}:${kind}:${fingerprint}:${day}`;
     const saved = cache.get(key);
     if (saved?.expiresAt > now()) return saved.result;
     if (pending.has(key)) return pending.get(key);
     if (pending.size >= 16) return unavailable();
     const work = (async () => {
       const signal = AbortSignal.timeout(8500);
-      const read = platform === 'qq' ? loadQQDaily : loadNetEaseDaily;
-      const result = await read(credential, fetchImpl, signal).catch(unavailable);
+      const read = platform === 'qq' ? loadQQDaily : loadNetEaseFeed;
+      const result = await read(credential, fetchImpl, signal, kind).catch(unavailable);
       const updatedAt = now();
       if (result.status === 'ready') result.updatedAt = updatedAt;
       cache.delete(key);

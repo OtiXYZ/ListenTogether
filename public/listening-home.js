@@ -7,11 +7,12 @@ const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({
 export const homeMusicSections = [
   { id: 'qq-daily', platform: 'qq', kind: 'daily', source: 'QQ 音乐', label: '每日 30 首' },
   { id: 'netease-daily', platform: 'netease', kind: 'daily', source: '网易云', label: '每日推荐' },
+  { id: 'netease-radar', platform: 'netease', kind: 'radar', source: '网易云', label: '私人雷达' },
   { id: 'qq-chart', platform: 'qq', kind: 'chart', source: 'QQ 音乐', label: '热歌榜' },
   { id: 'netease-chart', platform: 'netease', kind: 'chart', source: '网易云', label: '热歌榜' },
 ];
 
-export const homeDailyVisible = feed => feed?.connected === true;
+export const homePersonalVisible = feed => feed?.connected === true;
 
 const platformDate = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
@@ -23,7 +24,7 @@ function homeMusicDate() {
 function renderHomeMusic({ feeds, attr, scope, icon, image, chartFeature = false }) {
   const chartCard = { id: 'chart', kind: 'chart', label: '热歌榜' };
   const visible = [
-    ...homeMusicSections.filter(item => item.kind === 'daily' && homeDailyVisible(feeds[item.id])),
+    ...homeMusicSections.filter(item => item.kind !== 'chart' && homePersonalVisible(feeds[item.id])),
     ...(chartFeature ? [] : [chartCard]),
   ];
   if (!visible.length) return '';
@@ -31,8 +32,8 @@ function renderHomeMusic({ feeds, attr, scope, icon, image, chartFeature = false
   const cards = visible.map(item => {
     const source = item.source || 'QQ · 网易云';
     const look = item.platform || 'chart';
-    const glyph = { qq: 'disc', netease: 'wave', chart: 'chart' }[look];
-    const track = item.kind === 'daily' ? feeds[item.id]?.tracks?.[0] : null;
+    const glyph = item.kind === 'radar' ? 'radar' : { qq: 'disc', netease: 'wave', chart: 'chart' }[look];
+    const track = item.kind !== 'chart' ? feeds[item.id]?.tracks?.[0] : null;
     const cover = track?.cover ? image(track) : '';
     const decoration = {
       qq: '', netease: '<i></i><i></i><i></i><i></i><i></i>', chart: '<i></i><i></i><i></i>',

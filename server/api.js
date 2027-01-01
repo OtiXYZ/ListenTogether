@@ -2759,8 +2759,9 @@ export function createHandler({ recognitionFetch, readQQBadges = qqTrackBadges, 
         const kinds = url.searchParams.getAll('kind');
         const [platform] = platforms;
         const [kind] = kinds;
-        if (platforms.length !== 1 || !MUSIC_PLATFORMS.includes(platform) || kinds.length !== 1 || !['daily', 'chart'].includes(kind)) {
-          bad('invalid-home-music', '请选择 QQ 音乐或网易云的每日推荐或热歌榜。');
+        const supported = ['daily', 'chart'].includes(kind) || (platform === 'netease' && kind === 'radar');
+        if (platforms.length !== 1 || !MUSIC_PLATFORMS.includes(platform) || kinds.length !== 1 || !supported) {
+          bad('invalid-home-music', '请选择有效的平台推荐或热歌榜。');
         }
         if (kind === 'chart') {
           const result = await homeCharts(platform).then(tracks => ({ status: 'ready', tracks }), () => ({ status: 'unavailable', tracks: [] }));
@@ -2772,7 +2773,7 @@ export function createHandler({ recognitionFetch, readQQBadges = qqTrackBadges, 
         const credential = owner => platform === 'qq' ? account?.qqDailyKey?.(owner) : account?.cookie(owner, 'netease');
         const accessRequired = { status: 'authorization-required', tracks: [] };
         const active = credential(session);
-        let result = active ? await homeDaily(platform, session.sidHash, active) : accessRequired;
+        let result = active ? await homeDaily(platform, session.sidHash, active, kind) : accessRequired;
         if (request.signal.aborted) bad('request-cancelled', '请求已取消。', 499);
         const owner = await authenticate(request, env, now(), { touchPresence: false });
         const current = credential(owner);

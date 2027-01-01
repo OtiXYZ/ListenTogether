@@ -2031,9 +2031,9 @@ struct NativeMusicAccountsView: View {
             await load()
             await qqDaily
         }
-        .sheet(item: $provider, onDismiss: { Task { await reloadAfterMusicLogin() } }) { option in
+        .sheet(item: $provider, onDismiss: { Task { await reloadMusicAccountsAndFeeds() } }) { option in
             NativeAccountLoginView(model: model, provider: option) {
-                await reloadAfterMusicLogin()
+                await reloadMusicAccountsAndFeeds()
             }
         }
         .confirmationDialog("断开音乐账号？", isPresented: Binding(
@@ -2043,12 +2043,7 @@ struct NativeMusicAccountsView: View {
                 Task {
                     do {
                         _ = try await model.request("/api/music-accounts/\(option.rawValue)", method: "DELETE", body: [:])
-                        switch option {
-                        case .qq: await model.refreshHomeAuthorization(.qqDaily)
-                        case .netease: await model.refreshHomeAuthorization(.neteaseDaily)
-                        case .bilibili: break
-                        }
-                        await load()
+                        await reloadMusicAccountsAndFeeds()
                     } catch { self.error = error.localizedDescription }
                 }
             }
@@ -2114,10 +2109,10 @@ struct NativeMusicAccountsView: View {
         }
     }
 
-    private func reloadAfterMusicLogin() async {
-        async let dailyFeeds: Void = model.loadHomeDailyFeeds(refresh: true)
+    private func reloadMusicAccountsAndFeeds() async {
+        async let personalFeeds: Void = model.loadPersonalHomeFeeds(accountChanged: true)
         await load()
-        await dailyFeeds
+        await personalFeeds
     }
 }
 
